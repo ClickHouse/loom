@@ -82,35 +82,19 @@ def _start_ticks(pid: int | str, proc: str = "/proc") -> str:
         return f.read().rsplit(")", 1)[1].split()[19]
 
 
-# This process's kernel boot and PID namespace, or why it could not read them. A process
-# never leaves either, so it reads them once; a forked child reads its own.
-_own: tuple[str, str] | str | None = None
-
-
-def _forget_own() -> None:
-    global _own
-    _own = None
-
-
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_forget_own)
-
-
+@functools.cache
 def _boot_and_pidns() -> tuple[str, str]:
-    """This process's kernel boot and PID namespace (`_own`), with no system call after
-    the first: `stopped_evidence` compares every participant's with them."""
-    global _own
+    """This process's kernel boot and PID namespace, which `stopped_evidence` compares
+    with every participant's. A process never leaves either, so a read is kept (a failed
+    one is not) and the next calls make no system call; a forked child reads its own."""
     if sys.platform == "win32":
         # No PID namespace evidence. In particular os.kill(pid, 0) would terminate it.
         raise OSError("no process proof on Windows")
-    if _own is None:
-        try:
-            _own = _read_boot_and_pidns()
-        except OSError as e:
-            _own = str(e) or "unreadable"
-    if isinstance(_own, str):
-        raise OSError(_own)
-    return _own
+    return _read_boot_and_pidns()
+
+
+if sys.platform != "win32":
+    os.register_at_fork(after_in_child=_boot_and_pidns.cache_clear)
 
 
 def this_boot() -> str | None:
@@ -205,8 +189,8 @@ def stopped_evidence(proof: str) -> str | None:
 
 def judgeable(proof: str) -> bool:
     """Whether `stopped_evidence` can judge the process `proof` names from this one at
-    all. False for another kernel boot or PID namespace, decided from the text and this
-    process's own boot and namespace, with no system call: a sweep skips such a row."""
+    all, decided from the text and this process's own boot and PID namespace with no
+    system call: a sweep skips a row it cannot judge."""
     return _route(proof) is not None
 
 

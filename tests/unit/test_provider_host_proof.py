@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
@@ -204,7 +205,17 @@ async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
     )  # throttled
 
 
+@pytest.fixture
+def fresh_boot_read() -> Iterator[None]:
+    """Drop this process's kept boot and PID namespace before and after a test that
+    patches their read."""
+    pp._boot_and_pidns.cache_clear()
+    yield
+    pp._boot_and_pidns.cache_clear()
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_boot_read")
 async def test_rows_of_another_namespace_are_skipped_with_no_system_call_per_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -223,7 +234,6 @@ async def test_rows_of_another_namespace_are_skipped_with_no_system_call_per_row
     def probed(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError(f"a host process was probed from a container: {args}")
 
-    monkeypatch.setattr(pp, "_own", None)
     monkeypatch.setattr(pp, "_read_boot_and_pidns", read)
     monkeypatch.setattr(pp.socket, "gethostname", probed)
     monkeypatch.setattr(pp, "_pid_stopped", probed)
@@ -240,6 +250,50 @@ async def test_rows_of_another_namespace_are_skipped_with_no_system_call_per_row
     # Only this boot's rows are read: no process proves anything about another boot.
     assert participants.await_args.kwargs["boot"] == "boot-1"
     barrier.record_retirement.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_boot_read")
+async def test_a_failed_read_of_its_own_boot_reads_no_row_and_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process that could not read its own boot judges no proof, so it reads no
+    participant; the next call reads again, and the first read that works is kept."""
+    _deployment(monkeypatch)
+    results: list[Any] = [OSError("too many open files"), ("boot-1", "4026532266")]
+
+    def read() -> tuple[str, str]:
+        result = results.pop(0)
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", read)
+    participants = AsyncMock(return_value=[])
+    monkeypatch.setattr(barrier, "participants", participants)
+    assert await barrier.retire_dead_on_host(end=monotonic() + 1) == 0
+    participants.assert_not_awaited()
+    assert await barrier.retire_dead_on_host(end=monotonic() + 1) == 0
+    assert participants.await_args.kwargs["boot"] == "boot-1"
+    assert pp.this_boot() == "boot-1" and results == []  # kept: no third read
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX")
+@pytest.mark.usefixtures("fresh_boot_read")
+def test_a_forked_child_reads_its_own_boot_and_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", lambda: ("boot-1", "4026532266"))
+    assert pp._boot_and_pidns() == ("boot-1", "4026532266")
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", lambda: ("boot-1", "4026532267"))
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            code = 0 if pp._boot_and_pidns() == ("boot-1", "4026532267") else 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.WEXITSTATUS(status) == 0
+    assert pp._boot_and_pidns() == ("boot-1", "4026532266")  # the parent keeps its own
 
 
 @pytest.mark.asyncio
