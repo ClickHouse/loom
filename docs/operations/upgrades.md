@@ -3896,7 +3896,7 @@ then run it again once every process of the newer build has exited, the send bou
 by default) has passed since the last one exited and the check above finds no insert
 into the table: that build's erasure has no step for the table, so an erasure it
 completes leaves the erased namespace's, user's or person's credits
-([read receipts](../architecture/read-receipts.md#citation-credits), rule 949). No
+([read receipts](../architecture/read-receipts.md#citation-credits), rule 950). No
 setting is turned off first: the newer build writes no credit once it reads a live
 replica of that build.
 Before rolling back to a build without knowledge reports, delete the rows of
