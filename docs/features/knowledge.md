@@ -3947,6 +3947,7 @@ states it in `access_rule`, as codes:
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
 | `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `presenters_listed`         | The readers of the collection who presented their own connected account to an observed source and whose own last complete listing, within the source's bound, held the item ([observed sources](#observed-sources)).                                                                                                                                                                                                                                                                                                                                                  |
 | `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
@@ -4076,6 +4077,57 @@ documents and a new add.
 `loom knowledge source add --access mirrored` against a server that ignores the field
 says the source was not added that way, and prints the command that removes it with its
 documents.
+
+### Observed sources
+
+Some page stores give an account the items it can open but no item's permission list.
+A source added with `access: "observed"` (`loom knowledge source add --access observed`)
+stores one copy of each item in the namespace's mirror, and the readers of each copy are
+the people who presented their own account to the source and whose own complete listing
+held the item: the source answers `presenters_listed`. Only a kind whose release proves
+it lists per person takes it (its contract's `person_listing` word): another kind
+answers 422 `BAD_CONFIG`, `reason: capability_missing`, naming the word and the probe
+that did not pass. Until every Loom process runs the build that stores presenters, the
+add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30); a dry
+run is answered. It needs sign-in and mirrored sources on: 409 `PRECONDITION_FAILED`
+with `mirrored_sources_off` otherwise, and `mirror_readiness_red`, naming each red
+prerequisite in `red` and the setting in `setting`, while
+[mirror readiness](../architecture/document-sources.md#mirror-readiness) is not green.
+As for a mirrored source, the choice holds for the source's life.
+
+A person presents to an observed source by their own act, in Settings → Connected
+accounts → **Present to**, after reading the notice, which says what Loom reads with
+their account and who reads what it stores. `knowledge.source.list` with
+`presentable: true` answers `presentable`, the active observed sources on every
+collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
+`presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
+and the current `notice_version`, and `presenter_notice`, the notice's text. A server
+that cannot answer it names `presentable` in `ignored_args`, and the dashboard and the
+CLI show nothing in its place. `loom knowledge source list --presentable` prints the
+same rows and the notice.
+
+`knowledge.source.presenter_set {org, source_id, present, notice_version}` records the
+present. Only a person's own sign-in session over HTTP calls it: the dashboard, or
+`loom call` after `loom login`. MCP never offers it, and a bot, a service token, a minted
+token or a call acting for someone else is refused 403, `reason:
+sign_in_session_required`. With `present: true` it needs:
+
+| Condition                                                                         | Refusal                                                                                 |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `notice_version`                                                                  | 422 naming `notice_version`                                                             |
+| the version the list names now                                                    | 409 `PRECONDITION_FAILED`, `reason: preview_changed`, with the current `notice_version` |
+| an active observed source on a collection where the person's own grants give view | 404 `SOURCE_NOT_FOUND`, as for a source that does not exist                             |
+| their own active connected account of the source's kind                           | 409 `PRECONDITION_FAILED`, `reason: connection_missing`                                 |
+| fewer presenters than `LOOM_KNOWLEDGE_OBSERVED_PRESENTERS_MAX` (default 10,000)   | 422 `VALIDATION_FAILED`, `reason: limit_reached`, naming the setting                    |
+
+`single_presenter_opt_in` and `opt_in_spaces` say whether an item only the presenter can
+open is stored, read by them alone; by default it is not. A present answers the row's
+`presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
+the call reads no notice and no grant, so a person with an old tab, or who lost the
+collection, can always stop; it answers 404 only when the caller never presented. A stop
+takes effect at once: a stopped presenter reads none of the source's copies through
+their presence, and no listing uses their account. The audit log records each call with
+the source, whether it presented or stopped, and a present's notice version and opt-ins.
 
 ### Items a shared source already gives you
 

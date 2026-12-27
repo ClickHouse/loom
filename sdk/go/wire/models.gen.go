@@ -15209,6 +15209,7 @@ type KnowledgeSourceListInput struct {
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Unresolved      *bool            `json:"unresolved,omitempty"`
+	Presentable     *bool            `json:"presentable,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -15220,24 +15221,26 @@ type KnowledgeSourceListOrgOutput = SourceListOrgOutput
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs                *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean                 *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored                   *bool                          `json:"mirrored,omitempty"`
-	Degraded                   *[]string                      `json:"degraded,omitempty"`
-	Audience                   Optional[string]               `json:"audience,omitempty"`
-	Sources                    *[]KnowledgeSourceEntry        `json:"sources,omitempty"`
-	Applied                    *[]Applied                     `json:"applied,omitempty"`
-	CopyCounts                 *KnowledgeSourceCopyCounts     `json:"copy_counts,omitempty"`
-	Enabled                    *bool                          `json:"enabled,omitempty"`
-	AcceptsSources             *bool                          `json:"accepts_sources,omitempty"`
-	SelfService                *bool                          `json:"self_service,omitempty"`
-	SlackPrivateChannels       *bool                          `json:"slack_private_channels,omitempty"`
-	SlackPrivateChannelMembers *bool                          `json:"slack_private_channel_members,omitempty"`
-	LinearPrivateTeamMembers   *bool                          `json:"linear_private_team_members,omitempty"`
-	RevokedSources             *[]KnowledgeSourceRevoked      `json:"revoked_sources,omitempty"`
-	ExtractorDefaults          Optional[[]ExtractorDefault]   `json:"extractor_defaults,omitempty"`
-	FacetFields                Optional[[]FacetFieldDeclared] `json:"facet_fields,omitempty"`
-	FacetCountFieldsMax        Optional[int64]                `json:"facet_count_fields_max,omitempty"`
+	IgnoredArgs                *[]string                              `json:"ignored_args,omitempty"`
+	DidYouMean                 *map[string]string                     `json:"did_you_mean,omitempty"`
+	Mirrored                   *bool                                  `json:"mirrored,omitempty"`
+	Degraded                   *[]string                              `json:"degraded,omitempty"`
+	Audience                   Optional[string]                       `json:"audience,omitempty"`
+	Sources                    *[]KnowledgeSourceEntry                `json:"sources,omitempty"`
+	Presentable                Optional[[]KnowledgeSourcePresentable] `json:"presentable,omitempty"`
+	PresenterNotice            Optional[string]                       `json:"presenter_notice,omitempty"`
+	Applied                    *[]Applied                             `json:"applied,omitempty"`
+	CopyCounts                 *KnowledgeSourceCopyCounts             `json:"copy_counts,omitempty"`
+	Enabled                    *bool                                  `json:"enabled,omitempty"`
+	AcceptsSources             *bool                                  `json:"accepts_sources,omitempty"`
+	SelfService                *bool                                  `json:"self_service,omitempty"`
+	SlackPrivateChannels       *bool                                  `json:"slack_private_channels,omitempty"`
+	SlackPrivateChannelMembers *bool                                  `json:"slack_private_channel_members,omitempty"`
+	LinearPrivateTeamMembers   *bool                                  `json:"linear_private_team_members,omitempty"`
+	RevokedSources             *[]KnowledgeSourceRevoked              `json:"revoked_sources,omitempty"`
+	ExtractorDefaults          Optional[[]ExtractorDefault]           `json:"extractor_defaults,omitempty"`
+	FacetFields                Optional[[]FacetFieldDeclared]         `json:"facet_fields,omitempty"`
+	FacetCountFieldsMax        Optional[int64]                        `json:"facet_count_fields_max,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -15481,6 +15484,40 @@ type KnowledgeSourcePass struct {
 	Retired   *int64 `json:"retired,omitempty"`
 	Failed    *int64 `json:"failed,omitempty"`
 	Withheld  *int64 `json:"withheld,omitempty"`
+}
+
+// KnowledgeSourcePresentable is a model used by Loom operations.
+type KnowledgeSourcePresentable struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	Namespace      string `json:"namespace"`
+	PresenterState string `json:"presenter_state"`
+	NoticeVersion  int64  `json:"notice_version"`
+}
+
+// KnowledgeSourcePresenterSetInput is the request to knowledge.source.presenter_set.
+type KnowledgeSourcePresenterSetInput struct {
+	Org                  string          `json:"org"`
+	SourceID             string          `json:"source_id"`
+	Present              bool            `json:"present"`
+	NoticeVersion        Optional[int64] `json:"notice_version,omitempty"`
+	SinglePresenterOptIn *bool           `json:"single_presenter_opt_in,omitempty"`
+	OptInSpaces          *[]string       `json:"opt_in_spaces,omitempty"`
+}
+
+// KnowledgeSourcePresenterSetOutput is the response from knowledge.source.presenter_set.
+type KnowledgeSourcePresenterSetOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	SourceID       string             `json:"source_id"`
+	Namespace      string             `json:"namespace"`
+	PresenterState string             `json:"presenter_state"`
+	NoticeVersion  int64              `json:"notice_version"`
+	ConsentedAt    string             `json:"consented_at"`
+	Changed        bool               `json:"changed"`
 }
 
 // KnowledgeSourcePrivateAccess is a model used by Loom operations.

@@ -2537,7 +2537,8 @@ class OverloadedError(LoomServerError):
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a push source's
+    `.update`), an assignment or its preview with `access: mirrored`, a
+    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
     `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
     `source.state_changed` while a live replica lacks the outbox's source columns, a

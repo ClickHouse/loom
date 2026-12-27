@@ -7322,6 +7322,16 @@ fn knowledge_source_list() {
         "knowledge.source.list:sources"
     );
     assert_eq!(
+        encoded["presentable"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:presentable"
+    );
+    assert_eq!(
+        encoded["presenter_notice"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:presenter_notice"
+    );
+    assert_eq!(
         encoded["applied"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list:applied"
@@ -8690,6 +8700,17 @@ fn knowledge_source_set_rules() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.set_rules:removed"
     );
+}
+#[test]
+fn knowledge_source_presenter_set() {
+    let value: clickhouse_loom::KnowledgeSourcePresenterSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"source_id\":\"sample\",\"present\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourcePresenterSetOutput = serde_json::from_str("{\"source_id\":\"sample\",\"namespace\":\"sample\",\"presenter_state\":\"presenting\",\"notice_version\":1,\"consented_at\":\"sample\",\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn knowledge_source_list_org() {

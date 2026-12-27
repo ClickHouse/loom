@@ -4358,6 +4358,12 @@ class KnowledgeSettings(BaseModel):
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # Most people who present their own connected account to one observed source, presenting
+    # or waiting together; a join past it is refused (`limit_reached`), and the people
+    # already presenting keep presenting when it is lowered.
+    knowledge_observed_presenters_max: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1, le=100_000
+    )
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
     # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
@@ -10974,6 +10980,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the shown addresses; on a mirror, the copy stream, read until each link has 17
     # admitted copies, and one access check per 64 of its rows. Not measured.
     "knowledge.source.locate": 2000,
+    # The source by id, the person's standing and grants, their connection and its fence,
+    # then under the namespace's sources lease (waited up to 5 s) the source again, their
+    # own row and the source's count, and one insert; a stop reads only their own row and
+    # inserts. Not measured.
+    "knowledge.source.presenter_set": 6000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the

@@ -699,6 +699,22 @@ async def active_sources_in(
     return [_source(r) for r in rows]
 
 
+async def active_with_access(
+    org: str, access: str, *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active sources stored with `access`, by namespace and name: one statement
+    over the table key's `org` prefix."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.with_access(org, access)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND access = {access:String} "
+        "ORDER BY namespace, name",
+        params={"org": org, "access": access},
+    )
+    return [_source(r) for r in rows]
+
+
 async def index_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Every active source of the org, by namespace and name, with only what the
     extractors' serving index lists them by (`_INDEX_COLUMNS`): their secrets, config,

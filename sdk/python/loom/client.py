@@ -2691,6 +2691,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.parse_links", body, **options),
         )
 
+    async def source_presenter_set(
+        self, body: _ops.KnowledgeSourcePresenterSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourcePresenterSetOutput:
+        """`knowledge.source.presenter_set`."""
+        return cast(
+            "_ops.KnowledgeSourcePresenterSetOutput",
+            await self._agent.call("knowledge.source.presenter_set", body, **options),
+        )
+
     async def source_push_configure(
         self, body: _ops.KnowledgeSourcePushConfigureBody | None = None, /, **options: Any
     ) -> _ops.PushStatusOutput:

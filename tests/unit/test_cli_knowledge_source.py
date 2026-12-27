@@ -221,6 +221,7 @@ def test_a_failed_call_prints_one_line_and_exits_1(
         progress=False,
         unread=False,
         unresolved=False,
+        presentable=False,
     )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
@@ -248,6 +249,7 @@ def test_list_prints_the_rule_the_server_answered(
         progress=False,
         unread=False,
         unresolved=False,
+        presentable=False,
     )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
@@ -373,6 +375,8 @@ def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[A
     assert run_source([*add, "--access", "namespace"]) == 0 and "access" not in calls[-1][1]
     assert run_source([*add, "--access", "mirrored"]) == 0
     assert calls[-1][1]["access"] == "mirrored"
+    assert run_source([*add, "--access", "observed"]) == 0
+    assert calls[-1][1]["access"] == "observed"
 
 
 @pytest.mark.parametrize(
@@ -1200,6 +1204,49 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
         "shares       —                          "
         "platform admins only: every item of the source is private",
     ]
+
+
+def test_list_presentable_prints_each_observed_source_with_your_state_and_the_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the list asks without `presentable`, a source with no presenter row
+    reads as presenting, or the notice a present confirms is left out."""
+    rows = [
+        {"id": "s1", "name": "team-wiki", "kind": "notion", "namespace": "support"},
+        {"id": "s2", "name": "handbook", "kind": "notion", "namespace": "people"},
+    ]
+    rows[0] |= {"presenter_state": "presenting", "notice_version": 1}
+    rows[1] |= {"presenter_state": "", "notice_version": 1}
+    answer = {"presentable": rows, "presenter_notice": "Read this\nfirst."}
+    sent = answer_every_call(monkeypatch, 200, answer)
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 0
+    assert sent == [
+        {"op": "knowledge.source.list", "org": "acme", "namespace": "docs", "presentable": True}
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "SOURCE     KIND    NAMESPACE  YOUR STATE",
+        "team-wiki  notion  support    presenting",
+        "handbook   notion  people     —",
+        "",
+        "Presenting means: Read this first.",
+    ]
+    answer_every_call(monkeypatch, 200, {"presentable": []})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 0
+    assert capsys.readouterr().out.strip() == cli.NO_PRESENTABLE
+
+
+def test_list_presentable_exits_1_when_the_server_ignored_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that ignored `presentable` has its namespace's sources printed
+    as presentable, or the run exits 0."""
+    answer_every_call(
+        monkeypatch, 200, {"sources": [{"name": "decks"}], "ignored_args": ["presentable"]}
+    )
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 1
+    captured = capsys.readouterr()
+    assert "decks" not in captured.out
+    assert "presentable" in captured.err
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]

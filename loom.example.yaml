@@ -4975,6 +4975,11 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Most people who present their own connected account to one observed source,
+  # presenting or waiting together; a join past it is refused (`limit_reached`), and the
+  # people already presenting keep presenting when it is lowered. [live]
+  # knowledge_observed_presenters_max: 10000
+
   # Most levels of groups held by groups that the org identity source's flattening walks
   # from each group: a member reached only through a deeper path is not a member of that
   # group, and each edge between groups the bound cuts is counted once per turn. 1 reads

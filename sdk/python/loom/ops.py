@@ -335,6 +335,7 @@ OpName = Literal[
     "knowledge.source.live",
     "knowledge.source.locate",
     "knowledge.source.parse_links",
+    "knowledge.source.presenter_set",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -977,6 +978,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.live",
     "knowledge.source.locate",
     "knowledge.source.parse_links",
+    "knowledge.source.presenter_set",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -4685,6 +4687,19 @@ OPS: dict[str, OpSpec] = {
         50,
         False,
         True,
+    ),
+    "knowledge.source.presenter_set": OpSpec(
+        "knowledge.source.presenter_set",
+        "KnowledgeSourcePresenterSetInput",
+        "KnowledgeSourcePresenterSetBody",
+        "KnowledgeSourcePresenterSetOutput",
+        False,
+        "viewer",
+        "experimental",
+        6000,
+        True,
+        False,
+        replays=False,
     ),
     "knowledge.source.push_configure": OpSpec(
         "knowledge.source.push_configure",
@@ -29585,7 +29600,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
-    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    access: NotRequired[Optional[Literal["namespace", "mirrored", "observed"]]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[Optional[bool]]
@@ -30080,7 +30095,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
-    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    access: NotRequired[Optional[Literal["namespace", "mirrored", "observed"]]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[Optional[bool]]
@@ -31346,6 +31361,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     unresolved: NotRequired[bool]
+    presentable: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -31360,12 +31376,15 @@ class KnowledgeSourceListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     unresolved: NotRequired[bool]
+    presentable: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     sources: NotRequired[list["KnowledgeSourceEntry"]]
+    presentable: NotRequired[Optional[list["KnowledgeSourcePresentable"]]]
+    presenter_notice: NotRequired[Optional[str]]
     applied: NotRequired[list["Applied"]]
     copy_counts: NotRequired["KnowledgeSourceCopyCounts"]
     enabled: NotRequired[bool]
@@ -31502,6 +31521,17 @@ class UnresolvedGroup(TypedDict, total=False):
     unresolved: Required[int]
     unresolvable: Required[int]
     samples: NotRequired[list[str]]
+
+
+class KnowledgeSourcePresentable(TypedDict, total=False):
+    "An observed source on a collection you read, which you may present to."
+
+    id: Required[str]
+    name: Required[str]
+    kind: Required[str]
+    namespace: Required[str]
+    presenter_state: Required[Literal["presenting", "waiting", "stopped", ""]]
+    notice_version: Required[int]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -31762,6 +31792,37 @@ class KnowledgeSourceParsedLink(TypedDict, total=False):
     kind: NotRequired[str]
     item: NotRequired[dict[str, Any]]
     unreadable: NotRequired[str]
+
+
+class KnowledgeSourcePresenterSetInput(TypedDict, total=False):
+    "Present your own connected account to an observed source, or stop presenting."
+
+    org: Required[str]
+    source_id: Required[str]
+    present: Required[bool]
+    notice_version: NotRequired[Optional[int]]
+    single_presenter_opt_in: NotRequired[bool]
+    opt_in_spaces: NotRequired[list[str]]
+
+
+class KnowledgeSourcePresenterSetBody(TypedDict, total=False):
+    "Present your own connected account to an observed source, or stop presenting."
+
+    org: NotRequired[str]
+    source_id: Required[str]
+    present: Required[bool]
+    notice_version: NotRequired[Optional[int]]
+    single_presenter_opt_in: NotRequired[bool]
+    opt_in_spaces: NotRequired[list[str]]
+
+
+class KnowledgeSourcePresenterSetOutput(TypedDict, total=False):
+    source_id: Required[str]
+    namespace: Required[str]
+    presenter_state: Required[Literal["presenting", "waiting", "stopped", ""]]
+    notice_version: Required[int]
+    consented_at: Required[str]  # date-time as ISO-8601 text
+    changed: Required[bool]
 
 
 class KnowledgeSourcePushConfigureInput(TypedDict, total=False):

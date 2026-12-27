@@ -485,6 +485,12 @@ async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_presenters_by_user(org: str, user_id: str) -> int:
+    """The user's presenter rows on the org's observed sources, under any spelling the
+    directory ties to the user: a source lists no item for them after it."""
+    return await ledger_steps.delete_presenters_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
     """The runs' reads that name the user in `subjects`: as end user, token subject, run
     family or one of the request's principals, under any of the user's spellings
@@ -2969,6 +2975,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("grants.revoke", _step_revoke_grants_by_user),
     # The consents the user gave bots, approved or revoked: each revoked, then deleted.
     ("delegation_consents.delete", _step_delete_consents_by_user),
+    # The user's presents to observed sources: no pass lists with their account after it.
+    ("knowledge_source_presenters.delete", _step_delete_presenters_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -3169,6 +3177,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),
     ("knowledge_source_passes.delete", ledger_steps.delete_source_passes_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
+    ("knowledge_source_presenters.delete", ledger_steps.delete_presenters_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.

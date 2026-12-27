@@ -165,6 +165,13 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def with_access(org: str, access: str) -> list[dict[str, Any]]:
+    """The org's active rows stored with `access`, by namespace and name."""
+    if not _held(org, access):
+        return []
+    return await rows("org = $1 AND active AND access = $2", org, access, order="namespace, name")
+
+
 async def index_rows(org: str) -> list[dict[str, Any]]:
     """The org's active rows, by namespace and name, with the columns
     `sources.index_sources_of` reads."""

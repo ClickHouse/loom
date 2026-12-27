@@ -83,6 +83,7 @@ from server.erasure.store.predicates import (
     PAYLOAD_UID,
     PERSON_EVENT_ROWS,
     PERSON_TASK_ROWS,
+    PRESENTER_PERSON,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
@@ -887,6 +888,16 @@ _CENSUS: tuple[Substrate, ...] = (
         ORG_IDENTITY_MEMBERS,
         "knowledge_group_members.delete",
         "org_identity_members.rewrite",
+        sequential=True,
+    ),
+    # Who presented their own connected account to each observed source: the person's
+    # login handle, their connection id and their listing times, under the source's
+    # collection. Counted with sequential consistency, every version.
+    Substrate(
+        "loom.knowledge_source_presenters",
+        PRESENTER_PERSON,
+        "knowledge_source_presenters.delete",
+        "knowledge_source_presenters.delete",
         sequential=True,
     ),
     # A replayed response body quotes whatever the op returned. The rows name the
@@ -2275,6 +2286,8 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "Postgres ledger keeps in `person_hashes`"
     ),
     "loom.knowledge_group_members": _GROUP_MEMBERS,
+    # A Loom user's presents of their connected account to observed sources.
+    "loom.knowledge_source_presenters": _PRINCIPALS,
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",

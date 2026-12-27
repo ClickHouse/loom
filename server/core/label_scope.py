@@ -2475,8 +2475,8 @@ _DOCUMENT_PART = (
     "values, tables), written with the document and read through it"
 )
 _SOURCE_STATE = (
-    "a source's sync state (listings, statistics, members, uploads, pushes), written by its "
-    "sync from the upstream"
+    "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "
+    "written by its sync from the upstream or by a person's present"
 )
 _CONFIG = (
     "the registry and configuration of namespaces, sources, grants, rules, live "
@@ -2761,6 +2761,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_kept_items",
                 "loom.knowledge_source_listings",
                 "loom.knowledge_source_passes",
+                "loom.knowledge_source_presenters",
                 "loom.knowledge_source_push",
                 "loom.knowledge_source_stats",
                 "loom.knowledge_source_unread",

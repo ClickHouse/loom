@@ -2118,6 +2118,18 @@ reads `mcp_toolset` at startup alone, where this release adopts a change of eith
 So change either setting (`loom settings set`) only once every replica runs this release
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 935).
 
+## Observed sources
+
+Migration 507 adds `loom.knowledge_source_presenters`, which an
+[observed source](../features/knowledge.md#observed-sources) reads its presenters from. An
+older replica takes no `access: observed`. So `knowledge.source.add` with
+`access: observed` answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, until every live replica runs migration 507; its dry run, which stores
+nothing, does not wait ([rolling upgrades](../architecture/rolling-upgrades.md), rule
+1025). No step is needed. Before a rollback below this release, remove each observed
+source with its documents while this release serves: an older build cannot read its
+`access`.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
