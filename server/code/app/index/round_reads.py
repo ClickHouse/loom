@@ -358,11 +358,13 @@ class RoundReads:
         embedding_model: str = "",
         edges_only: bool = False,
         reuse_from: str = "",
+        edge_stage: bool = True,
     ) -> None:
-        """Parse the round's files (skipping what `ingest_file` would refuse
-        before parsing) and run the round-wide reads: edges, symbols, call
-        misses and guards, facets, and with `embedding_model` the chunk rows
-        (`_prefetch_chunk_rows`). Never raises."""
+        """Parse the round's files (skipping what `ingest_file` would refuse before parsing)
+        and run the round-wide reads: edges, symbols, call misses and guards, facets, with
+        `embedding_model` the chunk rows (`_prefetch_chunk_rows`), and with `edge_stage` the
+        class hierarchies (`_prefetch_class_bases`). A round whose unchanged files run no
+        edge stage (a heal scoped without it) passes `edge_stage=False`. Never raises."""
         from server.code.app.index.cpu_gate import off_loop
         from server.code.app.index.ingest_parse import parse_for_round
         from server.code.domain.extract.edges_treesitter import collect_call_names
@@ -401,15 +403,15 @@ class RoundReads:
             logger.debug("round reads: name prefetch skipped (%s)", exc)
             self._names, self._read_names, self._known = {}, {}, set()
             return
-        await self._prefetch_class_bases(file_names)
+        if edge_stage:
+            await self._prefetch_class_bases(file_names)
 
     async def _prefetch_class_bases(self, file_names: dict[str, set[str]]) -> None:
         """The `inherits` rows the round's Python files' hierarchy reads ask for
         (`ingest_edges._py_class_bases`): each level's classes of every file in one read,
-        each class read once. A file's classes come from the round's name table, kept to
-        the names the file collected, as its own read takes them from its own table; a
-        read whose classes are not all here when the file asks is sent per file, as it
-        was."""
+        each class read once. A file's classes come from the round's name table, kept to the
+        names the file collected, as its own read takes them from its own table. A read
+        whose classes are not all here when the file asks is sent per file."""
         from server.code.app.index.cpu_gate import off_loop
         from server.code.app.index.ingest_edges import (
             PY_BASES_DEPTH,
@@ -423,10 +425,11 @@ class RoundReads:
 
         level: dict[str, list[str]] = {}
         for path, (pf, _) in self.parsed.items():
-            if pf is not None and pf.lang == "python" and pf.inherits and path in file_names:
-                own = file_names[path] & self._names.keys()
-                table = {n: self._names[n] for n in py_base_names(pf) if n in own}
-                level[path] = py_base_ids(pf, await off_loop(gate_name_table, table, pf.lang))
+            if pf is None or pf.lang != "python" or not pf.inherits:
+                continue
+            own = file_names.get(path, set()) & self._names.keys()
+            table = {n: self._names[n] for n in py_base_names(pf) if n in own}
+            level[path] = py_base_ids(pf, await off_loop(gate_name_table, table, pf.lang))
         seen: dict[str, set[str]] = {path: set() for path in level}
         for _ in range(PY_BASES_DEPTH):
             wanted = {p: w for p, ids in level.items() if (w := py_bases_level(ids, seen[p]))}
@@ -449,8 +452,6 @@ class RoundReads:
         todo = [i for i in dict.fromkeys(ids) if i not in self._bases]
         for start in range(0, len(todo), PY_BASES_IDS):
             chunk = todo[start : start + PY_BASES_IDS]
-            if self._buffers("callees", {("inherits", i) for i in chunk}):
-                await self.flush()
             limit = len(chunk) * BASE_ROWS_PER_CLASS
             try:
                 rows = await self._repo.edges_for_symbols(
@@ -715,6 +716,7 @@ class RoundReads:
                 self.hits += 1
                 cached = [r for i in ids for r in self._bases[i]]
                 return [dict(r) for r in ordered_edges(cached, int(options["limit"]))]
+            self.misses += 1
         if (org, ns) == (self._org, self._ns) and self._unsettled():
             wanted = {(k, str(s)) for k in edge_kinds or ["calls"] for s in symbol_ids}
             if direction != "callees" or self._buffers("callees", wanted):

@@ -5,14 +5,16 @@ each file gets the rows its own read returns: the first 400 classes it names, th
 from __future__ import annotations
 
 import asyncio
+import types
 from typing import Any
 
 import pytest
 
-from server.code.app.index import round_reads
+from server.code.app.index import reconcile, round_reads
 from server.code.app.index.ingest_edges import _py_class_bases
 from server.code.app.index.round_reads import RoundReads
 from server.code.domain.extract.name_scope import gate_name_table
+from tests.unit.code_fixtures import repo_config
 
 ORG, NS = "o", "n"
 SOURCES = {
@@ -150,5 +152,46 @@ def test_a_read_that_reaches_its_limit_leaves_its_classes_to_each_file(
             pf = reads.parsed[path][0]
             assert await _bases(reads, pf) == await _bases(_Repo(), pf)
         assert len(store.reads) > 1
+
+    asyncio.run(go())
+
+
+class _HealRepo(_Repo):
+    async def set_state(self, *a: Any, **k: Any) -> None:
+        return None
+
+    async def repair_clock(self) -> int:
+        return 1
+
+    async def set_repair_done(self, *a: Any, **k: Any) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("stages", "reads"), [(None, 3), (frozenset({"guard"}), 0)])
+def test_a_heal_reads_hierarchies_only_when_its_files_run_the_edge_stage(
+    stages: frozenset[str] | None, reads: int
+) -> None:
+    """A heal scoped to stages without `edge` runs no edge stage on an unchanged file, so
+    its rounds read no hierarchy."""
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        return types.SimpleNamespace(chunks_new=0, chunks_moved=0, symbols_moved=0)
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        return SOURCES.get(path, b"")
+
+    async def go() -> None:
+        store = _HealRepo()
+        await reconcile.heal(
+            store,
+            repo_config(org=ORG, namespace=NS, git_dir="/x"),
+            "h" * 40,
+            list(SOURCES),
+            embedder=types.SimpleNamespace(model_name="m"),
+            ingest_file=ingest_file,
+            show_file=show_file,
+            stages=stages,
+        )
+        assert len(store.reads) == reads
 
     asyncio.run(go())

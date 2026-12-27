@@ -19,8 +19,8 @@ from tests.integration._resources import unique_org
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
 
 NS = "code-edge-order"
-# Ties on tier, confidence, path and line fall to the names: an upper-case name sorts
-# before a lower-case one, and a non-ASCII one after both
+# Ties on tier, confidence, path and line fall to the names: on one path an upper-case name
+# sorts before a lower-case one, on the other a non-ASCII one after a lower-case one
 TARGETS = ["Zeta", "alpha", "émile", "beta"]
 
 
@@ -54,7 +54,7 @@ def _rows(org: str) -> list[dict[str, object]]:
                         edge_kind="inherits",
                         from_symbol_id=frm,
                         to_symbol_id=f"{to}-{frm}",
-                        path="pkg/mod.py" if n % 2 else "pkg/base.py",
+                        path="pkg/base.py" if n < 2 else "pkg/mod.py",
                         line=line,
                         from_qualified_name=f"pkg.mod::{frm}",
                         to_qualified_name=f"pkg.mod::{to}",
