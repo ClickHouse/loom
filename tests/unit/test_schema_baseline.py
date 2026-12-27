@@ -600,7 +600,7 @@ def test_the_journal_files() -> None:
         "486_sql_history_shadowed_keys.sql",
         "487_email_thread_shape_gate.sql",
         "488_decision_mining.sql",
-        "488_memory_scope_builds.sql",
+        "489_memory_scope_builds.sql",
     ]
 
 
