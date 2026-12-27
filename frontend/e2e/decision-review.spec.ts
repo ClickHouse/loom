@@ -12,6 +12,33 @@ import { decisionReviewed, installApi, meetingDecision, posted, queuePage, queue
 const KEY = "decision:redis";
 const OPEN = `/memories?memory=${encodeURIComponent(KEY)}`;
 
+test("Escape as More actions opens leaves the decision ready to review", async ({ page }) => {
+  await installApi(page);
+  await page.route("**/v1/memory.get", (r) => r.fulfill({ json: meetingDecision(KEY) }));
+  await page.goto(OPEN);
+  const drawer = page.getByRole("dialog", { name: KEY });
+  const more = drawer.getByRole("button", { name: "More actions" });
+  await expect(more).toBeVisible();
+
+  // Send Escape on the first frame of the menu, before its keyboard effects settle.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const menu = document.querySelector('[role="menu"][aria-label="More actions"]');
+      if (!menu) return;
+      observer.disconnect();
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await more.click();
+  await expect(page.getByRole("menu", { name: "More actions" })).toBeHidden();
+  await expect(more).toBeFocused();
+  await expect(page.getByRole("tooltip")).toBeHidden();
+  await expect(drawer.getByRole("button", { name: "Confirm" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+});
+
 test("a participant confirms a meeting decision as written, and Undo withdraws it", async ({ page }) => {
   await installApi(page);
   const reviews: Record<string, unknown>[] = [];
@@ -33,6 +60,7 @@ test("a participant confirms a meeting decision as written, and Undo withdraws i
   const confirm = drawer.getByRole("button", { name: "Confirm" });
   await expect(confirm).toBeVisible();
   await drawer.getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menu", { name: "More actions" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Verify" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   expect(await violations(page)).toEqual([]);

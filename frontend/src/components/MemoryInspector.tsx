@@ -224,6 +224,7 @@ import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
+import { useMenuFocusReturn } from "./ui/useMenuFocusReturn";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
 import { withCode } from "./ui/withCode";
 
@@ -513,7 +514,9 @@ export function MemoryInspector({
   const [moving, setMoving] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
+  const moreFocus = useMenuFocusReturn();
   const menuHandsOff = useRef(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   // The "Rename (keep redirect)" form — open, the draft destination key, whether the old
   // key stays readable, the last dry-run.
   const [renaming, setRenaming] = useState(false);
@@ -663,11 +666,13 @@ export function MemoryInspector({
     return mentionsRead.current.read;
   }, [identity, memoryKey]);
 
-  // Escape: cancels an active edit first; while a field has focus it is
-  // left to the field; otherwise it closes the drawer. Radix only delivers
-  // this when the drawer is the topmost layer, so a dialog over the drawer
-  // keeps its own Escape.
   const onEscapeKeyDown = (e: KeyboardEvent) => {
+    // The menu can be visible before it takes over Escape from the drawer.
+    if (moreOpen) {
+      e.preventDefault();
+      setMoreOpen(false);
+      return;
+    }
     if (editing) {
       e.preventDefault();
       setEditing(false);
@@ -702,6 +707,7 @@ export function MemoryInspector({
     // Another key: an edit, a rename or a dialog of the one left does not carry over.
     setEditing(false);
     setRenaming(false);
+    setMoreOpen(false);
     setReasonDialog(null);
     setRedacting(null);
     setBringingBack(null);
@@ -2996,9 +3002,14 @@ export function MemoryInspector({
                   onClose();
                 }}
               />
-              <Dropdown modal={false}>
+              <Dropdown modal={false} open={moreOpen} onOpenChange={setMoreOpen}>
                 <MenuTrigger>
-                  <IconButton icon="dots-horizontal" label="More actions" tooltip="More" />
+                  <IconButton
+                    icon="dots-horizontal"
+                    label="More actions"
+                    tooltip="More"
+                    onFocus={moreFocus.onTriggerFocus}
+                  />
                 </MenuTrigger>
                 {/* Radix names the menu after its trigger; the label names it instead. */}
                 <Dropdown.Content
@@ -3010,6 +3021,7 @@ export function MemoryInspector({
                   // trigger.
                   onCloseAutoFocus={(e) => {
                     if (menuHandsOff.current) e.preventDefault();
+                    else moreFocus.onCloseAutoFocus();
                     menuHandsOff.current = false;
                   }}
                 >
