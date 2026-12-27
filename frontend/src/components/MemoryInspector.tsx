@@ -707,7 +707,6 @@ export function MemoryInspector({
     // Another key: an edit, a rename or a dialog of the one left does not carry over.
     setEditing(false);
     setRenaming(false);
-    setMoreOpen(false);
     setReasonDialog(null);
     setRedacting(null);
     setBringingBack(null);
@@ -892,6 +891,11 @@ export function MemoryInspector({
   const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
+  const showActions = !reading && detail?.found;
+  useLayoutEffect(() => {
+    // A refresh can remove the menu without firing its close handler.
+    if (!showActions) setMoreOpen(false);
+  }, [showActions]);
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) =>
@@ -2966,7 +2970,7 @@ export function MemoryInspector({
 
           {/* The actions are the drawer's last row, below the scrolling body, never over it:
               they wrap to two rows on a narrow drawer. */}
-          {!reading && detail && detail.found && (
+          {showActions && (
             <footer className="px-5 py-3 border-t border-border bg-surface flex flex-wrap items-center gap-2 shrink-0">
               {!editing && !renaming && !valueLocked && !discussionReviewed && (
                 <Unavailable reason={setReason}>

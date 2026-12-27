@@ -121,8 +121,10 @@ const row = { ...identity, agent: "claude-desktop", user_id: "alice", session_id
 async function open(role: MyNamespaceEntry["role"], detail: MemoryDetail = LIVE, memoryKey = "coffee_pref") {
   vi.mocked(api.getMemory).mockResolvedValue(detail);
   useStore.setState({ authed: true, whoami: person, myNamespaces: [grant(role)], identity });
-  render(<MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />);
+  const onClose = vi.fn();
+  render(<MemoryInspector identity={identity} memoryKey={memoryKey} onClose={onClose} onChanged={() => {}} />);
   await screen.findByText("oat milk, no sugar");
+  return onClose;
 }
 
 const W = "Needs writer on team. An admin of it can grant that.";
@@ -741,12 +743,19 @@ describe("MemoryInspector lifecycle actions", () => {
       verification: "none",
       content_sha256: "",
     });
-    await open("writer", { ...LIVE, content_sha256: "abc" });
-    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, found: false });
+    const onClose = await open("writer", { ...LIVE, content_sha256: "abc" });
+    let finish!: (result: MemoryDetail) => void;
+    vi.mocked(api.getMemory).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await menu();
+    act(() => finish({ ...LIVE, found: false }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory is no longer live", "info"));
     expect(await screen.findByText("Memory not found. It may have been deleted.")).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Verified as"), "ok");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("says why a share was refused", async () => {
