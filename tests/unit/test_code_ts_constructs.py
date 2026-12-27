@@ -102,6 +102,71 @@ def test_repeated_standalone_declarations_and_real_bindings_keep_distinct_ids() 
         assert len({s.id for s in pf.symbols}) == len(pf.symbols)
 
 
+def test_separate_contracts_keep_their_call_target_and_do_not_fold_into_a_namesake() -> None:
+    for source in (
+        b"abstract class Items {\n abstract getItem(): number;\n"
+        b" static getItem(): number { return 3; }\n read() { return this.getItem(); }\n}",
+        b"export interface Items {\n getItem(): number; }\n"
+        b"export const Items = { getItem(): number { return 3; } };\n"
+        b"export function read(i: Items) { return i.getItem(); }",
+    ):
+        pf = _parse("items.ts", source)
+        contract, body = [s for s in pf.symbols if s.name.startswith("getItem")]
+        assert not contract.has_body and contract.start_line == 2
+        assert body.has_body and body.start_line == 3 and body.id != contract.id
+        edges, misses = extract_edges_and_misses(pf, {}, None)
+        assert [e.to_symbol_id for e in edges if e.edge_kind == "calls"] == [contract.id]
+        assert not misses
+
+
+def test_overloads_require_adjacent_declarations_in_the_same_scope_and_role() -> None:
+    pf = _parse(
+        "items.ts",
+        b"declare function load(): number;\nfunction load(): number { return 1; }\n"
+        b"namespace N { export function read(): number; }\n"
+        b"namespace N { export function read(): number { return 2; } }\n"
+        b"class C { first(): string; static first(): string { return 'x'; }\n"
+        b"  static second(): number; /** body */ static second(): number { return 2; } }",
+    )
+    assert [(s.name, s.has_body) for s in pf.symbols if s.kind == "function"] == [
+        ("load", False),
+        ("load#2", True),
+        ("read", False),
+        ("read#2", True),
+        ("first", False),
+        ("first#2", True),
+        ("second", True),
+    ]
+
+
+def test_numbering_uses_stored_identity_and_leaves_literal_suffixes_available() -> None:
+    pf = _parse(
+        "items.d.ts",
+        b"export declare function save(x: number, y: string): string;\n"
+        b"export declare function save(x: number,y: string): string;\n"
+        b'export interface X { read(): string; read(): string; "read#2"(): string; }',
+    )
+    assert [s.name for s in pf.symbols] == ["save", "save#2", "X", "read", "read#3", "read#2"]
+    assert len({s.id for s in pf.symbols}) == len(pf.symbols)
+
+
+def test_exported_and_plain_namespaces_fold_only_their_own_signatures() -> None:
+    pf = _parse(
+        "items.ts",
+        b"namespace A { export function item(): number; export function item(): number { return 2; } }\n"
+        b"export namespace B { export function item(): number; export function item(): number { return 3; } }",
+    )
+    assert [(s.qualified_name, s.has_body) for s in pf.symbols if s.kind == "function"] == [
+        ("items::A::item", True),
+        ("items::B::item", True),
+    ]
+
+
+def test_heritage_uses_the_final_numbered_class_name() -> None:
+    pf = _parse("items.js", b"class Item extends A {}\nclass Item extends B {}")
+    assert pf.inherits == [("items::Item", "A"), ("items::Item#2", "B")]
+
+
 def test_a_class_expression_is_the_class_its_binding_names_with_its_members() -> None:
     pf = _parse(
         "j.ts",
