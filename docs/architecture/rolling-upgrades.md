@@ -23094,7 +23094,7 @@ in ClickHouse as before.
        term N stores once N-1 stops, and that N-1 then lists no org term.
 
 944. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
-     (Postgres migration `181_memory_deliveries_vectors_follow.sql` adds a column; no wire
+     (Postgres migration `182_memory_deliveries_vectors_follow.sql` adds a column; no wire
      change). N commits the row of a write that `set_after_answer` takes owing its search
      document, with no vectors staged, marks its delivery `vectors_follow`, and answers
      `conflict_verdict` `pending`; the step after the answer embeds the row, stores its

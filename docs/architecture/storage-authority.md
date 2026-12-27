@@ -235,7 +235,7 @@ that moves it.
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names, the epoch of `--apply`'s freeze (`frozen_epoch`), and once it fenced Loom's ClickHouse user, that user, its host lists before the lock and the time every server held it (`fenced_user`, `fenced_hosts`, `fenced_at`) ([authority migration](authority-migration.md))                                                                                                                                                                                                                       |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, and whether its writer inserts its search document after the answer (`vectors_follow`, migration 179); deleted when the last target lands                                                                                                                                                                                                                           |
+| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, and whether its writer inserts its search document after the answer (`vectors_follow`, migration 182); deleted when the last target lands                                                                                                                                                                                                                           |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                              |
 | `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request, a search document no delivery owes or one a `vectors_follow` delivery leaves to its writer, that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                           |
@@ -1638,27 +1638,28 @@ copy is served by the newest earlier stage row of its memory with its content ha
 every search document its gap revisions owe, then is measured on ClickHouse's copy, but for
 a revision whose commit marked its delivery `vectors_follow` (`pg_memory._VECTORS_FOLLOW`),
 an ordinary new memory's: until its step's document is in, ClickHouse holds no vector of it,
-so it is not waited for and is measured out of reach, and the namespace's watermark passes
-it (`pg_memory.capture`). The delivery that publishes a document deletes its stage row, so a
-key whose document is published finds nothing to wait for and is read at once; a key whose
-stage a crash emptied, or whose stage row is a stub, waits for its documents. Nothing else
-is waited for: not a copy's memory row, as the measure reads none, and not a retirement of
-older vectors, which tombstones only the versions below its own, never a newer document's
-vectors. ClickHouse's copy measures a key only on a vector of its newest gap revision's
-text, told by content hash (`embeddings.published_vectors`). A key with no live row of the
-model, or whose live row is a stub or holds another text, has no vector of that text and is
-no peer, as a check reading ClickHouse finds. A revision committed with no search document,
-such as a `namespace.restore`'s rows, leaves its key as it was until its send writes the
-stub that queues it for the embedding worker: the replaced text's vector live, or no live
-row for a key deleted since or new to the namespace. A key deleted after the gap holds no
-live row either, and its delete moved the generation, so the commit writes nothing and
-judges the delete in the next gap. A placeholder hash, on the revision or on the key's live
-vector, proves neither a shared text nor another, so the key has no vector to measure and
-`memory.set` reads its peers anew; a key with no live vector is no peer whatever its hash.
-Other keys' revisions are not waited for, so another writer's unpublished write to another
-key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission
-deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first
-commit).
+so once the lanes published its row it is not waited for and is measured out of reach, and
+the namespace's watermark passes it (`pg_memory.capture`); until then the wait waits for its
+row as for any delivery owing one. The delivery that publishes a document deletes its stage
+row, so a key whose document is published finds nothing to wait for and is read at once; a
+key whose stage a crash emptied, or whose stage row is a stub, waits for its documents.
+Nothing else is waited for: not a copy's memory row, as the measure reads none, and not a
+retirement of older vectors, which tombstones only the versions below its own, never a newer
+document's vectors. ClickHouse's copy measures a key only on a vector of its newest gap
+revision's text, told by content hash (`embeddings.published_vectors`). A key with no live
+row of the model, or whose live row is a stub or holds another text, has no vector of that
+text and is no peer, as a check reading ClickHouse finds. A revision committed with no
+search document, such as a `namespace.restore`'s rows, leaves its key as it was until its
+send writes the stub that queues it for the embedding worker: the replaced text's vector
+live, or no live row for a key deleted since or new to the namespace. A key deleted after
+the gap holds no live row either, and its delete moved the generation, so the commit writes
+nothing and judges the delete in the next gap. A placeholder hash, on the revision or on the
+key's live vector, proves neither a shared text nor another, so the key has no vector to
+measure and `memory.set` reads its peers anew; a key with no live vector is no peer whatever
+its hash. Other keys' revisions are not waited for, so another writer's unpublished write to
+another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's
+admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a
+batch's first commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503

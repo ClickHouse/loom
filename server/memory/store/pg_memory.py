@@ -2404,8 +2404,8 @@ _HEAD_OBJECT = (
     + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
     + ")"
 )
-# Each namespace's gap: the owed deliveries, but those owing only a search document whose
-# vectors follow their answer (memory_deliveries_owed), and the parked ones
+# Each namespace's gap: the owed deliveries (memory_deliveries_owed) but those owing only a
+# search document whose vectors follow their answer, and the parked ones
 # (memory_deliveries_parked), merged by seq. `owing`, the barrier's test of the namespace:
 # whether the owed leg found a row, read before the merge's bound cuts it. On a replicated
 # ClickHouse its markers follow (`_GAP_MARKERS`), each with its id in `marker`. The journal
