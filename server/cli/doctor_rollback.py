@@ -102,6 +102,7 @@ RELEASES: tuple[tuple[int, str], ...] = (
     (LINE_PER_ITEM_MIGRATION, "task and run board lines carry items"),
     (QUESTION_READERS_MIGRATION, "a question's line and readers are read"),
     (LINK_CHECK_LABELS_MIGRATION, "link target checks carry removals"),
+    (KEPT_SIDES_MIGRATION, "a person's kept version stays beside its key's shared version"),
 )
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
