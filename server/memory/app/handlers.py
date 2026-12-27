@@ -1654,32 +1654,30 @@ async def delete_unread_row(row: Any) -> bool:
     (`items_gone.handle_delete_unreadable`): inside its key's governance removal on
     `memory.delete`'s path, filed under the row's own identity, a tombstone that keeps the
     row's label (`_write_tombstone_row`, over the head read). Nothing of its content is
-    read or answered, no webhook announces it, no value is refused and no audit row takes
-    its label. While another version of its key stays live, the row's own vectors and
-    chunks go and the key's ledger, record and summaries stay; else they go too, the
-    summaries the caller reads left as they are. A version only a person may delete is
-    refused 409 before anything is written. Whether the tombstone was written: false when
-    the head moved since it was read."""
+    read or answered, no webhook announces it and no value is refused. The tombstone is
+    noted, so the op's audit row, which names the row's id, takes the row's label and is
+    served only to the readers the row is (`audit_label`). While another version of its key
+    stays live, the row's own vectors and chunks go and the key's ledger, record and
+    summaries stay; else they go too, the summaries the caller reads left as they are. A
+    version only a person may delete is refused 409 before anything is written. Whether
+    the tombstone was written: false when the head moved since it was read."""
     await protection_gate.refuse_early([row], "delete")
     version = version_over(row)
     async with _removal("memory.delete", row, {"ids": [str(row.memory_id)]}):
-        with audit_label.unnoted():
-            try:
-                await _write_tombstone_row(
-                    row, version=version, trace=DELETED_LABEL_TRACE, exact=True
-                )
-            except AdmissionContendedError:
-                governance_journal.removed_nothing()
-                return False
-            key_live = await _key_still_live(row)
-            await _retire_followers(row, version=version, op="memory.delete", key_live=key_live)
-            if not key_live:
-                await _retire_summaries(
-                    row,
-                    op="memory.delete",
-                    served=await _admits(row.org, row.namespace),
-                    leave_served=True,
-                )
+        try:
+            await _write_tombstone_row(row, version=version, trace=DELETED_LABEL_TRACE, exact=True)
+        except AdmissionContendedError:
+            governance_journal.removed_nothing()
+            return False
+        key_live = await _key_still_live(row)
+        await _retire_followers(row, version=version, op="memory.delete", key_live=key_live)
+        if not key_live:
+            await _retire_summaries(
+                row,
+                op="memory.delete",
+                served=await _admits(row.org, row.namespace),
+                leave_served=True,
+            )
     return True
 
 

@@ -3672,7 +3672,7 @@ module ClickHouse
         end
 
         # `memory.delete_unreadable` (viewer, Idempotency-Key, experimental).
-        # Delete a memory that reads for nobody, by its id, without reading its content: one
+        # Delete a memory that reads for nobody, by its id, without reading its content.
         # Required: org, namespace, memory_id.
         def delete_unreadable(body = nil, request_options: nil, **fields)
           call_op("memory.delete_unreadable", body, fields, request_options)

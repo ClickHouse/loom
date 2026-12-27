@@ -1541,11 +1541,12 @@ _SetsByShadow = dict[str, frozenset[int]]
 
 
 async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:
-    """The entries of each label set of `ids` that `shadow` holds, removed or not: one
-    primary-key read (`FINAL`, sequentially consistent, or from Postgres under its
-    authority), for the few sets of one key's heads a capped shadow's loaded sets lack
-    (`labels.with_capped_kept`). An id no set holds is absent. Raises what the read
-    raises."""
+    """The entries of each label set of `ids` that `shadow` holds, removed or not, read on
+    the primary key (`FINAL`, sequentially consistent, one statement per part of the ids
+    that fits a form field, or one Postgres statement under its authority): the few sets of
+    one key's heads a capped shadow's loaded sets lack (`labels.with_capped_kept`), or the
+    gone sets a worklist lists that the shadow's loaded sets lack. An id no set holds is
+    absent. Raises what a read raises."""
     wanted = sorted({set_ids.u64(i) for i in ids if i})
     if not wanted:
         return {}
@@ -1554,12 +1555,14 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
             _SETS_BY_ID_PG, org, shadow, [set_ids.pg_int64(i) for i in wanted]
         )
     else:
+        rows = []
         with ch.query_tag("labels.sets_by_id"), ch.sequential_reads():
-            rows = await ch.get_client().query_all(
-                _SETS_BY_ID_SQL,
-                {"org": org, "shadow": shadow, "ids": wanted},
-                settings=ch.decision_settings(),
-            )
+            for part in ch_params.chunks(wanted):
+                rows += await ch.get_client().query_all(
+                    _SETS_BY_ID_SQL,
+                    {"org": org, "shadow": shadow, "ids": part},
+                    settings=ch.decision_settings(),
+                )
     return {
         set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
         for r in rows

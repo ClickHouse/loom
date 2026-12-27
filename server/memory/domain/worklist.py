@@ -104,9 +104,9 @@ PUBLICATION_DECLINED = "publication_declined"
 # The kinds of the rows that read for nobody, listed by `server.memory.app.items_gone` to
 # the people who may delete them, each settled by `memory.delete_unreadable`: a row whose
 # label carries an item that left Loom (`label_item_gone`), one entry a row, its target
-# kind `memory` and its target key and ref the row's id; and a person who left with rows
-# kept for them in the namespace (`kept_person_inactive`), one entry a person, naming the
-# oldest of those rows and counting them in `open_count`.
+# kind `memory` and its target key and ref the row's id; and a row kept for a person who
+# left (`kept_person_inactive`), one entry a row named the same way, the person's first
+# entry counting the person's rows in `open_count`.
 LABEL_ITEM_GONE = "label_item_gone"
 KEPT_PERSON_INACTIVE = "kept_person_inactive"
 
@@ -574,10 +574,11 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=KEPT_PERSON_INACTIVE,
         reason=(
-            "A person whose account was deactivated or removed has memories kept for them "
-            "in this namespace, which nobody else reads: one entry per person, with the "
-            "count, naming the oldest. An admin of the namespace deletes them with "
-            "memory.delete_unreadable, one at a time, reading none of their content."
+            "A memory kept in this namespace for a person whose account was deactivated or "
+            "removed, which nobody else reads: one entry per memory, named by its id, the "
+            "person's first entry with the count of the person's memories. An admin of the "
+            "namespace deletes each with memory.delete_unreadable, reading none of its "
+            "content."
         ),
         settle_op="memory.delete_unreadable",
         # Above the op's viewer role: only an admin deletes another person's kept memory.
@@ -805,7 +806,8 @@ class Entry:
     open_drafts: tuple[OpenDraft, ...] | None = None
     # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
     # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
-    # the rows kept for the person; None under every other kind.
+    # on the person's first entry, the rows kept for the person; None under every other
+    # kind and on the person's other entries.
     open_count: int | None = None
 
 

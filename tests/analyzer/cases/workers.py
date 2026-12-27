@@ -1272,7 +1272,7 @@ async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
 async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """The label item upkeep's reads: the orgs, a page of item-carrying label sets after a
     key, the stored states of a page, the stored gone sets, a shadow's gone sets, and the
-    heads that carry them, listed and counted."""
+    heads that carry them."""
     from server.memory.store import label_item_upkeep as store
 
     shadow = f"{NS}~derived"
@@ -1282,7 +1282,6 @@ async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await store.stored_gone(ORG)
     await store.gone_in(ORG, shadow)
     await store.rows_carrying(ORG, shadow, [7, 9])
-    await store.count_carrying(ORG, shadow, [7, 9])
 
 
 def cases() -> list[Case]:

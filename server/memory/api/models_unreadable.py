@@ -10,11 +10,12 @@ from server.memory.api.models_declassify import NamespaceName
 
 
 class MemoryDeleteUnreadableInput(BaseModel):
-    """Delete a memory that reads for nobody, by its id, without reading its content: one
-    whose label carries an item that left Loom, kept for you, or, for an admin of the
-    namespace, labelled or kept for a person who left; and, for an admin, any memory kept
-    there for a person who left. The worklist lists them (`label_item_gone`,
-    `kept_person_inactive`). Any other id is answered as a missing memory."""
+    """Delete a memory that reads for nobody, by its id, without reading its content.
+    The memory's person deletes one kept for them whose label carries an item that left
+    Loom; an admin of the namespace deletes such a labelled memory, such a memory kept for
+    a writer identity, or any memory kept for a person who left. The worklist lists them
+    (`label_item_gone`, `kept_person_inactive`). Any other id is answered as a missing
+    memory."""
 
     org: str = Field(..., description="The org.")
     namespace: NamespaceName = Field(

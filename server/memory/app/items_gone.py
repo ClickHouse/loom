@@ -14,9 +14,10 @@ having taken one (`namespace_labels.as_counted`). The upkeep stores the sets it 
 content or item: a row kept for the caller to the caller (`label_item_gone`, "kept in your
 own scope"); to an admin of the namespace each labelled row, each row kept for a writer
 identity that names no person, and each row kept for a person who left, named by the
-person. A person who left (`decision_owners.departed_people`, matched under every verified
-spelling of the person, `aliases.verified_ties`) is listed to the namespace's admins with
-the count of the rows kept for them there (`kept_person_inactive`).
+person. Each row kept for a person who left (`decision_owners.departed_people`, matched
+under every verified spelling of the person, `aliases.verified_ties`) is listed to the
+namespace's admins whether or not its items are there (`kept_person_inactive`), the
+person's first entry counting the person's rows.
 
 `memory.delete_unreadable` deletes one such row by its id through `memory.delete`'s path
 (`handlers.delete_unread_row`): the row's person deletes a gone row kept for them, and an
@@ -37,6 +38,7 @@ from typing import Final
 
 import server.memory.store as memory_repo
 from server.auth import aliases, authz, namespace_labels
+from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, label_scope, naming, pg
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
@@ -151,10 +153,12 @@ async def gone_waiting(
         return 0, False, []
     shadow = naming.shadow_of(namespace)
     found = await store.gone_in(org, shadow, store.SETS_LISTED_MAX + 1)
-    capped = len(found) > store.SETS_LISTED_MAX
     if not found:
         return 0, False, []
-    entries_of = await namespace_labels.sets_by_id(org, shadow, list(found))
+    capped = len(found) > store.SETS_LISTED_MAX
+    if capped:
+        found.popitem()  # the one past the bound: the most recently gone
+    entries_of = await _entries(org, shadow, found)
     me = disclosure.caller_person()
     admin = caller.role == "admin"
     persons = {i: label_rules.kept_person(e) for i, e in entries_of.items()}
@@ -166,8 +170,11 @@ async def gone_waiting(
         except Exception as e:  # noqa: BLE001 — the other rows are still listed; the count is a floor
             log.warning("people who left of org %s unread: %s", log_value(org), error_summary(e))
             capped = True
+    # In the order the sets were found gone, so the rows read keep the longest gone.
     shown: dict[int, tuple[str, str]] = {}
-    for set_id, entries in entries_of.items():
+    for set_id in found:
+        if (entries := entries_of.get(set_id)) is None:
+            continue
         kept, person = label_scope.holds_kept(entries), persons[set_id]
         if kept and person and person == me:
             shown[set_id] = (KEPT, KEPT_FOR_YOU)
@@ -204,14 +211,27 @@ async def gone_waiting(
     return len(listed), capped, listed[: max(0, limit)]
 
 
+async def _entries(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:
+    """The entries of each label set of `ids` that `shadow` holds: from the shadow's live
+    sets as this process keeps them (`namespace_labels.shadow_sets`), and by id those that
+    copy lacks, a set removed since or one past a capped load (`sets_by_id`)."""
+    held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+    out = {s.label_set_id: s.entries for s in held.sets if s.label_set_id in ids}
+    if missing := [i for i in ids if i not in out]:
+        out.update(await namespace_labels.sets_by_id(org, shadow, missing))
+    return out
+
+
 async def kept_inactive_waiting(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
-    """The `kept_person_inactive` entries of `namespace`: one per person whose account left
-    and for whom live rows are kept in its derived shadow, the earliest departure first,
-    each with the count in `open_count`, the oldest row's id in `target_key` and `ref` and
-    the person in `label`. None to a bot's token. A count is a floor past the people one
-    directory read takes, or past the label sets one read of the shadow loads. A directory
+    """The `kept_person_inactive` entries of `namespace`: one per live row of its derived
+    shadow kept for a person whose account left, whether or not its items are there, each
+    naming the row by its id (`target_key`, `ref`), its writer agent, the person (`label`)
+    and when the person left. The person who left first comes first, each person's oldest
+    row first, and each person's first entry counts the person's rows in `open_count`. None
+    to a bot's token. A count is a floor past the people one directory read takes, past the
+    label sets one read of the shadow loads, or past the rows one read takes. A directory
     read that fails fails the kind."""
     del caller  # listed to an admin alone (`listing_role`)
     if is_bot():
@@ -223,39 +243,40 @@ async def kept_inactive_waiting(
         return 0, capped, []
     shadow = naming.shadow_of(namespace)
     held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+    capped = capped or held.capped
     persons = {
         s.label_set_id: person
         for s in held.sets
         if s.label_set_id in held.kept and (person := label_rules.kept_person(s.entries))
     }
-    if not persons:
-        return 0, capped or held.capped, []
     left = await _left(org, set(persons.values()))
-    sets = {i: p for i, p in persons.items() if p in left}
-    counts = await store.count_carrying(org, shadow, sets)
-    by_person: dict[str, list[store.SetRows]] = {}
-    for set_id, found in counts.items():
-        by_person.setdefault(sets[set_id], []).append(found)
+    # The sets of the person who left first come first, so a cut of the rows keeps theirs.
+    sets = {i: p for _, p, i in sorted((left[p], p, i) for i, p in persons.items() if p in left)}
+    rows = await store.rows_carrying(org, shadow, sets, store.ROWS_LISTED_MAX + 1)
+    capped = capped or len(rows) > store.ROWS_LISTED_MAX
+    by_person: dict[str, list[store.HeadRow]] = {}
+    for r in rows[: store.ROWS_LISTED_MAX]:
+        by_person.setdefault(sets[r.label_set_id], []).append(r)
     entries: list[Entry] = []
-    for person, rows in by_person.items():
-        oldest = min(rows, key=lambda r: (r.oldest_at, r.oldest_id))
-        entries.append(
+    for person, kept in by_person.items():
+        kept.sort(key=lambda r: (r.created_at, r.memory_id))
+        entries += [
             Entry(
                 kind=KEPT_PERSON_INACTIVE,
                 target_kind="memory",
-                target_key=oldest.oldest_id,
-                agent="-",
-                # The row memory.delete_unreadable takes first.
-                ref=oldest.oldest_id,
+                target_key=r.memory_id,
+                agent=r.agent,
+                # The id memory.delete_unreadable takes.
+                ref=r.memory_id,
                 revision=None,
                 state=KEPT,
                 label=person,
                 waiting_since=to_naive_utc(left[person]),
-                open_count=sum(r.live for r in rows),
+                open_count=None if n else len(kept),
             )
-        )
-    entries.sort(key=lambda e: (e.waiting_since, e.label))
-    return len(entries), capped or held.capped, entries[: max(0, limit)]
+            for n, r in enumerate(kept)
+        ]
+    return len(entries), capped, entries[: max(0, limit)]
 
 
 # --- memory.delete_unreadable ----------------------------------------------------------------
@@ -277,9 +298,8 @@ async def handle_delete_unreadable(
     row = heads.get(memory_id)
     if row is None or not row.label_set_id:
         return missing
-    entries = (await namespace_labels.sets_by_id(org, shadow, [row.label_set_id])).get(
-        set_id := int(row.label_set_id)
-    )
+    set_id = int(row.label_set_id)
+    entries = (await namespace_labels.sets_by_id(org, shadow, [set_id])).get(set_id)
     if entries is None or not await _may_delete(org, input.namespace, shadow, set_id, entries):
         return missing
     if not await handlers.delete_unread_row(row):
@@ -291,11 +311,15 @@ async def _may_delete(
     org: str, namespace: str, shadow: str, set_id: int, entries: Sequence[str]
 ) -> bool:
     """Whether the caller may delete a row of `shadow` stored under the label set `set_id`
-    of `entries` (module docstring)."""
+    of `entries` (module docstring). An admin grant that cannot be read refuses, and marks
+    the answer the server's."""
     kept, person = label_scope.holds_kept(entries), label_rules.kept_person(entries)
     if kept and person and person == disclosure.caller_person():
         return await _items_gone(org, shadow, set_id)
-    if await authz.row_reach(org, namespace, Role.ADMIN) is not True:
+    admin = await authz.row_reach(org, namespace, Role.ADMIN)
+    if admin is None:
+        note_answered_unverified()
+    if admin is not True:
         return False
     if kept and person:
         return person in await _left(org, [person])

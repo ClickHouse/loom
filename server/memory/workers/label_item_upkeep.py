@@ -91,7 +91,6 @@ async def _pass() -> dict[str, Any]:
     todo = [o for o in orgs if o >= first]
     totals: Counter[str] = Counter()
     for org in todo:
-        pass_context.check_stop()
         start = after if org == first else _START
         if not org_registry.takes_work(org, refused):
             if org_registry.gate_shut():
@@ -118,9 +117,11 @@ async def _pass() -> dict[str, Any]:
 async def _walk(org: str, after: tuple[str, int], totals: Counter[str]) -> bool:
     """Check the org's sets after `after`, a page at a time, then clear its stale sets.
     False when the pass's time ran out first, its place left as the cursor; True when the
-    org is done, or was left for the next pass after a failed read or check."""
+    org is done, or was left for the next pass after a failed read or check. A stop asked
+    for between pages raises `PassStopped`, its place left as the cursor."""
     while True:
         _leave(org, after)
+        pass_context.check_stop()
         if pass_context.time_left() < _PAGE_ROOM_SECONDS:
             return False
         try:

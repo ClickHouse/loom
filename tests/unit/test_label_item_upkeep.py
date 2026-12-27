@@ -7,10 +7,11 @@ the next pass while the others are walked. A check stores a set as gone when an 
 left, as back when each item is there again, and writes nothing for a set whose state held;
 the sets stored as gone that are no longer live are stored as back. The worklist lists a
 row kept for the caller to the caller and, to an admin, the labelled rows, the rows kept
-for a writer identity and those kept for a person who left; a person who left is listed
-with the count of the rows kept for them. `memory.delete_unreadable` deletes a row only for
-those, only while its items are gone (but a person who left), and answers anyone else as
-for a missing row.
+for a writer identity and those kept for a person who left, the longest gone first and
+kept so past its bound; each row kept for a person who left is listed to an admin, the
+person's first with the count of the rows kept for them. `memory.delete_unreadable`
+deletes a row only for those, only while its items are gone (but a person who left), and
+answers anyone else as for a missing row; its audit row takes the deleted row's label.
 """
 
 from __future__ import annotations
@@ -19,16 +20,21 @@ import json
 from collections import Counter
 from collections.abc import Collection, Sequence
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth import fail_closed, namespace_labels
+from server.auth.namespace_labels import ShadowSet, ShadowSets
+from server.core import audit_label, ch, ch_params, request_work
 from server.core.label_scope import RETIRED_ITEM, ItemRef, kept_entry
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
-from server.memory.app import items_gone
+from server.memory.api.ops_unreadable import memory_delete_unreadable
+from server.memory.app import handlers, items_gone
 from server.memory.domain.worklist import Caller
 from server.memory.store import label_item_upkeep as store
-from server.memory.store.label_item_upkeep import CarriedSet, HeadRow, SetRows
+from server.memory.store.label_item_upkeep import CarriedSet, HeadRow
 from server.memory.workers import label_item_upkeep as worker
 from server.workers import pass_context
 
@@ -186,6 +192,24 @@ async def test_an_org_whose_page_fails_is_left_and_the_other_orgs_are_walked(
     assert done["stopped"] == 1 and failed == ["RuntimeError"]
 
 
+async def test_a_stop_between_pages_leaves_the_place_the_next_pass_goes_on_from(
+    sets: _Sets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A drain or deploy that stops the pass while it walks an org is honoured before the
+    next page is read, not once the org is done, and the cursor names that page."""
+    asked = iter([False, False, True])
+    monkeypatch.setattr(pass_context, "stop_requested", lambda: next(asked, True))
+    ctx = _bound()
+    try:
+        with pytest.raises(pass_context.PassStopped):
+            await worker._pass()
+    finally:
+        pass_context.clear()
+    assert sets.checked == [("acme", [1, 2]), ("acme", [3, 1])]
+    assert sets.cleared == []
+    assert json.loads(ctx.cursor) == ["acme", "b~derived", 1]
+
+
 async def test_a_shut_gate_checks_nothing_and_an_org_that_takes_no_work_is_skipped(
     sets: _Sets, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -310,28 +334,40 @@ async def test_a_stored_set_no_longer_live_is_stored_as_back(
 @pytest.fixture
 def listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The shadow's gone sets: 1 kept for ana, 2 labelled, 3 kept for a bot's writer
-    identity, 4 kept for ben, who left, 5 kept for cy, who did not; one row each, the
-    oldest first by set. The caller is ana, unless a test names another."""
+    identity, 4 kept for ben, who left, 5 kept for cy, who did not; one row each. The
+    shadow's loaded sets hold 1 to 3; 4 and 5, removed since or past a capped load, are
+    read by id. The caller is ana, unless a test names another."""
     state: dict[str, Any] = {
         "person": "ana",
         "bot": False,
         "departed": {"ben@example.com": T1},
         "ties": {"ben": ("ben@example.com",)},
         "sets": {1: _kept("ana"), 2: LABELLED, 3: WRITER_KEPT, 4: _kept("ben"), 5: _kept("cy")},
+        "loaded": (1, 2, 3),
         "found": {1: T0, 2: T1, 3: T1, 4: T2, 5: T0},
+        "rows": {},
         "asked_rows": [],
+        "asked_by_id": [],
     }
 
     async def gone_in(org: str, shadow: str, limit: int) -> dict[int, datetime]:
         assert shadow == SHADOW
-        return dict(state["found"])
+        # The longest gone first, as the statement orders them.
+        found = sorted(state["found"].items(), key=lambda kv: (kv[1], kv[0]))
+        return dict(found[:limit])
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        held = tuple(ShadowSet(i, state["sets"][i]) for i in state["loaded"])
+        return {SHADOW: ShadowSets(held)}
 
     async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        state["asked_by_id"].append(sorted(ids))
         return {i: state["sets"][i] for i in ids if i in state["sets"]}
 
     async def rows_carrying(org: str, shadow: str, ids: Any, limit: int) -> list[HeadRow]:
-        state["asked_rows"].append(sorted(ids))
-        return [HeadRow(_id(i), i, "a", T0) for i in sorted(ids)]
+        state["asked_rows"].append(list(ids))
+        rows = [r for i in ids for r in state["rows"].get(i, [HeadRow(_id(i), i, "a", T0)])]
+        return rows[:limit]
 
     async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
         return dict(state["departed"]), False
@@ -340,6 +376,7 @@ def listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {p: state["ties"][p] for p in people if p in state["ties"]}
 
     monkeypatch.setattr(store, "gone_in", gone_in)
+    monkeypatch.setattr(items_gone.namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(items_gone.namespace_labels, "sets_by_id", sets_by_id)
     monkeypatch.setattr(store, "rows_carrying", rows_carrying)
     monkeypatch.setattr(items_gone.decision_owners, "departed_people", departed_people)
@@ -380,10 +417,56 @@ async def test_an_admin_is_listed_every_row_it_may_delete_the_longest_gone_first
         (_id(3), "kept", items_gone.KEPT_FOR_A_WRITER, T1),
         (_id(4), "kept", "ben", T2),
     ]
-    # cy did not leave: cy's kept row is cy's alone to delete, and not read.
+    # cy did not leave: cy's kept row is cy's alone to delete, and not read. The rows are
+    # read longest gone first.
     assert listed["asked_rows"] == [[1, 2, 3, 4]]
+    # The sets the shadow's loaded copy lacks are read by id, and only those.
+    assert listed["asked_by_id"] == [[4, 5]]
     total, _, entries = await items_gone.gone_waiting("acme", "eng", 2, Caller("admin", "ana"))
     assert total == 4 and [e.ref for e in entries] == [_id(1), _id(2)]
+
+
+async def test_a_capped_listing_keeps_the_longest_gone_sets_and_their_rows(
+    listed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past either bound the listing keeps the longest gone: the sets past the first three
+    by when they were found gone, and the rows past the first two of the sets kept, in that
+    order, whatever their ids or ages."""
+    monkeypatch.setattr(store, "SETS_LISTED_MAX", 3)
+    monkeypatch.setattr(store, "ROWS_LISTED_MAX", 2)
+    listed["found"] = {4: T0, 3: T1, 2: T1, 1: T2}
+    listed["departed"] = {"ben@example.com": T0}
+    listed["rows"] = {4: [HeadRow(_id(40), 4, "a", T2), HeadRow(_id(41), 4, "a", T2)]}
+    total, capped, entries = await items_gone.gone_waiting(
+        "acme", "eng", 10, Caller("admin", "ana")
+    )
+    # Set 1, the most recently gone, is past the sets' bound; its row is not read.
+    assert listed["asked_rows"] == [[4, 2, 3]]
+    assert (total, capped) == (2, True)
+    assert [(e.ref, e.waiting_since) for e in entries] == [(_id(40), T0), (_id(41), T0)]
+
+
+async def test_more_gone_sets_than_one_field_holds_are_read_by_id_in_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the label sets of a large gone shadow are bound in one parameter: past
+    one form field ClickHouse refuses the read, and the whole kind reads as unavailable.
+    Ids the shadow's loaded copy lacks are read in parts that each fit a field."""
+    ids = [2**63 + n for n in range(10_000)]
+    assert not ch_params.fits(ids)
+    sent: list[list[int]] = []
+
+    class Client:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            sent.append(params["ids"])
+            return [{"label_set_id": i, "input_namespaces": list(LABELLED)} for i in params["ids"]]
+
+    monkeypatch.setattr(namespace_labels.pg, "enabled", lambda: False)
+    monkeypatch.setattr(ch, "get_client", Client)
+    found = await namespace_labels.sets_by_id("acme", SHADOW, ids)
+    assert len(sent) > 1 and all(ch_params.fits(part) for part in sent)
+    assert [i for part in sent for i in part] == ids
+    assert found == dict.fromkeys(ids, LABELLED)
 
 
 async def test_an_admin_whose_directory_read_fails_is_listed_a_floor(
@@ -418,36 +501,49 @@ async def test_a_bot_and_a_shadow_with_no_gone_set_are_listed_nothing(
     assert listed["asked_rows"] == []
 
 
-async def test_a_person_who_left_is_listed_once_with_the_count_of_their_kept_rows(
+async def test_each_row_kept_for_a_person_who_left_is_listed_the_first_with_the_count(
     listed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth.namespace_labels import ShadowSet, ShadowSets
-
+    """ben and dee left, ben first, and cy did not: each of their rows kept in the shadow,
+    gone or not, is an entry of its own an admin deletes by its id, dee's after ben's, each
+    person's oldest first, the person's first entry counting the person's rows."""
     loaded: list[str] = []
+    listed["departed"] = {"ben@example.com": T0, "dee@example.com": T1}
+    listed["ties"] = {"ben": ("ben@example.com",), "dee": ("dee@example.com",)}
+    held = (
+        ShadowSet(4, _kept("ben")),
+        ShadowSet(6, _kept("ben")),
+        ShadowSet(5, _kept("cy")),
+        ShadowSet(7, _kept("dee")),
+        ShadowSet(2, LABELLED),
+    )
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
         loaded.extend(shadows)
-        held = (
-            ShadowSet(4, _kept("ben")),
-            ShadowSet(6, _kept("ben")),
-            ShadowSet(5, _kept("cy")),
-            ShadowSet(2, LABELLED),
-        )
         return {SHADOW: ShadowSets(held)}
 
-    async def count_carrying(org: str, shadow: str, ids: Any) -> dict[int, SetRows]:
-        assert sorted(ids) == [4, 6]
-        return {4: SetRows(2, _id(40), T1), 6: SetRows(3, _id(60), T0)}
-
+    listed["rows"] = {
+        4: [HeadRow(_id(40), 4, "a", T1), HeadRow(_id(41), 4, "b", T2)],
+        6: [HeadRow(_id(60), 6, "a", T0)],
+        7: [HeadRow(_id(70), 7, "a", T0)],
+    }
     monkeypatch.setattr(items_gone.namespace_labels, "shadow_sets", shadow_sets)
-    monkeypatch.setattr(store, "count_carrying", count_carrying)
     total, capped, entries = await items_gone.kept_inactive_waiting(
         "acme", "eng", 10, Caller("admin", "ana")
     )
-    assert (total, capped) == (1, False)
-    (entry,) = entries
-    assert (entry.label, entry.open_count, entry.ref, entry.state) == ("ben", 5, _id(60), "kept")
-    assert entry.waiting_since == T1
+    # Only the sets of the people who left are read, the one who left first first.
+    assert listed["asked_rows"] == [[4, 6, 7]]
+    assert (total, capped) == (4, False)
+    assert [(e.ref, e.target_key, e.label, e.open_count, e.agent) for e in entries] == [
+        (_id(60), _id(60), "ben", 3, "a"),
+        (_id(40), _id(40), "ben", None, "a"),
+        (_id(41), _id(41), "ben", None, "b"),
+        (_id(70), _id(70), "dee", 1, "a"),
+    ]
+    assert [e.waiting_since for e in entries] == [T0, T0, T0, T1]
+    assert {(e.kind, e.state) for e in entries} == {("kept_person_inactive", "kept")}
+    _, _, cut = await items_gone.kept_inactive_waiting("acme", "eng", 2, Caller("admin", "ana"))
+    assert [e.ref for e in cut] == [_id(60), _id(40)]
     # Nobody left: the shadow's sets are not read.
     listed["departed"], loaded[:] = {}, []
     assert await items_gone.kept_inactive_waiting("acme", "eng", 10, Caller("admin", "ana")) == (
@@ -485,9 +581,9 @@ def deleting(listed: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
         assert namespace == SHADOW and strong
         return {i: state["heads"][i] for i in ids if i in state["heads"]}
 
-    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+    async def row_reach(org: str, namespace: str, role: Any) -> bool | None:
         assert namespace == "eng"
-        return bool(state["admin"])
+        return None if state["admin"] is None else bool(state["admin"])
 
     async def items_of_set(org: str, shadow: str, set_id: int) -> tuple[int, tuple[ItemRef, ...]]:
         return 100 + set_id, (P,) if set_id in state["gone"] else (Q,)
@@ -545,3 +641,62 @@ async def test_any_other_caller_or_id_is_answered_as_for_a_missing_row(
     listed["bot"] = True
     assert await _delete(_id(2)) is False
     assert deleting["deleted"] == []
+
+
+async def test_an_admin_grant_that_cannot_be_read_refuses_and_marks_the_answer(
+    deleting: dict[str, Any],
+) -> None:
+    """Fails when an unread admin grant deletes, or refuses as a caller's own answer: the
+    refusal is the server's, which the request's row then counts."""
+    deleting["admin"] = None
+    with request_work.bind(request_work.RequestWork()):
+        assert await _delete(_id(2)) is False
+        assert fail_closed.answered_unverified()
+    with request_work.bind(request_work.RequestWork()):
+        # The row's person deletes it without the admin check.
+        assert await _delete(_id(1)) is True
+        assert not fail_closed.answered_unverified()
+    assert deleting["deleted"] == [1]
+
+
+async def test_the_delete_is_audited_and_its_audit_row_takes_the_rows_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the delete of another person's row leaves no audit row, or when that row,
+    which names the deleted row's id, is served to every reader of the namespace: the op is
+    audited, and the tombstone, which keeps the row's label, is noted for its audit row."""
+    assert memory_delete_unreadable.audit is True
+    row = SimpleNamespace(org="acme", namespace=SHADOW, memory_id=_id(1), label_set_id=7, version=3)
+    noted: list[bool] = []
+
+    async def nothing(*a: Any, **kw: Any) -> Any:
+        return None
+
+    async def tombstone(head: Any, **kw: Any) -> None:
+        # As the row builder notes the tombstone it builds (`audit_label.note`).
+        noted.append(audit_label._unnoted.get())
+        audit_label.note({**vars(head), "tombstoned_at": T2})
+
+    class Removal:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *exc: Any) -> None:
+            return None
+
+    async def key_live(head: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(handlers.protection_gate, "refuse_early", nothing)
+    monkeypatch.setattr(handlers, "version_over", lambda head: head.version + 1)
+    monkeypatch.setattr(handlers, "_removal", lambda *a: Removal())
+    monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
+    monkeypatch.setattr(handlers, "_key_still_live", key_live)
+    monkeypatch.setattr(handlers, "_retire_followers", nothing)
+    with request_work.bind(request_work.RequestWork()):
+        assert await handlers.delete_unread_row(row) is True
+        subject = audit_label.stored_subject("acme", "eng", {"memory_id": _id(1)})
+    assert noted == [False]
+    assert subject[audit_label.FIELD] == [
+        {"namespace": SHADOW, "input_namespaces": [], "label_set_id": 7, "reach_removed": []}
+    ]

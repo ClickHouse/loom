@@ -55,11 +55,11 @@ prints after its key whether the document it cites changed (`source_changed`) or
 (`source_gone`). Anything else that waits prints its reference first, which is what the
 kind's command takes; then its label when that says more, its state or, for a kind that
 counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
-person's open decisions and under `kept_person_inactive` the memories kept for the
-person), what it names with the agent of a memory, for how long it has waited, and its
-steward. Under each row of `label_item_gone` and `kept_person_inactive` a `settle:` line
-is the `loom call memory.delete_unreadable` that deletes that memory by its id, printed as
-the kind's command is.
+person's open decisions and under `kept_person_inactive`, on the person's first row, the
+memories kept for the person), what it names with the agent of a memory, for how long it
+has waited, and its steward. Under each row of `label_item_gone` and `kept_person_inactive`
+a `settle:` line is the `loom call memory.delete_unreadable` that deletes that memory by
+its id, printed as the kind's command is.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -534,9 +534,9 @@ def _listed_lines(
     answer: Mapping[str, Any],
     kind: str,
     total: object,
-    program: Sequence[str] = (),
-    namespace: str = "",
-    session: Sequence[str] = (),
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
 ) -> list[str]:
     """The rows of the kind `--kind` named: how many of its total they are, what the
     answer could not count, the memory rows, the entries, each of a kind of `ENTRY_CALLS`

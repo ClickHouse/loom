@@ -20,7 +20,7 @@ from server.core.set_ids import pg_int64, u64
 _ORGS: Final = """
 SELECT DISTINCT org FROM loom.label_sets
 WHERE item_set_id <> 0 AND NOT org = ANY($1::text[])
-LIMIT 100000
+LIMIT $2
 """
 _SETS: Final = """
 SELECT namespace, label_set_id, item_set_id, item_count
@@ -36,22 +36,15 @@ SELECT memory_id::text AS memory_id, {_SET} AS label_set_id, agent, {_CREATED} A
 FROM loom.memory_current
 WHERE org = $1 AND namespace = $2 AND {_SET} = ANY($3::numeric[])
   AND row->>'tombstoned_at' IS NULL
-ORDER BY created_at, memory_id
+ORDER BY array_position($3::numeric[], {_SET}), created_at, memory_id
 LIMIT $4
 """
-_COUNT: Final = f"""
-SELECT {_SET} AS label_set_id, count(*) AS n,
-       (array_agg(memory_id::text ORDER BY {_CREATED}, memory_id))[1] AS oldest_id,
-       min({_CREATED}) AS oldest_at
-FROM loom.memory_current
-WHERE org = $1 AND namespace = $2 AND {_SET} = ANY($3::numeric[])
-  AND row->>'tombstoned_at' IS NULL
-GROUP BY 1
-"""
 
 
-async def orgs(refused: Collection[str]) -> list[str]:
-    rows = await pg.fetch_rows(_ORGS, sorted(refused))
+async def orgs(refused: Collection[str], limit: int) -> list[str]:
+    """The orgs that hold a label set carrying items, but those `refused` names, at most
+    `limit`."""
+    rows = await pg.fetch_rows(_ORGS, sorted(refused), limit)
     return [str(r["org"]) for r in rows]
 
 
@@ -76,17 +69,11 @@ async def carried_sets(
 async def rows_carrying(
     org: str, shadow: str, ids: Sequence[int], limit: int
 ) -> list[tuple[str, int, str, datetime]]:
+    """(memory id, label set id, agent, created at) of the live heads of `shadow` that
+    carry one of `ids`, those of a set before those of the sets after it in `ids`, each
+    set's oldest first, at most `limit`."""
     rows = await pg.fetch_rows(_ROWS, org, shadow, list(ids), limit)
     return [
         (str(r["memory_id"]), int(r["label_set_id"]), str(r["agent"]), r["created_at"])
         for r in rows
     ]
-
-
-async def count_carrying(
-    org: str, shadow: str, ids: Sequence[int]
-) -> dict[int, tuple[int, str, datetime]]:
-    rows = await pg.fetch_rows(_COUNT, org, shadow, list(ids))
-    return {
-        int(r["label_set_id"]): (int(r["n"]), str(r["oldest_id"]), r["oldest_at"]) for r in rows
-    }

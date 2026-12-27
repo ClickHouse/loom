@@ -904,9 +904,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     # kept for a person who left: their listers name them only to who may delete them.
     **dict.fromkeys(
         (
-            "server.memory.store.label_item_upkeep:count_carrying",
             "server.memory.store.label_item_upkeep:rows_carrying",
-            "server.memory.store.label_item_upkeep_pg:count_carrying",
             "server.memory.store.label_item_upkeep_pg:rows_carrying",
         ),
         (

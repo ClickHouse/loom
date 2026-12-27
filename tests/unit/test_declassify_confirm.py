@@ -34,7 +34,7 @@ from server.core.errors import GovernanceOutboxUnavailable, ValidationError
 from server.knowledge.app import move, writes
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
-from server.memory.app import declassify, declassify_places, read_receipts
+from server.memory.app import declassify, declassify_places, read_receipts, set_chunks
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.labels import LabelSet
 from server.memory.store import declassify as store
@@ -158,7 +158,7 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     monkeypatch.setattr(repo, "insert_versions_over_heads", refuse)
     monkeypatch.setattr(repo, "reemit_embedding_rows_for_keys", unexpected)
     monkeypatch.setattr(declassify_places, "version_over", lambda head: head.version + 1)
-    monkeypatch.setattr(declassify_places.set_chunks, "relabel_row_chunks", unexpected)
+    monkeypatch.setattr(set_chunks, "relabel_row_chunks", unexpected)
     label = LabelSet(
         entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
     )

@@ -39,9 +39,9 @@ export const ASKS_TO_PUBLISH = "asks you to publish a memory kept private for th
 export const ASKED_TO_PUBLISH = "your request to publish a memory there";
 export const DECLINED = "Declined";
 
-/** The memories that read for nobody, as an item of their label left Loom, and the people
- *  who left with memories kept for them: their headings and facts. The card deletes
- *  neither: `loom worklist` prints the command that deletes each memory. */
+/** The memories that read for nobody, as an item of their label left Loom, and the memories
+ *  kept for people who left: their headings and facts. The card deletes neither: `loom
+ *  worklist` prints the command that deletes each memory. */
 export const ITEMS_GONE = "Memories whose items left";
 export const KEPT_FOR_PEOPLE_WHO_LEFT = "Memories kept for people who left";
 export const READS_FOR_NOBODY = "reads for nobody";

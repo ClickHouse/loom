@@ -231,8 +231,9 @@ class WorklistEntry(BaseModel):
     # Under `entity_suggestion`, the entity kind's open suggestions; under
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
     # rejected, deleted, expired or past their stated validity, with no known outcome;
-    # under `kept_person_inactive`, the live memories kept for the person in the namespace.
-    # Absent under every other kind.
+    # under `kept_person_inactive`, on the person's first entry, the live memories kept for
+    # the person in the namespace. Absent under every other kind and on the person's other
+    # entries.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")

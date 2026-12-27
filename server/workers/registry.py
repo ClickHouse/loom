@@ -559,7 +559,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "record_relabel", "server.memory.workers.record_relabel", None, 60, runs_under="postgres"
     ),
     # Always on: finds the per-item label sets whose items left Loom, for the worklist. A
-    # pass in an org with no set that carries items is one statement.
+    # pass with nothing to check reads the orgs (two statements) and nothing else.
     _Worker("label_item_upkeep", "server.memory.workers.label_item_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(

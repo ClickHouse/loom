@@ -3843,27 +3843,31 @@ mirror is removed, or when an erasure or a privacy removal takes it. `item_check
 reads which items have: an item whose mirror no live registration names, whose document no
 longer serves it, or whose source is no longer an active mirrored registration of the
 namespace its mirror copies, and the retired marker a label set carries once it loads short
-of the items it counts (`namespace_labels.as_counted`). A stale listing, or a list that
-admits nobody, is not an item that left: a later sync may admit readers again. The read
-check needs nothing more: no list admits such an item, so a row whose label carries one
-reads for nobody, the person a kept row is kept for and every reader of its target included,
-and a disclosure preview, a share and a publication request of it answer as for a missing
-row, naming no item. When the item is shared again with a list that admits them, the row
-reads again under that list. A privacy removal's purge of the item's document retires every
-item set that held it, so their rows never read again.
+of the items it counts (`namespace_labels.as_counted`). It reads these from the same facts
+a check for readers reads (`item_check._facts`). A stale listing, a list that admits nobody
+and a source under another credential than a shared one are not an item that left, though
+a check for readers refuses each: a later sync may admit readers again, and a read admits
+the copies of such a source to some readers (their owner, a worker's readers). The read
+check needs nothing more: no list admits an item that left, so a row whose label carries
+one reads for nobody, the person a kept row is kept for and every reader of its target
+included, and a disclosure preview, a share and a publication request of it answer as for
+a missing row, naming no item. When the item is shared again with a list that admits them,
+the row reads again under that list. A privacy removal's purge of the item's document
+retires every item set that held it, so their rows never read again.
 
 The `label_item_upkeep` worker (`server/memory/workers/label_item_upkeep.py`, every five
 minutes) walks the label sets that carry items, org by org, in the key order of the store
-that keeps them, 1,000 sets a page, and checks a page's items together
-(`items_gone.check_sets`). It stores a set it finds gone in `loom.label_items_gone`, and
-the same row with `removed` 1 once each item of the set has a list again, or, at the end of
-an org's walk, once the set is no longer live (`items_gone.clear_stale`); a set whose state
-did not change writes nothing. The table holds ids alone and is ClickHouse under both
-memory authorities: the next walk writes it again from the sets. The pass's cursor is the
-org and the last set it checked, so a pass cut short goes on from there. The worker decides
-no read and changes no row: a row it has not reached is refused already, and one it has
-listed reads again as soon as its item does. `loom.labels.items_gone` counts the sets found
-gone and back, by `change`.
+that keeps them, 1,000 sets a page from the last set checked, a cursor the primary key
+prunes on, and checks a page's items together (`items_gone.check_sets`). It stores a set it
+finds gone in `loom.label_items_gone`, and the same row with `removed` 1 once each item of
+the set has a list again, or, at the end of an org's walk, once the set is no longer live
+(`items_gone.clear_stale`); a set whose state did not change writes nothing. The table
+holds ids alone and is ClickHouse under both memory authorities: the next walk writes it
+again from the sets. The pass's cursor is the org and the last set it checked, so a pass
+cut short, or stopped between pages, goes on from there. The worker decides no read and
+changes no row: a row it has not reached is refused already, and one it has listed reads
+again as soon as its item does. `loom.labels.items_gone` counts the sets found gone and
+back, by `change`.
 
 The worklist lists those rows by id, never by content or item
 (`server/memory/app/items_gone.py`):
@@ -3872,28 +3876,34 @@ The worklist lists those rows by id, never by content or item
   gone, the longest gone first. A row kept for the caller is listed to the caller, labelled
   "kept in your own scope"; to an admin of the namespace also each labelled row, with no
   label, each row kept for a writer identity that names no person, and each row kept for a
-  person who left, labelled with the person. `ref` and `target_key` are the row's id, `state` is `kept` or
-  `labelled`, and `waiting_since` is when the set was found gone.
-- `kept_person_inactive`: to the namespace's admins, one entry per person whose account was
-  deactivated or removed (the directory's departed people, matched under every verified
-  spelling of the person) for whom live rows are kept in the namespace's shadow, gone or
-  not, with their count in `open_count`, the oldest in `ref`, the person in `label` and when
-  the person left in `waiting_since`.
+  person who left, labelled with the person. `ref` and `target_key` are the row's id,
+  `state` is `kept` or `labelled`, and `waiting_since` is when the set was found gone. A
+  listing reads at most 10,000 gone sets, the longest gone first, and 10,000 rows, those of
+  the longest gone sets first, and says it is capped past either.
+- `kept_person_inactive`: to the namespace's admins, one entry per live row of the
+  namespace's shadow kept for a person whose account was deactivated or removed (the
+  directory's departed people, matched under every verified spelling of the person), gone
+  or not: `ref` and `target_key` are the row's id, `label` the person and `waiting_since`
+  when the person left. The person who left first comes first, each person's oldest row
+  first, and the person's first entry counts the person's rows in `open_count`. A listing
+  reads at most 10,000 rows, those of the people who left first, and says it is capped past
+  that.
 
 `memory.delete_unreadable {namespace, memory_id}` deletes one such row by its id through
 `memory.delete`'s path (`handlers.delete_unread_row`): a governance removal filed under the
-row's identity, a tombstone that keeps the row's label, no value refused, no webhook and no
-audit row that takes its label; its vectors and chunks follow it, and once no version of its
-key stays live so do its run ledger, its record and the summaries the caller does not read.
-The row's person deletes a gone row kept for them, and an admin of the namespace a gone
-labelled row, a gone row kept for a writer identity, or any row kept for a person who left.
-Whether the row's items are gone is read again, with sequential consistency, before the
-delete. Any other caller, a bot's token and any other id are answered `deleted: false`, as
-a missing row is. A kept row's open publication requests close as `gone`. MCP does not list
+row's identity, a tombstone that keeps the row's label, no value refused and no webhook;
+its vectors and chunks follow it, and once no version of its key stays live so do its run
+ledger, its record and the summaries the caller does not read. The op writes an audit row
+that names the row's id, and the tombstone is noted for it, so it carries the row's label
+and is served only to the readers the row is (`audit_label`). The row's person deletes a
+gone row kept for them, and an admin of the namespace a gone labelled row, a gone row kept
+for a writer identity, or any row kept for a person who left. Whether the row's items are
+gone is read again, with sequential consistency, before the delete. Any other caller, a
+bot's token and any other id are answered `deleted: false`, as a missing row is. A kept row's open publication requests close as `gone`. MCP does not list
 the op and the dashboard offers no control, since the row reads for nobody and no drawer
 opens it: the assistant's Worklist card lists the entries, and `loom worklist --namespace
-<ns> --kind label_item_gone` prints under each one the `loom call memory.delete_unreadable`
-that deletes it.
+<ns> --kind label_item_gone` (or `--kind kept_person_inactive`) prints under each one the
+`loom call memory.delete_unreadable` that deletes it.
 
 `labels.repoint_items(org, {retired item: survivor item})` re-points the labels that carry
 an item of a source retired in favour of a survivor holding the same documents: each live

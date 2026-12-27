@@ -2856,9 +2856,7 @@ async def sets_carrying(
 REPOINT_ACTOR: Final = "process:items-repoint"
 
 
-async def repoint_items(
-    org: str, mapping: Mapping[ItemRef, ItemRef], *, actor: str = REPOINT_ACTOR
-) -> int:
+async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
     """Re-point the per-item labels that carry an item of `mapping` to the item it maps to,
     for a source retired in favour of a survivor that holds the same documents. Each live
     label set that carries a mapped item (`sets_carrying`) is stored again with its item
@@ -2890,7 +2888,7 @@ async def repoint_items(
             items=new_items,
             item_set_id=await record_item_set(org, new_items),
         )
-        if await _write_set(org, shadow, label, actor):
+        if await _write_set(org, shadow, label, REPOINT_ACTOR):
             await set_stored(org, naming.target_of(shadow))
         done += await _repoint_rows(org, shadow, old_set, label.label_set_id)
     return done
@@ -2901,7 +2899,7 @@ async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> in
     page at a time; how many were."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
-    from server.memory.app import publish_requests, set_chunks
+    from server.memory.app import publish_requests
     from server.memory.store import label_item_upkeep
     from server.memory.store.pg_memory import AdmissionContendedError
     from server.memory.store.rows import version_over
@@ -2932,36 +2930,49 @@ async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> in
                 continue
             done += 1
             await publish_requests.withdraw_on_revision(org, head, new)
-            await _relabel_dependents(head, new, new_set, ch)
-            await set_chunks.relabel_row_chunks(
-                head, label_set_id=new_set, reach_removed=head.reach_removed, ch=ch
+            await relabel_in_place(
+                head,
+                version=new["version"],
+                label_set_id=new_set,
+                reach_removed=head.reach_removed,
+                ch=ch,
+                op="item re-point",
             )
 
 
-async def _relabel_dependents(head: Any, new: Mapping[str, Any], new_set: int, ch: Any) -> None:
-    """Re-emit the vectors of `head`'s key under `new_set`, as a declassification does; a
-    failure leaves them under the old set, served to fewer readers, never more."""
+async def relabel_in_place(
+    row: Any,
+    *,
+    version: int,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    ch: Any,
+    op: str,
+) -> None:
+    """Relabel what `row` feeds once its version `version` is stored where it is under the
+    label set `label_set_id` and `reach_removed` (a declassification that leaves the row in
+    place, an item re-point): the vectors of its key re-emitted under that label, at
+    `version` when its content hash is a real one, then its own chunks
+    (`set_chunks.relabel_row_chunks`). A vector failure is logged under `op` and leaves them
+    under the old label, served to fewer readers, never more."""
     import server.memory.store as memory_repo
+    from server.memory.app import set_chunks
     from server.memory.domain.redaction_lineage import is_content_hash
 
-    identity = (
-        head.org,
-        head.namespace,
-        head.agent,
-        head.user_id,
-        head.session_id,
-        head.memory_key,
-    )
-    hashes = {identity: head.content_sha256} if is_content_hash(head.content_sha256) else {}
-    mirror: dict[str, Any] = {"label_set_id": new_set}
+    identity = (row.org, row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
+    hashes = {identity: row.content_sha256} if is_content_hash(row.content_sha256) else {}
+    mirror: dict[str, Any] = {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
     if hashes:
-        mirror["version"] = new["version"]
+        mirror["version"] = version
     try:
         await memory_repo.reemit_embedding_rows_for_keys(
             [(identity, mirror)], ch=ch, of_content=hashes
         )
-    except Exception as e:  # noqa: BLE001 — the re-pointed row stands; its old vectors serve fewer readers
-        log.warning("item re-point: vector relabel failed (non-fatal): %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — the row's new version stands; its old vectors serve fewer readers
+        log.warning("%s: vector relabel failed (non-fatal): %s", op, type(e).__name__)
+    await set_chunks.relabel_row_chunks(
+        row, label_set_id=label_set_id, reach_removed=reach_removed, ch=ch
+    )
 
 
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:

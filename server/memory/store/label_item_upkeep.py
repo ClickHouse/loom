@@ -7,15 +7,16 @@ store that keeps the label sets (`label_item_upkeep_pg` under the Postgres memor
 authority), and writes a set's row here when its state changes: live when it finds an item
 of the set gone, `removed` once each item has a list again or the set is no longer live.
 The table is ClickHouse under both authorities: it holds ids alone, and the worker's passes
-write it again from the label sets. The worklist reads a shadow's live rows here and the
-memory heads that carry their sets, from `loom.memory` under FINAL or from Postgres. No read
-applies a label scope and none reads content: the rows read for nobody, and the listers name
-them only to the people who may delete them.
+write it again from the label sets. The worklist reads a shadow's live rows here, the longest
+gone first, and the memory heads that carry their sets, from `loom.memory` under FINAL or
+from Postgres, the rows of a set before those of the sets after it, so a listing cut at its
+bound keeps the longest gone. No read applies a label scope and none reads content: the
+rows read for nobody, and the listers name them only to the people who may delete them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Final, NamedTuple
 
@@ -35,22 +36,25 @@ ROWS_LISTED_MAX: Final = 10_000
 # not a setting: the org's stored gone sets one pass checks are still live
 STORED_MAX: Final = 10_000
 
-_ORGS_SQL: Final = f"""
+_ORGS_SQL: Final = """
 SELECT DISTINCT org FROM loom.label_sets
-WHERE item_set_id != 0 AND org NOT IN {{refused:Array(String)}}
-LIMIT {ORGS_MAX}
+WHERE item_set_id != 0 AND org NOT IN {refused:Array(String)}
+LIMIT {limit:UInt32}
 """
 _GONE_ORGS_SQL: Final = f"""
 SELECT DISTINCT org FROM {GONE}
 WHERE removed = 0 AND org NOT IN {{refused:Array(String)}}
-LIMIT {ORGS_MAX}
+LIMIT {{limit:UInt32}}
 """
-# The org's live label sets that carry items, after the cursor, in key order.
+# The org's live label sets that carry items, after the cursor, in key order. The cursor is
+# spelled out column by column: the primary key prunes on that form, never on a tuple's `>`,
+# so a page reads from the cursor on and a walk reads the org's sets once.
 _SETS_SQL: Final = """
 SELECT namespace, label_set_id, item_set_id, item_count
 FROM loom.label_sets FINAL
 WHERE org = {org:String}
-  AND (namespace, label_set_id) > ({shadow:String}, {after:UInt64})
+  AND (namespace > {shadow:String}
+       OR (namespace = {shadow:String} AND label_set_id > {after:UInt64}))
   AND removed = 0 AND item_set_id != 0
 ORDER BY namespace, label_set_id
 LIMIT {limit:UInt32}
@@ -67,31 +71,23 @@ WHERE org = {{org:String}} AND removed = 0
 ORDER BY namespace, label_set_id
 LIMIT {{limit:UInt32}}
 """
+# A shadow's gone sets, the longest gone first.
 _GONE_IN_SQL: Final = f"""
 SELECT label_set_id, found_at
 FROM {GONE} FINAL
 WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND removed = 0
-ORDER BY label_set_id
+ORDER BY found_at, label_set_id
 LIMIT {{limit:UInt32}}
 """
-# The live heads of a shadow that carry one of the sets, oldest first: ids, never content.
+# The live heads of a shadow that carry one of the sets, those of a set before those of the
+# sets after it in `ids`, each set's oldest first: ids, never content.
 _ROWS_SQL: Final = """
 SELECT toString(memory_id) AS memory_id, label_set_id, agent, created_at
 FROM loom.memory FINAL
 WHERE org = {org:String} AND namespace = {shadow:String}
   AND label_set_id IN {ids:Array(UInt64)} AND tombstoned_at IS NULL
-ORDER BY created_at, memory_id
+ORDER BY indexOf({ids:Array(UInt64)}, label_set_id), created_at, memory_id
 LIMIT {limit:UInt32}
-"""
-# Each set's live heads in a shadow: how many, and the oldest.
-_COUNT_SQL: Final = """
-SELECT label_set_id, count() AS n,
-       argMin(toString(memory_id), (created_at, memory_id)) AS oldest_id,
-       min(created_at) AS oldest_at
-FROM loom.memory FINAL
-WHERE org = {org:String} AND namespace = {shadow:String}
-  AND label_set_id IN {ids:Array(UInt64)} AND tombstoned_at IS NULL
-GROUP BY label_set_id
 """
 
 
@@ -115,25 +111,16 @@ class HeadRow(NamedTuple):
     created_at: datetime
 
 
-class SetRows(NamedTuple):
-    """How many live heads carry one set, and the oldest of them."""
-
-    live: int
-    oldest_id: str
-    oldest_at: datetime
-
-
 async def orgs(*, refused: Collection[str]) -> list[str]:
     """Every org that holds a label set carrying items, or a set stored here as gone, but
     those `refused` names, sorted."""
     out: set[str] = set()
+    params = {"refused": sorted(refused), "limit": ORGS_MAX}
     if pg.enabled():
-        out.update(await pg_store.orgs(refused))
+        out.update(await pg_store.orgs(refused, ORGS_MAX))
     else:
-        rows = await ch.get_client().query_all(_ORGS_SQL, {"refused": sorted(refused)})
-        out.update(str(r["org"]) for r in rows)
-    rows = await ch.get_client().query_all(_GONE_ORGS_SQL, {"refused": sorted(refused)})
-    out.update(str(r["org"]) for r in rows)
+        out.update(str(r["org"]) for r in await ch.get_client().query_all(_ORGS_SQL, params))
+    out.update(str(r["org"]) for r in await ch.get_client().query_all(_GONE_ORGS_SQL, params))
     return sorted(out)
 
 
@@ -188,7 +175,8 @@ async def write_states(org: str, changes: Sequence[tuple[str, int, bool]]) -> No
 
 
 async def gone_in(org: str, shadow: str, limit: int = SETS_LISTED_MAX) -> dict[int, datetime]:
-    """The sets of `shadow` stored as gone, each with when it was found, at most `limit`."""
+    """The sets of `shadow` stored as gone, each with when it was found, the longest gone
+    first, at most `limit`."""
     rows = await ch.get_client().query_all(
         _GONE_IN_SQL, {"org": org, "shadow": shadow, "limit": limit}
     )
@@ -198,10 +186,13 @@ async def gone_in(org: str, shadow: str, limit: int = SETS_LISTED_MAX) -> dict[i
 async def rows_carrying(
     org: str, shadow: str, label_set_ids: Iterable[int], limit: int = ROWS_LISTED_MAX
 ) -> list[HeadRow]:
-    """The live heads of `shadow` that carry one of `label_set_ids`, oldest first, at most
-    `limit`: from Postgres under its memory authority, else `loom.memory` under FINAL. No
-    label scope: the caller names them only to who may delete them."""
-    ids = sorted({set_ids.u64(i) for i in label_set_ids if i})
+    """The live heads of `shadow` that carry one of `label_set_ids`, at most `limit`: those
+    of a set before those of the sets after it in `label_set_ids`, each set's oldest first,
+    so a cut at `limit` keeps the rows of the first sets. From Postgres under its memory
+    authority, else `loom.memory` under FINAL, one statement per part of the ids that fits a
+    form field until `limit` rows are read. No label scope: the caller names them only to
+    who may delete them."""
+    ids = list(dict.fromkeys(set_ids.u64(i) for i in label_set_ids if i))
     if not ids:
         return []
     if pg.enabled():
@@ -209,33 +200,12 @@ async def rows_carrying(
     out: list[HeadRow] = []
     for part in ch_params.chunks(ids):
         rows = await ch.get_client().query_all(
-            _ROWS_SQL, {"org": org, "shadow": shadow, "ids": part, "limit": limit}
+            _ROWS_SQL, {"org": org, "shadow": shadow, "ids": part, "limit": limit - len(out)}
         )
         out += [
             HeadRow(str(r["memory_id"]), int(r["label_set_id"]), str(r["agent"]), r["created_at"])
             for r in rows
         ]
-    return sorted(out, key=lambda r: (r.created_at, r.memory_id))[:limit]
-
-
-async def count_carrying(
-    org: str, shadow: str, label_set_ids: Iterable[int]
-) -> Mapping[int, SetRows]:
-    """For each of `label_set_ids` that a live head of `shadow` carries, how many do and the
-    oldest of them, as `rows_carrying` reads them."""
-    ids = sorted({set_ids.u64(i) for i in label_set_ids if i})
-    if not ids:
-        return {}
-    if pg.enabled():
-        found = await pg_store.count_carrying(org, shadow, ids)
-        return {i: SetRows(*r) for i, r in found.items()}
-    out: dict[int, SetRows] = {}
-    for part in ch_params.chunks(ids):
-        rows = await ch.get_client().query_all(
-            _COUNT_SQL, {"org": org, "shadow": shadow, "ids": part}
-        )
-        out.update(
-            (int(r["label_set_id"]), SetRows(int(r["n"]), str(r["oldest_id"]), r["oldest_at"]))
-            for r in rows
-        )
+        if len(out) >= limit:
+            break
     return out

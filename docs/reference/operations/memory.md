@@ -1060,9 +1060,9 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 
 ## `memory.delete_unreadable`
 
-Delete a memory that reads for nobody, by its id, without reading its content: one whose label carries an item that left Loom, kept for you, or, for an admin of the namespace, labelled or kept for a…
+Delete a memory that reads for nobody, by its id, without reading its content.
 
-`POST /v1/memory.delete_unreadable` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/memory.delete_unreadable` · not served over MCP · role `viewer` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -297,11 +297,11 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => sentenceCase(state),
     fact: () => READS_FOR_NOBODY,
   },
-  // A person who left with memories kept for them here, named by the entry's label: the
-  // same command deletes each one.
+  // A memory kept here for a person who left, shown by its id after the person, the
+  // person's first one with the count of the person's memories: as above, nothing opens it
+  // and `loom worklist` prints the command that deletes it.
   kept_person_inactive: {
     label: KEPT_FOR_PEOPLE_WHO_LEFT,
-    name: (e) => e.label,
     stateWords: () => PERSON_LEFT,
     fact: (e) => (e.open_count === undefined ? null : keptCount(e.open_count)),
   },

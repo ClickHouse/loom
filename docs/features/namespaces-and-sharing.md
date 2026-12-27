@@ -2476,17 +2476,21 @@ content or item, with its writer agent, `state` `kept` or `labelled`, and since 
 `label_item_upkeep` worker found it in `waiting_since`. A memory kept for the caller is
 listed to the caller, with the label "kept in your own scope"; an admin of the namespace
 also sees each labelled one, with no label, each one kept for a writer that names no person,
-and each one kept for a person who left, labelled with the person. The `kept_person_inactive` kind lists
-to the namespace's admins one entry per person whose account was deactivated or removed and
-who has memories kept for them in the namespace, with how many in `open_count`, the oldest
-in `ref` and when the person left in `waiting_since`.
+and each one kept for a person who left, labelled with the person. The
+`kept_person_inactive` kind lists to the namespace's admins one entry per memory kept in
+the namespace for a person whose account was deactivated or removed, whether or not its
+items are there: named by its id in `target_key` and `ref`, with the person in `label` and
+when the person left in `waiting_since`, the person's first entry counting the person's
+memories in `open_count`.
 
-Both are settled by `memory.delete_unreadable` (`settle_role: viewer` for a person's own
-memory, `admin` for the rest), which deletes one memory by its id without reading its
-content and answers `deleted: false`, as for a missing memory, to anyone else. It is not
+Both are settled by `memory.delete_unreadable`: `label_item_gone` declares
+`settle_role: viewer` and `kept_person_inactive` `admin`. The op deletes one memory by its
+id without reading its content, only for the memory's person or an admin of the namespace
+as the kind says, and answers `deleted: false`, as for a missing memory, to anyone else. Its audit row
+takes the memory's label, so it is served only to the readers the memory is. It is not
 served over MCP and the dashboard deletes nothing: `loom worklist --kind label_item_gone`
-prints under each entry the `settle:` command that deletes it, and `--kind
-kept_person_inactive` the one that deletes the person's oldest memory.
+and `--kind kept_person_inactive` print under each entry the `settle:` command that
+deletes it.
 
 #### Labelled outputs in the worklist
 
