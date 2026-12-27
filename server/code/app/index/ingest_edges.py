@@ -295,9 +295,9 @@ async def _derive_edges(
             lane_context,
         )
         if pf.lang == "go" and lane_context and lane_context.get("go_struct_embeds"):
-            from server.code.domain.extract.go_implementors import scope_factory_embeds
+            from server.code.domain.extract.go_receivers import GoCalleeReturns
 
-            await off_loop(scope_factory_embeds, pf, callee_returns, lane_context)
+            callee_returns = GoCalleeReturns(callee_returns, pf, lane_context["go_struct_embeds"])
         # it may parse a module the file imports
         edges, misses = await off_loop(
             extract_edges_and_misses,

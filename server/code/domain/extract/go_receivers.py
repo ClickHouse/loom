@@ -354,6 +354,17 @@ def _body_bindings(node: Any, source: bytes, into: dict[str, str], scopes: list[
                             into.setdefault(node_text(n, source), b)
 
 
+class GoCalleeReturns(dict[str, str]):
+    """Callee types and the imported owners that can supply promoted methods."""
+
+    def __init__(self, returns: dict[str, str], pf: Any, embeds: dict[str, Any]) -> None:
+        super().__init__(returns)
+        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
+        self.imported_owners = {
+            qn.rsplit("::", 1)[-1] for qn in embeds if qn.partition("::")[0] != own
+        }
+
+
 class GoReceiverTyper:
     """Answers `type_of(line, receiver)` for one parsed Go file."""
 
@@ -399,7 +410,9 @@ class GoReceiverTyper:
             foreign = {t.rsplit(".", 1)[-1] for t in types if "." in t}
             # Imported functions can supply an unqualified result after type rows
             # were requested. Their embeds and ours would share the same key.
-            if self.has_imports:
+            if isinstance(callee_returns, GoCalleeReturns):
+                foreign.update(callee_returns.imported_owners)
+            if self._import_aliases:
                 foreign.update(t for name, t in self._returns.items() if "." in name)
             self._factory_results = {
                 site: t for site, t in self._factory_results.items() if t not in foreign
@@ -618,10 +631,6 @@ class GoReceiverTyper:
                     yield self._resolve(v)
         for fields in self._fields.values():
             yield from fields.values()
-
-    @property
-    def has_imports(self) -> bool:
-        return bool(self._import_aliases)
 
     def factory_types(self) -> set[str]:
         """Same-package results of direct method calls used as receivers."""

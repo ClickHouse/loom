@@ -16,11 +16,14 @@ from server.code.domain.extract.edges_treesitter import (
 from server.code.domain.extract.go_implementors import (
     candidate_method_keys,
     go_clauses_of,
-    scope_factory_embeds,
     struct_embeds,
     type_alias_target,
 )
-from server.code.domain.extract.go_receivers import GoReceiverTyper, go_value_spelling
+from server.code.domain.extract.go_receivers import (
+    GoCalleeReturns,
+    GoReceiverTyper,
+    go_value_spelling,
+)
 from server.code.domain.extract.lang_go import go_module_index, go_package_context
 from server.code.domain.extract.name_scope import gate_name_table
 
@@ -200,7 +203,7 @@ func New() *Unrelated { return nil }
 )
 @pytest.mark.parametrize("foreign_first", [False, True])
 def test_factory_result_can_use_only_its_packages_embeds_and_aliases(
-    declaration, attach, foreign_first
+    declaration, attach, foreign_first, monkeypatch
 ) -> None:
     prefix = (
         b'import "example.com/print/other"\n'
@@ -278,7 +281,7 @@ func New() Sheet { return Sheet{} }
     returns = {"other.New": "Sheet"} if attach in ("call", "mixed") else None
     if attach == "return_value":
         returns = {"other.Touch": "Pad"}
-    scope_factory_embeds(pf, returns or {}, ctx)
+    returns = GoCalleeReturns(returns or {}, pf, ctx["go_struct_embeds"])
     edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
     if attach == "mixed":
         assert GoReceiverTyper(pf, returns).type_of(4, "p.Page()") == ""
@@ -287,7 +290,22 @@ func New() Sheet { return Sheet{} }
             (9, "other.other::Remote::Flush", 0.9),
         }
         return
-    if attach in ("other_import", "touch", "return_value"):
+    if attach in ("touch", "return_value"):
+        # Both packages embed a base on Sheet. The unscoped lookup must not
+        # promote a different method on the strength of the factory.
+        assert GoReceiverTyper(pf, returns).type_of(4, "p.Page()") == ""
+        assert {
+            (e.to_qualified_name, e.confidence)
+            for e in edges
+            if e.line == 4 and e.to_qualified_name.endswith("::Flush")
+        } == {("/.print::Good::Flush", 1.0)}
+        monkeypatch.setattr(GoReceiverTyper, "_bind_factories", lambda *_args: None)
+        baseline, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
+        assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} == {
+            (e.line, e.to_qualified_name, e.confidence) for e in baseline
+        }
+        return
+    if attach == "other_import":
         assert {
             (e.line, e.to_qualified_name, e.confidence)
             for e in edges
@@ -400,3 +418,94 @@ def test_an_alias_target_in_an_unimported_package_is_placed_by_clause() -> None:
         (4, "lib.chcol.chcol::Variant::Type", 0.9),  # never lib/column's Dynamic::Type
     }
     assert misses == []
+
+
+@pytest.mark.parametrize("foreign_first", [False, True])
+@pytest.mark.parametrize(
+    "receiver,setup",
+    [
+        ("other.Sheet{}", ""),
+        ("r.page", "type Registry struct{ page other.Sheet }"),
+        ("Active", "var Active other.Sheet"),
+    ],
+)
+async def test_local_factory_never_hides_an_imported_receiver(receiver, setup, foreign_first):
+    from server.code.app.index import ingest_edges as ingest
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    files = {
+        "go.mod": b"module example.com/print\n",
+        "printer.go": b"""package print
+import "example.com/print/other"
+type Printer struct{}
+func (p *Printer) Print() int { return p.Page().Flush() }
+func (p *Printer) Page() *Sheet { return &Sheet{} }
+type Good struct{}
+func (Good) Flush() int { return 0 }
+func Attach(x *Sheet) {}
+"""
+        + (f"func Load(r Registry) int {{other.Touch();return {receiver}.Flush()}}\n").encode(),
+        "other/page.go": b"""package other
+type Sheet struct{Remote}
+type Remote struct{}
+func (Remote) Flush() int {return 2}
+func Touch() {}
+""",
+        "page.go": (
+            'package print\nimport "example.com/print/other"\ntype Sheet struct{Good}\n'
+            "type Bad struct{}\nfunc (Bad) Flush() int {return 1}\n" + setup + "\n"
+        ).encode(),
+    }
+    if not setup:
+        files["page.go"] = files["page.go"].replace(b'import "example.com/print/other"\n', b"")
+    if receiver != "r.page":
+        files["printer.go"] = files["printer.go"].replace(b"Load(r Registry)", b"Load()")
+    parsed, table, _ = _module(files)
+    definitions = {(s.qualified_name, s.id): s for f in parsed.values() for s in f.symbols}
+
+    class Repo:
+        async def live_paths_under(self, org, ns, prefix):
+            return sorted(path for path in files if path.startswith(prefix))
+
+        async def live_paths_named(self, org, ns, what):
+            return [path for path in files if path.rsplit("/", 1)[-1] == what]
+
+        async def live_paths_present(self, org, ns, wanted):
+            return set(wanted).intersection(files)
+
+        async def live_text_for_path(self, org, ns, path):
+            return files[path].decode()
+
+        async def name_candidates(self, org, ns, names):
+            return {name: table[name] for name in names if name in table}
+
+        async def symbols_by_keys(self, org, ns, keys):
+            return [
+                dict(
+                    qualified_name=qn,
+                    symbol_id=sid,
+                    name=s.name,
+                    kind=s.kind,
+                    signature=s.signature,
+                )
+                for qn, sid in sorted(keys, reverse=foreign_first)
+                if (s := definitions.get((qn, sid)))
+            ]
+
+        async def return_types_for_qualified(self, org, ns, names):
+            return {
+                q: s.return_type
+                for (q, _), s in definitions.items()
+                if q in names and s.return_type
+            }
+
+    pf = parsed["printer.go"]
+    stats = FileIngestStats(pf.path)
+    edges, _ = await ingest._derive_edges(Repo(), "o", "ns", pf, pf.path, stats)
+    assert not stats.error
+    assert {
+        e.to_qualified_name
+        for e in edges
+        if e.line == 9 and e.to_qualified_name.endswith("::Flush")
+    } == {"other.other::Remote::Flush"}
+    assert all(e.to_qualified_name != "/.print::Bad::Flush" for e in edges)

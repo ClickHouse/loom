@@ -398,25 +398,6 @@ def candidate_method_keys(
     return list(dict.fromkeys(keys))
 
 
-def scope_factory_embeds(pf: ParsedFile, returns: dict[str, str], context: dict[str, Any]) -> None:
-    """After imported returns bind, keep only the embeds a local factory can use."""
-    from server.code.domain.extract.go_receivers import GoReceiverTyper
-
-    embeds = context.get("go_struct_embeds")
-    if not embeds:
-        return
-    own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-    outside = {qn for qn in embeds if qn.partition("::")[0] != own}
-    if not outside:
-        return
-    # A qualified binding or an imported return with the same spelling withholds
-    # the new local inference. Its original rows must remain available.
-    factories = GoReceiverTyper(pf, returns).factory_types()
-    for qn in outside:
-        if qn.rsplit("::", 1)[-1] in factories:
-            del embeds[qn]
-
-
 def value_type(signature: str) -> str:
     """The declared type in a const / var row's signature: `const KindA Kind` → `Kind`,
     `var Default` → ''."""
