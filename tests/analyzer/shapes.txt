@@ -993,7 +993,6 @@
 20f350ae6ddc	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 20f8ace14e33	SELECT memory_key, argMax(identity, (served, kept, newest)) AS holder FROM ( SELECT memory_key, (agent, user_id, session_id) AS identity, max(version) AS newest, argMax(tombstoned_at IS NULL AND statu
 20fcbf5a943d	SELECT * FROM ( SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor, o.created_at AS created_at, o.draft_id AS draft_id, o.agent AS agent, o.session_id AS session_id, o.base_
-2109f995bb5a	SELECT source_uri, JSONExtractString(metadata, ?) AS document_id, JSONExtractString(metadata, ?) AS source_revision, content_sha256, JSONExtractString(access_json, ?) AS access_checked_at, ((source_ur
 210c3d559cea	SELECT if(memory_key = ?, concat(?, toString(schema_name), ?, toString(record_id)), memory_key) AS evidence_key, groupUniqArray(toString(source_class)) AS classes FROM loom.memory_records FINAL WHERE
 2116640c1c10	INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, doc_version, agent, user_id, session_id, embedding, created_at, retention_days, org_retention_days, warm_days) S
 21253c07e213	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
@@ -6267,6 +6266,7 @@ cb95444f569b	SELECT org, namespace, agent, user_id, session_id, ? AS actor, conc
 cb99afc57eaf	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 cba76a544649	SELECT count() AS n FROM loom.conflict_allowlist WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 cbaa5993d169	SELECT namespace, source_uri, chunk_idx, doc_version, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND em
+cbb001691950	SELECT count() AS n FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND startsWith(source_uri, {prefix:String}) AND actor = {actor:String} AND superseded_at IS NULL AND
 cbba35a91c4f	SELECT uniqExact(memory_id) AS filed FROM loom.memory_versions WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND status = ? AND cre
 cbbc3a5db6d5	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 cbdd4f79d2de	SELECT if(consumer = ?, args[?], consumer) AS consumer_key, count() AS calls, countIf(NOT success) AS errors, countIf(NOT success AND error_code = ?) AS server_errors, round(errors / calls, ?) AS erro
@@ -6421,6 +6421,7 @@ d09e05b46a2d	DELETE FROM loom.document_facets WHERE org = {org:String} AND names
 d0a6eb9846ff	SELECT count() AS n FROM loom.memory_spelling_freq WHERE org = {org:String} AND namespace IN (SELECT namespace FROM loom.memory_embeddings FINAL WHERE org = {org:String} AND user_id = {uid:String} AND
 d0a888305d0b	SELECT org, code_namespace, branch_namespace, pr_number, branch, verdict, epistemic, basis, reason, cherry_pick_pr, cherry_pick_sha, backport_pr, label_wanted, wanted_branch, wanted_source, settled, p
 d0ac14778323	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELECT subject, relation, o
+d0b2a3db44eb	SELECT source_uri, JSONExtractString(metadata, ?) AS document_id, JSONExtractString(metadata, ?) AS source_revision, content_sha256, JSONExtractString(access_json, ?) AS access_checked_at, JSONExtract
 d0c048e099e0	SELECT source_uri, title, tags, parseDateTime64BestEffortOrNull(JSONExtractString(metadata, ?), ?, ?) AS item_time FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND so
 d0c0fb20035c	SELECT DISTINCT namespace, source_uri FROM loom.document_link_targets WHERE org = {org:String} AND target_namespace IN {ns:Array(String)} AND kind = ? AND NOT (namespace IN {ns:Array(String)})
 d0c38ecb1040	SELECT chunk_id, path, scope, kind, start_line, end_line, content, symbol_ids, context_description FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model

@@ -212,6 +212,24 @@ def _drive_edits(
     return edits
 
 
+def _mail_head_edits(
+    text: str, head: tuple[int, int], turn_map: TurnMap, gone: Collection[int]
+) -> list[_Edit]:
+    """A mail thread's head line of participants without the removed ones, left out when
+    none is left: the line names each by their address."""
+    # kinds imports this module through its notion kind
+    from server.knowledge.domain.kinds import mail
+
+    a, b = head
+    at = text.find("\n" + mail.PARTICIPANTS_HEAD, a, b)
+    if turn_map.item_type != mail.ITEM_TYPE or at < 0:
+        return []
+    end = text.find("\n", at + 1, b)
+    kept = (p for i, p in enumerate(turn_map.participants) if i not in gone)
+    line = mail.participants_line(kept)
+    return [(at, b if end < 0 else end, "\n" + line if line else "")]
+
+
 def _apply(text: str, edits: Sequence[_Edit]) -> tuple[str, Callable[[int], int | None]]:
     """The text with `edits` applied, and where an original position lands in it (None
     for one inside an edited range)."""
@@ -306,7 +324,8 @@ def remove_turns(
     """The text, map and title with the turns `turn_ids` and the participants
     `participants` (indexes) removed: each removed turn's paragraph reads `placeholder`,
     a section heading over one is rebuilt from the section's first kept turn, a Meet
-    export's Attendees lose the removed names, and with `retitle_at` the title reads
+    export's Attendees and a mail thread's head lose the removed participants, and with
+    `retitle_at` the title reads
     NEUTRAL_TITLE and the topic is cleared. An empty `placeholder` cuts each removed
     turn, and each heading whose section keeps no turn, with its blank line, and leaves
     the removed turns out of the map; the kept turns keep their ids. `unfurled`: the
@@ -330,11 +349,14 @@ def remove_turns(
         cuts = _cut_edits(text, spans + _bare_headings(turn_map, removed, paras))
         edits += cuts
     edits += _heading_edits(text, turns, removed, paras, placeholder)
+    heads: list[_Edit] = []
     if is_drive_transcript_markdown(text):
         names = {normalize_name(turn_map.participants[i].name) for i in gone}
-        drive = _drive_edits(text, paras, names, new_title if retitle_at is not None else None)
-        # a paragraph cut whole takes no edit of its own
-        edits += [e for e in drive if not any(a < e[1] and e[0] < b for a, b, _ in cuts)]
+        heads += _drive_edits(text, paras, names, new_title if retitle_at is not None else None)
+    if gone and paras:
+        heads += _mail_head_edits(text, paras[0], turn_map, gone)
+    # a paragraph cut whole takes no edit of its own
+    edits += [e for e in heads if not any(a < e[1] and e[0] < b for a, b, _ in cuts)]
     new_text, moved = _apply(text, edits)
     marks = {}
     for i, t in enumerate(turns):

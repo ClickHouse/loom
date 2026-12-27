@@ -2091,11 +2091,16 @@ A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
 
 Some surfaces cannot run the check for whoever reads them, and each decides by the row's own
 namespace, never by the label state: every labelled row lives in a shadow, and a shadow's
-name is reserved. The SQL surface's views serve no row of a reserved name
-([SQL surface](../reference/sql-surface.md)). No webhook is registered on a reserved name,
-and `webhooks.announce` drops a change in a shadow before it reads the registry, so it
-raises no event and reads nothing for one. The pull request block (`decision.pr_block`) and
-the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
+name is reserved. The SQL surface's views serve no row of a reserved name, and the
+memory history view leaves out every version of a key whose newest version in its
+namespace is a deletion while the namespace's shadow holds the key live: the tombstone a
+revision stored in the shadow leaves on the namespace's version
+([SQL surface](../reference/sql-surface.md#rows-drawn-from-documents-with-their-own-access-lists)).
+No webhook is registered on a reserved name, and `webhooks.announce` drops a change in a
+shadow before it reads the registry, so it raises no event and reads nothing for one; that
+tombstone is written unannounced. A disclosure that moves the row to its target announces
+it there ([disclosure](#disclosure)). The pull request block (`decision.pr_block`) and the
+instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
 their text is published to readers no check ran for.
 
 ## Per-item reads and attribution
@@ -3269,7 +3274,9 @@ The confirm then writes:
 
 - a labelled row: rewritten in place through the declassify writer
   (`declassify.drop_items`), its namespace entries and removals kept, its item set
-  dropped; once the label names nothing, it moves from the shadow to the target;
+  dropped; once the label names nothing, it moves from the shadow to the target, and the
+  target's webhooks are sent `memory.revised` when the key's version there is live or is
+  the deletion the row's revision left unannounced, else `memory.written`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor its
   kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own

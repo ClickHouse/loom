@@ -766,13 +766,13 @@ async def write_discussion(
     op: str = turns.WORKER_PUT,
     unfurl_by: Callable[[], float] | None = None,
 ) -> turns.CopyStatus | Literal["too_large"]:
-    """`item`, a transcript or an issue thread with its turn map, written by `op` as
-    `copy`, the source's copy of the document `item` names: `too_large` past the live text
-    bound, then, after the speaker suppression and the attribution opt-out
-    (`discussion_writes.suppressed_for_write`; a rule that cannot be read answers 503 and
-    the worker sends the document again later), `unchanged` for a version a person
-    erasure's keep-out holds, then as `write_copy` answers, its pages fetched under a put
-    batch's deadline (`unfurl_by`)."""
+    """`item`, a transcript, an issue thread or an email thread's part with its turn map,
+    written by `op` as `copy`, the source's copy of the document `item` names (a part's
+    own id): `too_large` past the live text bound, then, after the speaker suppression
+    and the attribution opt-out (`discussion_writes.suppressed_for_write`; a rule that
+    cannot be read answers 503 and the worker sends the document again later),
+    `unchanged` for a version a person erasure's keep-out holds, then as `write_copy`
+    answers, its pages fetched under a put batch's deadline (`unfurl_by`)."""
     if len(item.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
         return "too_large"
     try:

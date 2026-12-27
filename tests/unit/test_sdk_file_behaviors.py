@@ -370,3 +370,16 @@ async def test_live_suggestion_needs_one_executable_body(source, expected):
     assert local
     result = await client.file_selection(_QUERY, namespace="code-demo", sources=local)
     assert result.shortlist == expected
+
+
+async def test_unrelated_callback_report_does_not_read_an_ordinary_module():
+    query = (
+        "A callback still runs when its registration is removed. "
+        "Where does the queue isolate active handlers during a flush?"
+    )
+    source = (
+        "def flush(handlers):\n"
+        "    if handlers.active_handlers and queue.enabled:\n"
+        "        return log_removed_callback(handlers)\n"
+    )
+    assert not await _resolve(_fixture(source), query, reads=0)

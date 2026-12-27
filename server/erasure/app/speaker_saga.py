@@ -3211,13 +3211,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
 
     for key, n in (await speaker_added.residue(run)).items():
         _bump(out, key, n)
-    namespaces, spellings = await receipt_scope(run)
-    counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
-    if pg.enabled():
-        recorded = erasure_mutations.recorded_at()
-        counted |= await steps_pg.count_pg_speaker_reads(run.org, namespaces, spellings, recorded)
-    for table, n in counted.items():
-        _bump(out, f"events:{table}" if table in steps_ledgers.SPEAKER_EVENT_TABLES else table, n)
+    await _receipt_residue(run, out)
     code = await speaker_code_rows.count_code_rows(
         run.org, run.code_namespaces(), await run.logins()
     )
@@ -3231,6 +3225,16 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         for table, n in (await entity_person_residue(run.org, entity_keys, reach)).items():
             _bump(out, table, n)
     return out
+
+
+async def _receipt_residue(run: SpeakerRun, out: dict[str, int]) -> None:
+    namespaces, spellings = await receipt_scope(run)
+    counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
+    if pg.enabled():
+        recorded = erasure_mutations.recorded_at()
+        counted |= await steps_pg.count_pg_speaker_reads(run.org, namespaces, spellings, recorded)
+    for table, n in counted.items():
+        _bump(out, f"events:{table}" if table in steps_ledgers.SPEAKER_EVENT_TABLES else table, n)
 
 
 async def _decision_residue(run: SpeakerRun, out: dict[str, int]) -> None:

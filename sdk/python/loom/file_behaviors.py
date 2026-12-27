@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator, Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_absence import absent_keys
+from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_intent import _COMMAND, sentences
 from loom.file_selection import (
     _EXCLUSION,
@@ -41,9 +44,11 @@ class Behavior(NamedTuple):
     paths: frozenset[str]
     report: _Words
     ask: _Words
+    snapshot: bool = False
+    snapshot_only: bool = False
 
 
-class Branch(NamedTuple):
+class _Branch(NamedTuple):
     path: str
     name: _Words
     words: _Words
@@ -51,7 +56,17 @@ class Branch(NamedTuple):
     compounds: tuple[_Words, ...]
 
 
-def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words] | None:
+class _Snapshot(NamedTuple):
+    path: str
+    owner: _Words
+    collection: _Words
+    action: _Words
+
+
+Branch = _Branch | _Snapshot
+
+
+def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | None:
     parts = sentences(query)
     if len(parts) < 2 or not re.fullmatch(r"[A-Za-z. ,?'’-]+", query):
         return None
@@ -90,7 +105,7 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words] | None:
         or not ask - report
     ):
         return None
-    return report, ask
+    return report, ask, snapshot_question(" ".join(p.text for p in parts[:-1]), action)
 
 
 def behavior_request(
@@ -128,9 +143,17 @@ def behavior_request(
     if len(candidates) < 2 or not _available(catalog):
         return None
     words = request[0] | request[1]
-    if not any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
-        return None
-    return Behavior(candidates, *request)
+    if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
+        return Behavior(candidates, *request)
+    # A nested reader and its collection need not have their own declarations.
+    # In that case only a verified snapshot can resolve this lookup.
+    if (
+        request[2]
+        and all(p.endswith(".ts") for p in paths)
+        and any(request[1].intersection(terms(name)) for name in catalog._owners)
+    ):
+        return Behavior(candidates, *request, snapshot_only=True)
+    return None
 
 
 def _available(catalog: FileCatalog) -> Parser | None:
@@ -249,7 +272,7 @@ def _branch(path: str, fn: Node, name: str, words: Callable[[str], _Words]) -> B
         operation = words("equality")
         identifiers.update(operation | words("compare"))
         compounds.add(words(owner) | operation)
-    return Branch(path, operation, frozenset(identifiers), checks, tuple(compounds))
+    return _Branch(path, operation, frozenset(identifiers), checks, tuple(compounds))
 
 
 def _enclosing_type(fn: Node) -> str:
@@ -260,11 +283,17 @@ def _enclosing_type(fn: Node) -> str:
     return ""
 
 
-def branches(catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) -> tuple[Branch, ...]:
+class BranchIndex(NamedTuple):
+    preview: tuple[Branch, ...]
+    defaults: Mapping[bytes, str]
+
+
+def branches(catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) -> BranchIndex:
     """Bound syntax work separately from the source catalog. Retain only path and term digests."""
     parser = _available(catalog)
+    defaults: dict[bytes, str] = {}
     if not parser:
-        return ()
+        return BranchIndex((), MappingProxyType(defaults))
     targets = {
         (d.path, d.start, d.end, d.name)
         for rows in catalog._owners.values()
@@ -281,7 +310,7 @@ def branches(catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) ->
             memo[spelling] = result
         return result
 
-    result = []
+    result: list[Branch] = []
     for path, text in sources.items():
         for fn in _methods(parser.parse(text.encode()).root_node):
             name = fn.child_by_field_name("name")
@@ -290,12 +319,27 @@ def branches(catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) ->
             label = name.text.decode()
             if (path, fn.start_point.row + 1, fn.end_point.row + 1, label) not in targets:
                 continue
+            if path.endswith(".go"):
+                for key in absent_keys(fn):
+                    defaults[key] = "" if key in defaults else path
             if site := _branch(path, fn, label, words):
                 result.append(site)
-    return tuple(result)
+            if path.endswith(".ts") and (snapshot := shared_snapshot(fn)):
+                current, event = snapshot
+                result.append(_Snapshot(path, words(label), words(current), words(event)))
+    return BranchIndex(tuple(result), MappingProxyType(defaults))
 
 
 def _supports(site: Branch, request: Behavior) -> bool:
+    if isinstance(site, _Snapshot):
+        return (
+            request.snapshot
+            and len(site.collection & request.ask) >= 2
+            and bool((site.owner - site.collection) & request.ask)
+            and bool((site.action - site.collection - site.owner) & request.ask)
+        )
+    if request.snapshot_only:
+        return False
     report, ask = request.report, request.ask
     only_report, only_ask = report - ask, ask - report
     if site.words.isdisjoint(only_report) or site.words.isdisjoint(only_ask):

@@ -71,8 +71,8 @@ what an answer left unanswered goes in the next batch, under the next key. A ser
 answers the op as unknown, a replica of an older build while builds are replaced, takes
 the batch and the rest of the turn's uploads by put, none past the turn's deadline.
 
-A batch carries at most BATCH_THREADS issue threads, the server's bound: it writes each
-alone, at a put's cost.
+A batch carries at most BATCH_THREADS threads, issue or email, the server's bound: it
+writes each alone, at a put's cost.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). A
@@ -181,7 +181,12 @@ whole total.
 An issue thread's record (`issue_thread`) reaches only a server whose claim answer lists
 `issue_thread_put`; any other counts it `withheld_n1`, and so is a record the reader
 could not build, whose reason such a server would refuse. A record the server's format
-refuses (`invalid_format`) fails its document under that reason.
+refuses (`invalid_format`) fails its document under that reason. An email thread's
+record (`email_thread`) likewise reaches only a server that lists `email_thread_put`,
+and only from a mailbox the claim answer names admitted: the turn sends nothing of a
+thread from a mailbox it withholds, or from a source whose answer names no mailbox, and
+counts it `mailbox_refused`, as it counts a put the server refused for its mailbox. Such
+a thread's copies stay as they are, and a listing that names it retires none of them.
 
 A document a reader fetched as a file in an object store (`SyncDocument.original`)
 reaches only a server whose claim answer lists `originals`; any other counts it
@@ -242,7 +247,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, get_args
 
-from . import field_profile, issue_thread
+from . import email_thread, field_profile, issue_thread
 from .budget import Pacer, Step
 from .conformance import harness
 from .loom_client import (
@@ -281,6 +286,7 @@ from .sync_types import (
     ReaderCode,
     ReaderError,
     ReadsMailboxes,
+    ReadsThreads,
     RemovalNeedsProof,
     ReportsContract,
     ReportsOptions,
@@ -338,9 +344,10 @@ _CANARY_FIELDS = ("document_id", "member", "group")
 PUT_BATCH = "put_batch"
 # The JSON of the puts one batch carries at most, in bytes.
 BATCH_BYTES = 16 * 1024 * 1024  # not a setting: half the server's default request cap
-# The issue threads one batch carries at most: the server writes each alone, at a put's
+# The threads one batch carries at most: the server writes each alone, at a put's
 # cost, and refuses a call with more.
 BATCH_THREADS = 20  # not a setting: the put_batch op's wire contract
+_THREAD_TYPES: Final = frozenset({issue_thread.MEDIA_TYPE, email_thread.MEDIA_TYPE})
 # The word that says a commit takes the error `upstream_disabled` and its
 # `disabled_action`.
 UPSTREAM_DISABLED = "upstream_disabled"
@@ -370,7 +377,7 @@ CONSECUTIVE_TRANSIENT_MAX = 3
 FOLLOW_UP_FAILED = "follow_up_failed"
 # The reason of a document whose text is not UTF-8.
 INVALID_TEXT = "invalid_text"
-# The codes of an issue thread's record the reader could not build.
+# The codes of a thread's record the reader could not build.
 _SHAPE_CODES: Final[frozenset[ReaderCode]] = frozenset(
     {"shape_record_incomplete", "shape_column_invalid"}
 )
@@ -405,9 +412,12 @@ _COUNTS = (
     # Documents the reader sent nothing of: their list was read upstream longer ago than
     # the source's permission lag.
     "acl_stale",
-    # Documents with an access list, a file or an issue thread's record, that were not
-    # sent to a server that stores none of them.
+    # Documents with an access list, a file or an issue or email thread's record, that
+    # were not sent to a server that stores none of them.
     "withheld_n1",
+    # Email threads not sent, or not stored, as the source's guard does not admit their
+    # mailbox.
+    "mailbox_refused",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
     # the copies' derives held back or found invalid.
@@ -441,7 +451,16 @@ _COUNTS = (
 # for any other.
 _MEDIA_COUNTS: Final = {"audio": "objects_audio", "video": "objects_video"}
 # What a put may answer besides `stored`; each is a count of the same name.
-_PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
+_PUT_COUNTED = frozenset(
+    {
+        "unchanged",
+        "too_large",
+        "over_cap",
+        "over_budget",
+        "access_missing",
+        email_thread.MAILBOX_REFUSED,
+    }
+)
 # What a put of a file may answer besides `stored`, `upload_required` and
 # `extractor_unavailable`; each is a count of the same name.
 _ORIGINAL_COUNTED = _PUT_COUNTED | {
@@ -1189,8 +1208,16 @@ class _Turn(_Paced):
         self._dates = PUT_DATES in features
         # Whether the server takes a put of a file.
         self._originals = ORIGINALS in features
-        # Whether the server composes an issue thread's record.
-        self._threads = issue_thread.FEATURE in features
+        # Whether the server composes each shape's record, by its media type; the media
+        # type of the bound reader's records; and the mailboxes the claim names, and of
+        # them those whose threads the server may store.
+        self._composes = {
+            issue_thread.MEDIA_TYPE: issue_thread.FEATURE in features,
+            email_thread.MEDIA_TYPE: email_thread.FEATURE in features,
+        }
+        self._thread_type = ""
+        self._mailboxes_named = source.get("mailboxes")
+        self._admitted = email_thread.admitted(self._mailboxes_named) or frozenset()
         # Whether the uploads go in batches: true until a server answers put_batch as an
         # op it does not serve, or the turn binds a reader of files.
         self._batching = PUT_BATCH in features
@@ -1211,7 +1238,7 @@ class _Turn(_Paced):
         self._length_s = read_s - self._last_batch_s
         self._deadline = now() + self._length_s
         # The uploads waiting for the next batch, the document ids they carry, the
-        # length of their puts' JSON and the issue threads among them.
+        # length of their puts' JSON and the threads among them.
         self._pending: list[_Upload] = []
         self._pending_ids: set[str] = set()
         self._pending_bytes = 0
@@ -1235,9 +1262,9 @@ class _Turn(_Paced):
         # Whether the server stores a declared contract, and the one the last commit sends.
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
-        # A mail source's turn names its mailboxes; the last commit carries what a reader
-        # of mailbox evidence reports of each.
-        self._mail = MAIL_SOURCES in features and isinstance(source.get("mailboxes"), list)
+        # A mail source's turn names its mailboxes; the last commit carries what the
+        # reader reports of each.
+        self._mail = MAIL_SOURCES in features and isinstance(self._mailboxes_named, list)
         self._mailbox_evidence: list[dict[str, Any]] | None = None
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
@@ -1391,6 +1418,8 @@ class _Turn(_Paced):
         self._absence_retires = reader.absence_retires and self._removes(COMPLETE_ENUMERATION)
         if isinstance(reader, FollowsMoves) and reader.follows_moves():
             self._mover = reader
+        if isinstance(reader, ReadsThreads):
+            self._thread_type = reader.thread_type
         if self._absence_retires and isinstance(reader, ConfirmsAbsence):
             self._confirms = reader
         self._paced = reader if isinstance(reader, Paced) else None
@@ -1422,12 +1451,16 @@ class _Turn(_Paced):
         return await self._sync(reader)
 
     async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
-        """The evidence of a mail source's mailboxes, as the reader reports it. A reader
-        that cannot read mailbox evidence reports none, so the server keeps each mailbox
-        pending rather than unmapped by a mapping it does not have. The turn's deadline
-        reached while the share holds a call back fails the read as a `timeout`, which
-        ends the turn."""
+        """The evidence of a mail source's mailboxes, as the reader reports it. A reader of
+        email threads with no directory to ask, a table profile's, reports each mailbox the
+        claim names with neither a type nor a credential's reach (`email_thread.unreported`).
+        Any other reader that cannot read mailbox evidence reports none, so the server keeps
+        each mailbox pending rather than unmapped by a mapping it does not have. The turn's
+        deadline reached while the share holds a call back fails the read as a `timeout`,
+        which ends the turn."""
         if not isinstance(reader, ReadsMailboxes):
+            if self._thread_type == email_thread.MEDIA_TYPE:
+                return email_thread.unreported(self._mailboxes_named)
             return None
         try:
             return await reader.mailbox_evidence(deadline=self._deadline)
@@ -2118,8 +2151,9 @@ class _Turn(_Paced):
                 # Nothing of the record leaves: the copy it holds stays as it is.
                 self._profile_refused += 1
                 return "", moved
-            if e.code in _SHAPE_CODES and not self._threads:
-                # A server that composes no record takes no reason of one either.
+            if e.code in _SHAPE_CODES and not self._composes.get(self._thread_type, False):
+                # A server that composes no record of the reader's shape takes no reason of
+                # one either.
                 counts["withheld_n1"] += 1
                 return "", moved
             # A follow-up's failure says nothing of the document itself.
@@ -2190,10 +2224,15 @@ class _Turn(_Paced):
             counts["unchanged"] += 1
             self._moved(retires, "unchanged")
             return
-        if (document.access is not None and not self._lists) or (
-            document.mime_type == issue_thread.MEDIA_TYPE and not self._threads
+        if (document.access is not None and not self._lists) or not self._composes.get(
+            document.mime_type, True
         ):
             counts["withheld_n1"] += 1
+            return
+        if document.mime_type == email_thread.MEDIA_TYPE and (
+            document.mailbox not in self._admitted
+        ):
+            counts[email_thread.MAILBOX_REFUSED] += 1
             return
         if unsent := self._count_unsent(held):
             self._moved(retires, unsent)
@@ -2248,8 +2287,7 @@ class _Turn(_Paced):
     async def _queue(self, one: _Upload) -> None:
         """Hold `one` for the next batch. The batch is sent first when `one` would pass
         its byte bound or carries a document it holds, since a call names a document
-        once, and once it holds `batch_entries` uploads or BATCH_THREADS issue
-        threads."""
+        once, and once it holds `batch_entries` uploads or BATCH_THREADS threads."""
         document_id = one.entry["document_id"]
         if self._pending and (
             self._pending_bytes + one.size > self._batch_bytes or document_id in self._pending_ids
@@ -2261,7 +2299,7 @@ class _Turn(_Paced):
         self._pending.append(one)
         self._pending_ids.add(document_id)
         self._pending_bytes += one.size
-        self._pending_threads += one.entry.get("mime_type") == issue_thread.MEDIA_TYPE
+        self._pending_threads += one.entry.get("mime_type") in _THREAD_TYPES
         if (
             len(self._pending) >= self._limits.batch_entries
             or self._pending_threads >= BATCH_THREADS
