@@ -31,6 +31,7 @@ from loom.pointers import implementation_path
 _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
+_QUALIFIED = re.compile(r"(?:/\.)?[a-zA-Z_]\w*(?:[.-]\w+)*::[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,8 +142,12 @@ class FileCatalog:
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
         name, implementation = definition_reference(query)
-        if looks_named(name):
+        # Root packages and hyphenated modules can only match their stored spelling.
+        stored = (name.startswith("/.") or "-" in name) and _QUALIFIED.fullmatch(name)
+        if stored or looks_named(name):
             matches = self._matches(name.replace("::", "."))
+            if stored and not any(d.qualified == name for d in matches):
+                return ()
             # A contract and the code implementing it can live in different files.
             if implementation and any(d.kind != "function" for d in matches):
                 return ()
