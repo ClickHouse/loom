@@ -839,24 +839,6 @@ def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Mi
     return waiting
 
 
-async def copy_mining_hold(
-    org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
-) -> slack_domain.MiningHold:
-    """Why a Slack copy in `namespace` is not mined now (`mining_notice.notice_hold`), as
-    the source its `source_name` names there holds it: `notice` while its channel's members
-    were not told that a model reads it, `no_entry` when no such Slack source records an
-    entry for its channel. '' for a document of another address. A failed read raises."""
-    from server.knowledge.app.mining_notice import notice_hold  # it imports this module
-
-    if not slack_domain.channel_of(source_uri):
-        return ""
-    name = str(metadata.get("source_name") or "")
-    src = await store.get_source(org, namespace, name) if name else None
-    if src is None or src.kind != "slack":
-        return "no_entry"
-    return await notice_hold(org, src, source_uri)
-
-
 def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
     """The step left before a confirmed offer is read, by what the last sync pass recorded
     on its stored `entry`: a place under the follow limit when that pass left it waiting
@@ -1895,7 +1877,6 @@ __all__ = [
     "check_summary",
     "config_copy",
     "config_of",
-    "copy_mining_hold",
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",

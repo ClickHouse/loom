@@ -393,8 +393,9 @@ describe("DecisionMining", () => {
   });
 
   // Fails when a switch that rewrote a chat source's notice leaves the members told the
-  // old text, or the read channels left waiting go unsaid.
-  it("shows the notice a chat source's switch rewrote, with the channels waiting for it", async () => {
+  // old text, the read channels left waiting go unsaid, or the save's count outlives the
+  // view read after it.
+  it("shows the notice a chat source's switch rewrote, with the channels waiting for it until the next read", async () => {
     const waiting = { id: "C0123ABCD", name: "design", status: "mining_pending_notice", read_from: "" };
     answers = [
       {
@@ -410,15 +411,25 @@ describe("DecisionMining", () => {
       notice: NOTICE,
       channels: [{ id: "C0123ABCD", name: "design", status: "ok", read_from: "" }],
     };
-    const { container } = shown(source({ origin: "chat" }, chat as Partial<KnowledgeSourceDetail>), onShowWaiting);
+    const { container, reload } = shown(
+      source({ origin: "chat" }, chat as Partial<KnowledgeSourceDetail>),
+      onShowWaiting,
+    );
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: SWITCH }));
     await settle();
     expect(screen.getByRole("status")).toHaveTextContent("Post this notice in each listed channel, then confirm them.");
     expect(screen.getByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
+    expect(screen.queryByText(/^Waiting for the mining notice/)).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "2 channels wait for the mining notice" }));
     expect(onShowWaiting).toHaveBeenCalledOnce();
+    // One channel was confirmed before the view was read again: the view counts the rest.
+    const pending_notice = { count: 1, channels: ["C0456EFGH"], notice_sha256: "0".repeat(64) };
+    reload(source({ origin: "chat", mine_decisions: true, pending_notice }, chat as Partial<KnowledgeSourceDetail>));
+    expect(screen.getByRole("button", { name: "Waiting for the mining notice: 1 channel" })).toBeInTheDocument();
+    expect(screen.queryByText(/waits? for the mining notice/)).toBeNull();
+    expect(screen.getByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByText(/^The notice changed/)).toBeNull();
     cleanup();

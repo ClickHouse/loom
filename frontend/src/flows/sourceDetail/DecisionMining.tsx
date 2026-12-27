@@ -154,11 +154,13 @@ function MiningBlock({
   const [held, setHeld] = useState<boolean | null>(null);
   // A switch change that rewrote a chat source's notice, and its channels left waiting.
   const [notice, setNotice] = useState<{ text: string; hint: string; waiting: number } | null>(null);
-  // A reloaded view replaces what the fields show and what this block said of a save.
+  // A reloaded view replaces what the fields show and what this block said of a save: the
+  // view counts the waiting channels from then on.
   useEffect(() => {
     setBudgetText(shownBudget(view.daily_budget_usd));
     setQuietText(shownQuiet(view.quiet_period_s));
     setHeld(null);
+    setNotice((n) => (n?.waiting ? { ...n, waiting: 0 } : n));
   }, [view]);
   const budget = typedBudget(budgetText);
   // The budget field showing the stored value is unchanged, however many decimals the CLI
@@ -199,7 +201,7 @@ function MiningBlock({
   const progress = held === null ? miningProgress(view) : held ? MINING_DISCOVERING : "";
   // Counted from the view read after a save: until then the rewritten notice's own link
   // says how many channels wait.
-  const waiting = held === null && !notice?.waiting ? miningNoticeWait(view) : "";
+  const waiting = held === null ? miningNoticeWait(view) : "";
   const queued = miningQueued(view);
   return (
     <section className="space-y-2" aria-labelledby={`${id}heading`}>

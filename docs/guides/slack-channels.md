@@ -478,8 +478,8 @@ HTTP, the update's answer lists each such channel with status `mining_pending_no
 the notice in `notice` and the step left in `hint`, and `list` and `inspect` count them in
 `mining.pending_notice` with the notice's SHA-256. Confirm them with `confirm_channels`
 and `members_notified: true`, as for a followed channel (`expected_notice_sha256` pins
-the notice). A confirmed channel is mined from then on: its documents that waited when
-the decision mining worker next checks them, and its history is not read again.
+the notice). A confirmed channel is mined from then on: its documents that waited are
+mined when the decision mining worker next checks them, and its history is not read again.
 
 A waiting channel is listed in the namespace's worklist under `channel_pending_notice`,
 with state `mining_pending_notice`, to its admins. It opens no incident: it is read. A

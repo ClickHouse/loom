@@ -205,7 +205,7 @@ EXTRACTED_CONFIDENCE = 0.5
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
 # What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
-# holds it (`slack_sources.copy_mining_hold`).
+# holds it (`mining_notice.copy_mining_hold`).
 _NOTICE_HELD: Final[dict[MiningHold, str]] = {
     "notice": "post the source's notice that names decision mining in the channel and "
     "confirm it first",
@@ -711,14 +711,14 @@ async def extract_document(
     source (`document_reads.rolling_window`) is refused before any chunk read or model
     call, a dry run too: a decision would outlive the copy's window, and the model's
     answer cache would keep text derived from it. So is a Slack copy whose channel's
-    members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
+    members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
     `notice_checked`: the sync worker's leg left such copies out already. A document of an
     access mirror is refused before any read, and one whose decisions cannot take the
     label derived from it (`_label`) before any chunk read. One written again while the run
     read it waits (`_moved`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_read, rolling_window
-    from server.knowledge.app.slack_sources import copy_mining_hold
+    from server.knowledge.app.mining_notice import copy_mining_hold
 
     report = ExtractReport(source_uri, dry_run)
     if is_mirror_name(namespace):
