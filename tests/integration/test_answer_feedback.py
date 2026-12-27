@@ -939,7 +939,11 @@ async def test_a_wrong_on_an_answer_citing_the_most_items_stays_in_its_budget(
     cited = [await _document(w, writer, f"kb://acme/page-{i}.md") for i in range(8)]
     for i in range(8):
         key = f"refunds/rule-{i}"
-        await _call(w, writer, "memory.set", agent="support", memory_key=key, value=NOTE)
+        # Each memory holds a text of its own, and its write waits for its verdict: one that
+        # restates another is marked its duplicate at a new version, and a draft is filed
+        # only on an item still at the version the answer cited.
+        said = {"memory_key": key, "value": f"{uuid.uuid4().hex} is {key}"}
+        await _call(w, writer, "memory.set", agent="support", wait_for_verdict=True, **said)
         fact = await _call(w, writer, "memory.get", agent="support", memory_key=key)
         cited.append(CitedItem("memory", w.home, key, fact["version"], -1, True))
     asker = w.person(w.asker, [w.home])
@@ -970,16 +974,28 @@ def _waiting(body: dict[str, Any]) -> list[tuple[str, str, str]]:
     ]
 
 
+def _reports_kind(body: dict[str, Any]) -> dict[str, Any]:
+    """The `answer_report` kind of a worklist answer, which counts every kind its caller
+    may list unless the call is `count_only`."""
+    [kind] = [k for k in body["kinds"] if k["kind"] == "answer_report"]
+    return kind
+
+
 async def _worklist(w: World, token: str, want: int, **body: Any) -> dict[str, Any]:
-    """The home namespace's answer reports, once `want` of them wait."""
-
-    async def read() -> dict[str, Any] | None:
+    """The home namespace's worklist once `want` answer reports wait in it: the read is
+    sent again until it counts `want` of them or the wait is spent, and its last answer is
+    the one judged."""
+    deadline = time.monotonic() + 15.0
+    while True:
         r = await answer_reports(w.client, token, w.org, w.home, **body)
-        assert r.status_code == 200, r.text[:400]
-        [kind] = r.json()["kinds"]
-        return r.json() if kind["total"] == want else None
-
-    return await eventually(read, description=f"{want} answer reports to wait")
+        counted = r.status_code == 200 and _reports_kind(r.json())["total"] == want
+        if counted or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.1)
+    assert r.status_code == 200, r.text[:400]
+    assert _reports_kind(r.json())["total"] == want, r.json()["kinds"]
+    listed: dict[str, Any] = r.json()
+    return listed
 
 
 async def test_a_thumbs_down_with_a_note_waits_until_an_admin_closes_it(

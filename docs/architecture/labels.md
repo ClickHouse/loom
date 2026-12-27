@@ -1886,19 +1886,25 @@ search and listing show such a copy only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by every reader who may fetch the
 copy, the reader who derived it among them. A read narrowed to an audience, or one whose
 per-item scope serves no item (`server/core/per_item_scope.py`), gets a plan that admits no
-item. A set is readable when every item is admitted: it joins the shadow's
-readable sets, and `LabelScope.per_item` names it. An answer that could not be verified, a
-check that fails and a process with no check installed admit nothing, and an unverified
-answer marks the reply the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX`
-(20,000) item rows, and checks only the items it loaded: in order, a set it has not loaded
-counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
-that does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets;
-no reply says so. The tasks of one request share that bound and the memo, which is bound
-with the principal (`context.set_current_auth`): one loads and checks at a time, so two
-scopes built at once load and check each item once, and a principal bound another way, as
-a probe binds its viewer, gets a new memo on each call that is kept nowhere. The check
-itself reads under a `none` ceiling, so it never loads items again. The check runs before
-any statement, so no page, count or cut sees a refused row.
+item. A set is readable when every item is admitted: it joins the shadow's readable sets,
+and `LabelScope.per_item` names it. A set whose items are all admitted, but some only past a
+collection limit that refuses the caller (`item_check.check` answers those apart,
+[collection limits](access-lists.md#collection-limits)), is read on the reader's own rows
+alone: `LabelScope.own_only` names it, and it renders through the own term, bound to the
+request's writer (`LabelScope.own_actor`), on a read that names the memory table
+(`table="loom.memory"`); every other read leaves its rows out. An answer that could not be
+verified, a check that fails and a process with no check installed admit nothing, and an
+unverified answer marks the reply the server's. A request loads at most
+`LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and checks only the items it loaded: in
+order, a set it has not loaded counts its `item_count` once its load succeeds and one it
+loaded counts nothing, and a set that does not fit is refused and
+`loom.labels.per_item_check_capped` counts its label sets; no reply says so. The tasks of
+one request share that bound and the memo, which is bound with the principal
+(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
+load and check each item once, and a principal bound another way, as a probe binds its
+viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
+`none` ceiling, so it never loads items again. The check runs before any statement, so no
+page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader

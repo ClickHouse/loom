@@ -213,11 +213,12 @@ class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
     the meeting, chat and issue documents and turns that match, each upstream id
     matched with the step that found it, a repository's change-history rows by the
     person's login, the mirrors of per-item sources, what could not be checked, names the
-    person may appear under, titles that name them, documents on legal hold, and the
-    decisions that quote or name them. Writes the preview record, which a confirmation
-    reads by the answer's preview_id (addresses, revisions and hashes, kept 90 days), and
-    an audit row with hashed identifiers. ["*"] over more namespaces with meetings, chats
-    or the person's change history in the caller's view than
+    person may appear under, titles that name them, documents on legal hold, the
+    decisions that quote or name them, and the documents, memories and shadow rows built
+    from the person's items that quote or name them. Writes the preview record, which a
+    confirmation reads by the answer's preview_id (addresses, revisions and hashes, kept
+    90 days), and an audit row with hashed identifiers. ["*"] over more namespaces with
+    meetings, chats or the person's change history in the caller's view than
     erasure_preview_org_max_namespaces is refused 422 preview_org_too_large. MCP does not
     serve it: a person previews on the dashboard's Erasures tab or with `loom erasure
     speaker preview`."""

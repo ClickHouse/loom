@@ -1801,8 +1801,9 @@ first match wins:
    `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
    `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
    candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
-   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
-   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   namespaces a `taken_up` search reads included; `memory.history`, its rows and a
+   decision's versions; `knowledge.search`, its live sources' hits included; a
+   `knowledge.get` of several documents (those found); `namespace.worklist`, the
    rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
    reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
    flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its

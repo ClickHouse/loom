@@ -884,8 +884,8 @@ async def recorded_per_item(org: str, preview_id: str, rows: Sequence[Row]) -> s
     per-item derived row (`speaker_derived.PER_ITEM_MARK`), in any state: one built from
     the person's copies behind a mirror line, which an export that admits no per-item row
     leaves out. An added row is never stored in a mirror or a shadow (`_reads`). One read
-    of the record a form field's worth of keys, a decision statement: a short answer
-    serves a row the export leaves out."""
+    of the record a form field's worth of keys at a time, a decision statement: a short
+    answer serves a row the export leaves out."""
     keys: dict[str, tuple[str, str]] = {}
     for ns, key, v in rows:
         if v.get("kind") == "document":

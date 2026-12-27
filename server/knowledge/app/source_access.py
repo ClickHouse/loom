@@ -36,6 +36,7 @@ from server.core.diagnostics import private_work
 from server.core.fresh import RecheckOutcome
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
+from server.identity.app import per_item_limits
 from server.knowledge.app import coverage_tally, permission_recheck
 from server.knowledge.domain import access_list, group_cap
 from server.knowledge.domain.access_list import (
@@ -233,11 +234,13 @@ class ReadPlan:
     # of the discovery scope: their copies are served to no one, and `count_stale`
     # counts them from one bounded read beside each discovery statement.
     stale_sources: dict[tuple[str, str], str] = field(default_factory=dict)
-    # For a read that counts what the request's per-item scope leaves out when it serves
-    # no item (`prepare`'s `counts_left_out`), the sources the plan would serve, as
-    # `sources`. Out of the discovery scope: their copies are served to no one, and
-    # `source_search.count_left_out` counts those the reader's access admits
-    # (`check_left_out`) as a search that served them would gather them.
+    # For a read that counts what the request's per-item scope leaves out (`prepare`'s
+    # `counts_left_out`): when the scope serves no item, the sources the plan would serve,
+    # as `sources`; under a scope a collection limit clamps, the sources of each
+    # collection whose limit refuses the caller (`_clamp`). Out of the discovery scope:
+    # their copies are served to no one, and `source_search.count_left_out` counts those
+    # the reader's access admits (`check_left_out`) as a search that served them would
+    # gather them.
     left_out_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     # Prepared for a read that counts what the request's per-item scope leaves out
     # (`prepare`'s `counts_left_out`): only its reads mark the request counted (`counting`).
@@ -508,9 +511,13 @@ class ReadPlan:
         """Count as `acl_stale` the copies among a bounded batch, read from the mirrors of
         `stale_sources`, that `stale_counted` counts. None is served. A failed read
         invalidates the whole plan, as one of `check` does."""
-        items = await self._counted(
-            candidates, "stale_sources", "knowledge.mirror.count_stale", chunks=chunks
-        )
+        try:
+            items = await self._counted(
+                candidates, "stale_sources", "knowledge.mirror.count_stale", chunks=chunks
+            )
+        except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial count
+            self.failed = True
+            return
         coverage_tally.add_withheld(
             "acl_stale", [_address(i) for i in items if self.stale_counted(i)]
         )
@@ -521,7 +528,8 @@ class ReadPlan:
         """`check` for a count of what the request's per-item scope leaves out: the copies
         among a bounded batch, read from the mirrors of `left_out_sources`, whose access
         admits the reader now (`current`), with the evidence a served copy is checked on.
-        None is served. A failed read invalidates the whole plan, as one of `check` does."""
+        None is served. A failed read raises and leaves the plan as it was: the count it
+        feeds decides what the failure costs (`source_search.count_left_out`)."""
         items = await self._counted(
             candidates, "left_out_sources", "knowledge.mirror.count_left_out", chunks=chunks
         )
@@ -537,20 +545,16 @@ class ReadPlan:
     ) -> list[Admitted]:
         """The items among a bounded batch of candidates of the sources the plan's `held`
         mapping names once the scope is refreshed, for a count that serves none of them;
-        none when the plan failed or holds no such source. A failed read fails the whole
-        plan and counts nothing."""
+        none when the plan failed or holds no such source. A failed read raises, so no
+        partial count is taken from it."""
         async with self._checking:
             if self.failed or self.unread or not getattr(self, held) or not candidates:
                 return []
-            try:
-                # Decision statements: a wrong read discloses a copy in a count.
-                with query_tag(tag), sequential_reads(), private_work(), decision_reads():
-                    await self._refresh_scope()
-                    # Read by name: the refresh replaces the mapping.
-                    return await self._items(candidates, getattr(self, held), chunks=chunks)
-            except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial count
-                self.failed = True
-                return []
+            # Decision statements: a wrong read discloses a copy in a count.
+            with query_tag(tag), sequential_reads(), private_work(), decision_reads():
+                await self._refresh_scope()
+                # Read by name: the refresh replaces the mapping.
+                return await self._items(candidates, getattr(self, held), chunks=chunks)
 
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request:
@@ -1148,20 +1152,31 @@ async def note_audience_mirrors(org: str, namespaces: Sequence[str]) -> None:
 
 
 async def prepare(
-    org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
+    org: str,
+    namespaces: list[str],
+    *,
+    keeps_stale: bool = False,
+    counts_left_out: bool = False,
+    clamps: bool = True,
 ) -> ReadPlan:
     """Read public registrations first, then bind one marked, fail-closed mirror plan.
     `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`),
     `counts_left_out` for one that counts what the request's per-item scope leaves out (a
     search, a pack's knowledge), which the plan's reads then mark (`ReadPlan.counting`).
+    `clamps` false for the check of a row's items, which applies the collection limits
+    itself (`item_check.check`), since a row the reader wrote is read past them.
 
     The plan follows the items of the request's per-item scope (`per_item_scope.current`).
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
     counts when the scope counts, binds the sources it would serve to `left_out_sources`
     without marking the request, which it serves nothing from. A failed read then binds
-    none, and the answer names no count. A request cut to an audience gets the plain
-    plan: a mirrored copy is checked for one reader, never for an audience, so none is
-    read (`note_audience_mirrors`), and the per-item scope leaves none out."""
+    none, and the answer names no count. Under a scope a collection limit clamps, the
+    sources of each collection whose limit refuses the caller are served to no one: a
+    read that counts binds them to `left_out_sources` the same way, and a failed read
+    serves no copy and names no count; any other read drops them (`_clamp`). A request
+    cut to an audience gets the plain plan: a mirrored copy is checked for one reader,
+    never for an audience, so none is read (`note_audience_mirrors`), and the per-item
+    scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -1198,6 +1213,8 @@ async def prepare(
                 await _prepare(plan, sources, plan._reader_subject)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
+                elif clamps and scope.clamp:
+                    await _clamp(plan)
                 _bind(plan)
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         if not serves:
@@ -1208,7 +1225,50 @@ async def prepare(
         degradations.partial("knowledge", "mirror_unread")
         plan.marked = plan.unread = True
         request_work.mark_mirrored()
+        if clamps and scope.clamp and counts_left_out:
+            # The read never learned which collections a limit refuses, so a count it
+            # took would read as exact.
+            per_item_scope.note_uncounted()
     return plan
+
+
+async def _clamp(plan: ReadPlan) -> None:
+    """Take out of `plan` each source whose collection, the namespace that registers it,
+    sets a limit that refuses the caller (`refused_collections`): its copies are served to
+    no one, and such a source whose listing is stale is dropped from `stale_sources`,
+    since no sync would serve its copies. A plan prepared to count what the scope leaves
+    out (`counts_left_out`) binds those sources to `left_out_sources`, to count the copies
+    the caller's check admits, and names the limit in the answer (`note_clamped`); any
+    other plan drops them and names nothing, as its read counts nothing. Decided by the
+    sources the plan binds, never by a copy, so the answer is the same whether or not a
+    copy matched. A failed read of the limits raises, and `prepare` then serves no copy
+    and the answer names no count."""
+    collections = sorted({*plan.sources.values(), *plan.stale_sources.values()})
+    refused = await refused_collections(plan.org, collections)
+    if not refused:
+        return
+    if plan.counts_left_out:
+        for limit in refused.values():
+            per_item_scope.note_clamped(limit)
+        plan.left_out_sources |= {k: ns for k, ns in plan.sources.items() if ns in refused}
+    plan.sources = {k: ns for k, ns in plan.sources.items() if ns not in refused}
+    plan.stale_sources = {k: ns for k, ns in plan.stale_sources.items() if ns not in refused}
+
+
+async def refused_collections(org: str, collections: Sequence[str]) -> dict[str, str]:
+    """{collection: the limit that refuses the caller} for each of `collections` whose
+    limit, its own or the deployment default, the request's clamp names and refuses the
+    caller (`per_item_scope.refusing`), the recall limit before the bulk one. Reads
+    nothing under a scope no limit clamps; a failed read of the limits raises."""
+    scope = per_item_scope.current()
+    if not scope.clamp or not collections:
+        return {}
+    limits = await per_item_limits.limits_for(org, collections)
+    return {
+        ns: limit
+        for ns in collections
+        if (limit := per_item_scope.refusing(scope, limits[ns])) is not None
+    }
 
 
 def _bind(plan: ReadPlan) -> None:

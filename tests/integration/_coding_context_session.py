@@ -145,10 +145,15 @@ class Session:
         assert "result" in answer, answer
         return answer
 
+    def search_reply(self, namespaces: list[str]) -> dict[str, Any]:
+        """The reply to `loom_search` over `namespaces`, a tool error included: for a
+        caller that sends the search again and judges the last reply itself."""
+        arguments = {"query": "release checklist", "namespaces": namespaces}
+        return self.rpc("tools/call", {"name": "loom_search", "arguments": arguments})
+
     def search(self, namespaces: list[str]) -> tuple[dict[str, Any], str]:
         """`loom_search` over `namespaces`: its typed answer, and the whole reply's text."""
-        arguments = {"query": "release checklist", "namespaces": namespaces}
-        answer = self.rpc("tools/call", {"name": "loom_search", "arguments": arguments})
+        answer = self.search_reply(namespaces)
         assert answer["result"].get("isError") is not True, answer
         return answer["result"]["structuredContent"], json.dumps(answer)
 

@@ -71,7 +71,7 @@ from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
-from server.auth import fail_closed, reach, sharing
+from server.auth import reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -478,16 +478,18 @@ def _credential(auth: AuthInfo) -> str:
 async def _gate_role(auth: AuthInfo, org: str, namespace: str) -> str:
     """The highest role the gate gives the caller here, from the cached grant maps the
     listings use: viewer already passed; `unknown` when a check was refused because a
-    read it needed failed, not for the role."""
+    read it needed failed, not for the role. The line is served either way: an unverified
+    refusal answers `unknown`, never a lower role, and marks nothing."""
     gate = CachedGate(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
         try:
-            if await gate.admits(namespace, role):
-                return role.name.lower()
+            verdict = await gate.verdict(namespace, role)
         except BackendUnavailableError:  # a read the gate needs failed (a 503): role unknown
             return "unknown"
-        if fail_closed.unreadable():
+        if verdict is None:
             return "unknown"
+        if verdict:
+            return role.name.lower()
     return "viewer"
 
 

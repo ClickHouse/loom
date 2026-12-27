@@ -1710,6 +1710,8 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
 SERVED_LISTS: dict[str, tuple[str, ...]] = {
     **ASSISTANT_FOUND_FIELD,
     "memory.search": ("results", "taken_up_results"),
+    # A decision's versions are items beside its rows: the reply budget cuts both.
+    "memory.history": ("rows", "decision_versions"),
     "knowledge.search": ("results", "live.results"),
     "knowledge.get": ("items",),
     "namespace.worklist": ("items", "entries"),

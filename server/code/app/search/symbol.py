@@ -50,6 +50,7 @@ async def _symbol_shaped_route(
     result: CodeSearchResult,
     work: dict[str, Any],
     *,
+    probe_only: bool,
     exclude_unit_ids: list[str] | None,
     top_k: int,
     token_budget: int,
@@ -61,7 +62,6 @@ async def _symbol_shaped_route(
     Returns None when `result` is final (answered exactly, or abstained), a
     `SearchScope` when the hybrid legs should run confined to the identifier's chunks,
     False to run them as before."""
-    result.route = "symbol_exact"
     limit = top_k + len(exclude_unit_ids or ())
     rows, matched = await _exact_rows(
         repo,
@@ -72,8 +72,14 @@ async def _symbol_shaped_route(
         path_prefix,
         limit,
         work,
+        probe_only=probe_only,
     )
     found = [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in rows]
+    units = _exclude(found, exclude_unit_ids, work) if exclude_unit_ids else found
+    # A miss on a possible package name cannot justify restricting the other legs.
+    if probe_only and not units:
+        return False
+    result.route = "symbol_exact"
     if bodies == "preview":
         from server.code.app.symbol.edit_reads import _revision
 
@@ -82,7 +88,6 @@ async def _symbol_shaped_route(
             for unit, row in zip(found, rows, strict=True)
             if "symbol_id" in row or "indexed_commit" in row
         }
-    units = _exclude(found, exclude_unit_ids, work) if exclude_unit_ids else found
     if units:
         for u in units:
             u.via = "symbol"
@@ -161,6 +166,8 @@ async def _exact_rows(
     path_prefix: str,
     limit: int,
     work: dict[str, Any],
+    *,
+    probe_only: bool,
 ) -> tuple[list[dict[str, Any]], str]:
     """(the rows `token` names, how it names them): by its spelling in the symbol table,
     by that in upper case, then by a path in the file table, which can name a file with
@@ -168,10 +175,12 @@ async def _exact_rows(
     like a file (`## values.yaml`) answers only when no file has the name."""
     file = parse_file(token)
     mentions: list[dict[str, Any]] = []
-    if names_symbol(token):
+    if probe_only or names_symbol(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg") as sp:
             rows = await _symbol_rows(repo, org, ns, token, path_prefix)
+            if probe_only:
+                rows = [r for r in rows if r["qualified_name"] == token]
             span_attrs(sp, results=len(rows))
         if file and all(r["kind"] in AFTER_DEFINITIONS for r in rows):
             mentions = rows

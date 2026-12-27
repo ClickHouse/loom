@@ -570,7 +570,7 @@ class TurnReport:
     held: bool = False
     # Copies the turn's commits retired.
     retired: int = 0
-    # Listed documents with no copy the turn did not fetch: older than the earliest item
+    # Listed documents with no copy the turn sent no put: older than the earliest item
     # time the server stores a new copy at (the source's retention and first-run window).
     kept_out: int = 0
     # The reader's own counts for the turn, from a reader that reports them.
@@ -2106,6 +2106,13 @@ class _Turn(_Paced):
                 return "", ""
             document = dataclasses.replace(document, revision=self._revision(document.revision))
         self._dropped.update(dict(document.dropped))
+        at_listed_id = document.original is not None or document.id == item.id
+        if held is None and at_listed_id and _before(document.modified_at, self._floor):
+            # The server judges the fetched time, which the listing may not give: it stores
+            # nothing before the window of a document it holds nowhere, so a put would be
+            # answered `unchanged` at every turn and spend the turn's documents.
+            self._kept_out += 1
+            return "", ""
         if document.original is not None:
             # A file is put at the id it was listed at: a reader of files follows no move.
             await self._original(reader, document, held)
