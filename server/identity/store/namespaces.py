@@ -150,6 +150,21 @@ async def directory_columns(
     return {str(r["namespace"]): dict(r) for r in rows}
 
 
+async def mining_uploads(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """(org, namespace) of every active namespace whose uploads are mined
+    (`mine_uploads`), in order: a scan of the registry, which holds a row a namespace."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace"), "mine_uploads AND active", order=("org", "namespace")
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT org, namespace FROM loom.namespaces FINAL "
+            "WHERE mine_uploads AND active ORDER BY org, namespace"
+        )
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
 async def lifecycle_rows(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:

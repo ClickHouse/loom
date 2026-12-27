@@ -98,6 +98,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
     reviewers,
+    upload_mining,
 )
 from server.identity.app.grants import listed_subject, public_reserved
 from server.identity.app.namespace_autoregister import classify_kind, refuse_new_name
@@ -440,6 +441,9 @@ def registry_row(
         # An omitted list keeps the stored one (`decision_categories.patch_of`).
         **decision_categories.stored(existing),
         **decision_categories.patch_of(input),
+        # An omitted switch keeps the stored one (`upload_mining.patch_of`).
+        **upload_mining.stored(existing),
+        **upload_mining.patch_of(input),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -775,7 +779,7 @@ async def require_admin_of_existing(
     `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
     restore passes it, since it writes grants (completing the registration grants
     nothing); so does a change of the attribution opt-out list, which only an admin
-    reads, of a label setting or of the decision categories."""
+    reads, of a label setting, of the decision categories or of upload mining."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -1228,8 +1232,8 @@ async def _admit_registration_update(
 ) -> None:
     """Check access and ownership before planning a change to an existing namespace."""
     # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-    # an admin changes it, label settings, the rule for writer proposals or the decision
-    # categories. An owner completing registration may have no grant.
+    # an admin changes it, label settings, the rule for writer proposals, the decision
+    # categories or upload mining. An owner completing registration may have no grant.
     await require_admin_of_existing(
         existing,
         input.org,
@@ -1239,7 +1243,8 @@ async def _admit_registration_update(
         owner_may_complete=not attribution_settings.changes(input)
         and not label_settings.sent(input)
         and input.writer_proposals is None
-        and not decision_categories.patch_of(input),
+        and not decision_categories.patch_of(input)
+        and not upload_mining.patch_of(input),
     )
     # The check admitted the caller on this namespace: its history rules judge the
     # update before a row is written, and the call's ledger row is filed there. A
@@ -1318,6 +1323,7 @@ async def handle_namespace_register(
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         await decision_categories.admit(decision_categories.patch_of(input), ch)
+        await upload_mining.admit(upload_mining.patch_of(input), ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1750,6 +1756,7 @@ _GET_COLUMNS = (
     "facet_person_grouping",
     "assistant_default_namespaces",
     "decision_categories",
+    upload_mining.FIELD,
     *LIMIT_NAMES,
     "created_at",
     "updated_at",
@@ -1797,6 +1804,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                facet_person_grouping,
                assistant_default_namespaces,
                decision_categories,
+               mine_uploads,
                recall_per_item, bulk_per_item,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -1919,6 +1927,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
         decision_categories=list(row.get("decision_categories") or []),
+        mine_uploads=upload_mining.stored(row)[upload_mining.FIELD],
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),

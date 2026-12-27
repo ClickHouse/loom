@@ -253,3 +253,38 @@ def test_a_thread_was_last_said_at_its_last_timed_turn(tmp_path: Path) -> None:
     assert asyncio.run(discussion_turns.last_said(ORG, keys, ch=ch)) == {
         ("docs", "t1", 1): T0 + timedelta(hours=2)
     }
+
+
+def test_the_homes_of_uploads_ids_are_one_keyed_statement() -> None:
+    ch = RecordingCH().on("FROM loom.decision_mining", [{"sid": A, "ns": "docs"}])
+    assert asyncio.run(store.namespaces_of(ORG, [B, A, B], ch=ch)) == {A: "docs"}
+    [sent] = ch.statements()
+    assert "source_id IN {ids:Array(UUID)}" in sent.sql and "FINAL" not in sent.sql
+    assert sent.params == {"org": ORG, "ids": [A, B]}
+    assert asyncio.run(store.namespaces_of(ORG, [], ch=RecordingCH())) == {}
+
+
+def _upload(uri: str, tags: str, *, ns: str = "docs", gone: bool = False) -> str:
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        f" superseded_at) VALUES ('{ORG}', '{ns}', '{uri}', 'x', {tags}, 1,"
+        f" {'now()' if gone else 'NULL'})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_uploads_backfill_pages_the_live_documents_no_source_wrote() -> None:
+    from server.knowledge.store import sources
+
+    ch = LocalCH(
+        ddl("documents"),
+        _upload("a.vtt", "[]"),
+        _upload("b.pdf", "['meeting', 'q3']"),
+        _upload("c.vtt", "['meeting']"),
+        _upload("copy", "['source:drive']"),
+        _upload("gone.vtt", "[]", gone=True),
+        _upload("theirs.vtt", "[]", ns="elsewhere"),
+    )
+    first = asyncio.run(sources.upload_addresses(ORG, "docs", "", 2, ch=ch))
+    assert first == ["a.vtt", "b.pdf"]
+    assert asyncio.run(sources.upload_addresses(ORG, "docs", first[-1], 2, ch=ch)) == ["c.vtt"]

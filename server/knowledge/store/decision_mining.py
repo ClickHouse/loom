@@ -234,6 +234,21 @@ async def queued_counts(
     return {str(r["sid"]): int(r["n"]) for r in rows}
 
 
+async def namespaces_of(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """source id -> the namespace its decisions are written to, for each of `source_ids`
+    (UUIDs) with a row: one statement over their ranges of the sort key."""
+    if not source_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT toString(source_id) AS sid, any(namespace) AS ns FROM {TABLE} "
+        "WHERE org = {org:String} AND source_id IN {ids:Array(UUID)} GROUP BY source_id",
+        {"org": org, "ids": sorted(set(source_ids))},
+    )
+    return {str(r["sid"]): str(r["ns"]) for r in rows}
+
+
 async def queue_ripe(
     org: str,
     source_id: str,
@@ -301,6 +316,7 @@ __all__ = [
     "counts",
     "forget",
     "held_counts",
+    "namespaces_of",
     "queue_ripe",
     "queued_counts",
     "reopen",

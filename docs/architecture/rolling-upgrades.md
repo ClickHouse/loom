@@ -24264,6 +24264,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      options. `tests/unit/test_mining_budget.py` and
      `tests/unit/test_mining_selection.py` check N's side; the mixed-version gate does
      not check this rule.
+982. **A namespace's upload mining is turned on only once every live build keeps the
+     switch** (`491_namespace_mine_uploads.sql`, `188_namespace_mine_uploads.sql`;
+     `mining.MINE_UPLOADS_MIGRATION`). The migrations add `mine_uploads` to
+     `loom.namespaces` in both stores, defaulting to false, which mines no upload. N-1's
+     `namespace.register` rewrites a registry row field by field without the column,
+     which resets the switch, so N answers a `namespace.register` or
+     `collection.settings_set` that sends `mine_uploads` with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, and a retry in 30 seconds until `machines.fleet_at` says every
+     live process runs migration 491; a call that sends no switch reads nothing. N-1
+     serves the switch on neither `namespace.get` nor `collection.list`, names
+     `mine_uploads` in `ignored_args` of a `namespace.register`, and of a
+     `collection.settings_set` that sends another setting it writes, and refuses a
+     `collection.settings_set` that sends only the switch with 422 (`supply at least one
+collection setting`). N's worker mines a namespace's uploads under their own id and
+     lease; N-1's worker mines no upload, so while both serve an upload is mined by N's
+     passes alone, and N-1 neither reads nor writes the uploads' mining rows. A
+     **rollback** keeps the column and the uploads' mining rows: N-1 mines no upload and
+     the rows wait, and an N-1 `namespace.register` during the rollback resets the switch;
+     turn it on again after rolling forward, which backfills the uploads and mines only
+     the revisions not mined before. `tests/unit/test_decision_mining_pass.py` checks N's
+     side; the mixed-version gate does not check this rule.
 
 982. **A version written over a decision's record keeps the copied class the decision is
      read by** (no migration, no stored shape changes). On N the version

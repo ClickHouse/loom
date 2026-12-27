@@ -113,6 +113,7 @@ from server.knowledge.domain.sources import (
     READS_AS,
     RECHECK_AFTER_S,
     REMOVAL_MARK,
+    SOURCE_TAG_PREFIX,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
@@ -2911,6 +2912,30 @@ async def page_addresses(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def upload_addresses(
+    org: str, namespace: str, after: str, page: int, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The next `page` addresses past `after` of the namespace's live uploads, the
+    documents no source wrote (no `source:` tag), in address order. Read as
+    `page_addresses` is: an older row may name an address the caller then reads as
+    removed or as a source's under FINAL."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT source_uri FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL "
+        "AND NOT arrayExists(t -> startsWith(t, {prefix:String}), tags) "
+        "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": SOURCE_TAG_PREFIX,
+            "after": after,
+            "page": page,
+        },
+        settings=IN_ORDER,
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 async def _revisions(
     org: str,
     namespace: str,
@@ -3833,6 +3858,7 @@ __all__ = [
     "summary_orphans",
     "sync_copies",
     "trust_made",
+    "upload_addresses",
     "worker_history_owners",
     "write_backfill_state",
     "write_state",
