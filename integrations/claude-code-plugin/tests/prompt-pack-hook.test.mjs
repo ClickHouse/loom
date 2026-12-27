@@ -206,6 +206,16 @@ const SILENT = { code: 0, out: "", err: "" };
 const sent = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
 
 for (const client of ["claude-code", "codex"]) {
+  test(`auto: status questions skip even a cold repository lookup (${client})`, async (t) => {
+    const { seen, ask } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Which pull requests are still open?"), SILENT);
+    assert.deepEqual(await ask({ ...env, LOOM_PROMPT_PLAN: "compact" }, "Did the tests pass?"), SILENT);
+    assert.deepEqual(seen, []);
+    assert.match(sent(await ask(env, "Did the tests pass? Fix the parser code.")), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+
   test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
     const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
     const env = { LOOM_CLIENT: client };
@@ -817,6 +827,29 @@ test("a bug report's first pick is sent at a medium or high risk label when the 
   assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);
 });
 
+test("a long location question can use a pair of source definitions without a diagnosis", async (t) => {
+  const query = "Where does the parser combine and validate the nested record prefixes before conversion?";
+  const results = ["combine", "validate", "convert"].map((symbol, i) => ({
+    symbol,
+    kind: "function",
+    path: i < 2 ? "src/parser.py" : "src/other.py",
+    start_line: 20 * i + 1,
+    end_line: 20 * i + 15,
+  }));
+  const reply = { ...REPLIES["code.search"], results };
+  const picked = await contractFixture(t, {
+    "code.search": { ...reply, retrieval_work: { source_picks: 2 } },
+  });
+  const block = context(await picked.ask(query));
+  assert.equal(picked.seen[0].body.allow_source_pick, true);
+  assert.equal(picked.seen[0].body.rerank, "builtin:pick");
+  assert.match(block, /src\/parser\.py:1-15 combine/);
+  assert.match(block, /src\/parser\.py:21-35 validate/);
+  assert.doesNotMatch(block, /other\.py/);
+  const ordinary = await contractFixture(t, { "code.search": reply });
+  assert.match(context(await ordinary.ask(query)), /other\.py/);
+});
+
 test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   const question = "How are nested record prefixes combined before validation?";
@@ -1340,6 +1373,7 @@ test("compact planning resolves one location or name without sending a report or
     const body = seen.at(-1).body;
     assert.equal(body.name, name);
     assert.equal(body.include_body, false);
+    assert.equal(body.include_relationships, false);
     assert.equal(body.include_lessons, false);
     assert.equal("report" in body, false);
     assert.ok(out.includes(target.path));

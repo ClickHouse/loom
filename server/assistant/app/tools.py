@@ -17,6 +17,7 @@ import httpx
 
 from server.assistant.app import sink
 from server.assistant.app.charts import CHART_TOOL
+from server.assistant.app.clarify import CLARIFY_TOOL
 from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
 from server.assistant.domain.live_cites import LIVE_OP
@@ -307,11 +308,14 @@ class Tools:
         self.repeat_results = repeat_results
         self.ends = ends
         self.live = live
-        # Each offered live operation's title, by address, which its calls carry, and
-        # whether a live source of the answer's set runs ad hoc SQL, which its calls are
-        # then offered: set with the offer, from the answer's catalogue (`agent._mode`).
+        # Each offered live operation's title, by address, which its calls carry, whether
+        # a live source of the answer's set runs ad hoc SQL, which its calls are then
+        # offered, and whether it offers approved composite reads, which `live.query`'s
+        # description then says how to call and cite: set with the offer, from the
+        # answer's catalogue (`agent._mode`).
         self.live_titles: dict[str, str] = {}
         self.live_sql = False
+        self.live_composites = False
         # The model is not handed a tool that always refuses: SQL without a ClickHouse
         # user per statement to run it as, or an op the audience's gate refuses.
         sql = settings.ch_users_per_statement()
@@ -428,7 +432,8 @@ class Tools:
 
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
-        same descriptors, byte for byte."""
+        same descriptors, byte for byte; `live.query`'s says how to call and cite a
+        composite read when the answer offers one (`live_composites`)."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
@@ -448,6 +453,8 @@ class Tools:
                 described = (
                     context.LIVE_SQL_DESCRIPTION if self.live_sql else context.LIVE_DESCRIPTION
                 )
+                if self.live_composites:
+                    described += f" {context.COMPOSITE_DESCRIPTION}"
             else:
                 described = context.description(op.name, over_a_set=len(self.members) > 1)
             tools.append(
@@ -481,9 +488,9 @@ class Tools:
         call's id (`_repeat_of`), uncounted; past the tool budget the answer ends; a live
         request is then checked before it is sent (`_live_refusal`). A call that passes
         holds its repeat key and is counted, a live request once per call. Returns the call
-        to send, or the record of one that is not sent. A chart declaration is checked as
+        to send, or the record of one that is not sent. A host declaration is checked as
         `_declaration` says."""
-        if name == CHART_TOOL:
+        if name in (CHART_TOOL, CLARIFY_TOOL):
             return self._declaration(CallRecord(call_id, name, raw, origin, "ok"))
         op = self.operations.get(name)
         if op is None:
@@ -579,12 +586,13 @@ class Tools:
         return Prepared(record, name, key, search, timing=timing)
 
     def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
-        """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
-        nothing, so no scope, schema or wrap-up check applies, and past the tool budget it
-        is refused unrun and uncounted (`_NO_CALLS_LEFT`), never ending the answer. As an
-        op call, a repeat of an identical one is answered with that call's id, uncounted;
-        any other is counted. The host runs it, never `dispatch`, and holds the key of one
-        it refused only until the answer holds a new query result (`hold_refusal`)."""
+        """A host declaration (`charts.CHART_TOOL`, or a `clarify.CLARIFY_TOOL` call the
+        answer refused) checked: it calls no op and spends nothing, so no scope, schema or
+        wrap-up check applies, and past the tool budget it is refused unrun and uncounted
+        (`_NO_CALLS_LEFT`), never ending the answer. As an op call, a repeat of an identical
+        one is answered with that call's id, uncounted; any other is counted. The host runs
+        it, never `dispatch`, and holds the key of a chart it refused only until the answer
+        holds a new query result (`hold_refusal`)."""
         key = repeat_key(record.op, record.arguments)
         if (first := self.seen.get(key)) is not None:
             record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
@@ -616,13 +624,13 @@ class Tools:
         """A live request checked before it is sent (`_live_refusal`): the tool calls it
         counts and what the host adds as it sends it, or the record of its refusal. Refused
         unsent, it counts as one call, held by what it sent, as a refusal of the op is, so
-        only an identical resend repeats it."""
+        only an identical resend repeats it; `loom.assistant.recoverable` counts it once the
+        answer keeps its record (`agent._send_checked`)."""
         # Read once: the refusal and the deadline sent judge the same time left.
         left_ms = self._live_time_ms()
         if refusal := self._live_refusal(args, left_ms):
             self.seen[sent_key(record.op, args)] = Sent(record.call_id, key)
             self.calls_used += 1
-            metrics.record_assistant_recoverable(refusal.code)
             return _refused(record, "recoverable", refusal)
         # A page read of a stored result runs nothing upstream and takes no deadline.
         timing = {} if "handle" in args else {_LIVE_DEADLINE: _live_deadline_ms(left_ms)}
@@ -693,17 +701,18 @@ class Tools:
     def _live_answered(
         self, result: dict[str, Any], args: Mapping[str, Any], search: str
     ) -> dict[str, Any]:
-        """A live request's result as its receipt and the model read it: each call that
-        answered takes its `cite` marker, after the result bounds, which hold the result as
-        it came, so the receipt and the model read the same marked calls; a page read's
-        calls take the marker of the call whose stored rows they read, and a call of an
-        offered operation its title. Each handle a call names is kept with the request
-        that stored it, `search`, which its expiry frees to run again (`dispatch`), and
-        each call's own `cut.next`, a page read or a capped reduction's wider plan, is sent
-        with every argument it carries, as a reply's is (`handed`)."""
+        """A live request's result as its receipt and the model read it: each call and
+        composite part that answered takes its `cite` marker, after the result bounds,
+        which hold the result as it came, so the receipt and the model read the same marked
+        calls; a page read's calls take the marker of the call or part whose stored rows
+        they read, and a call of an offered operation its title. Each handle a call or part
+        names is kept with the request that stored it, `search`, which its expiry frees to
+        run again (`dispatch`), and each call's own `cut.next`, a page read or a capped
+        reduction's wider plan, is sent with every argument it carries, as a reply's is
+        (`handed`)."""
         paged = self.handle_cites.get(_live_handle(args), "")
         result = live_cites.annotate(result, self.live_titles, paged=paged)
-        for call in live_cites.calls(result):
+        for call in live_cites.citable_calls(result):
             self.handed.update(_next_calls(call))
             if named := live_cites.handle_id(call):
                 self.pages.setdefault(named, search)

@@ -406,6 +406,28 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
 
+## Graphs of the documents default
+
+Once every live server runs `461_vector_default_graph_gate.sql`, which has no statement,
+the index worker builds graphs no admin set. Within about an hour it queues the graph of
+each document namespace that follows the documents default, `hnsw`, once the namespace
+holds `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, each of its sources has
+completed its first full listing, and its graph fits the vector index memory budget
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds)).
+These builds take build slots and CPU, and each graph takes room in the vector index
+cache. Before the upgrade, size `vector_similarity_index_cache_size`, or
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`, for the graphs of those namespaces
+([document vector index](deployment.md#document-vector-index)). To keep them on their
+scan, set `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` to `codes_first` or `exact`. Until
+every live server runs the migration, a set of `default` that would queue or keep such a
+graph, and a set of any method over one, answers 503 `rollout_incomplete`.
+
+A server below the migration reads the graph of a namespace that follows the default
+as none. While one is live, after a rollback or beside newer servers, searches rank such
+a namespace by its scan again within a minute of its first beat, and every index build
+turns those graphs off. A namespace whose `method` row says `hnsw` keeps its graph. Once
+no such server is live, the index worker queues those graphs again within about an hour.
+
 ## Class graph indexes
 
 Migration 454 creates a graph table, a staging table and a state table for each of the
@@ -853,6 +875,27 @@ reads over HTTP without the field gets the same documents, and from `knowledge.s
 No migration runs. During the rollout a replica of the previous build serves the pack's
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
+
+## Writes drawn from per-item reads
+
+A content write that draws on documents of an access-mirrored source is stored labelled
+with those documents, or kept in its writer's own scope
+([outcomes](../architecture/labels.md#outcomes)), once every live process runs
+migrations 435, 439 and 463. Until then it answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, and stores nothing.
+
+A process below migration 435 records no per-item read, nor lets any process of its
+deployment record one while it is live. Up to two live windows and the shutdown drain
+after its last beat, a read may have gone unrecorded, so writes that drew on such reads
+answer 503 `derivation_pending` and store nothing:
+
+- A write from a run that read an access mirror by then, or that continues or cites such
+  a run, is held for good: it is not `retryable`. Write from a new run.
+- A bot's content write after its token read an access mirror by then is held until that
+  time leaves `labels_token_run_window_s` (8 hours by default), so each such bot's content
+  writes are held for up to that window and the margin after the last beat of a process
+  below 435. `Retry-After` names the wait. Neither a new run nor reading the mirror again
+  passes it sooner.
 
 ## Rows derived from a decision a provider's terms remove
 
@@ -1814,6 +1857,76 @@ the check holds for every answer once every replica runs this release. No step i
 
 The chat app's check of a conversation just before it posts an answer holds whatever
 release the server runs: it reads only the platform and the audience the answer echoes.
+
+## Keyword search in Chinese, Japanese and Thai
+
+Migration 460 makes keyword search split Chinese, Japanese, Thai, Lao, Khmer and Myanmar
+text into words ([the word split](../architecture/clickhouse.md#the-word-split)), so a
+search finds a word written inside a sentence of these scripts. It changes the select of
+the views that count memory and knowledge terms and the expression of
+`loom.chunks.doc_len`, and adds `loom.chunks.unspaced_words`, which holds the words of a
+chunk of such text; all of it is metadata only and rewrites no row. ClickHouse splits
+every row inserted after it. What was folded or stored before it holds each run of such
+text as one word: the document frequencies, the knowledge postings and the stored chunk
+lengths. Until they are rebuilt, a search still finds a row by a word inside a run
+(memory by substring, a knowledge ranking from chunk text by the chunk's words), but
+the word has no document frequency from that row, and a namespace ranked from its
+postings misses the chunks they were written for. Once no replica of the earlier
+release runs workers or commands ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 925), for each namespace that holds such text:
+
+1. Count its terms again: one read of the namespace's live memory excerpts and chunks,
+   split as the views split them.
+
+   ```bash
+   loom lexical-stats-rebuild --org <org> --namespace <ns> --no-sessions
+   ```
+
+2. Write its document postings again, when it holds documents: the worker deletes the
+   namespace's postings and writes them from its chunks, and until it has refilled them
+   its searches rank from chunk text, which reads the text of every chunk of the
+   namespace each search.
+
+   ```bash
+   loom lexical-postings-reset --org <org> --namespace <ns>
+   ```
+
+3. Store the chunks' words, then write the stored chunk lengths again, once for the
+   deployment. A part written before the migration has no `unspaced_words`: each search
+   that reads its chunks of such text splits them again, about 75 µs of CPU per KB,
+   until a merge stores the column. A length stored before the migration counts a run as
+   one word, which lowers the mean length a namespace's BM25 divides by. Each mutation
+   reads `context_lc` and `content_lc` of every chunk of the deployment; the first writes
+   the words of the chunks of such text and an empty array for every other, the second
+   one `UInt32` column. Run them when the cluster is quiet, the second once the first is
+   done:
+
+   ```sql
+   ALTER TABLE loom.chunks MATERIALIZE COLUMN unspaced_words
+   ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len
+   ```
+
+Splitting costs about 75 µs per KB of such text, and next to nothing for text with none.
+This query lists the namespaces whose chunks hold a character the views split by in their
+text or in their title and breadcrumbs (`context`), whose words the frequencies and
+postings count too. The class is the views' own (`bm25.UNSPACED_BLOCKS`): besides these
+scripts it holds the CJK punctuation and the fullwidth forms, so it also lists a Korean
+namespace that writes `회의（서울）` or `10～20개`, whose runs the views now split there. It
+reads the text of every chunk, so name an org:
+
+```sql
+WITH '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]' AS unspaced
+SELECT namespace, count() AS chunks
+FROM loom.chunks
+WHERE org = '<org>'
+  AND ((NOT isASCII(content) AND match(content, unspaced))
+    OR (NOT isASCII(context) AND match(context, unspaced)))
+GROUP BY namespace
+ORDER BY chunks DESC
+```
+
+The same test on `content_excerpt` of `loom.memory_embeddings FINAL`, with
+`tombstoned_at IS NULL`, lists the memory namespaces.
 
 ## Upgrade procedure
 
@@ -4147,11 +4260,15 @@ Follow its lines:
   those threads again with `conversation.update`, which stores a title with no removals,
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
-- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
-  set carries per-item entries. Under the Postgres memory authority it fails while any
-  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
-  Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
-  too. Erase those rows first, or roll forward instead.
+- `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
+  fails while a shadow row's label set carries them: a build below the per-item release
+  serves such a row by its namespaces alone, and a later one below the write release
+  stores its own revision, consolidation, declassification or copy of the row without
+  them, for every reader of its target. Under the Postgres memory authority it fails while
+  any label set carries them, read from Postgres, since ClickHouse may not yet hold every
+  row Postgres committed. Its ClickHouse reads wait up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
+  instead.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item

@@ -78,6 +78,13 @@ an audience that narrows the request, so the setting never names a namespace its
 or the audience, cannot read. `namespace.get` also serves the deployment's
 `assistant_max_namespaces`, so a client bounds a choice before it sends one.
 
+The setting also decides where mined decisions are linked. Two namespaces whose default
+sets list each other are each other's decision link scopes: mining one compares a new
+decision with the other's mined decisions in a placement call, and a match writes a
+`restates` or `revises` link between the two decisions, owned by the one said later, so
+in either namespace. A namespace named by one side alone is no link scope
+([lineage links](decision-lineage.md#lineage-links)).
+
 ## Choosing the set
 
 The set is the home namespace first, then each named namespace (or member of the
@@ -137,9 +144,10 @@ An answer under an audience offers the model only the tools and inputs that audi
 gate serves. An op whose answer holds content and cannot keep it inside the audience's
 read scope (`insights.query`, `namespace.summary` and `facts.traverse` among them) is
 refused under an audience, so the answer neither offers it nor reads it for the host's
-context. Nor does a tool whose answer holds content offer `user_id`: the gate serves no
-one user's rows under an audience, so such a call naming it is refused before it is sent
-(`server.assistant.app.tools.Tools`).
+context, and its instructions do not name it
+(`server.assistant.domain.instructions.for_tools`). Nor does a tool whose answer holds
+content offer `user_id`: the gate serves no one user's rows under an audience, so such a
+call naming it is refused before it is sent (`server.assistant.app.tools.Tools`).
 
 ## Tools over the set
 

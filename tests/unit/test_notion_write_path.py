@@ -99,6 +99,7 @@ def test_the_upsert_carries_every_field_of_the_page_s_copy(world: _Store) -> Non
         "labels": None,
         "derived_from_run": "",
         "derived_from_complete": False,
+        "per_item_outcome": "auto",
     }
     assert json.loads(world.states["wiki"]["detail"])["skipped_blocks"] == {"pdf": 1}
 

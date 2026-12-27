@@ -26,8 +26,11 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `history_budget_chars` | `int \| None` | `None` | Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. |
 | `effort` | `Literal['', 'low', 'medium', 'high']` | `''` | How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. |
 | `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. |
-| `live` | `bool \| None` | `None` | Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither. |
+| `live` | `bool \| None` | `None` | Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither. |
 | `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
+| `citation_retry` | `bool` | `True` | Give the answer one turn to fix a citation or name that fails its check; true by default. |
+| `require_quotes` | `bool` | `False` | Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. |
+| `clarify` | `bool` | `False` | Let the answer ask the person to choose between up to three readings of an ambiguous question instead of answering. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
@@ -53,6 +56,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `history_used` | `AssistantHistoryUsed` | How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
 | `charts` | `list[AssistantChart]` | The charts the answer declared over its query results, in order. |
 | `charts_dropped` | `list[ChartDropped]` | The charts it declared and left out, each once, with why. |
+| `clarification` | `Clarification \| None` | What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |

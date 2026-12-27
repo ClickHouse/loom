@@ -121,6 +121,7 @@ from server.core import (
 from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
+from server.core.label_scope import WRITER_IDENTITY_PATTERN
 from server.core.principals import personal_name
 from server.core.set_ids import pg_int64
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
@@ -1922,10 +1923,13 @@ SELECT count(*) FROM gone
 # write appends (`label_scope.person_of`), is the spelling bound as $2 (`_LABEL_SET_OF_USER`:
 # a step's page), or one of the lower-cased spellings bound as $2 (`_LABEL_SET_OF_SPELLINGS`:
 # a census, a dated count). Each binds `_person_spellings`, so the counts and the delete agree.
+# A kept entry whose person is spelled like a writer identity is that writer identity's,
+# never a person's (`steps_labels`).
 _LABEL_SET_NAMING = (
     "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v) WHERE starts_with(lower(e.v),"
     " 'user:') AND split_part(regexp_replace(substr(lower(e.v), 6), '#(0|kept)$', ''), '/', 1)"
-    " {person})"
+    " {person} AND NOT (lower(e.v) LIKE '%#kept'"
+    f" AND substr(lower(e.v), 6) ~ '{WRITER_IDENTITY_PATTERN}'))"
 )
 _LABEL_SET_OF_USER = _LABEL_SET_NAMING.format(person="= lower($2::text)")
 _LABEL_SET_OF_SPELLINGS = _LABEL_SET_NAMING.format(person="= ANY($2::text[])")

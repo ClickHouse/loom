@@ -712,8 +712,6 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
 # adds the setting. The change that defines one takes its key out, and the rule applies
 # from then on (tests/unit/test_governance_fields.py).
 PENDING_SETTINGS: Final[Mapping[str, str]] = {
-    "write_label_max_items": "per-item write labels",
-    "kept_label_max_items": "per-item write labels",
     "knowledge_recall_per_item_default": "per-item read defaults",
     "knowledge_bulk_per_item_default": "per-item read defaults",
 }
@@ -1233,6 +1231,14 @@ REDO: Final[Mapping[str, Redo]] = {
         "namespace opened, or a limit of it raised",
         NO_CONTROL,
         "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
+    ),
+    "namespace_label_settings": Redo(
+        "label settings widened",
+        NO_CONTROL,
+        "a namespace admin sets them again on the Governance tab of the namespace's settings "
+        "(`namespace.register`), a collection admin on the Governance tab of the collection's "
+        "settings (`collection.settings_set`); a change of `default_label` or `working_for` "
+        "takes an org admin and answers a dry run first",
     ),
     "collections": Redo(
         "collection restored, or attached under a parent that widens its reach",

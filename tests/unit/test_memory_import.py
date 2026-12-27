@@ -1182,6 +1182,42 @@ async def test_the_batchs_audit_row_names_each_entrys_declaration(
 
 
 @pytest.mark.asyncio
+async def test_an_entry_its_label_refuses_is_answered_refused_with_the_reason(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose `labels` declare an access mirror, or whose per-item reads
+    pass what one row carries, is answered as a key that holds its text already
+    (`skipped`, `unchanged`): its write was refused and nothing was stored."""
+    from server.core.errors import DerivedFromMirrorError, PerItemLabelOverLimitError
+    from server.memory.domain.labels import LabelSet
+
+    harness(_StoreCH())
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> Any:
+        if declared.labels == (mirror,):
+            return DerivedFromMirrorError(f"names {mirror}", namespaces=[mirror])
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return LabelSet((), (), "bot", "service_account")
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "labels": [mirror]},
+            {"value": "Cat is Miso.", "labels": ["wide"]},
+            {"value": "Fish is Bubbles."},
+        )
+    )
+    assert _outcomes(out) == [
+        ("refused", "derived_from_mirror"),
+        ("refused", "per_item_label_over_limit"),
+        ("written", ""),
+    ]
+    assert out.results[0].message == f"names {mirror}"
+
+
+@pytest.mark.asyncio
 async def test_a_rerun_links_a_category_registered_since(harness) -> None:
     ch = _StoreCH()
     harness(ch)

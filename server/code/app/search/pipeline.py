@@ -81,6 +81,7 @@ async def search(
     focus_paths: list[str] | None = None,
     delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
+    allow_source_pick: bool = False,
     embedder: Any = None,
     abstain_threshold: float = 0.30,
     noise_floor: float = 0.22,
@@ -218,6 +219,15 @@ async def search(
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
             preview=preview and not track_path,
+            allow_source_pick=(
+                allow_source_pick
+                and plain
+                and sort_by == "score"
+                and connectivity == "off"
+                and not (
+                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
+                )
+            ),
         )
         ranked = await _order_window(
             repo,
