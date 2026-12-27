@@ -134,6 +134,46 @@ def test_distinct_services_do_not_supersede_in_a_batch_or_across_days(
     assert not vu.decide_links("n1", "next", b, "2023-05-30", peers)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("same_service", [False, True])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        (
+            "The retry delay is 12 ms for billing.",
+            "The retry delay for billing changed from 12 ms to 40 seconds.",
+        ),
+        (
+            "The retry delay for billing is 12 ms.",
+            "The retry delay changed from 12 ms to 40 seconds for billing.",
+        ),
+        (
+            "The retry delay changed from 12 ms to 50 ms for billing.",
+            "The retry delay for billing changed from 12 ms to 40 seconds.",
+        ),
+        (
+            "The retry delay for billing was 12 ms, now 40 seconds.",
+            "The retry delay is 12 ms for billing.",
+        ),
+        (
+            "The retry delay for billing is 40 seconds, up from 12 ms.",
+            "The retry delay is 12 ms for billing.",
+        ),
+    ],
+)
+def test_changing_the_unit_with_a_service_before_the_verb_never_retires_a_claim(
+    reverse: bool, same_service: bool, a: str, b: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    if not same_service:
+        b = b.replace("billing", "shipping")
+    if reverse:
+        a, b = b, a
+    assert not intra_batch_supersessions([a, b], ["first", "next"])
+    assert not vu.is_value_update(a, b)
+
+
 @pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.parametrize("qualifier", [". This applies to {}.", " for {}.", " for the {} service."])

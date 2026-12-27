@@ -1931,6 +1931,22 @@ async def test_a_write_that_quotes_the_limit_it_replaces_stays_in_review(env: NS
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        (
+            "The retry policy for billing is on in production.",
+            "The retry policy is off for billing in production.",
+        ),
+        (
+            "The retry policy for billing is currently on in production.",
+            "The retry policy is off in production for billing.",
+        ),
+        (
+            "The retry policy for billing is now on in production.",
+            "The retry policy is off in production. This applies to billing.",
+        ),
+        (
+            "The retry policy is on for billing in production.",
+            "The retry policy is off. This applies to billing in production.",
+        ),
         ("The retry policy is on for billing.", "The retry policy for billing is now off."),
         ("The retry policy for billing is on.", "The Retry Policy is currently off for billing."),
         ("The retry policy is on for billing.", "The Retry Policy for billing is off."),
@@ -1963,6 +1979,21 @@ async def test_a_policy_with_the_opposite_state_is_never_a_duplicate(
     assert not result.duplicate_of_id
     assert result.verdict == "conflict"
     assert not same_content_words(old, new)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("measure", ["wait", "delay", "timeout"])
+async def test_a_duration_and_count_with_the_same_number_are_not_duplicates(
+    env: NS, policy: str, reverse: bool, measure: str
+) -> None:
+    first = "The retry count is 12 attempts."
+    second = f"The {measure} is 12 seconds."
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, 0.001)]
+    result = await _check(new, memory_key="records/next", resolved_policy=policy)
+    assert result.verdict == "clear" and not result.review
+    assert not result.duplicate_of_id and not result.peers
 
 
 @pytest.mark.asyncio

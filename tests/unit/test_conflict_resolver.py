@@ -2352,6 +2352,26 @@ async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
         ("The queue was enabled. It is now disabled.", "The queue is disabled.", False),
         ("The retry policy is on for billing.", "The retry policy is off for billing.", True),
         ("The retry policy is on for billing.", "The retry policy is off for billing", True),
+        (
+            "The retry policy for billing is on in production.",
+            "The retry policy is off for billing in production.",
+            True,
+        ),
+        (
+            "The retry policy for billing is currently on in production.",
+            "The retry policy is off in production for billing.",
+            True,
+        ),
+        (
+            "The retry policy for billing is now on in production.",
+            "The retry policy is off in production. This applies to billing.",
+            True,
+        ),
+        (
+            "The retry policy is on for billing in production.",
+            "The retry policy is off. This applies to billing in production.",
+            True,
+        ),
         ("The retry policy is on for billing.", "The retry policy for billing is now off.", True),
         (
             "The retry policy for billing is on.",
@@ -2509,6 +2529,87 @@ async def test_a_service_before_the_verb_cannot_replace_another_service(
     await _resolve("newest_wins")
     assert not row_env.acted
     assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("same_service", [False, True])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    ("first", "second", "conversion"),
+    [
+        (
+            "The retry delay is 12 ms for billing.",
+            "The retry delay for billing changed from 12 ms to 40 seconds.",
+            True,
+        ),
+        (
+            "The retry delay for billing is 12 ms.",
+            "The retry delay changed from 12 ms to 40 seconds for billing.",
+            True,
+        ),
+        (
+            "The retry delay changed from 12 ms to 50 ms for billing.",
+            "The retry delay for billing changed from 12 ms to 40 seconds.",
+            True,
+        ),
+        (
+            "The retry delay for billing was 12 ms, now 40 seconds.",
+            "The retry delay is 12 ms for billing.",
+            True,
+        ),
+        (
+            "The retry delay for billing is 40 seconds, up from 12 ms.",
+            "The retry delay is 12 ms for billing.",
+            True,
+        ),
+        (
+            "The retry policy for billing is on in production.",
+            "The retry policy is off for billing in production.",
+            False,
+        ),
+        (
+            "The retry policy for billing is currently on in production.",
+            "The retry policy is off in production for billing.",
+            False,
+        ),
+        (
+            "The retry policy for billing is now on in production.",
+            "The retry policy is off in production. This applies to billing.",
+            False,
+        ),
+        (
+            "The retry policy is on for billing in production.",
+            "The retry policy is off. This applies to billing in production.",
+            False,
+        ),
+    ],
+)
+async def test_the_service_stays_with_the_state_or_conversion(
+    row_env: NS,
+    reverse: bool,
+    same_service: bool,
+    verdict: str,
+    first: str,
+    second: str,
+    conversion: bool,
+) -> None:
+    if not same_service:
+        second = second.replace("billing", "shipping")
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if same_service and verdict == "update" and not conversion:
+        # A confirmed update can replace the state of the same service.
+        assert row_env.acted == [(cr.RETIRE, "m1", "m2")]
+    elif same_service:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    elif verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
 
 
 @pytest.mark.parametrize("mode", ["cross", "weak", "update", "keys", "condition"])

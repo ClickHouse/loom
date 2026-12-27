@@ -598,7 +598,7 @@ def multiple_targets(text: str) -> bool:
     if not applies and not _FOR_WORD.search(text, mention.end()):
         return False
     targets = {_service_name(m["scope"]) for m in _VALUE_SERVICE.finditer(text)}
-    targets.update(_service_name(m["scope"]) for m in _SERVICE_BEFORE_STATE.finditer(text))
+    targets.update(_service_name(m["scope"]) for m in _SERVICE_BEFORE_VALUE.finditer(text))
     if applies:
         targets.add(_service_name(first_statement(applies["scope"]).rstrip(".!?")))
     return len(targets) > 1
@@ -961,17 +961,24 @@ _VALUE_SERVICE = re.compile(
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
-_SERVICE_BEFORE_STATE = re.compile(
-    rf"{_FOR_SERVICE}(?P<predicate>\s+(?:is|are|was|were)\s+(?:(?:now|currently)\s+)?{_STATE.pattern})"
-    r"(?=[.!?,;]|$)",
+_SERVICE_BEFORE_VALUE = re.compile(
+    rf"{_FOR_SERVICE}(?=\s+(?:{_MEASURE_VERB}|{_CHANGE_PREFIX}|(?:was|were)\s+)"
+    rf"{_SERVICE_VALUE.pattern})",
     re.I,
 )
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
 
 
 def _service_last(text: str) -> str:
-    """Compare “for billing is off” with “is off for billing” in either order."""
-    return _SERVICE_BEFORE_STATE.sub(r"\g<predicate> for \g<scope>", text)
+    """Keep the service beside the state or reading, including its qualifiers."""
+    if not _FOR_WORD.search(text):
+        return text
+    claim = first_statement(text).rstrip(".!?")
+    service = _SERVICE_BEFORE_VALUE.search(claim)
+    if not service:
+        return text
+    body = claim[: service.start()] + claim[service.end() :]
+    return body + service[0] + text[len(claim) :]
 
 
 def _inline_target(text: str) -> tuple[str, str]:
@@ -983,13 +990,22 @@ def _inline_target(text: str) -> tuple[str, str]:
     if not target:
         return text, ""
     body = claim[: target.start()]
-    value = _MEASURE_START.search(body) or _CHANGE_FROM.search(body)
+    value = _MEASURE_START.search(body) or _CHANGE_FROM.search(body) or _WAS_NOW.search(body)
     if not value:
         return text, ""
     stated = body[value.end() :]
-    if not _VALUE_RE.match(stated) and not _STATE.fullmatch(stated):
+    scope = target["scope"]
+    if state := _STATE.match(stated):
+        qualifier = stated[state.end() :]
+        if qualifier:
+            if not _QUALIFIER.match(qualifier) or _FOR_WORD.search(qualifier):
+                return text, ""
+            # “In production” can precede or follow the service.
+            scope += qualifier
+            body = body.removesuffix(qualifier)
+    elif not _VALUE_RE.match(stated):
         return text, ""
-    return body + text[len(claim) :], _service_name(target["scope"])
+    return body + text[len(claim) :], _service_name(scope)
 
 
 def _split_target(text: str) -> tuple[str, str]:
@@ -997,6 +1013,10 @@ def _split_target(text: str) -> tuple[str, str]:
     match = _APPLIES.search(text)
     if not match:
         return _inline_target(text)
+    if _STATE.search(text, 0, match.start()):
+        body, scope = _inline_target(_with_target(text))
+        if scope:
+            return body, scope
     target = first_statement(match["scope"])
     body = text[: match.start()] + text[match.start("scope") + len(target) :]
     return body, " ".join(target.rstrip(".!?").casefold().split())
@@ -1034,7 +1054,7 @@ def _after_intro(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]
 
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
-    a, b = _after_intro(a, b)
+    a, b = _after_intro(a, b, for_review=True)
     left, old = _split_target(a)
     right, new = _split_target(b)
     if old and new and old != new:
@@ -1201,7 +1221,8 @@ def _change_amounts(text: str) -> tuple[str, str, str] | None:
     if not _CHANGE_WORD.search(text) or not re.search(r"\d", text):
         return None
     # A service after either amount is not part of the unit.
-    body = _VALUE_SERVICE.sub(r"\g<value>", _change_statement(text))
+    claim = _SERVICE_BEFORE_VALUE.sub("", _change_statement(text))
+    body = _VALUE_SERVICE.sub(r"\g<value>", claim)
     if change := _CHANGE_FROM.search(body) or _WAS_NOW.search(body):
         old = change["old"]
         current = _MEASURED_VALUE.match(body, change.end())
@@ -1255,7 +1276,7 @@ def compares_mixed_units(a: str, b: str) -> bool:
         if history:
             peer = history[0]
         else:
-            claim = _scoped_statement(other)
+            claim = _scoped_statement(_SERVICE_BEFORE_VALUE.sub("", other))
             if not (amount := _QUALIFIED_MEASURE.search(claim)):
                 continue
             peer = claim[: amount.start()]
@@ -1297,6 +1318,9 @@ def same_content_words(a: str, b: str) -> bool:
     ):
         return False
     a, b = left, right
+    # Counts and durations can share a number without repeating a fact.
+    if separate_facts_reason(a, b) or compatible_bounds(a, b) is True:
+        return False
     # Moving a service name can hide a change from “on” to “off”
     # when the word comparison drops prepositions.
     if negations(a) != negations(b) or opposing_decisions(a, b, old_key="", new_key=""):
