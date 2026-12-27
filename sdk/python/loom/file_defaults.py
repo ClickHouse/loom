@@ -24,7 +24,7 @@ _TRACE = re.compile(
 )
 _EXTRA = re.compile(
     r" (?:that|which) (?:accepts|allows|supports|permits) "
-    r"(?:extra|additional|arbitrary|other) (?:properties|fields|keys) "
+    r"(?:extra|additional|arbitrary|other) (properties|fields|keys) "
 )
 
 
@@ -97,8 +97,11 @@ def _value(text: str) -> str | None:
     extra = _EXTRA.match(text)
     if not extra:
         return None
-    # A key constraint cannot stand in for a value constraint.
-    role, _, value = text[extra.end() :].rpartition(" ")
+    # The index records the value type. A key type cannot establish it.
+    constraint = text[extra.end() :]
+    if extra[1] == "keys" and "values" not in constraint.split():
+        return None
+    role, _, value = constraint.rpartition(" ")
     allowed = {"with", "of type"}
     if value == "values":
         role, _, value = role.rpartition(" ")

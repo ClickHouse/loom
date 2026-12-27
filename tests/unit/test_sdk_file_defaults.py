@@ -78,6 +78,8 @@ def _rows(first: str = _GATE, second: str = _PACKET) -> list[dict[str, Any]]:
     [
         _QUERY,
         _PRECISE,
+        _PRECISE.replace("whose values have type number", "with number values"),
+        _PRECISE.replace("whose values have type number", "with values of type number"),
         "How does the default TypeScript signature of Relay retain the message type? "
         "Trace its default generic type argument to the declaration.",
         "How does Relay's call signature keep the type of the message I pass in? "
@@ -167,6 +169,30 @@ def test_the_roles_and_constraints_must_agree(old: str, new: str) -> None:
     source = _listing(_rows()).with_sources({_FIRST: _GATE, _SECOND: _PACKET}, expected_commit=_SHA)
     assert source is not None
     assert not source.shortlist(_PRECISE.replace(old, new), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("query", "value"),
+    [
+        (_PRECISE.replace("whose values have type number", "of type boolean"), "boolean"),
+        (_PRECISE.replace("whose values have type number", "with number"), "number"),
+        (
+            "Trace Relay's default type argument to the declaration that permits additional "
+            "keys of type number.",
+            "number",
+        ),
+    ],
+)
+def test_the_index_value_cannot_prove_a_key_type(query: str, value: str) -> None:
+    packet = _PACKET.replace("number", value)
+    texts = {_FIRST: _GATE, _SECOND: packet}
+    catalog = _listing(_rows(_GATE, packet))
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(lambda *_: texts, expected_commit=_SHA)
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_SHA)
+    assert not deferred.shortlist(query, expected_commit=_SHA)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
 
 
 @pytest.mark.parametrize(
