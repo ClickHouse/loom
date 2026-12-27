@@ -233,12 +233,61 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     return parts, modifiers
 
 
+class _Repeated(NamedTuple):
+    name: str
+    action: set[bytes]
+    success: set[bytes]
+    failure: set[bytes]
+
+
+# The success and failure share an action. Bind the two contexts before
+# splitting the question into passages so neither becomes a separate task.
+_WHERE_CHECK = re.compile(
+    r"[Ww]here (?:in (\w+) is (.+) (?:checked|enforced)"
+    r"|is (.+) in (\w+)|does (\w+) (?:check|enforce|guard) (.+))"
+)
+_CONTEXT = r"(?:in|during|while) (?:an? |the )?([a-z]+)"
+
+
+def _repeated_action(query: str) -> _Repeated | None:
+    report, sep, check = query.rstrip("?.").partition(". ")
+    if not sep or not (ask := _WHERE_CHECK.fullmatch(check)):
+        return None
+    if not _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
+        return None
+    sides = _CONTRAST.split(report)
+    if len(sides) != 2:
+        return None
+    good = re.fullmatch(rf"(?:I|[Ww]e) can ([a-z ]+?) {_CONTEXT},?", sides[0].rstrip())
+    bad = re.fullmatch(
+        rf"doing (?:that|so|the same) {_CONTEXT} (?:throws|raises an error)", sides[1].lstrip()
+    )
+    if (
+        not good
+        or not bad
+        or re.search(r"\b(?:in|while|during|and|or|after|before|instead)\b", good[1])
+    ):
+        return None
+    action = set(_terms(good[1].removesuffix(" directly")))
+    success, failure = set(_terms(good[2])), set(_terms(bad[1]))
+    if (
+        len(action) < 2
+        or not success
+        or not failure
+        or success == failure
+        or not (success | failure).isdisjoint(action)
+    ):
+        return None
+    return _Repeated(ask[1] or ask[4] or ask[5], action, success, failure)
+
+
 class _SourceQuery(NamedTuple):
     parts: list[tuple[bytes, ...]]
     modifiers: set[bytes]
     terms: list[bytes]
     anchor: str
     prose: str
+    repeated: _Repeated | None
 
 
 def _source_query(query: str) -> _SourceQuery | None:
@@ -246,17 +295,22 @@ def _source_query(query: str) -> _SourceQuery | None:
     if len(query) > 256 or not query.isprintable() or not _question(query):
         return None
     parts, modifiers = _parts(query)
+    repeated = _repeated_action(query)
+    if repeated:
+        parts = [tuple(_terms(query))]
     terms = sorted({term for part in parts for term in part})
     anchors = set(_ordered_anchors(query))
     # Exempt only the grammatical occurrence. A later "when I is set" still counts.
     prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+    if repeated and prose.startswith("I "):
+        prose = "i" + prose[1:]
     anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
     if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
         return None
     anchor = next(iter(anchors), "")
     if anchor and len(set(terms).difference(_terms(anchor))) < 2:
         return None
-    return _SourceQuery(parts, modifiers, terms, anchor, prose)
+    return _SourceQuery(parts, modifiers, terms, anchor, prose, repeated)
 
 
 def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
@@ -955,6 +1009,16 @@ class SourceCatalog:
         if not evidence or evidence[0] != best.doc.path or best.lead != _LEAD:
             return False
         question = request.prose
+        if repeat := request.repeated:
+            return (
+                repeat.name == anchor
+                and not _DEFINITION.search(question)
+                and (repeat.action | repeat.failure) <= evidence[1]
+                and repeat.success <= best.doc.positions.keys()
+                and repeat.success.isdisjoint(evidence[1])
+                and len((repeat.action | repeat.failure) - set(_terms(anchor))) >= 2
+                and all(best.passage > _LEAD * r.passage for r in rivals)
+            )
         match = _FAILURE_SITE.search(question)
         if (
             not match
@@ -1230,7 +1294,7 @@ class SourceCatalog:
         return stage_paths(query, self._stages, _digest)
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
-        parts, modifiers, terms, anchor, prose = request
+        parts, modifiers, terms, anchor, prose, repeated = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}
@@ -1244,6 +1308,8 @@ class SourceCatalog:
         if not best.supported or not modifiers.issubset(best.doc.positions):
             return ()
         guarded = self._error_location(request, best, rivals)
+        if repeated and not guarded:
+            return ()
         # Only direct guard evidence can explain a failure described in other words.
         if not guarded and any(w in self._weights and w not in best.doc.positions for w in terms):
             return ()
