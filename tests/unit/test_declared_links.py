@@ -4,11 +4,13 @@ itself, a URL in fenced code or the frontmatter stated, a URL that keeps the Mar
 emphasis closing it, a contact in a person field or in a URL written as a link, plain or
 percent-encoded, a contact URL counted again each time the text repeats it, a link to a
 person written while person edges are off, whatever the rule's `to`, a field's values
-cut past their bound with no count, a scan that is not linear in the text, and a
-metadata field named `text` sharing an asserter with the links the text states."""
+cut past their bound with no count, a URL past the address bound linked, or dropped
+with no count, a scan that is not linear in the text, and a metadata field named `text`
+sharing an asserter with the links the text states."""
 
 from __future__ import annotations
 
+import signal
 import time
 from typing import Any
 
@@ -20,6 +22,7 @@ from server.knowledge.domain.declared_links import STATED_URLS_MAX, declared, st
 from server.knowledge.domain.item_links import (
     Authority,
     Basis,
+    Contribution,
     DeriveInput,
     ItemRef,
     LinkAssertion,
@@ -31,7 +34,7 @@ from server.knowledge.domain.source_profile import (
     StoredProfile,
 )
 from tests.fixtures.links.adversarial_re2 import SIZE, inputs
-from tests.unit.code_fixtures import assert_linear
+from tests.unit.code_fixtures import assert_linear, untraced
 
 OWNER = "https://tracker.example.com/acme/41"
 CHANGE = "https://code.example.com/acme/app/changes/9"
@@ -254,28 +257,59 @@ def test_field_text_and_stated_text_are_two_rows() -> None:
     assert len({owned_key(a, "acme") for a in links}) == 2
 
 
+# Far longer than a linear scan of a mebibyte takes on a loaded runner; a pattern that
+# backtracks would otherwise hang the job instead of failing the case.
+_CAP_S = 60.0
+
+
+def _timed_out(signum: int, frame: object) -> None:
+    raise TimeoutError(f"one scan took over {_CAP_S}s")
+
+
+def _scan(text: str) -> tuple[Contribution, float]:
+    """The links `text` states and this process's CPU seconds for the one read of them,
+    which is stopped past `_CAP_S`."""
+    inp = _input(text)
+    previous = signal.signal(signal.SIGALRM, _timed_out)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, _CAP_S)
+        started = time.process_time()
+        got = stated(inp)
+        return got, time.process_time() - started
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def test_contact_check_is_linear_over_long_urls() -> None:
     """Every URL at the address bound, each with an `@` that names no contact: a contact
-    search that backtracks over a URL's leading run reads each one quadratically."""
+    search that backtracks over a URL's leading run reads each one quadratically. A bound
+    in CPU seconds, timed untraced: this cost grows with a URL's length, which a ratio
+    over the text's size does not see."""
     url = "https://example.com/{:04d}/" + "a" * 2_000 + "@"
     n = SIZE // len(url)
     text = " ".join(url.format(i) for i in range(n))
-    started = time.monotonic()
-    got = stated(_input(text))
-    assert time.monotonic() - started < 1.0
+    with untraced():
+        got, spent = _scan(text)
+    assert spent < 1.0
     assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": n - STATED_URLS_MAX}
 
 
-def _scan_cpu(text: str) -> float:
-    """This process's CPU seconds for one read of the links `text` states."""
-    inp = _input(text)
-    started = time.process_time()
-    stated(inp)
-    return time.process_time() - started
+def _distinct(url: str) -> str:
+    """`SIZE` characters of `url` formatted with each number from 0, one to a word."""
+    return "".join(url.format(i) + " " for i in range(SIZE // len(url) + 1))[:SIZE]
 
 
-# The adversarial inputs, and one URL as long as the text.
-_SCANNED = {**inputs(), "one_url": "https://" + "a" * (SIZE - 8)}
+# The adversarial inputs, one URL as long as the text, and short URLs that are each
+# another address: a set of the addresses read so far that is copied at each URL costs
+# the square of their number. The first fills the linked and cut addresses, the second
+# the ones dropped for a contact.
+_SCANNED = {
+    **inputs(),
+    "one_url": "https://" + "a" * (SIZE - 8),
+    "distinct_urls": _distinct("https://w.example/{:07d}"),
+    "distinct_contact_urls": _distinct("https://w.example/{:07d}?to=a@b.example"),
+}
 
 
 @pytest.mark.parametrize("name", sorted(_SCANNED))
@@ -285,4 +319,4 @@ def test_url_scan_is_linear_on_1_mib_adversarial_input(name: str) -> None:
     a time, which takes several times as long on a slow runner as on a fast one."""
     text = _SCANNED[name]
     assert len(text) == SIZE
-    assert_linear(lambda n: _scan_cpu(text[:n]), SIZE // 4, SIZE, floor=0.05)
+    assert_linear(lambda n: _scan(text[:n])[1], SIZE // 4, SIZE, floor=0.05)
