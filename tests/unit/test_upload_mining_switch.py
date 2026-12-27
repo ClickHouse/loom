@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, machines
+from server.auth import authz
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.identity.api.models_collections import CollectionSettingsSetInput
@@ -20,16 +20,9 @@ from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.domain.mining import MINE_UPLOADS_MIGRATION
 from tests.unit.test_namespace_register_preserve import _existing
 from tests.unit.test_namespace_user_corrections import _Fleet, _register
+from tests.unit.test_namespace_user_corrections import fleet as fleet  # the fixture
 
 COLLECTION = "col-meetings"
-
-
-@pytest.fixture
-def fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
-    seen = _Fleet()
-    monkeypatch.setattr(machines, "fleet_at", seen.fleet_at)
-    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "o@x")
-    return seen
 
 
 def _refused_for_the_rollout(refused: pytest.ExceptionInfo[OverloadedError]) -> bool:

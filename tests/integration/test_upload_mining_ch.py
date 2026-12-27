@@ -2,14 +2,17 @@
 whose `mine_uploads` is on is mined by the decision mining worker's pass, with no other
 step, into decisions whose quotes carry the turn and its offset into the recording; the
 pass's model calls book in `cost.summary` to the collection's uploads, named "Uploaded
-files in <collection>". In a collection with the switch off the same upload is not mined.
+files in <collection>" in a read of the collection and in Health's org-wide read of the
+worker's spend, which finds the uploads' namespace from their mining rows. In a
+collection with the switch off the same upload is not mined.
 
 The ingest job and the worker's pass run in this process, as a worker runs them, under
 the fake model chosen on purpose; the switch, the upload and the summary go over HTTP.
 
 A defect these fail on: an upload left out of the scan or the backfill, a source's copy
 rule applied to an upload, a quote stored without its turn's offset, a call booked to no
-source or to an id `cost.summary` cannot name, and an upload mined with the switch off.
+source or to an id `cost.summary` cannot name for one namespace or org-wide, and an upload
+mined with the switch off.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -26,6 +29,7 @@ import pytest
 
 from server.knowledge.app import decision_mining
 from server.knowledge.domain import mining
+from server.knowledge.store import decision_mining as mining_store
 from server.memory.domain.lineage import quotes_from_json
 from tests.integration import _lineage as lineage
 from tests.integration._in_process import run
@@ -107,12 +111,13 @@ def test_an_uploaded_transcript_is_mined_into_decisions_with_offsets(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """Fails when the upload is not mined by the pass, a quote of its decision lacks Ana's
-    turn or its offset, or `cost.summary` does not name the uploads its calls book to."""
+    turn or its offset, or `cost.summary` does not name the uploads its calls book to, in a
+    read of the collection or in the org-wide read Health's spend panel makes."""
     org, col, uri, token = _setup(control_plane_url, mint_test_token, mine=True)
     result = run(lambda: _pass(org))
     assert (result.mined, result.failed, result.errors) == (1, 0, []), result
     uploads = mining.uploads_source_id(org, col)
-    rows = run(lambda: decision_mining.store.rows_of(org, [(uploads, col, uri)]))
+    rows = run(lambda: mining_store.rows_of(org, [(uploads, col, uri)]))
     [row] = rows.values()
     assert (row.namespace, row.origin, row.state) == (col, "meeting", "mined"), row
 
@@ -123,18 +128,31 @@ def test_an_uploaded_transcript_is_mined_into_decisions_with_offsets(
     assert any((q.speaker, q.offset_start_ms) == ("Ana Ruiz", 1000) for q in quotes), quotes
 
     today = datetime.now(UTC).date().isoformat()
+    window = {"org": org, "from_date": today, "to_date": today}
     with _client(control_plane_url, token) as c:
-        summary = _post(
-            c,
-            "cost.summary",
-            {
-                "org": org,
-                "namespace": col,
-                "from_date": today,
-                "to_date": today,
-                "group_by": ["source"],
-            },
-        )
+        summary = _post(c, "cost.summary", {**window, "namespace": col, "group_by": ["source"]})
+    by_source = {r["source"]: r for r in summary["rows"]}
+    assert uploads in by_source, summary["rows"]
+    assert by_source[uploads]["source_name"] == f"Uploaded files in {col}"
+
+    # Health's spend panel reads the org whole, here as Ana with the org admin claim: her
+    # creator grant admits the collection, and the uploads' namespace comes from their
+    # mining rows.
+    org_admin = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "admin"],
+        subject="ana@example.com",
+        is_service_account=False,
+    )
+    org_wide = {
+        **window,
+        "namespace": None,
+        "operation": f"worker.{decision_mining.WORKER}",
+        "group_by": ["source", "day"],
+    }
+    with _client(control_plane_url, org_admin) as c:
+        summary = _post(c, "cost.summary", org_wide)
     by_source = {r["source"]: r for r in summary["rows"]}
     assert uploads in by_source, summary["rows"]
     assert by_source[uploads]["source_name"] == f"Uploaded files in {col}"
@@ -147,5 +165,5 @@ def test_an_upload_is_not_mined_with_the_switch_off(
     result = run(lambda: _pass(org))
     assert (result.discovered, result.mined) == (0, 0), result
     uploads = mining.uploads_source_id(org, col)
-    assert run(lambda: decision_mining.store.rows_of(org, [(uploads, col, uri)])) == {}
+    assert run(lambda: mining_store.rows_of(org, [(uploads, col, uri)])) == {}
     assert run(lambda: lineage.edges(org, namespace=col, source_uri=uri)) == []
