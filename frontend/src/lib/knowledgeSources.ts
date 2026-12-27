@@ -3550,6 +3550,10 @@ export function sharedOnlyKind(kind: string): boolean {
   return kind === "github" || kind === "recording" || kind === "slack";
 }
 
+/** The opening of a recording source's description, whatever its scope. */
+const RECORDING_CREDENTIAL =
+  "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
+
 /** What the form says about each kind: the dialog's description, what a passed check
  *  read, and what to ask for when no credential is typed. */
 export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCredential: string }> = {
@@ -3578,8 +3582,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     noCredential: "Paste the integration token.",
   },
   recording: {
-    about:
-      "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes; Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.",
+    about: `${RECORDING_CREDENTIAL} Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.`,
     reads: "The credential reads the meetings",
     noCredential: "Paste the read-only credential.",
   },
@@ -4624,12 +4627,10 @@ export function needsParticipantsNotice(f: Pick<SourceForm, "kind" | "recordingS
 
 /** What the add form says of a recording source before anything is typed, by scope. */
 export function recordingAbout(scope: RecordingScope): string {
-  const credential =
-    "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
   if (scope === "users")
-    return `${credential} Loom checks the credential and the first 20 people before anything is stored.`;
+    return `${RECORDING_CREDENTIAL} Loom checks the credential and the first 20 people before anything is stored.`;
   if (scope === "account")
-    return `${credential} Loom checks the credential and counts the account's active users before anything is stored.`;
+    return `${RECORDING_CREDENTIAL} Loom checks the credential and counts the account's active users before anything is stored.`;
   return KIND_FORM.recording.about;
 }
 

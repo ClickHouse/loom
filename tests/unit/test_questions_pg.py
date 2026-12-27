@@ -22,6 +22,7 @@ from server.tasks.app import common
 from server.tasks.domain.questions import QUESTION_COLUMNS, QUESTION_KIND
 from server.tasks.store import pg_tasks, repo
 from server.tasks.store import questions as store
+from server.tasks.store.rows import NONE_LEFT_OUT
 from tests.unit.test_questions_answer import answer
 from tests.unit.test_questions_ask import (  # noqa: F401 — fixtures
     World,
@@ -140,6 +141,12 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> _Sent:
     return sent
 
 
+def _record() -> dict[str, Any]:
+    """A stored task with no value, but for the columns Postgres keeps NOT NULL that a
+    read converts."""
+    return dict.fromkeys(pg_tasks.COLUMNS) | {"item_set_id": 0}
+
+
 async def test_a_runs_questions_read_by_its_run_id(sent: _Sent) -> None:
     ch = _NoClickHouse()
     await store.open_for_run(ORG, "team", "run-1", limit=6, ch=ch)  # type: ignore[arg-type]
@@ -150,7 +157,7 @@ async def test_a_runs_questions_read_by_its_run_id(sent: _Sent) -> None:
     sent.clear()
     task_id = uuid.uuid4()
     sent.answer = [
-        dict.fromkeys(pg_tasks.COLUMNS)
+        _record()
         | {"task_id": task_id, "created_at": AWARE, "updated_at": AWARE}
         | {"q_addressed_to": "human:maya@x.test"}
     ]
@@ -242,7 +249,7 @@ async def test_a_read_in_an_inbox_finds_no_task_of_another(
     """A poll's hinted read: a question of another inbox is not found there, so the poll
     counts its miss and reads by the id alone."""
     task_id = uuid.uuid4()
-    record = dict.fromkeys(pg_tasks.COLUMNS) | {"task_id": task_id, "inbox": "questions-team"}
+    record = _record() | {"task_id": task_id, "inbox": "questions-team"}
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         return record
@@ -257,22 +264,26 @@ async def test_a_read_in_an_inbox_finds_no_task_of_another(
 
 
 async def test_a_list_for_me_leaves_out_the_questions_for_another_person(sent: _Sent) -> None:
-    await repo.list_tasks(ORG, inbox="questions-team", for_me=["human:maya@x.test", "b\x00"])
+    await repo.list_tasks(
+        ORG, inbox="questions-team", for_me=["human:maya@x.test", "b\x00"], left_out=NONE_LEFT_OUT
+    )
     ((sql, args),) = sent
     assert "(kind <> 'question' OR q_addressed_to = '' OR q_addressed_to = ANY($2::text[]))" in sql
     assert args[1] == ["human:maya@x.test"]
     sent.clear()
-    await repo.list_tasks(ORG, inbox="questions-team")
+    await repo.list_tasks(ORG, inbox="questions-team", left_out=NONE_LEFT_OUT)
     assert "q_addressed_to = ANY" not in sent[0][0]
 
 
 async def test_a_list_answers_a_question_column_only_when_named(sent: _Sent) -> None:
-    record = {**dict.fromkeys(pg_tasks.COLUMNS), "title": "t", "q_addressed_to": "human:maya"}
+    record = _record() | {"title": "t", "q_addressed_to": "human:maya"}
     sent.answer = [{**record, "q_run_id": "run-1", "q_run_namespace": "team"}]
-    (row,) = await repo.list_tasks(ORG, inbox="questions-team", fields=["q_addressed_to", "title"])
+    (row,) = await repo.list_tasks(
+        ORG, inbox="questions-team", fields=["q_addressed_to", "title"], left_out=NONE_LEFT_OUT
+    )
     assert row["q_addressed_to"] == "human:maya" and row["title"] == "t"
     assert "q_run_id" not in row and "brief" not in row
-    (row,) = await repo.list_tasks(ORG, inbox="questions-team")
+    (row,) = await repo.list_tasks(ORG, inbox="questions-team", left_out=NONE_LEFT_OUT)
     assert "q_addressed_to" not in row and row["title"] == "t"
 
 

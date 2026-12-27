@@ -2447,8 +2447,9 @@ async def owned_ends(
     label columns and serves none of them, and the closure readers (`closing._closure`)
     serve rows owned under `code:closing/`, which carry no label columns and where a
     caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
-    rows at most in all. ValueError for an empty class or an empty entry of one, which
-    would read other writers' rows."""
+    rows at most in all. Each row is filed under each spelling of its end in `ends`, since
+    the end is stored canonical (`addresses.canonical`). ValueError for an empty class or
+    an empty entry of one, which would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
@@ -2464,19 +2465,26 @@ async def owned_ends(
             limit=limit,
         )
     out: dict[str, list[OwnedEnd]] = {e: [] for e in ends}
+    spellings: dict[int, list[str]] = {}
+    for e in out:
+        spellings.setdefault(key(org, e), []).append(e)
+    filed: dict[str, list[str]] = {}  # each stored end's spellings, keyed once an end
     for r in rows:
-        out.setdefault(str(r["end_address"]), []).append(
-            OwnedEnd(
-                str(r["owner_uri"]),
-                str(r["asserter"]),
-                str(r["other_address"]),
-                Authority(str(r["authority"])),
-                dict(r["attributes"] or {}),
-                int(r["asserted_revision"]),
-                int(r.get("label_set_id") or 0),
-                tuple(r.get("reach_removed") or ()),
-            )
+        at = str(r["end_address"])
+        if at not in filed:
+            filed[at] = spellings.get(key(org, at), [])
+        end = OwnedEnd(
+            str(r["owner_uri"]),
+            str(r["asserter"]),
+            str(r["other_address"]),
+            Authority(str(r["authority"])),
+            dict(r["attributes"] or {}),
+            int(r["asserted_revision"]),
+            int(r.get("label_set_id") or 0),
+            tuple(r.get("reach_removed") or ()),
         )
+        for e in filed[at]:
+            out[e].append(end)
     return out
 
 

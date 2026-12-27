@@ -202,11 +202,14 @@ async def test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal
 async def test_a_scrub_left_by_a_held_meetings_mining_fails_its_try(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when the failed keep skips the cache drop: the restamp before it already
+    changed the decision, so a cached answer may still quote the person."""
     world, _se = await _world(monkeypatch, held=True)
     _placed_onto(world)
     world.stamp_left = 1
     with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
         await speaker_saga.after_mined("o", "eng", URI)
+    assert world.calls[-1] == "drop_caches"
 
 
 async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(

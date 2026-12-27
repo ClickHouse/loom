@@ -346,6 +346,21 @@ class TurnControls(NamedTuple):
     policy: screening.ScreenPolicy
     unfurl: UnfurlConfig | None
 
+    @classmethod
+    def of(cls, src: KnowledgeSource, controls: Controls) -> TurnControls:
+        """What a write of `src`'s copy applies of its `controls`."""
+        return cls(
+            controls,
+            screening.policy_for(controls, source_name=src.name),
+            unfurl_option(src, controls),
+        )
+
+
+def copy_bound_s(src: KnowledgeSource, config: AssignedSourceConfig) -> int:
+    """`src`'s bound on a copy's list, in seconds: its assignment's (`assigned_bound_s`)
+    for a mirrored source, 0 for a namespace source."""
+    return assigned_bound_s(config) if src.access == MIRRORED_ACCESS else 0
+
 
 # A turn's controls, by source and holder: its puts read the source's controls and
 # compile its allow patterns and unfurl option once, and screen, gate and unfurl under
@@ -1402,7 +1417,7 @@ async def current(
         home = await mirrors.assigned_home(src)
     if src.access == MIRRORED_ACCESS and home:
         src = dataclasses.replace(src, mirror=home)  # `domain.home` reads it
-    bound = assigned_bound_s(config) if src.access == MIRRORED_ACCESS else 0
+    bound = copy_bound_s(src, config)
     detail = domain.json_object(stored.get("detail", ""))
     if claimed == IDENTITIES:
         identities = schedule.identity_state(detail)
@@ -2879,11 +2894,7 @@ async def turn_controls(turn: Turn) -> TurnControls:
             controls = await source_controls.controls_of(src)
         except ControlsUnreadable as e:
             raise PreconditionFailedError(UNREAD_TEXT, reason="retention_unreadable") from e
-        cached = TurnControls(
-            controls,
-            screening.policy_for(controls, source_name=src.name),
-            unfurl_option(src, controls),
-        )
+        cached = TurnControls.of(src, controls)
         _turn_controls.put(key, cached)
     return cached
 
@@ -3311,13 +3322,8 @@ class CopyRoom:
         fits: a copy the source holds and the access probe always fit, and a new copy fits
         while the copies are under the source's cap, and is then counted.
         SOURCE_ADDRESS_TAKEN when a document the source does not own is at the address."""
-        if held is not None:
-            if held["actor"] != SYNC_WORKER_ACTOR:
-                raise SourceAddressTakenError(
-                    "a document the source does not own is at this document's address"
-                )
-            return True
-        if uri == self._probe:
+        _refuse_taken(held)
+        if held is not None or uri == self._probe:
             return True
         if self._copies is None:
             src = self._src
@@ -3451,11 +3457,17 @@ async def held_copy(org: str, copy: Copy) -> dict[str, Any] | None:
     consistency: SOURCE_ADDRESS_TAKEN when another writer's."""
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(org, copy.home, copy.uri)
+    _refuse_taken(held)
+    return held
+
+
+def _refuse_taken(held: dict[str, Any] | None) -> None:
+    """SOURCE_ADDRESS_TAKEN when `held`, the live document at a copy's address, is another
+    writer's; nothing for none."""
     if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
         raise SourceAddressTakenError(
             "a document the source does not own is at this document's address"
         )
-    return held
 
 
 async def write_copy(

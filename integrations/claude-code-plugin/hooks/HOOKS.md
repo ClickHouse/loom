@@ -2281,9 +2281,11 @@ in.
   as any other prompt's.
   The hook skips a standalone status question such as "Which pull requests
   are open?" or "Did the tests pass?" before looking up the checkout.
-  It also skips standalone instructions like "Commit and push" and "Open a
-  draft pull request". A request to fix a failure or work on a named file
-  in the same message still qualifies for code lookup. Memory recall keeps
+  It also skips short standalone instructions like "Commit and push",
+  "Open a draft pull request", "Run the tests again" or "Find the bug and
+  fix it". These instructions give the index no code or symptom to look up.
+  The hook checks the whole prompt. A second sentence that describes the
+  failure or names a file still qualifies for lookup. Memory recall keeps
   its own rules.
 
   For a search in an indexed checkout, one code.search for the request (a

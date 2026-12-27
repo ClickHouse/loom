@@ -2169,10 +2169,11 @@ the rule, and the owners to spell the type with). A server with
 `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the prose of the
 text sent with its lines, without the code it pastes.
 
-The code hook skips standalone instructions such as "Commit and push" and
-"Open a draft pull request" before looking up the checkout. A prompt that
-also asks for a code change still qualifies for lookup. Memory recall keeps
-its own rules.
+The code hook skips short standalone instructions such as "Commit and push",
+"Run the tests again" and "Find the bug and fix it" before looking up the
+checkout. The last example gives the index no symptom to search for.
+"Find the bug and fix it. The parser leaks memory" still qualifies for lookup.
+Memory recall keeps its own rules.
 
 | Install option     | Variable                | Default | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ------------------ | ----------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

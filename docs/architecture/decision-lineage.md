@@ -292,12 +292,12 @@ versions they support: the active record comes from the people read, or from the
 from one statement per namespace beside one on `loom.decision_proposals`. A read of them that fails leaves those
 decisions' edges out and names `decision_trust: edges_unread`, as a failed edge read does. The flags on the decision's
 text come from the edge that stated it (stance `states` or `changes`), ranked the same way, and the flags on the quote
-from the edge that speaks, whose quote is served. The block holds that edge's first quote,
-the speaker, time, offset and link `quote_out` serves, and the quoted document's title and address. It is served only
-when that document's facts were read and the caller reads its namespace, so a hit never names a document its caller
-cannot read, and a copy the namespace's reads withhold has no facts. The quoted words stay on the single-row reads. With
-the facts read, a check flag on a later recording file names the file count ("0:05 into recording 2 of 2") to a reader
-of the document, as `memory.get` does, and only the file number to a reader of the decision alone.
+from the edge that speaks, whose quote is served. The block holds that edge's first quote, the speaker, time, offset and
+link `quote_out` serves, and the quoted document's title and address. It is served only when that document's facts were
+read and the caller reads its namespace, so a hit never names a document its caller cannot read, and a copy the
+namespace's reads withhold has no facts. The quoted words stay on the single-row reads. With the facts read, a check
+flag on a later recording file names the file count ("0:05 into recording 2 of 2") to a reader of the document, as
+`memory.get` does, and only the file number to a reader of the decision alone.
 
 The reads run under the guidance step's bound. Past it, the hit is served without `quote` and `degraded` names
 `decision_trust: item_facts_unread`, or `decision_trust: quoted_facts_unread` when the bound ran out, or the read
@@ -325,10 +325,10 @@ filters (`server/memory/domain/decision_filters.py`):
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
   edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the
   edges' condition leaves out those whose one version is a proposal of the namespaces read. `recorded` keeps decisions
-  with no such edge: those `decision.record` wrote, and mined ones whose sources are all gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags. The row's key
-  is held in `identity()`, so the edges filter the rows without going to the primary index: ClickHouse prepares a
-  subquery's set for the index at a cost that grows faster than the set, and an origin's edges can be most of a
-  namespace's decisions.
+  with no such edge: those `decision.record` wrote, and mined ones whose sources are all gone. No origin tag is written:
+  a tags-only write is a new memory version of every decision it tags. The row's key is held in `identity()`, so the
+  edges filter the rows without going to the primary index: ClickHouse prepares a subquery's set for the index at a cost
+  that grows faster than the set, and an origin's edges can be most of a namespace's decisions.
 - **`since` and `until`** bound when a decision was said: its `valid_at`, else when it was written. `until` before
   `since` is refused (`DATE_RANGE_EMPTY`).
 
@@ -1264,7 +1264,8 @@ keyed person's address as the reader's own reach resolves it
 (`person_identity.addresses`, through `decision_people_resolve.served_addresses`), in one
 lookup for the page that makes no read when no person of the page holds keys; a failed
 lookup serves no address and notes `decision_people: person_unread`. The answer of
-`decision.record` also names, in `people.unlinked`, the persons stored as a name alone.
+`decision.record` also names, in `people.unlinked`, the persons stored as a name alone,
+except a `self` decision maker: the writer, which no sent address links.
 
 The evidence check (`server/memory/app/decision_evidence.py`) runs before the call reads
 the decision or writes anything, once the decision's fields pass the blacklist. It reads
@@ -1541,7 +1542,12 @@ person stands behind unless a provider's terms took its source. When the row wou
 to the version left while a lock refuses its change of value, nothing is written: a
 privacy removal sends the decision whole to the delete, which no lock holds back, and
 any other removal waits until the lock lapses without keeping the namespace behind: the
-key's live edge at the gone document brings it back at the namespace's next sweep. Then:
+key's live edge at the gone document brings it back at the namespace's next sweep. When
+the plan makes another version active while an own edge names no version (one written
+before versions were tagged, which supports whichever version is active), that edge is
+first pinned to the active version, as a placement pins it, and the key is planned again
+at the next pass: a replay after the settle would read it as a source of the new one.
+Then:
 
 1. The records of the versions that stay and change are restamped
    (`records.restamp_records`): an emptied people field in the erasure form, which
@@ -1676,6 +1682,10 @@ the decision's next lineage event, which sends the whole set again.
   the write failed) for its next call. It then sends, with `erase`, the set of each
   decision whose `restates` or `revises` link names a purged one, without that link; a
   holder's set that is not sent is logged, and its link names a key no read resolves.
+- **`decision.outcome` and a reviewer's correction** send the set of a mined decision
+  once they wrote its new version, after the review lease the correction held is
+  released, so the version's `supersedes` link is in place. A set not sent is logged and
+  waits for the decision's next lineage event.
 
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`: the versions marks and migration 462) and runs the link
