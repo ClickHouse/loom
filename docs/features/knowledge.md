@@ -6854,6 +6854,7 @@ off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts
 | `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                            | yes           |
 | `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-after-a-restart)) | no            |
 | `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                             | yes           |
+| `below_min_size`   | the namespace follows the documents default, `hnsw`, and holds fewer chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, so no graph is built for it ([document vector search method](document-vector-search.md))                                                              | no            |
 
 A filtered search reads the index when its filters keep at least
 `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
@@ -7283,7 +7284,11 @@ what it names:
 
 When the finding records cannot be read, a link with a finding at an end or owned by one
 counts for neither filter, and the answer's `degraded` names
-`knowledge: finding_records_unread`.
+`knowledge: finding_records_unread`. A link with a mined decision at an end, such as the
+`decided_in` link from a document to a decision mined from it, counts only where the
+decision is shown to you as a node of a links read (below); when the decisions cannot be
+read, such a link counts for neither filter and `degraded` names
+`knowledge: decisions_unread`.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -8365,8 +8370,10 @@ or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
 `suggested` or `unresolved`) and the `rule` that picked one record when one did
 ([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
 `address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
-of source that wrote it, `document`, an entity's kind, or `record` for an agent's finding,
-read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links)),
+of source that wrote it, `document`, an entity's kind, `record` for an agent's finding,
+read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links),
+or `decision` for a decision mined from documents, or one of its versions, read with
+`memory.record.query` of the `decision` schema),
 `namespace`, `source_class` (where its text came from, as a document read names it; left
 out for an entity) and `state`: `live`; `revised` when a link that found it names an
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
@@ -8381,6 +8388,21 @@ the links to one address find items in different namespaces, all of them name th
 live item a link finds in key order (below), else the first deleted one. When the finding
 records cannot be read, the answer leaves out every link that has a finding at an end or is
 owned by one, and `degraded` names `knowledge: finding_records_unread`.
+
+A mined decision is a node of kind `decision`, titled with the outcome of the version it
+names (at most 120 characters), linked from each document it was decided in
+(`decided_in`, `decided_from` from the decision), from each version to the one said
+before it (`supersedes`) and to a matching decision of another namespace when the default
+answer sets of the two namespaces list each other (`restates` or `revises`). A decision
+mined before the server kept these links gains them when a later mining of its document
+finds it still stated or revises it. It is shown only when you read its namespace whole,
+with a token not bounded to one user, and while the decision is served (not deleted or
+marked wrong); a version also needs that version kept. A decision marked `high` is shown
+with no title: read its words by id. A link to a decision you are not shown is left out
+before anything is counted, as any link you cannot read is. When the decisions cannot be
+read, the answer leaves out every link with a decision at an end and `degraded` names
+`knowledge: decisions_unread`
+([lineage links](../architecture/decision-lineage.md#lineage-links)).
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
