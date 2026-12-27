@@ -1395,12 +1395,12 @@ the decision's next lineage event, which sends the whole set again.
   holder's set that is not sent is logged, and its link names a key no read resolves.
 
 Links are written once every live server sends and deletes them
-(`decision_gates.links_ready`: the versions marks and migration 461) and runs the link
+(`decision_gates.links_ready`: the versions marks and migration 462) and runs the link
 writers (`links_open`). An older build's purge and privacy cascade leave the links of
 what they remove, so this build writes none while one serves. No pass sends the sets of
 the decisions mined before the gates opened: each gains its links at its next lineage
 event, so a document mined only before then lists none of its decisions until it is
-mined again or the cascade acts on them. A rollback below migration 461 after links were
+mined again or the cascade acts on them. A rollback below migration 462 after links were
 written leaves rows behind: a privacy removal that reaches a mined decision while the
 fleet reads behind, on the older build or on this one, which then sends no set, leaves
 the decision's `decided_in` row naming the removed item, and no later event of the
