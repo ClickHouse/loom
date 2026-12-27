@@ -28,6 +28,7 @@ from server.memory.api.models_crud import (
     MemoryListOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.api.models_trust import (
@@ -97,6 +98,7 @@ _NOT_ON_A_PLAIN_READ = {
     "shared",  # only on a read with include_shared
     "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "label",  # only on a labelled row
     "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
     "protected",  # only on a memory the namespace's protection covers
@@ -110,12 +112,14 @@ _NOT_ON_A_PLAIN_READ = {
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind; `protected` on a memory the namespace's protection does not cover;
 # `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
-# refuse or that was not checked, and the private note's fields on any other row.
+# refuse or that was not checked; `label` on a row with no label, and the private note's
+# fields on any other row.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
+    "label",
     "instruction_refs",
     "kind_state",
     "protected",
@@ -156,6 +160,24 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert "events" not in _get_out().model_dump(mode="json")
     ref = EventRef(ref="#1", kind="pr", state="merged", marks=True)
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
+
+
+def test_a_label_rides_only_on_a_labelled_row() -> None:
+    """A row with no label answers with no `label` key, so none reads as labelled; a
+    labelled row's get and list entry name the namespaces a reader must read."""
+    served = {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert "label" not in _get_out().model_dump(mode="json")
+    labelled = _get_out(label=LabelView(namespaces=["hr"]))
+    assert labelled.model_dump(mode="json")["label"] == served
+    entry = _MemoryListEntry(
+        memory_key="lesson_1",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        label=LabelView(namespaces=["hr"]),
+    )
+    assert entry.model_dump(mode="json")["label"] == served
 
 
 def test_get_files_ride_only_when_the_memory_names_one() -> None:

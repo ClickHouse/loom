@@ -147,20 +147,18 @@ async def _single_search(
     from server.code.app import search_memo as memo
 
     rerank = await _request_rerank(input, org, ns)
-    memo_key = memo.key_for(
-        input.model_copy(update={"bodies": bodies}),
-        embedding_model=embedding_model,
-        rerank=rerank,
-        token_budget=token_budget,
-        recent_dirs=recent_dirs,
-        thresholds=(abstain_threshold, noise_floor, confident_similarity),
-        shipment=across.applied or "",
-    )
+    memo_key = None
     # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
-    memo_on = (
-        bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids
-    )
-    if memo_on:
+    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
+        memo_key = memo.key_for(
+            input.model_copy(update={"bodies": bodies}),
+            embedding_model=embedding_model,
+            rerank=rerank,
+            token_budget=token_budget,
+            recent_dirs=recent_dirs,
+            thresholds=(abstain_threshold, noise_floor, confident_similarity),
+            shipment=across.applied or "",
+        )
         with code_span("search.memo_probe"):
             hit = await memo.get(org, ns, memo_key)
         if hit is not None:
@@ -187,6 +185,7 @@ async def _single_search(
             focus_paths=input.focus_paths or None,
             delivered_ranges=input.delivered_ranges if not input.fresh else None,
             rerank_endpoint=rerank,
+            allow_source_pick=input.allow_source_pick,
             embedder=embedder,
             abstain_threshold=abstain_threshold,
             kind_prior=input.kind_prior,
@@ -239,7 +238,7 @@ async def _single_search(
         res,
         started=started,
         embedding_model=embedding_model,
-        memo_key=memo_key if memo_on else None,
+        memo_key=memo_key,
         scope=scope,
         pool_noted=pool_noted,
         across=across,
@@ -1147,6 +1146,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "vector_model",
         "deadline_ms",
         connectivity=input.connectivity if input.connectivity != "off" else None,
+        allow_source_pick=input.allow_source_pick or None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

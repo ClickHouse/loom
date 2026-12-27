@@ -8,13 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _parts, _root, _spelling
-
-_QUALIFIER = re.compile(
-    r"\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|unless|"
-    r"without|but|rather\s+than|instead\s+of|(?:and|or)\s+(?:how|why|what|which|where|who))\b",
-    re.I,
-)
+from loom.file_selection import _incidental_file, _needs_context, _parts, _root, _spelling
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -203,7 +197,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     """Check competing filenames and directories before suggesting a declaration."""
     # A module can name the subject without implementing the condition on it.
     # Leave those questions to source passages or the live index.
-    if _QUALIFIER.search(query):
+    if _needs_context(query):
         return ()
     words = re.findall(r"[a-zA-Z]{3,}", query.lower())
     roots = {_root(word) for word in words}
@@ -226,7 +220,9 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
         if key in roots or (len(stem) >= 4 and any(w.startswith(stem) for w in words)):
             competing.add(module.path)
-            if key in module.names or (pair and _supports(words, module)):
+            if (
+                key in module.names or (pair and _supports(words, module))
+            ) and not _incidental_file(query, stem):
                 winner = module.path
     terms = set(_terms(roots))
     phrases = [

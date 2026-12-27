@@ -624,9 +624,11 @@ call or an earlier one tombstoned it, is deleted with lightweight deletes, the e
 first. The deletes run inside the governance path `store.derived` ([governance
 journal](../reference/governance-journal.md)), since they finish replacing the decision's
 set; the reads that choose those keys are decision reads, and `[]` with `erase` leaves no
-row the decision owns. No Loom path calls the writer: a test holds the list of modules
-that may call it, which is empty, and checks that only the link writer passes `lineage` to
-`normalise` or `plan`.
+row the decision owns. One module calls the writer,
+`server/memory/app/decision_lineage_links.py`, on each lineage event of a mined decision
+([lineage links](decision-lineage.md#lineage-links)): a test holds the list of modules
+that may call it and checks that only the link writer passes `lineage` to `normalise` or
+`plan`.
 
 ## Writing links
 
@@ -658,7 +660,7 @@ strong links first, and counts the rest as capped.
 | retraction       | every class but decision lineage, and every alias                      | when a document is deleted or retired                               |
 | a board listing  | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
 | a declarer       | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
-| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, which no Loom path calls                    |
+| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, on each lineage event of a mined decision   |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -1408,15 +1410,18 @@ none of them read would count 0; neither does a failed count, and the last one a
 too, so only a person takes them over HTTP (`document_rules.require_person`): an agent's
 token, and any call over MCP, is refused with 403 `person_only` and
 `refused_action: "link_audit"` before any read. `status` answers counts, the interval and
-the serving state, no item text, so any namespace admin's token reads it over HTTP.
-`sample` and `label` wait for the link writers' gate (`links_open`, 503
-`rollout_incomplete` before it) and take only the version the profile runs now (409
-`extractor_version_not_current` for an earlier one). `label` takes only a sample whose
-owner is still at the revision its span was cut at, the text the labeller was shown (409
-`audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
-there); `status` reads any version up to the current one, and an earlier inline version
-reads no label, since the apply that stopped it retired them. A version above it, or an id
-the profile does not run, answers 404.
+the serving state, no item text, so any namespace admin's token reads it over HTTP. A
+`sample` is refused with 403 `field_class_not_granted`, after that check and before any
+read, where a [field class](sharing.md#field-classes) of the source's namespace is hidden
+from the request, as it masks no title and no span; a titled end stored in another
+namespace where one is hidden is named with its title `masked`. `sample` and `label` wait
+for the link writers' gate (`links_open`, 503 `rollout_incomplete` before it) and take
+only the version the profile runs now (409 `extractor_version_not_current` for an earlier
+one). `label` takes only a sample whose owner is still at the revision its span was cut
+at, the text the labeller was shown (409 `audit_sample_stale` otherwise: a later `sample`
+cuts it again when the match is still there); `status` reads any version up to the current
+one, and an earlier inline version reads no label, since the apply that stopped it retired
+them. A version above it, or an id the profile does not run, answers 404.
 
 ## Reading links
 
@@ -1558,6 +1563,21 @@ either read fails, the finding's links are dropped and the read still answers; w
 fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
 when its record resolves in the row's namespace, which then counts as the namespace of an
 item asserting the link the reader may read.
+
+A decision's address, and a version's, resolves the same way to the extractor's mined
+decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
+the active decision records, one of the extractor's rows and one of the versions named,
+gathered with the findings read, and none when the batch holds no decision address. The
+decision is a live node of kind `decision` in the namespace that stores it, titled with
+the outcome of the version it names (at most 120 characters; none for a decision whose
+row is `high`), of the source class its record stores (`imported` for a record that
+stores none, so its text is fenced as copied). It resolves under the same conditions as
+a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
+the decision holds an active record and, for a version, that version is held; a decision
+whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
+resolves in the row's namespace. When a read fails, the decision links are dropped and
+`degraded` names `knowledge: decisions_unread`
+([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors
 

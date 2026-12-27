@@ -24,6 +24,7 @@ from tests.analyzer.cases._common import (
     ORG,
     VEC,
     chunk_cand,
+    decision_filter,
     label_for,
     rows_by_substring,
 )
@@ -37,6 +38,8 @@ MR = "server.memory.store"
 DE = "server.memory.app.deep_evidence"
 
 _AS_OF = datetime(2026, 1, 1, tzinfo=UTC)
+# The decision filters a leg case binds (`decision_filter`).
+_DECISION_KINDS = ("chat", "recorded", "person")
 
 
 def _stage2_row(session: str, index: int) -> dict[str, Any]:
@@ -173,9 +176,10 @@ _LEXICAL_ROWS = rows_by_substring(
 
 
 def _leg_input(c: dict[str, Any]) -> Any:
-    """A request as the handler's leg predicates read it (agent, run, tags). `tags` is
-    False, True (any one tag) or "every" (every one of two, with an excluded tag, for the
-    checkout of one repository)."""
+    """A request as the handler's leg predicates read it (agent, run, tags, a decision
+    read's filter). `tags` is False, True (any one tag) or "every" (every one of two, with
+    an excluded tag, for the checkout of one repository); `decision` a `decision_filter`
+    kind."""
     from types import SimpleNamespace
 
     every = c.get("tags") == "every"
@@ -195,6 +199,7 @@ def _leg_input(c: dict[str, Any]) -> Any:
         exclude_tags=["wip"] if every else [],
         _repo_tags=("repo:0123456789",) if every else (),
         include_duplicates=None,
+        _decision_filter=decision_filter(c.get("decision", "")),
     )
 
 
@@ -271,7 +276,11 @@ _KEY_PARAMS = {
 
 async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search.sql import key_match_component_sql, key_match_sql
-    from server.memory.domain.search_sql import entity_type_where, hard_tag_where
+    from server.memory.domain.search_sql import (
+        decision_filter_where,
+        entity_type_where,
+        hard_tag_where,
+    )
 
     params: dict[str, Any] = dict(_KEY_PARAMS)
     label = label_for([NS])
@@ -282,6 +291,8 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     for term in hard_tag_where(_leg_input(c), params):
         where += f" AND {term}"
     for term in entity_type_where(_etype(c), params):
+        where += f" AND {term}"
+    for term in decision_filter_where(decision_filter(c.get("decision", "")), label, params):
         where += f" AND {term}"
     names_only = label_scope.key_sql(label, params)
     if c["component"]:
@@ -1031,6 +1042,10 @@ _CITED_ROWS = rows_by_substring(
     {
         "AS id, version, sensitivity": [
             {
+                "namespace": NS,
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [],
                 "memory_key": "k",
                 "id": "00000000-0000-0000-0000-000000000001",
                 "version": 1,
@@ -1052,12 +1067,18 @@ _CITED_ROWS = rows_by_substring(
 async def _live_revisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.reads import live_revisions
 
-    # namespace.audit / namespace.validate's citation read: by id, by identity, by both
+    # A finding can name ids or identities. A review excludes expired copies
+    # and a review decision also notes the label on the selected version.
+    review = c["named"] in {"review", "decision"}
     await live_revisions(
         ORG,
         NS,
         scope=WHOLE_NAMESPACE,
-        memory_ids=[] if c["named"] == "identity" else ["00000000-0000-0000-0000-000000000001"],
+        memory_ids=[]
+        if review or c["named"] == "identity"
+        else ["00000000-0000-0000-0000-000000000001"],
+        include_expired=not review,
+        noted=c["named"] == "decision",
         identities=[] if c["named"] == "id" else [(AGENT, "-", "-", "k")],
         hash_max_bytes=1 << 16,
         ch=ch,
@@ -1654,6 +1675,14 @@ def cases() -> list[Case]:
                 "entity_type": (False, "few"),
             },
         ),
+        # A decision read's filter: the semi-join on the lineage edges for a mined origin
+        # and for `recorded`, and a person's tag group beside an origin.
+        Case(
+            "key_match.decision_filter",
+            HS,
+            _key_match,
+            {"component": (False, True), "run_id": (False,), "decision": _DECISION_KINDS},
+        ),
         Case("key_match_precheck", HS, _key_match_precheck),
         Case(
             "replaced_facts",
@@ -1700,6 +1729,17 @@ def cases() -> list[Case]:
             },
         ),
         Case(
+            "anchor_pool.decision_filter",
+            HS,
+            _anchor_pool,
+            {
+                "entities": (True,),
+                "dates": (False,),
+                "decision": _DECISION_KINDS,
+                "vector_search_quantized_codes": (True, False),
+            },
+        ),
+        Case(
             "digest_descent",
             HS,
             _digest_descent,
@@ -1710,6 +1750,7 @@ def cases() -> list[Case]:
                 "entity_type": (False, "few"),
             },
         ),
+        Case("digest_descent.decision_filter", HS, _digest_descent, {"decision": _DECISION_KINDS}),
         Case(
             "graph_legs",
             f"{MS}.graph",
@@ -1790,7 +1831,7 @@ def cases() -> list[Case]:
             "memory_repo.live_revisions",
             MR,
             _live_revisions,
-            {"named": ("id", "identity", "both")},
+            {"named": ("id", "identity", "both", "review", "decision")},
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),

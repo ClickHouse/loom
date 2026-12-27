@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 WRITER = "server/knowledge/app/item_links_write.py"
 # the modules that call the lineage writer, each holding its decision's lease
-LINEAGE_LINK_CALLERS: frozenset[str] = frozenset()
+LINEAGE_LINK_CALLERS: frozenset[str] = frozenset({"server/memory/app/decision_lineage_links.py"})
 # the calls that take `lineage`, a keyword-only argument of each
 GUARDED: frozenset[str] = frozenset({"normalise", "normalised", "plan", "_checked"})
 

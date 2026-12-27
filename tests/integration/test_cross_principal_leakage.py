@@ -1920,10 +1920,60 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
             "recheck": "",
             "text_sha256": "",
             "discussion": None,
+            "state": "unresolved",
         }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
+def test_a_draft_citing_namespace_a_reads_as_an_address_never_written(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """A draft checked in B's own namespace that cites A's canary document and memory
+    answers each exactly as an address no one wrote: the draft check reads the
+    request's namespace alone. The same draft sent to A is refused as any call there."""
+    never = f"canary://{uuid.uuid4().hex[:6]}"
+    quote = "the canary runbook keeps these words"
+    # The canary memory is cited at the version it holds, so a check that read A would
+    # answer it `resolved`.
+    held = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "memory.get",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]},
+    )
+    assert held.status_code == 200 and held.json()["found"] is True, held.text[:200]
+    version = held.json()["version_text"]
+
+    def draft(address: str, key: str) -> str:
+        return f'[doc:{address}] [doc:{address} | "{quote}"] [memory:{key}@v{version}]'
+
+    def answers(text: str) -> list[tuple[str, str, str]]:
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "knowledge.citations.check",
+            {"org": seed.org, "namespace": seed.ns_b, "text": text},
+        )
+        assert r.status_code == 200, r.text
+        assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+        return [(c["kind"], c["state"], c["reason"]) for c in r.json()["text_citations"]]
+
+    cited = answers(draft(seed.document_uri, seed.keys[0]))
+    assert cited == answers(draft(never, f"never-{uuid.uuid4().hex[:6]}"))
+    assert [kind for kind, _, _ in cited] == ["doc", "doc", "memory"]
+    assert {state for _, state, _ in cited} == {"unresolved"}
+    assert cited[0][2] == cited[1][2] == "missing"
+    in_a = _post(
+        control_plane_url,
+        tokens[who],
+        "knowledge.citations.check",
+        {"org": seed.org, "namespace": seed.ns_a, "text": draft(seed.document_uri, seed.keys[0])},
+    )
+    assert in_a.status_code == 403, in_a.text[:200]
+    assert not seed.leaked(in_a.text), f"{who}: {seed.leaked(in_a.text)}"
 
 
 @pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped", "b_bot"])
@@ -2419,6 +2469,129 @@ def test_a_fixes_link_from_namespace_a_shows_a_reader_of_namespace_b_no_end(
     assert r.status_code == 200, r.text[:300]
     edges = r.json()["graph"]["edges"]
     assert [(e["from"], e["to"], e["relation"]) for e in edges] == [(a_doc, b_doc, "fixed_by")]
+
+
+def _mined_decisions(monkeypatch: pytest.MonkeyPatch, linked: tuple[str, ...] = ()) -> None:
+    """Mining in this process with the fake model, every live server past the decision
+    marks and running the link writers, and each namespace of `linked` in the default
+    answer set of each other."""
+    from server.identity.app import answer_defaults
+    from server.knowledge.app import item_links_write
+    from server.settings import Settings, settings
+    from tests.integration import _versions
+
+    async def opened() -> bool:
+        return True
+
+    async def stored(org: str, namespace: str) -> list[str]:
+        return list(linked) if namespace in linked else []
+
+    async def stored_sets(org: str, namespaces: list[str]) -> dict[str, list[str]]:
+        return {ns: await stored(org, ns) for ns in namespaces}
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+    _versions.open_gates(monkeypatch)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
+    monkeypatch.setattr(answer_defaults, "stored", stored)
+    monkeypatch.setattr(answer_defaults, "stored_sets", stored_sets)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the_other_nor_the_link(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two namespaces, each in the other's default answer set, mine the same decision from
+    their own documents in this process; B's, said later, owns a `restates` link to A's.
+    `knowledge.get` of B's document with `links` at depth 2: a viewer of B is shown B's
+    decision and neither A's decision nor the link, for any authority, and a token of B
+    bounded to one user, which reads no mined decision, is shown no decision at all. A
+    viewer of both is shown the link, so the empty answers are no empty table."""
+    from server.knowledge.domain.addresses import decision_address
+    from tests.integration import _versions as v
+
+    org, tag = unique_org("leak-decision-scopes"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"a-{tag}", f"b-{tag}"
+    _mined_decisions(monkeypatch, linked=(ns_a, ns_b))
+    b_viewer = mint_test_token(org=org, namespaces=[ns_b], roles=["viewer"], subject="bea")
+    b_user = mint_test_token(
+        org=org, namespaces=[ns_b], roles=["viewer"], subject="ugo", read_user_id="u1"
+    )
+    both = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["viewer"], subject="erin")
+    key, b_doc = v.key(), "notes/review.md"
+    theirs, ours = decision_address(ns_a, key), decision_address(ns_b, key)
+    now = datetime.now(UTC).replace(microsecond=0)
+    async with _in_process.served(monkeypatch) as client:
+        await v.mine(org, ns_a, "notes/standup.md", v.doc(v.THREE), at=now - timedelta(days=3))
+        await v.mine(org, ns_b, b_doc, v.doc(v.THREE), at=now - timedelta(days=1))
+        asked = {"org": org, "namespace": ns_b, "source_uri": b_doc}
+        for authority in ("strong", "all"):
+            body = {**asked, "links": {"authority": authority, "depth": 2}}
+            graph = (await _ok_in_process(client, b_viewer, "knowledge.get", body))["graph"]
+            edges = [(e["to"], e["relation"]) for e in graph["edges"]]
+            assert edges == [(ours, "decided_in")], (authority, graph)
+            assert theirs not in json.dumps(graph), authority
+            graph = (await _ok_in_process(client, b_user, "knowledge.get", body))["graph"]
+            assert graph["edges"] == [] and graph["nodes"][0]["degree"] == 0, (authority, graph)
+            assert ours not in json.dumps(graph), authority
+        body = {**asked, "links": {"authority": "all", "depth": 2}}
+        graph = (await _ok_in_process(client, both, "knowledge.get", body))["graph"]
+        edges = {(e["from"], e["to"], e["relation"]) for e in graph["edges"]}
+        assert (ours, theirs, "restates") in edges, graph
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_for_its_readers(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision in Y mined from a meeting in X runs a `decided_in` link from the meeting,
+    owned by the decision in Y. `knowledge.get` of the meeting with `links`: a viewer of X,
+    who reads the meeting but not the decision's namespace, is shown the graph it was
+    shown before the link was written, for any authority; a viewer of both is shown the
+    link."""
+    from server.knowledge.domain.addresses import decision_address
+    from server.memory.app import decision_lineage_links
+    from tests.integration import _lineage as lineage
+
+    org, tag = unique_org("leak-decided-in"), uuid.uuid4().hex[:6]
+    ns_x, ns_y = f"x-{tag}", f"y-{tag}"
+    _mined_decisions(monkeypatch)
+    x_viewer = mint_test_token(org=org, namespaces=[ns_x], roles=["viewer"], subject="xan")
+    both = mint_test_token(org=org, namespaces=[ns_x, ns_y], roles=["viewer"], subject="erin")
+    said = "12:34–12:43: We ship the export on Friday."
+    async with _in_process.served(monkeypatch) as client:
+        uri = await lineage.add_meeting(org, ns_x)
+        asked = {"org": org, "namespace": ns_x, "source_uri": uri}
+        before = {
+            authority: await _ok_in_process(
+                client, x_viewer, "knowledge.get", {**asked, "links": {"authority": authority}}
+            )
+            for authority in ("strong", "all")
+        }
+        key = await lineage.record_as_extractor(
+            org, ns_y, f"knowledge:{ns_x}/{uri}#{said}", "export ship date", lineage.MEETING_OUTCOME
+        )
+        await lineage.record_mined(
+            org,
+            ns_y,
+            key,
+            ns_x,
+            uri,
+            said,
+            lineage.MEETING_QUOTE,
+            {"ingested_format": "transcript"},
+        )
+        assert await decision_lineage_links.assert_set(org, ns_y, key)
+        decision = decision_address(ns_y, key)
+        for authority, shown in before.items():
+            body = {**asked, "links": {"authority": authority}}
+            got = await _ok_in_process(client, x_viewer, "knowledge.get", body)
+            assert got["graph"] == shown["graph"], authority
+            assert decision not in json.dumps(got), authority
+        body = {**asked, "links": {"authority": "all"}}
+        graph = (await _ok_in_process(client, both, "knowledge.get", body))["graph"]
+        assert (decision, "decided_in") in {(e["to"], e["relation"]) for e in graph["edges"]}
 
 
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
@@ -13285,7 +13458,8 @@ def test_an_indexed_namespace_answers_no_other_principal(
     assert theirs.status_code == 200, theirs.text[:300]
     assert [hit["content"] for hit in theirs.json()["results"]] == [own]
     assert theirs.json()["vector_methods"] == ["brute_force"]
-    assert theirs.json()["vector_index_skipped"] == []
+    # Its namespace follows the documents default, `hnsw`, below the graph minimum.
+    assert theirs.json()["vector_index_skipped"] == [{"namespace": ns, "reason": "below_min_size"}]
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
@@ -13358,7 +13532,8 @@ def test_a_clustered_namespace_answers_no_other_principal(
     assert theirs.status_code == 200, theirs.text[:300]
     assert [hit["content"] for hit in theirs.json()["results"]] == [own]
     assert theirs.json()["vector_methods"] == ["brute_force"]
-    assert theirs.json()["vector_index_skipped"] == []
+    # Its namespace follows the documents default, `hnsw`, below the graph minimum.
+    assert theirs.json()["vector_index_skipped"] == [{"namespace": ns, "reason": "below_min_size"}]
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "ivf" not in crossed.text
@@ -25372,6 +25547,9 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     it reaches the ledger rows, read receipts or search traces of those reads. The
     duplicate list and the source's held items list mask no title: each refuses the admin's
     request for that person, and the admin's own duplicate list names both titles. A
+    sample of the links audit masks none either and refuses that request the same way,
+    and a legal hold's dry run names a document it would cover by its address, with its
+    title `masked`, to an agent of a bot that holds no grant. A
     trusted caller that holds no grant carries a fetch and a download for a person whose
     grant lists the class, on a server that trusts `gateway` (LOOM_TRUSTED_CALLERS): fails
     when the value reaches either answer or the fetch's records, or when a run whose
@@ -25531,6 +25709,12 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     assert all(value in d["title"] for d in cluster["docs"]), cluster
     held = _past_own_pace(base, admin, "knowledge.source.held", {**at, "name": NAME})
     assert held.status_code == 200, held.text[:300]
+    # The source's profile runs no extractor of the id, so the admin's own sample finds
+    # none (or waits for the link writers), and is not refused for the class.
+    sample = {**at, "action": "sample", "source": NAME, "extractor": "ticket_refs"}
+    own_sample = _past_own_pace(base, admin, "knowledge.links.audit", sample)
+    assert own_sample.status_code in (404, 503), own_sample.text[:300]
+    assert "field_class_not_granted" not in own_sample.text, own_sample.text[:300]
 
     viewer = person(org, [ns], "viewer", "jane")
     reader = person(org, [ns, other], "viewer", "reader")
@@ -25556,14 +25740,41 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     assert answers[4].status_code in (403, 404), answers[4].text[:300]
     for narrowed in answers[5:]:
         assert narrowed.json()["audience"] == "user:u1", narrowed.text[:300]
-    # The two reads that name titles and mask none refuse the admin's request for u1.
-    for op, body in (("knowledge.dedup_list", at), ("knowledge.source.held", {**at, "name": NAME})):
+    # The three reads that name titles and mask none refuse the admin's request for u1.
+    for op, body in (
+        ("knowledge.dedup_list", at),
+        ("knowledge.source.held", {**at, "name": NAME}),
+        ("knowledge.links.audit", sample),
+    ):
         for token, sent in ((admin, {**body, "audience": "user:u1"}), (admin_for_u1, body)):
             r = _past_own_pace(base, token, op, sent)
             assert r.status_code == 403, (op, r.text[:300])
             assert r.json()["detail"]["reason"] == "field_class_not_granted", (op, r.text[:300])
             assert value not in r.text.lower(), (op, r.text[:300])
             answers.append(r)
+
+    # A hold's dry run names the copy it would cover: by its title to the admin, and by
+    # its address alone to an agent of a bot, whose grants list no class. It stores no
+    # hold, so nothing is left to release.
+    copy = f"{uri}/copy-1"
+    hold = {
+        **at,
+        "dry_run": True,
+        "reason": "Matter 1",
+        "targets": [{"kind": "document", "value": copy}],
+    }
+    agent = str(
+        mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject=f"sa:helper{tag}:triage")
+    )
+    own_hold = _past_own_pace(base, admin, "knowledge.legal_hold.place", hold)
+    assert own_hold.status_code == 200, own_hold.text[:300]
+    assert value in own_hold.json()["hold"]["targets"][0]["title"], own_hold.text[:300]
+    through_bot = _past_own_pace(base, agent, "knowledge.legal_hold.place", hold)
+    assert through_bot.status_code == 200, through_bot.text[:300]
+    (target,) = through_bot.json()["hold"]["targets"]
+    assert (target["value"], target["title"]) == (copy, MASKED), through_bot.text[:300]
+    assert value not in through_bot.text.lower(), through_bot.text[:300]
+    answers.append(through_bot)
 
     def carried_for_u2() -> tuple[httpx.Response, httpx.Response] | None:
         """The fetch and the download `gateway`, which holds no grant, carries for u2,
@@ -25604,7 +25815,7 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
             params["ids"] = ids
         return list(ch_client.query(sql, parameters=params).result_rows)
 
-    # The served reads and the four refusals each leave a ledger row.
+    # The served reads and the six refusals each leave a ledger row.
     awaited = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
     awaited |= {r.headers["X-Request-Id"] for r in answers[7:]}
 

@@ -108,7 +108,10 @@ class ValidationError(LoomServerError):
     `document_too_large` for a document over 2 MiB and `document_invalid` for a document
     that is no `loom-ontology/1` file (with the 1-based `line` where the file has one),
     each with the `document` it refuses, `file` or `base`, and `document_invalid` for
-    `keep_source` with `source` or `commit`, or `prune` with `mode: "create_only"`;
+    `keep_source` with `source`, `commit` or `starter`, `prune` with
+    `mode: "create_only"`, neither or both of `document` and `starter`, or a starter with
+    `base`, `prune`, `source` or `commit`, and `starter_unknown` for a starter Loom does not
+    ship;
     `namespace.apply_ontology` answers it with `reason` `plan_refused`, the plan's `rows`
     and nothing written, for a term the plan refused or a conflict left unresolved. A
     register, a seed move or an apply that would leave a namespace more live terms than
@@ -273,6 +276,11 @@ class ValidationError(LoomServerError):
     or whose `revisions` name no revision of an item they are read from, and
     `review_in_queue` for a label of a sampled decision, which `decision.review`
     reviews.
+    `memory.list` answers it with `reason` `decision_filters_need_decisions` for a decision
+    filter sent beside a `memory_type` other than `decision`; nothing was read.
+    `memory.list` and `decision.precedents` answer it with `reason` `person_filter_format`
+    and `field` for an `owner` or `decision_maker` that is neither a person address nor an
+    email; nothing was read.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -431,15 +439,19 @@ class ValidationError(LoomServerError):
     words out of alone; nothing was removed.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
-    `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
-    `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, `label_person` for an item of
-    `derived_from` whose namespace is a person's label entry (`user:`), or for such an
-    entry in the `labels` of a writer under the person rules, `label_alias` for
-    `@me` from a writer with no personal collection, `declares_derivation_required` for
-    `derived_from_complete` from a writer not registered with `--declares-derivation`, and
-    `person_entry_user` for a write whose label holds a person's entry while the request
-    names another `user_id`. Nothing was written.
+    `derivation_required`, `derivation_unknown` and `label_too_wide`
+    (`DerivationRequiredError` and the classes after it); `per_item_label_over_limit` for a
+    write drawn from more per-item reads than one row carries
+    (`PerItemLabelOverLimitError`); `label_shadow` for `labels` or `derived_from` naming a
+    derived shadow, `label_person` for an item of `derived_from` whose namespace is a
+    person's label entry (`user:`), or for such an entry in the `labels` of a writer under
+    the person rules, `label_alias` for `@me` from a writer with no personal collection,
+    `declares_derivation_required` for `derived_from_complete` from a writer not registered
+    with `--declares-derivation`, and `person_entry_user` for a write whose label holds a
+    person's entry while the request names another `user_id`. Nothing was written.
+    A copy of a row (`memory.copy_to`, a copy rule, `memory.cross_promote`) answers
+    `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
+    entries, which a copy does not carry.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -498,11 +510,44 @@ class DerivationUnknownError(ValidationError):
 
 
 class DerivedFromMirrorError(ValidationError):
-    """422 VALIDATION_FAILED, reason `derived_from_mirror`: the write's label would name an
-    access-mirrored namespace (`namespaces`), whose items each have their own readers."""
+    """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
+    whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
+    entries, which it cannot carry. A write that stores content takes such reads into its
+    per-item entries instead (`PerItemLabelOverLimitError` past the most one row carries)."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
         super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
+
+
+# The refusal of a write drawn from more per-item reads than one row carries
+# (`kept_label_max_items`). It names no item and no count, and never sends the content to
+# another run, session, token or person, whose write would store restricted content for
+# every reader.
+PER_ITEM_OVER_KEPT_LIMIT_TEXT: Final = (
+    "This write is attributed to reads of more restricted items than one row can carry, "
+    "so nothing was stored, and the key's current version is unchanged."
+)
+PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
+    "Writes from this run and session are attributed to those reads while they last, and "
+    "this token's writes for labels_token_run_window_s seconds after each one. Start a new "
+    "run only for work unrelated to those items."
+)
+
+
+class PerItemLabelOverLimitError(ValidationError):
+    """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
+    per-item reads than one row carries, and nothing was stored. `cause` says which bound
+    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do. Every write that
+    takes per-item reads names a key (a memory key, a document's address, a block), whose
+    current version the refusal leaves as it was."""
+
+    def __init__(self, *, cause: Literal["kept_limit"]) -> None:
+        super().__init__(
+            PER_ITEM_OVER_KEPT_LIMIT_TEXT,
+            reason="per_item_label_over_limit",
+            cause=cause,
+            next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,
+        )
 
 
 class LabelTooWideError(ValidationError):
@@ -1018,11 +1063,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
     holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
     preview of `knowledge.source.update` (`dry_run`), `knowledge.dedup_list`, the list
-    and a release or purge without its confirm of `knowledge.source.held`, and an
-    `insights.query` that names `doc_sets` or whose statement may read the documents
-    table, in a namespace with a field of such a class: they mask no value. A search's
-    `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
-    facet field of such a class: the items a filter keeps would confirm its value.
+    and a release or purge without its confirm of `knowledge.source.held`, a `sample` of
+    `knowledge.links.audit`, and an `insights.query` that names `doc_sets` or whose
+    statement may read the documents table, in a namespace with a field of such a class:
+    they mask no value. A search's `facets` condition, and a facets dataset's `where`,
+    answer it, with `field`, for a facet field of such a class: the items a filter keeps
+    would confirm its value.
     `knowledge.suites.decision_label` answers it with `reason: person_required` to a
     credential with no person behind it, and with `reason: not_assigned` for an item the
     caller holds no claim on, no longer reads, or holds to do something else with (a
@@ -1449,9 +1495,10 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
     action other than `list` while the namespace has no open task, or naming a closed
     one; `"item_changed"` for a label of an item whose document changed after it was
-    labelled, or with a pointer to such an item, each named in `items`, or, with each
-    pinned revision by item in `revisions`, of an item the label is read from that is
-    pinned at another revision than the one it was read at;
+    labelled, or with a pointer to such an item or to one whose document is gone, each
+    named in `items`, or, with each pinned revision by item in `revisions`, of an item
+    the label is read from that is pinned at another revision than the one it was read
+    at;
     `"stale"`, with the current `label_version`, for an `if_version` of another version;
     `"both_labelled"` for a label that would replace one once the item's other label is
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
@@ -2058,13 +2105,14 @@ class ErasureRunningError(LoomServerError):
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
     request began; so is an answer report's close while one that deletes its label is,
-    and a live source's add, rotate or remove while an erasure of its namespace is.
-    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
-    sampled item's namespace or of the person who drew the items is unfinished or
-    finished after the request began, when the action would pin an item again or mark it
-    drifted: that row copies the item row the erasure may have taken. A content shard's
-    writer answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    a live source's add, rotate or remove while an erasure of its namespace is, and a
+    proposed live operation's approval while an erasure of the person who wrote the kept
+    run its golden parameters come from is. `knowledge.suites.decision_label` answers it
+    while an erasure of the namespace, of a sampled item's namespace or of the person who
+    drew the items is unfinished or finished after the request began, when the action
+    would pin an item again or mark it drifted: that row copies the item row the erasure
+    may have taken. A content shard's writer answers it while its namespace's directory
+    row is `dropping` (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2519,8 +2567,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
     `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
-    were written but the file's record was not: resend the call, which writes nothing more
-    and records the file.
+    were written but the file's record was not: resend it with a `base` or without
+    `prune`, which records the file and writes nothing more; a prune with no `base` sent
+    again with the same `expect` is refused and records nothing, and planned again it steps
+    its seed relations again.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
@@ -2657,7 +2707,8 @@ class BackendUnavailableError(LoomServerError):
     classes): nothing was served, so resend the call. Values past one read's bound are
     served: the items' texts read `masked` whole. A write that is stored (a metadata
     update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`) never answers it: its answer's texts read `masked` whole
+    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
+    answers it: its answer's texts, for a hold each document title, read `masked` whole
     and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
@@ -2762,11 +2813,22 @@ class DerivationPendingError(BackendUnavailableError):
     write, into a namespace that labels people's writes, from a run that lost reads, that
     continues one or that cites one (`run_incomplete`): that one passes only from a new run
     that neither continues nor cites such a run (the message says so), so it carries no
-    retry hint and is classed `configuration`, which no SDK resends."""
+    retry hint and is classed `configuration`, which no SDK resends. A write held by its
+    writer's reads within `labels_token_run_window_s` that were not all recorded passes,
+    from any run, only once they have left that window: its retry hint is how long that
+    may take (`held_s`), and its `next_step` says so."""
 
-    def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
+    def __init__(
+        self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
+    ) -> None:
         if not run_incomplete:
-            super().__init__(message, retry_after_s=5, reason="derivation_pending")
+            wait = 5 if held_s is None else held_s
+            super().__init__(message, retry_after_s=wait, reason="derivation_pending")
+            if held_s is not None:
+                self.extra["next_step"] = (
+                    f"Retry after {held_s} seconds, once those reads have left "
+                    "labels_token_run_window_s; a write from a new run is held as well."
+                )
             return
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"

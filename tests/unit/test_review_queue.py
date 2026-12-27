@@ -16,10 +16,12 @@ analyzer do not evaluate it."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,7 +39,13 @@ from server.memory.api.models_decision import (
 )
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
-from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
+from server.memory.domain.lineage import (
+    DISCUSSION_ORIGINS,
+    EXTRACTOR_AGENT,
+    LineageEdge,
+    MemoryKey,
+    Quote,
+)
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
@@ -177,6 +185,7 @@ class _Queue:
         self.records: list[ReviewRecord] = []
         self.over_cap: set[str] = set()
         self.decisions: list[DecisionRecord] = []
+        self.proposals: dict[MemoryKey, list[str]] = {}  # key -> its stored proposals' ids
         self.facts: dict[tuple[str, str], ItemFacts] = {}
         self.maps: dict[tuple[str, str, int], TurnMap] = {}
         self.texts: dict[tuple[str, str, int], str] = {}
@@ -269,6 +278,14 @@ class _Queue:
             await done("decision_records")
             return [d for d in q.decisions if d.memory_key in keys]
 
+        async def stored_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
+            raising("proposals")
+            return {
+                key[4]: [SimpleNamespace(key=key, proposal_id=pid) for pid in ids]
+                for key, ids in q.proposals.items()
+                if key[0] == ns and key[4] in keys
+            }
+
         async def viewer_reach(org: str, ns: str, role: Any) -> bool | None:
             raising(f"reads {ns}")
             return ns in q.readable
@@ -306,6 +323,7 @@ class _Queue:
         monkeypatch.setattr(rq.decision_reviews, "records_of", records_of)
         monkeypatch.setattr(rq.decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(rq, "active_decision_records", active_decision_records)
+        monkeypatch.setattr(decision_trust.decision_proposals, "stored_of", stored_of)
         monkeypatch.setattr(decision_trust, "row_reach", viewer_reach)
         monkeypatch.setattr(rq, "row_reach", writer_reach)
         monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
@@ -495,7 +513,15 @@ async def test_a_page_lists_the_waiting_rows_newest_first_with_its_counts(queue:
     assert (out.total, out.participant_items, out.older_total, out.next_cursor) == (2, 1, 0, "")
     (f, after, limit), *more = queue.queue_calls
     assert (after, limit, more) == (None, 20, [])
-    assert f.since == NOW - timedelta(days=30) and f.origins == ("meeting", "chat")
+    assert f.since == NOW - timedelta(days=30) and f.origins == DISCUSSION_ORIGINS
+
+
+@pytest.mark.parametrize("origin", ["email", "issue"])
+async def test_the_list_filters_to_the_decisions_of_one_kind_of_thread(
+    queue: _Queue, origin: str
+) -> None:
+    await _list(origin=origin)
+    assert {f.origins for f, _after, _limit in queue.queue_calls} == {(origin,)}
 
 
 async def test_each_row_says_to_validate_its_decision_as_a_lead(queue: _Queue) -> None:
@@ -672,6 +698,102 @@ async def test_marked_wrong_reads_heads_and_records_before_the_edges(queue: _Que
     assert _ids(out) == [mid]
     reads = [c for c in queue.calls if c in ("heads", "records", "edges")]
     assert reads[-1] == "edges" and set(reads[:2]) == {"heads", "records"}
+
+
+async def test_a_marked_row_shows_the_document_its_speaking_edge_quotes(queue: _Queue) -> None:
+    """A later meeting restated the decision, so its edge speaks: the row's quote and item
+    show that meeting's facts, read after the cited one's, never the cited meeting's."""
+    row = queue.add(1)
+    mid = str(row.memory_id)
+    queue.heads[mid] = row.model_copy(update={"status": "rejected"})
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(mid, "reject", f"human:{CY}", 1, sha))
+    queue.marks.append(store.MarkedKey(mid, NOW - timedelta(hours=1)))
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    link = "https://zoom.us/rec/share/later"
+    queue.facts[(NS, "zoom://later")] = _facts(
+        "zoom://later", title="Export review", recording_link=link
+    )
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert served.quote is not None and (served.quote.turn_id, served.quote.link) == (7, link)
+    assert (served.item.title, served.item.source_uri) == ("Export review", "zoom://later")
+    assert queue.calls.count(f"facts {NS}") == 2, "the cited meeting, then the quoted one"
+
+
+@pytest.mark.parametrize(
+    ("origin", "attended", "actions"),
+    [("meeting", True, ["confirm"]), ("meeting", False, []), ("document", True, [])],
+)
+async def test_a_waiting_row_is_served_and_judged_as_the_edge_that_speaks(
+    queue: _Queue, origin: str, attended: bool, actions: list[str]
+) -> None:
+    """The page lists a meeting decision Ana attended by that meeting, and a later source
+    restated it and speaks for it: the row serves that source's origin and quote, read
+    after the page's meeting, and offers her a confirm only when she attended it, as
+    decision.review judges it: never on a document, which only a writer confirms."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, origin=origin, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later", *([ANA] if attended else []))
+    (served,) = (await _list()).rows
+    assert served.origin == origin
+    assert served.quote is not None and served.quote.turn_id == 7
+    assert (served.review_actions, served.caller_participant) == (actions, bool(actions))
+    if origin == "document":
+        assert served.review_refusals["confirm"] == "writer_required"
+    assert queue.calls.count(f"facts {NS}") == 2, "the page's meeting, then the quoted one"
+
+
+async def test_a_waiting_row_is_filtered_by_the_origin_of_the_edge_that_speaks(
+    queue: _Queue,
+) -> None:
+    """The page lists a meeting decision by its meeting, and a later chat restated it and
+    speaks for it: a list of meeting decisions leaves the row out rather than serve it as
+    a chat decision, as the marked view filters."""
+    row = queue.add(1)
+    later = _edge(row, origin="chat", source_uri="slack://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    assert (await _list(origin="meeting")).rows == []
+    (served,) = (await _list(origin="chat")).rows
+    assert served.origin == "chat"
+
+
+async def test_a_waiting_row_never_speaks_by_the_edge_of_a_proposal(queue: _Queue) -> None:
+    """A later chat proposed a change that waits for a reviewer: the row is served by the
+    meeting that stated its text, and its proposals are read once for the page."""
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    proposed = _edge(
+        row,
+        origin="chat",
+        source_uri="slack://later",
+        quotes=(_quote(turn_id=7),),
+        record_ids=("p-1",),
+        stance="changes",
+        said_at=NOW - timedelta(hours=2),
+    )
+    queue.edges[_key(row)].append(proposed)
+    queue.proposals[_key(row)] = ["p-1"]
+    (served,) = (await _list()).rows
+    assert served.origin == "meeting"
+    assert served.quote is not None and served.quote.turn_id == 1
+    assert queue.calls.count("proposals") == 1
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])

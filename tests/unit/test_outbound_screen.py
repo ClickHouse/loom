@@ -645,7 +645,7 @@ async def test_a_screen_that_finds_a_newer_read_takes_its_list(
 
 
 async def test_the_kept_lists_are_bounded_by_their_terms(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(outbound_screen, "_TERMS_KEPT_MAX", 20)
+    monkeypatch.setattr(outbound_screen._terms, "maxweight", 20)
     sizes = {"big": 15, "small": 1, "other": 10}
 
     async def probe(org: str) -> tuple[int, int]:
@@ -658,9 +658,12 @@ async def test_the_kept_lists_are_bounded_by_their_terms(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(store, "probe", probe)
     monkeypatch.setattr(store, "load", load)
+    evicted = outbound_screen._terms.evicted
     for org in sizes:
         await outbound_screen.current_terms(org)
-    assert list(outbound_screen._terms) == ["small", "other"]
+    assert outbound_screen._terms.keys_where(lambda _: True) == ["small", "other"]
+    # The drop is counted, so `loom.cache.evictions` names the cache when it outgrows its cap.
+    assert outbound_screen._terms.evicted == evicted + 1
 
 
 # ---- what is kept of a screen ----

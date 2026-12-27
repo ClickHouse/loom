@@ -43,8 +43,8 @@ required evidence: a quarantined procedure loses `inspect_only` and no procedure
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
-no rule, and the reader asks the user before acting on it. A meeting or Slack decision
-no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
+no rule, and the reader asks the user before acting on it. A meeting, chat, email or issue
+decision no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
 nobody reviewed `check_flags_open`; a decision whose document was removed while a person
 kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
@@ -235,7 +235,7 @@ the field.
 | `memory.lineage`        | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                |
 | `memory.verify`         | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                               |
 | `decision.review`       | viewer | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark; who may do each is decided per decision. |
-| `decision.review_queue` | viewer | The meeting and Slack decisions that wait for a person, or the decisions marked wrong, a page at a time.                       |
+| `decision.review_queue` | viewer | The meeting, chat, email and issue decisions that wait for a person, or the decisions marked wrong, a page at a time.          |
 | `memory.redact`         | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                |
 | `namespace.rollback`    | admin  | Return every memory head in a namespace to its version at a point in time.                                                     |
 | `namespace.snapshot`    | admin  | Export a namespace's curated state as a JSON payload.                                                                          |
@@ -937,7 +937,9 @@ Who may review:
   Marking wrong a decision another person confirmed or edited, or a pinned one, needs a
   namespace admin (403 `admin_required`).
 - A person whose verified email is on the meeting's attendee list, or among the people of
-  the Slack conversation, confirms that decision with read access. Loom matches the emails
+  the Slack conversation, confirms that decision with read access. The meeting or
+  conversation is the source that speaks for the decision, whose origin and quote it
+  serves, which may be a later one than the source its row cites. Loom matches the emails
   tied to the person's account (an SSO account's email, or one linked to it through an
   invitation, [Membership and grants](../namespaces-and-sharing.md#membership-and-grants))
   against the emails the item recorded, case ignored, never a display name. The record
@@ -961,7 +963,9 @@ list, and `caller_review` the action of their standing review (`confirm`, `corre
 on a rejected decision `reject`). The meeting's emails are read for this even when the
 meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
 that could not decide the actions offers none and names `decision_trust: item_facts_unread`
-or `roles_unread` in `degraded`.
+or `roles_unread` in `degraded`. The actions are decided on the source that speaks for the
+decision, so a failed read of a later document its quote names offers none and names
+`decision_trust: item_facts_unread`.
 
 A review runs under the decision's review lease and decides on the head it reads there:
 two reviews of one decision are ordered, and a review whose decision changed while it
@@ -984,7 +988,7 @@ hashes, which the review's record keeps.
 | Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`; `"correct"` with `outcome=`, `reasoning=`, `alternatives=`; `"reject"` with `reason=`; `"withdraw"` |
 | TypeScript SDK | The generated op call for `decision.review`                                                                                                                             |
 | CLI            | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review withdraw ...`                                                 |
-| Dashboard      | **Confirm**, **Edit and confirm…** (meeting and chat decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
+| Dashboard      | **Confirm**, **Edit and confirm…** (a conversation's decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
 
 `decision.review_queue` lists the decisions that wait for such a review, and those marked
 wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
@@ -1260,11 +1264,13 @@ version it was written over, and the rollback's audit row names who rolled back
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
   namespace's writers deleted. A deletion that lands after that check refuses the
-  batch that holds its text, with no row list. On ClickHouse a blacklist sweep that
-  deletes the key's memory after it refuses the batch too, and names its rows; under
-  Postgres a change of the patterns stops the next batch with 503 `ADMISSION_CONTENDED`.
-  The batches before it stay, and the audit row records `completed: false`. The refusal
-  lists the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
+  batch that holds its text, with no row list. When a blacklist sweep deleted memories of
+  a batch after that check, the rows to write over those memories are checked again, and
+  a text a pattern matches refuses the batch, which lists only the refused rows among
+  them. Under Postgres a change of the patterns since the check also stops the next
+  batch, with 503 `ADMISSION_CONTENDED` when that second check refused nothing. The
+  batches before it stay, and the audit row records `completed: false`. The refusal lists
+  the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
   `memory_key`, `agent`, `user_id` and `session_id`, and counts them all in
   `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back

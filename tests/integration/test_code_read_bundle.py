@@ -435,8 +435,8 @@ async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() 
         assert total == 2
         found = await file_declarations.listing(repo, org, ns, listed, before, include_links=False)
         assert found is not None
-        result, head = found
-        assert head == HEAD
+        result = found.plain
+        assert found.head == HEAD and found.linked is None
         assert result[0]["path"] == "main.py" and result[0]["declarations"] == []
         assert result[1]["declarations"] == [
             {
@@ -507,7 +507,7 @@ async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatc
             paths, _ = await repo.list_files(org, ns, glob_re="^.*$", limit=500)
             out = await file_declarations.listing(repo, org, ns, paths, before, include_links=True)
             assert out is not None
-            return out[0]
+            return out.linked if out.linked is not None else out.plain
 
         assert [f["links"] for f in await listing()] == [[[0, 1, 0, "calls"]], []]
         # Like two platform files with the same signature, the paths share

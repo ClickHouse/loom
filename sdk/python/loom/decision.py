@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom._decision_filters import DecisionOrigin, add_decision_filters
 from loom.memory import SourceClass
 from loom.run import current_run_id
 
@@ -153,11 +154,23 @@ class DecisionClient:
         top_k: int = 5,
         with_outcome_only: bool = False,
         namespaces: Sequence[str] | None = None,
+        owner: str | None = None,
+        decision_maker: str | None = None,
+        origin: DecisionOrigin | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> dict[str, Any]:
         """Returns {precedents: [DecisionRow...], embedding_model}; each row names its
         `namespace`. `namespaces`: other namespaces you can read to search too, up to 10;
         `top_k` counts the precedents of all of them. A server that searches only the
-        agent's namespace raises `NotAppliedError`."""
+        agent's namespace raises `NotAppliedError`.
+
+        `owner` and `decision_maker` keep a person's decisions, the person named by a
+        person address (`entity:<kind>/<key>`) or an email, never a name; `origin` keeps
+        one origin (`meeting`, `chat`, `email`, `issue`, `document` or `recorded`), and
+        `since` and `until` (timezone-aware) bound when a decision was said. `top_k`
+        counts the decisions the filters keep. A server that does not apply a filter
+        raises `NotAppliedError`."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -171,6 +184,14 @@ class DecisionClient:
             raise TypeError("namespaces takes a list of namespaces, not one string")
         if namespaces:
             payload["namespaces"] = list(namespaces)
+        add_decision_filters(
+            payload,
+            owner=owner,
+            decision_maker=decision_maker,
+            origin=origin,
+            since=since,
+            until=until,
+        )
         return await self._agent.transport.post("/v1/decision.precedents", payload)
 
     async def outcome(
@@ -211,8 +232,8 @@ class DecisionClient:
         `confirm`, `correct` and `reject` name the `content_sha256` you read
         (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the text
         changed since. Writers of the decision's namespace confirm any decision; a person
-        whose verified email is on the meeting's or Slack conversation's participant list
-        confirms with read access.
+        whose verified email is on the participant list of the meeting or the chat, email or
+        issue thread confirms with read access.
 
         `correct` writes the `outcome`, `reasoning` or `alternatives` you give as a new
         version under the same key and confirms it; the category and scenario stay.
@@ -258,7 +279,7 @@ class DecisionClient:
     async def review_queue(
         self,
         *,
-        origin: Literal["meeting", "chat"] | None = None,
+        origin: Literal["meeting", "chat", "email", "issue"] | None = None,
         source: str = "",
         has_check_flags: bool | None = None,
         needs_evidence: bool | None = None,
@@ -271,16 +292,16 @@ class DecisionClient:
         limit: int = 20,
         cursor: str = "",
     ) -> dict[str, Any]:
-        """The meeting and Slack decisions of the agent's namespace that wait for a person,
-        newest meeting or conversation first. `origin` keeps one kind; `source` one
-        source's items; `source_uri` one meeting or conversation; `memory_key` one
-        decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
+        """The meeting, chat, email and issue decisions of the agent's namespace that wait
+        for a person, newest meeting or conversation first. `origin` keeps one kind;
+        `source` one source's items; `source_uri` one meeting or conversation; `memory_key`
+        one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
         without (False) words to check or a request for evidence; `participant_mine` keeps
         the items you took part in. `window_days` (0: every date) bounds the item's date.
         `marked_wrong` lists the decisions whose mark stands instead, newest mark first,
-        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's
-        other supporting quotes. Pass the answer's `next_cursor` back with the same
-        filters for the next page.
+        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's other
+        supporting quotes. Pass the answer's `next_cursor` back with the same filters for
+        the next page.
 
         Returns {rows, total, participant_items, older_total, next_cursor, degraded};
         each row has the decision's memory_id, content_sha256 (what `review` names),

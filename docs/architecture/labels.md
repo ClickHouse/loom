@@ -840,7 +840,10 @@ copy rule's run writes over no live version but its own copy. A copy whose label
 be stored is refused with the label rule's reason (`label_too_wide`,
 `derived_from_mirror`), the copy rule's refused item for a run. A copy whose writer has
 no principal behind it, a caller with none bound to the request or a rule whose owner
-names no subject, is labelled as a bot's, which names the source.
+names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
+(`labels.derive_label`), which names the source.
+A copy does not carry items, so a source row whose label carries them is never copied:
+422 `derived_from_mirror`, with no namespace named.
 
 ### The removal summary
 
@@ -1015,7 +1018,7 @@ The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason
 
 | Reason                | When                                                                                                                                                                                                                                                                                     |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                                                                                                                                           |
+| `derived_from_mirror` | The label of an op that stores no content (a copy, a source's upload) would name an access mirror, whose items each have their own readers; an op that stores content takes the items instead ([outcomes](#outcomes))                                                                    |
 | `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1) |
 | `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`)                              |
 
@@ -1243,6 +1246,86 @@ account of its label:
   ([Derived rows](#derived-rows)).
 
 A new op, worker or insert fails the census until it is classified.
+
+## Derivation legs
+
+A derivation leg is a worker, or a step of one, that writes rows built from stored rows
+for no request. Each is a row of `DERIVATION_LEGS` in `server/workers/derivation_census.py`
+that names the function the leg enters at and how its rows are labelled:
+
+- `labels`: each row's label is computed before the row is written, by
+  `labels.derive_label` (or `labels.label_for_write` where a request is bound). It takes
+  the target namespace and the stored rows the row draws on, and labels the row as a
+  bot's write citing them: each source namespace's entries and its default label's, every
+  entry of a source's label and the holder of every removal it carries, judged under the
+  target's facts. The target itself drops out, so a row derived within its sources'
+  namespace carries removals only, and one derived into another namespace names the
+  sources'. A source whose label carries items refuses (`derived_from_mirror`), since each
+  item is read through its own access list, and label state that cannot be read refuses
+  as `derivation_pending`. A copy rule's copy is labelled as its owner's copy
+  (`labels.label_for_copy`, [above](#lapsed-removals)), which counts as the computation too; a
+  copy with no principal behind its writer is labelled by `labels.derive_label`.
+- `skips_mirror_documents`: a `labels` leg that also leaves a document of an access mirror
+  out before its label (`naming.is_mirror_name`). Decision mining is one: each decision is
+  labelled from the document's served row into the namespace the decisions go to. A
+  decision whose label drops namespaces stores the removals on its row, after their
+  removal entries, and on its record and the record's field rows, which a read then
+  leaves out as it leaves out the row. A record write that carries a label, or folds over
+  a record that does, writes no conflict row: `loom.memory_record_conflicts` has no label
+  columns, and `memory.record.conflicts` serves it to every viewer of the namespace.
+  Under the Postgres memory authority a record head holds no label column: a live record
+  read judges a record by its writer's row (`pg_records`), and a record write judges the
+  head it replaces by that row too. It folds onto the head only when the request is
+  served the row, keeps none of the head's values when the row carries a label and
+  belongs to another writer, since reads judge the new record by its own writer's row,
+  and quotes the head in no conflict row when the row carries a label. The record
+  history served from ClickHouse carries no removals. A decision the document still
+  states is revised, the next time the document is mined, when its row lacks one of
+  those removals. The source sync does not mine a document again for this alone: on a
+  document unchanged since, `loom decisions extract` revises its decisions. A row the run
+  leaves as it is (pinned, attested, edited or restored by a person, or with a recorded
+  outcome) keeps the label columns it has. A candidate is placed only onto a decision
+  whose row carries every removal of its label, and is compared with no decision of
+  another link scope ([decision lineage](decision-lineage.md#versions-and-scopes)); a
+  version said before a decision's current one stores the removals of the decision's row
+  on its closed record. When the label names a namespace (the
+  document's own label does, or the decisions go to another namespace whose readers do
+  not all read the document's), nothing is mined and the run reports why: a decision's
+  record is kept only beside its writer's row in the namespace itself, so a decision
+  stored in the derived shadow would lose its record. A label that cannot be stored yet
+  (`rollout_incomplete`) or read (`derivation_pending`) stops the run too, as a wait
+  (`ExtractReport.label_wait`), and so do removals until every live build keeps them on
+  a decision's record (`decision_gates.removals_ready`, migration 464 with no
+  statement): an older build's rewrite of the decision would write its record without
+  them. So does a document written again between the read of its row, which its label
+  comes from, and the read of its chunks (`document_revised`): its newer text would take
+  the older label. The run's error names the reason and what it waits for. The source
+  sync counts no failed try for a wait and tries the document again on a later pass. A
+  document that carries no label of its own takes the label its namespace gives every
+  document, so its label's wait holds for the source's other documents too and stops the
+  source's turn. The turn goes on past the wait of a document that carries its own
+  label, or of one written again (`ExtractReport.label_wait_own`).
+- `carries`: the rows carry the label columns of the rows they were built from
+  (`labels.removals_of`, `labels.joined`).
+- `skips_shadow`: the leg leaves out every shadow row and every row that carries removals
+  (`labels.derive_from`, `summary_sources.verified_summary_batch`), so its rows need none.
+- `no_content`: the leg writes no row of a labelled or dependent table.
+
+`tests/unit/test_derivation_legs.py` walks each leg's calls from its function through the
+server's own functions, at most six calls deep, and fails when the leg's rule does not
+hold before its first write of a labelled or dependent row. A write is a statement that
+inserts into such a table (`_insert_sites`), in the function, in a function nested in it
+or held in a module constant it names, or a call of a write entry that stores the row its
+caller gives it (`memory.set`'s, `decision.record`'s, a kind row's or a record's, and the
+memory insert), unless the call is a dry run. The walk fails on a `labels` leg that
+reaches no label computation, or reaches it only after the write, a
+`skips_mirror_documents` leg whose mirror check does not come before its label, and a leg
+of another rule that reaches the computation, whose rule is then `labels`. A worker's leg
+takes a rule its census rule allows (`labels` or `carries` for `union`, `skips_shadow`
+for `skips_shadow`), and every `union` or `skips_shadow` worker of the census has a leg. A
+walk from each worker's pass, twelve calls deep, finds a write only for a worker whose
+census rule is not `no_content`, and every insert under a `workers` package is in a leg's
+walk or is a carry the census lists.
 
 ## Derived rows
 
@@ -1762,9 +1845,10 @@ whatever their order). The label set names that id and how many items it holds
 (`label_sets.item_set_id`, `item_count`), and its own id covers them
 (`label_scope.label_identity`: the id of its entries with `items:<set id>` beside them),
 so a row's own columns do not change, and a label of items alone has an id and is stored
-in a shadow as any other label is. `labels.record_item_set` stores a set by a waited
-insert before the label set that names it and before any row that carries it, and answers
-the id that label names; writing a set again stores nothing new. An item that lacks a
+in a shadow as any other label is. A set is stored by a waited insert before the label
+set that names it and before any row that carries it (`labels.record_item_set`, which
+answers the id that label names; a write, whose settle names the id first,
+`labels.record_items`); writing a set again stores nothing new. An item that lacks a
 mirror or a source URI, or whose mirror or source URI holds a newline or a unit separator,
 which the set's id joins its parts on, is refused before any write, so two different sets
 never hash the same text. An item is never an entry of `input_namespaces`.
@@ -1772,11 +1856,11 @@ never hash the same text. An item is never an entry of `input_namespaces`.
 A privacy removal's whole purge of a document retires every item set that holds it before
 it deletes the document's items: it adds the set's retired row
 (`label_scope.RETIRED_ITEM`, an empty mirror and source URI), so no label set that carried
-it reads again, whatever is written at the address later. `record_item_set` never stores
-the items of a retired set under its id: it stores them under the id of the first
-generation no purge retired (the item keys with `generation:<n>` beside them). No process
-remembers a set as stored, since a purge in any process can retire it, so each call reads
-whether its set was retired and then writes the set.
+it reads again, whatever is written at the address later. No set's items are stored
+under the id of a retired set: `labels.item_set_for` names the id of the first generation
+no purge retired (the item keys with `generation:<n>` beside them). No process remembers a
+set as stored, since a purge in any process can retire it, so each write reads whether its
+set was retired and then writes the set.
 
 `_with_shadows` loads the item set of each label set whose entries the request holds
 (`namespace_labels.item_sets`: read with sequential consistency, one statement per part of
@@ -1894,8 +1978,7 @@ later failure moves the marker's time forward. When the marker fails too, the re
 refused 503 `run_label_unavailable`, cause `items`, for a person as for a bot: a later
 write could carry what it read.
 
-A write reads its writer's item reads in the statements that already read its run
-records, so item reads add no statement to a write:
+A write reads its writer's item reads in the statements that read its run records:
 
 - the request run's chain read (`run_reads.reads_of`) reads the MCP session's run in its
   first statement, beside the run. The session run's namespace rows join the run's
@@ -1908,10 +1991,23 @@ records, so item reads add no statement to a write:
   and held by its `incomplete` marker;
 - a bot's token run read takes its writer identity key, so a bot's write finds what the
   bot read whether or not it names a run;
-- for any other writer, the run's chain read takes the writer identity key. A person's
-  write that reads no run record of its own (made in no run of the person's, or into a
-  target that does not label people's writes) reads none of its writer identity's item
-  reads either.
+- for any other writer, the run's chain read takes the writer identity key. A write of an
+  op that stores content reads its run's record for the items it holds even into a target
+  that does not label people's writes, where the run's namespaces stay out of the label;
+  one made in no run of the writer's reads the MCP session's run and the writer identity
+  key in a read of their own with no chain: one statement for their rows, then one for
+  their markers. So a person's content write outside a run (from the dashboard, the CLI
+  or an SDK) sends those two statements, one after the other, on every write: no other
+  statement of such a write reads where its item reads are recorded.
+
+Each of those reads, and the read of a run the write cites, takes the separate marker read
+(`run_reads.marked_reads`) for a write of an op that stores content: a level's rows are
+read at sequential consistency, which does not see an `item_incomplete` marker written by
+a plain insert while the quorum was lost, and the marker read, at plain consistency,
+does. A write after a read whose items were lost then is held, never stored without them.
+
+A read with no chain (a token run's, or the keys of a write in no run) reads no begin row,
+which none of its callers uses.
 
 A row or marker under a writer identity key counts only when it was written within
 `labels_token_run_window_s`, which both statements bind: an older one is not returned, not
@@ -1925,16 +2021,47 @@ truncated (`items_truncated`) and never the namespaces, so a bot whose writer id
 read many documents across its users is not refused `label_too_wide` for them.
 `labels.item_evidence` gathers what attributes a write from the records its label
 computation loads, its run's, its token run's and its cited run's (`derived_from_run`):
-each item entry, whether an `item_incomplete` marker was read, whether item entries were
-truncated, and each mirror that a run of the run's or the cited run's record read with no
-item entry of that mirror under the same run, a read a build that records no items served.
-An item read in another run, or under the writer identity key alone, does not cover that
-mirror, since a read records its items under the run that holds its read rows. A bot's
-token run is not read for those mirrors: its namespace rows outlive the writer identity
-window that bounds its item entries, so they cannot tell a mirror an older build served
-from one whose item entries aged out of the window. A bot's write in no run therefore
-names no mirror its token run read while no item was recorded, and only its item entries
-within the window attribute it.
+each item entry, the keys whose `item_incomplete` marker was read, whether item entries
+were truncated, and each read row of a mirror with its key and first read. A process
+below `PER_ITEM_MIGRATION` records no item for the reads it serves, and keeps every
+process of its deployment from recording any while it is live, so a read may have
+recorded no items until that process's newest beat and a margin of two live windows and
+the shutdown drain (`run_reads.unrecorded_until`, read from `instances.read_below` at most
+every 30 seconds, and only for a write whose records hold a mirror read). Two holds
+follow, each answered 503 `derivation_pending` with nothing stored:
+
+- A run's hold lasts as long as the run's record. A run key of the run's or the cited
+  run's record lost item reads, or the run read a mirror whose items its record may lack:
+  one with no item entry of that mirror under the same run, or one first read by that
+  time, whatever entries the run recorded since. An item read in another run, or under
+  the writer identity key alone, does not cover the read, since a read records its items
+  under the run that holds its read rows, and an entry recorded later says nothing of
+  the documents an earlier read served. No resend passes: the refusal is not
+  `retryable`, sends no `Retry-After`, is classed `configuration`, and its `next_step`
+  says to write from a new run that neither continues nor cites such a run.
+- The writer identity's hold lasts until the reads leave `labels_token_run_window_s`.
+  Its key lost item reads within the window, or a bot's token run read a mirror first by
+  that time while the time is within the window. A token run records its items under its
+  writer identity key, whose entries count only within the window, while its read rows
+  outlive it, and under the Postgres authority a repeated read keeps its row's first
+  time: a read first made by then may stand for a later one within the window that
+  recorded no items. A token run's read first made after that time recorded every item
+  of it the window holds, and once the time has left the window every read within it
+  did, so a token run's mirror read then holds nothing and only the item entries within
+  the window attribute the write. A new run does not pass it sooner: the refusal stays
+  `retryable`, its `Retry-After` is the seconds until that time leaves the window, or the
+  whole window for a lost read, whose marker's time is not read, and its `next_step`
+  says so. After an upgrade from a build below `PER_ITEM_MIGRATION`, a bot whose token
+  run read a mirror before the last such process stopped is held on each content write
+  for up to the window and the margin after that process's last beat.
+
+A beat that cannot be read holds the write 503 `derivation_pending`, retryable after 5
+seconds. While some live process records no item entries (`run_reads.items_recorded`) no
+read has one, so no mirror holds a write this way: a write of an op that stores content
+whose label gathers mirrors, none of them one its `labels` declare or its `derived_from`
+names with no item, answers 503 `OVERLOADED`, reason `rollout_incomplete`, and waits for
+the rollout; any other write whose label gathers a mirror is refused 422
+`derived_from_mirror`, as a build without per-item writes refuses it.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer
@@ -1947,6 +2074,120 @@ platform admin signed in as a person registers it (a service account's token is 
 403), or `loom bot create` on the host, and only once every live process runs
 `PER_ITEM_MIGRATION`; until then the request is refused 503 `OVERLOADED`, reason
 `rollout_incomplete`.
+
+## Outcomes
+
+A write of an op that stores content (`stores_content`: `memory.set`, `memory.pin`,
+`memory.bulk_set`, `memory.import`, `knowledge.upsert`, `knowledge.bulk_add` and the
+three `working_memory` writes) whose item reads attribute it carries those items in its
+label, as an item set beside its entries; a mirror's namespace entry never joins its
+label. The write's input names what it asks for at its top level, `per_item_outcome`:
+`auto` (the default), `labelled` or `kept`; a multi-row write applies it to every entry,
+and each entry is settled on its own. `labels.resolve_outcome` settles the write by the
+first row of this table that holds (`labels.decide`, pure):
+
+| Condition                                                             | Outcome                                                                          |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| More items than `kept_label_max_items` (4,096)                        | refused, 422 `per_item_label_over_limit`, `cause: kept_limit`; nothing is stored |
+| `kept` asked, and the write has a person                              | kept                                                                             |
+| More items than `write_label_max_items` (64)                          | kept, reason `per_item_label_too_wide`; withheld for a writer with no person     |
+| The write has no person                                               | labelled; a `kept` request answers `applied` with reason `no_person`             |
+| It revises its person's own kept row and `labelled` was not asked     | kept                                                                             |
+| `labelled` asked, or `auto` into a target that labels people's writes | labelled                                                                         |
+| Every person who reads the target is admitted by every item's list    | labelled                                                                         |
+| Otherwise                                                             | kept                                                                             |
+
+The write's person is the person its request reads as (a sign-in session's, a personal
+token's creator, a delegation's), when one of its item entries was read as that person, or
+when it holds items its request reads as it writes: those its `derived_from` cites, or
+those of the version it revises, which was served to it. A bot's own write and a service
+token have none. The readers of the last two rows are read only when no row above them
+holds (`labels.needs_readers`): the people granted read on the target or a collection
+above it, directly or through a group (`identity.app.readers.people_reading`). A grant to
+everyone, the public or an agent, a group that holds a group, more than 5,000 people and a
+failed read leave them uncounted, so not all are admitted.
+`knowledge.app.item_check.check_for_readers` checks them against every item's list from
+one read of the evidence that does not depend on the reader and one batched read of their
+identities and of the lists' owners, each read as the handle its address is. That read
+takes two statements per form field's worth of their subjects, never one per person or
+owner, and the 5,000 people above and the items' owners bound it. An item of a source that
+is not a shared-credential mirrored one, or whose listing is stale, admits nobody, and a
+failed read admits nobody. The entries of one bulk call that share their items, person and
+requested outcome are settled once, and the id of an item set they share is read once.
+
+- labelled: stored in the target's shadow under its entries and items; a reader is served
+  it only when every item's list admits the reader.
+- kept: the kept entry `user:<P>#kept` joins its entries, and it is stored as P's row
+  (`user_id`) in the target's shadow, served to P alone.
+- withheld: the kept entry of its writer identity (`user:bot:<family>#kept`,
+  `user:tok:<jti>#kept`, `user:ses:<sid>#kept`) joins its entries; `entry_admitted`
+  admits that entry only for a request of the same writer identity (`AdmitContext.writer`),
+  under any audience, so it is served to that writer alone.
+
+A settled label holds at most one kept entry, the outcome's own: every kept entry the
+label held is dropped first, so a kept entry a revision carries over from the version it
+replaces stays only when the revision is kept again. A kept row is its person's, as every
+row whose label carries a person's entry is: a write that names another `user_id` is
+refused 422 `person_entry_user` ([person entries](#person-entries)).
+
+A `derived_from` item carries per-item entries too: a mirrored copy it cites carries the
+copy as an item, and a row it cites carries the items its label set holds, so the write is
+settled over what the cited row was drawn from. The mirror of a cited copy never joins the
+label, while a mirror its `labels` declare, or one its `derived_from` names with no item of
+it, is refused 422 `derived_from_mirror`. An op that stores no content carries no item, so
+it refuses a `derived_from` that cites one, 422 `derived_from_mirror`.
+
+A revision keeps the items of the version it replaces (`labels.with_revised_items`): a
+keyed write adds the served version's items to its own and is settled again over both, and
+a write the server makes keeps that version's label and items as they are. A keyed memory
+write reads the version it revises under the `user_id` it is made for, which its own reads
+settle first. A write they keep is its person's, so it reads the key under the person's
+`user_id`: a version stored under `-` is not the one it revises, and stays live for that
+version's readers beside the new kept row. A write its own reads do not keep reads the key
+under the `user_id` it names, and when the settle over the served version keeps it, it
+stays the row it revises: over a version stored for its whole target, such as one first
+settled labelled, it is stored under `-` with the person's kept entry, served to that
+person alone, and the key keeps one current version. A document is one row at its address
+whatever its `user_id`, so a document revision kept for its person is that person's
+document, and its `kept_in` names that person. Under the Postgres memory authority a
+working-memory write whose own per-item reads settled its label stores its item set and
+removal entries outside the transaction that locks the block's row, and that transaction
+stores the label set with the row: `working_memory.set`, whose label is its own over any
+head, stores them first and writes in one transaction. An append or replace whose label
+depends on the head it keeps the text of (its own reads settled it, or the head's label
+set carries items) leaves its first transaction once it finds the head, settles its label
+over it, stores those, and writes in a second transaction; it is refused 503
+`derivation_pending` when another write moved the head between the two. Any other write
+is stored in one transaction.
+
+Each stored row answers how it was stored (`PerItemRow`), a multi-row write on each of its
+result rows (`written[]` of `memory.bulk_set` and `knowledge.bulk_add`, `results[]` of
+`memory.import`), and a `knowledge.bulk_add` entry held as a draft, which has no
+`written[]` row, on its `outcomes[]` row: a kept or withheld row `withheld` with its
+`reason`, `message`, `kept_in` (`namespace`, `user_id`) and `ways_forward`; a labelled row
+of a person `withheld_from_readers`, how many readers of the target the items' lists leave
+out, counted only when every item's list admits the caller and omitted when none is; a
+labelled row whose readers could not be counted, and every labelled row of a writer with
+no person, `withheld` without `kept_in`, the same whether or not a reader is left out. A
+row no item attributes answers neither. `withheld` names the items (as `derived_from`
+names them, the first `write_label_max_items` of them, with `items_total` counting them
+all) only for a caller every item's list admits, and its message names no item and no
+count. The answer's `applied` says once, for the call, when
+`kept` was asked by a writer with no person. A dry run (`memory.set` with `dry_run: true`)
+answers the same outcome, stores no item set, label set or row, and runs its conflict
+check under the per-item mode `none`, so its verdict and peers leave out every row whose
+label carries items.
+
+A settled write names its item set by the id that set is stored under: the first
+generation no whole purge retired (`labels.item_set_for`; a dry run, which reads nothing
+more, names the first). The set is stored once the write is settled over the version it
+revises, before its label set and row (`labels.record_write`, `labels.record_items`), so a
+write refused at that settle stores nothing; a dry run stores none. A copy and a source's
+upload, which store no content of their own, refuse a label that names a mirror, 422
+`derived_from_mirror`. Each write is counted once by outcome and writer kind as its item
+set is stored, before the checks that follow it (a precondition, a quota, a conflict), so
+a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
+refused, unless the write is a dry run (`loom.write.derived_from_mirror`).
 
 ## One current version per key
 
@@ -1976,7 +2217,9 @@ tombstoned one included.
   replaces did not; a write that computes no label (a server-internal one) stores the
   served version's. `memory.consolidate` stores the union of its merged rows' labels,
   at a key no live row it did not merge holds under either name, whatever its label
-  (`live_heads_of_key`). The union selects the name the row lands in. A union is held
+  (`live_heads_of_key`). The union selects the name the row lands in. That union carries
+  no item set, so a consolidation reads its candidates under the per-item mode `none`
+  and merges no row whose label carries items. A union is held
   to `LOOM_WRITE_LABEL_MAX_NAMESPACES` where it widens a label (`labels.widened`): one
   that names more namespaces than the limit and than each label it joins is refused
   `label_too_wide`, as a computed label of that width is, and a consolidation cluster
@@ -2192,12 +2435,13 @@ Who may drop a namespace:
 
 A lapsed filter with no namespace named drops the lapsed namespaces whose role the caller
 holds; with none it answers an empty selection, never whether lapsed rows exist. A drop
-removes only the current incarnation's entry and its removal entries: a person's entry and
-an entry of an earlier incarnation stay.
+removes only the current incarnation's entry and its removal entries: a person's entry, an
+entry of an earlier incarnation and the label's item set stay.
 
 A confirm stores each new label set first, then rewrites each row through its table's
-writer: under the target's shadow while the label still names a namespace, under the
-target once it is empty, with the version under the other name retired, so the key keeps
+writer: under the target's shadow while the label still names a namespace or carries
+items, under the target once it holds neither, with the version under the other name
+retired, so the key keeps
 one current version. A memory row that stays keeps its vectors and chunks, relabelled; one
 that moves is queued for embedding, as a copy is. A document that stays is stored again
 with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
@@ -2276,6 +2520,13 @@ They are read from the page's oldest version, then, for the rows whose write tha
 not find, from when what they hold was first written (a memory's key, a document's
 revision), so a later version of the row, such as a declassify, keeps them; a row last
 written by either op more than 90 days ago shows none.
+
+A row kept or withheld from per-item reads is listed as any labelled row is where its
+label names a namespace: in that namespace's `rows` view, untitled to a caller its kept
+entry does not admit, and in its target's `target_counts`. A row whose label names no
+namespace, only its items and its kept entry, is in no view: Declassify drops namespace
+entries, never an item or a kept entry, so no declassify-role holder could act on it, and
+its person or writer identity reads it where it was written.
 
 With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
 per run of its labelled rows to each label namespace's declassify-role holders, however
@@ -2508,17 +2759,31 @@ name waits for the rollout too.
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries
-admit: `loom doctor --rollback-to` refuses a rollback below that migration while a
-shadow row's label set carries items, and under the Postgres memory authority while any
-label set carries items.
+admit, and a build before `label_scope.PER_ITEM_WRITE_MIGRATION` reads them but stores its
+own revision, consolidation, declassification or copy of such a row without them:
+`loom doctor --rollback-to` refuses a rollback below the second while a shadow row's
+label set carries items, and under the Postgres memory authority while any label set
+carries items.
 
 A build before `label_scope.PER_ITEM_MIGRATION` records no item read: until every live
-process runs it, no process records one. A mirror that a write's run or cited run read,
-with no item entry of that mirror under that run, is named in `mirror_without_items`; one
-only a bot's token run read is not ([per-item reads](#per-item-reads-and-attribution)).
+process runs it, no process records one. A run that read a mirror by the newest beat of
+such a process and the margin after it, or with no item entry of it under that run, holds
+a write from it for good; a bot's token run that read one by then holds the bot's content
+writes until that time leaves `labels_token_run_window_s`
+([per-item reads](#per-item-reads-and-attribution)).
 `isolates_contexts` is refused until then, and the tokens of a bot registered with it are
 refused by that build until they expire (`loom doctor --rollback-to` names each such
 bot).
+
+A write that per-item reads attribute is stored only once every live process records item
+reads and reads a label set's items (`PER_ITEM_MIGRATION`), every live process's person
+erasure tells per-item rows apart (`PERSON_PER_ITEM_MIGRATION`, in
+`server/erasure/domain/per_item_rows.py`), and every live process keeps a row's items on
+each write over it (`PER_ITEM_WRITE_MIGRATION`, a migration with no statement), three
+marks of separate migrations (`labels.per_item_ready`): until all three hold, it is
+refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build
+before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too, where it
+is a top-level field.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

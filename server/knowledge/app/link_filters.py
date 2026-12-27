@@ -12,6 +12,9 @@ any leg reads, and refuses past a bound rather than filter part of what it names
 past the candidates one `not_linked` reads, it answers 422 with the narrowing to send.
 When the finding records cannot be read, a link with a finding at an end or owned by one
 counts for neither filter, and `degraded` names `knowledge: finding_records_unread`. A
+link with a mined decision at an end counts only where the decision resolves for the
+reader (`decision_ends.resolve`, as a links read shows it); when the decisions cannot be
+read it counts for neither filter, and `degraded` names `knowledge: decisions_unread`. A
 copy of a source past the withhold bound (`copy_freshness`) is no candidate, as no leg
 reads it; one whose stamps could not be read is, as a leg that reads them later may serve
 it. A later page of the search reads the links of the documents it serves again alone.
@@ -244,7 +247,8 @@ async def _not_linked(
     their links are read a page of whole candidates at a time, and more than `limit`
     candidates holding one refuse rather than leave out part of them. When the finding
     records cannot be read, a link with a finding at an end or owned by one counts for
-    neither filter (`findings.resolve_records`)."""
+    neither filter (`findings.resolve_records`), nor, when the decisions cannot be read,
+    one with a decision at an end (`decision_ends.resolve`)."""
     terms = item_links_read.authority_terms(scope, nl.authority)
     held = await copy_freshness.withheld(scope.org, candidates.namespaces)
     holding: set[Address] = set()

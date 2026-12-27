@@ -136,6 +136,34 @@ describe("an answer that did not apply a sent field", () => {
     expect(await transport(answer).post(op, body)).toEqual(answer);
   });
 
+  const WITHHELD = { reason: "derived_from_mirror", message: "Kept for you alone.", kept_in: null, ways_forward: [] };
+  it.each([
+    ["memory.set", { memory_key: "k", value: "v", per_item_outcome: "kept" }, { version: 1, withheld: WITHHELD }],
+    [
+      "memory.bulk_set",
+      { per_item_outcome: "labelled", entries: [{ memory_key: "k", value: "v" }] },
+      { written: [{ memory_key: "k", withheld: WITHHELD }] },
+    ],
+  ])("a per-item outcome a server served is not named, applied or not: %s", async (op, body, answer) => {
+    expect(await transport(answer).post(op, body)).toEqual(answer);
+    const served = { ...answer, applied: [{ field: "per_item_outcome", requested: "kept", served: "labelled" }] };
+    expect(await transport(served).post(op, body)).toEqual(served);
+  });
+
+  it.each([
+    ["memory.set", { memory_key: "k", value: "v", per_item_outcome: "kept" }, { version: 1 }],
+    ["memory.bulk_set", { per_item_outcome: "kept", entries: [{ memory_key: "k", value: "v" }] }, { written: [] }],
+  ])("a per-item outcome an older server ignored throws with the write stored: %s", async (op, body, older) => {
+    const err = await transport({ ...older, ignored_args: ["per_item_outcome"] })
+      .post(op, body)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect(err).not.toBeInstanceOf(OlderReplicaError);
+    const raised = err as NotAppliedError;
+    expect([raised.fields, raised.stored]).toEqual([["per_item_outcome"], true]);
+    expect(await transport(older).post(op, body)).toEqual(older);
+  });
+
   it("a field without a proof is told by ignored_args alone, retryable on a read", () => {
     const spec = OP_BY_NAME["knowledge.list"] as { appliedFields?: Record<string, string> };
     const kept = spec.appliedFields;
