@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 from loom.file_selection import _locations
-from loom.file_stage_links import ModuleLoader, _parser, _text, rust_package
+from loom.file_stage_links import ModuleLoader, _constant_branch, _parser, _text, rust_package
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -31,6 +31,10 @@ _WORDS = frozenset(
 
 def _number(query: str) -> tuple[str, tuple[str, ...]] | None:
     if len(query) > 256 or not re.fullmatch(r"[a-zA-Z0-9 ,.]+\??", query):
+        return None
+    # An explicit type such as Number is a subject even if the same
+    # lowercase word is common in descriptions of arithmetic.
+    if re.search("[A-Z]", re.sub(r"(?:^|(?<=\. ))(?:A|An|My|The|Where)\b", "", query)):
         return None
     widths = re.findall(rf"\b{_WIDTH}\b", query)
     text = query.lower().rstrip("?.")
@@ -196,17 +200,29 @@ def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
     if not field.isidentifier():
         return False
     for step in steps[1:-1]:
-        if step.type.endswith("_item") or step.type in ("return_expression", "macro_invocation"):
+        if step.type not in (
+            "let_declaration",
+            "assignment_expression",
+            "if_expression",
+        ) or _constant_branch(step):
             return False
         if step.type == "let_declaration" and re.search(
             rf"\b{field}\b", _text(step.child_by_field_name("pattern"))
         ):
             return False
-    bound = _code(steps[-1])
-    return (
-        bound.startswith("Ok(" + owner + "{")
-        and bound.endswith("})")
-        and field in bound.partition("{")[2][:-2].split(",")
+    result = steps[-1]
+    if result.type != "call_expression" or _text(result.child_by_field_name("function")) != "Ok":
+        return False
+    args = _steps(result.child_by_field_name("arguments"))
+    if (
+        len(args) != 1
+        or args[0].type != "struct_expression"
+        or _text(args[0].child_by_field_name("name")) != owner
+    ):
+        return False
+    fields = _steps(args[0].child_by_field_name("body"))
+    return any(
+        item.type == "shorthand_field_initializer" and _text(item) == field for item in fields
     )
 
 

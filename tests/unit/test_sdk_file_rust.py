@@ -248,3 +248,61 @@ def test_a_result_field_cannot_come_from_a_different_value(before, after):
 )
 def test_a_limit_on_the_count_of_digits_is_a_different_question(query):
     assert not _lookup(query)
+
+
+@pytest.mark.parametrize(
+    "argument", ["read(code, quantity, 1)", "other((code,quantity,code))", "read(code,quantity,3)"]
+)
+def test_a_nested_reference_is_not_the_returned_field(argument):
+    result = "Ok(Order { quantity: 0, code: " + argument + " })"
+    assert not _lookup(_FIELD, _BODY.replace("Ok(Order { quantity, code })", result))
+
+
+@pytest.mark.parametrize("name", ["Value", "Number", "Input", "String", "Decimal", "Range"])
+def test_a_named_parser_may_use_a_common_word(name):
+    query = _Q.replace("the parser", f"the {name} parser")
+    other = (
+        "pub struct "
+        + name
+        + ";\nimpl "
+        + name
+        + " { pub fn parse(s: &str) -> Option<u32> { s.parse().ok() } }\n"
+    )
+    assert not _lookup(query, extra={"src/surface.rs": other})
+
+
+@pytest.mark.parametrize(
+    "prefix,ok",
+    [
+        ("#![cfg(any())]", False),
+        ("#![cfg(test)]", False),
+        ("#![cfg_attr(not(debug), cfg(hidden))]", False),
+        ("#![cfg /* conditional */ (test)]", False),
+        ("#![allow(non_snake_case)]", True),
+        ("#![doc(hidden)]", True),
+        ('#![cfg_attr(not(feature = "run"), no_std)]', True),
+    ],
+)
+@pytest.mark.parametrize("parent", [True, False])
+def test_module_conditions_must_leave_the_parser_available(prefix, ok, parent):
+    root = _BASE["src/lib.rs"]
+    body = _BODY
+    if parent:
+        root = prefix + "\n" + root
+    else:
+        body = prefix + "\n" + body
+    for q in (_Q, _FIELD):
+        assert _lookup(q, body, root=root) == ((_PATH,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "early",
+    [
+        "if true { return Err(Fault::Empty); }",
+        "if (!false) { return Err(Fault::Empty); }",
+        "loop { }",
+        "unreachable!();",
+    ],
+)
+def test_a_field_must_be_reachable(early):
+    assert not _lookup(_FIELD, _BODY.replace("let code =", early + " let code ="))

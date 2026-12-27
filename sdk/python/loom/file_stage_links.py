@@ -240,6 +240,13 @@ def _items(parent: Node) -> Iterator[Node]:
 def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
     if root.has_error or root.descendant_count > 20_000:
         return None
+    # An inner condition can disable the entire module, including an
+    # otherwise unconditional function. This also covers cfg inside cfg_attr.
+    if any(
+        item.type == "inner_attribute_item" and re.search(r"\bcfg\b", _text(item))
+        for item in root.named_children
+    ):
+        return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
     result = _Module({}, set(), {}, {}, {})
     for item in _items(root):
