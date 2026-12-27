@@ -25,6 +25,8 @@ from tests.unit.pg_state_fake import FakePg, stamp
 
 NOW_MS = 1_800_000_000_000
 REFUSED_ORGS = p1h.refused_orgs  # the autouse fixture stubs it
+# The document index's graph tables, as the system tables name them.
+DOCUMENT_GRAPHS = [table.removeprefix("loom.") for table in DOCUMENT_INDEX.tables]
 
 
 @pytest.fixture(autouse=True)
@@ -689,8 +691,36 @@ def test_documents_reads_only_the_document_half_of_the_cache_check(
     for sql, params, _ in fake.calls:
         for name in ("memory_vector", "worker_status", "MergeParts", "NewPart"):
             assert name not in sql, sql
-        assert params.get("tables", ["chunk_vectors"]) == ["chunk_vectors"]
+        assert params.get("tables", DOCUMENT_GRAPHS) == DOCUMENT_GRAPHS
+        assert params.get("chunks", list(DOCUMENT_INDEX.tables)) == list(DOCUMENT_INDEX.tables)
         assert params.get("with_build", 0) == 0
+
+
+def test_the_cache_check_reads_every_graph_table_of_the_document_index(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A namespace's index is placed in any of the document index's graph tables, so its
+    graph parts, the part events and the searches of each count. Fails when the check reads
+    the first table alone: here every one of them is of `chunk_vectors_2`."""
+
+    class Placed(FakeCH):
+        def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
+            self.params = dict(parameters or {})
+            return super().query(sql, parameters, settings)
+
+        def answer(self, sql: str) -> list[dict[str, Any]]:
+            tables, chunks = self.params.get("tables", []), self.params.get("chunks", [])
+            if "system.parts" in sql and "chunk_vectors_2" not in tables:
+                return []
+            if "AS churn" in sql and "chunk_vectors_2" not in tables:
+                return [{"churn": 0}]
+            if "system.query_log" in sql and "loom.chunk_vectors_2" not in chunks:
+                return []
+            return super().answer(sql)
+
+    assert p1h.main(["--documents"], ch=Placed()) == 0
+    out = capsys.readouterr().out
+    assert "document searches 50, misses 3; at most 8 graph loads" in out
 
 
 def test_a_server_without_the_cluster_is_read_alone(capsys: pytest.CaptureFixture[str]) -> None:
@@ -715,10 +745,10 @@ def test_every_statement_parses() -> None:
         "hours": 24,
         "db": "loom",
         "table": "memory_vectors",
-        "tables": ["chunk_vectors"],
+        "tables": DOCUMENT_GRAPHS,
         "qualified": "loom.memory_vectors",
         "insert": "INSERT INTO loom.memory_vectors ",
-        "chunks": "loom.chunk_vectors",
+        "chunks": list(DOCUMENT_INDEX.tables),
         "build": "worker.memory_vector_index",
         "with_build": 1,
         "worker": "memory_vector_index",

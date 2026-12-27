@@ -100,8 +100,10 @@ class QuestionPrecedent(DecisionTrustOptional):
     memory_key: str
     # The namespace the decision was found in.
     namespace: str
-    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows, whose record
+    # stores one Loom does not know or, with no row, stores none, whose text MCP fences
+    # as data; '' otherwise.
     source_class: str = ""
     # The question the decision answered.
     scenario: Annotated[str, CONTENT] = ""
@@ -143,9 +145,10 @@ class QuestionAnswer(BaseModel):
     decision_namespace: str = ""
     # The decision record version this answer reads (memory.record_history takes it).
     decision_record_id: str = ""
-    # `imported` or `external` when that decision was copied from outside Loom, `imported`
-    # too when its row stores no class Loom knows, whose label, text, note and decision
-    # maker MCP fences as data; '' otherwise.
+    # `imported` or `external` when that decision's row or this record version was copied
+    # from outside Loom, `imported` too when its row stores no class Loom knows, or the
+    # version stores one Loom does not know or, with no row, stores none, whose label,
+    # text, note and decision maker MCP fences as data; '' otherwise.
     source_class: str = ""
     # True when the answer holds what the caller may not read (kept for an answerer the
     # caller does not act for, or under items the caller's check refuses): no other field

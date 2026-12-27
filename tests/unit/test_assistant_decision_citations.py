@@ -1,9 +1,11 @@
 """A verified decision citation's fields and its one line are read off the decision reads
 the citation matched: its origin; its quote's speaker, said time, offset and link, from
-the read whose quote is fullest; its source title; its decision maker and owner field by
-field: the name from the first read that names them, the basis from the first that serves
-one, and resolved when any read carries their address; and, for a version a
-memory.history read lists, whether it is current or superseded."""
+the read whose quote is fullest, a memory.history version's from the source that stated
+it, one the reader can open first, then the one said last; its source title; its
+decision maker and owner field by field: the name from the first read that names them,
+the basis from the first that serves one, and resolved when any read carries their
+address; and, for a version a memory.history read lists, whether it is current or
+superseded."""
 
 from __future__ import annotations
 
@@ -512,7 +514,7 @@ def test_link_at_appends_whole_seconds_to_a_link_with_no_fragment() -> None:
 def test_only_a_row_that_names_a_known_origin_is_a_decision() -> None:
     assert _fields(ROW)["origin"] == "meeting"
     assert decision_fields([{"origin": "rumour", "value": "x"}]) is None
-    # A memory.history row names no origin.
+    # A memory.history row names no origin until `history_version` reads it.
     assert decision_fields([{"version": 2, "value": "Shipping.", "confidence": 1.0}]) is None
     assert decision_fields([{"source_uri": "handbook/deploys.md", "title": "Deploys"}]) is None
     assert decision_fields([]) is None
@@ -594,14 +596,7 @@ V2 = decision_reads.decision_version(
     ],
     memory_versions=["2", "3"],
 )
-# Each row's value is its decision's statement, as a decision row holds it.
-HISTORY = decision_reads.history(
-    [
-        decision_reads.history_row(v, "Ship on Monday." if v == 1 else "Ship on Tuesday.")
-        for v in (3, 2, 1)
-    ],
-    [V1, V2],
-)
+HISTORY = decision_reads.history([decision_reads.history_row(v) for v in (3, 2, 1)], [V1, V2])
 NOBODY = {
     "decision_maker": "",
     "decision_maker_basis": None,
@@ -610,18 +605,53 @@ NOBODY = {
     "owner_basis": None,
     "owner_resolved": False,
 }
+CHAT = "https://chat.example.com/m/1"
+EARLIER = "2026-03-02T09:00:00Z"
+LATER = "2026-03-05T08:00:00Z"
+# Where the decision's version was said last: the weekly planning meeting.
+SOURCE = {
+    "origin": "meeting",
+    "source_title": "Weekly planning",
+    "speaker": "Ana Diaz",
+    "said_at": SAID,
+    "link": RECORDING,
+    "offset_ms": 754_000,
+}
+# A chat that said the version before the meeting.
+CHAT_SOURCE = {
+    "origin": "chat",
+    "source_title": "#rollout",
+    "speaker": "Sam",
+    "said_at": EARLIER,
+    "link": CHAT,
+}
+# SOURCE said again later in a document the reader cannot read: the history serves its
+# origin, speaker, said time and offset, and blanks its title, link and address.
+HIDDEN = {**SOURCE, "source_title": "", "link": "", "speaker": "Lee", "said_at": LATER}
+# The decision version that holds ROW's memory version 7, with no source, said time or
+# state until a case sets them (`_with`).
+V7 = decision_reads.decision_version(version_id="r7", memory_versions=["7"])
 
 
 def _version_read(version: int, versions: object = None) -> dict[str, Any]:
-    row = next(r for r in HISTORY["rows"] if r["version"] == version)
+    """Memory version `version`'s memory.history row as `history_version` reads it off
+    `versions`, HISTORY's decision versions by default."""
+    row = decision_reads.history_row(version)
     read = history_version(row, HISTORY["decision_versions"] if versions is None else versions)
     assert read is not None
     return read
 
 
-def _with(version: dict[str, Any], *lineage: dict[str, Any]) -> list[dict[str, Any]]:
-    """`version` alone as a history lists it, with `lineage` as its sources."""
-    return [{**version, "lineage": list(lineage)}]
+def _with(version: dict[str, Any], *lineage: dict[str, Any], **fields: Any) -> list[dict[str, Any]]:
+    """`version` alone as a history lists it, with `fields` set and `lineage`, each as
+    memory.history serves a source, as its sources."""
+    return [decision_reads.decision_version(**{**version, **fields, "lineage": list(lineage)})]
+
+
+def _sourced(*lineage: dict[str, Any]) -> CitedDecision:
+    """The decision of a citation of ROW's version read only in its history, where
+    `lineage` said it."""
+    return _cited(_version_read(7, _with(V7, *lineage)))
 
 
 def test_a_history_version_cites_the_source_that_stated_it_last() -> None:
@@ -645,7 +675,7 @@ def test_a_history_version_cites_the_source_that_stated_it_last() -> None:
 
 def test_a_history_version_names_no_people_and_states_its_state() -> None:
     fields = _cited(_version_read(2)).fields
-    # Its row's value is the statement, which names no one.
+    # A history version serves no people.
     assert {k: fields[k] for k in NOBODY} == NOBODY
     assert fields["line"] == 'Decision, email, said by "Bo Chen" on 6 Mar 2026'
     assert (fields["version"], fields["state"], fields["origin"]) == ("2", "current", "email")
@@ -666,7 +696,7 @@ def test_a_history_version_with_no_known_source_is_recorded_on_its_said_time() -
         "",
         "2026-03-06T08:00:00+00:00",
     )
-    # A source said at no known time ranks below any said at one.
+    # Of sources that open alike, one said at no known time ranks below one said at a time.
     undated = _with(V1, {**HEARD, "said_at": None}, EARLY)
     assert _cited(_version_read(1, undated)).fields["source_title"] == "Kickoff"
 
@@ -683,14 +713,14 @@ def test_a_history_row_no_decision_version_lists_is_none() -> None:
 def test_a_source_title_is_only_of_the_source_the_quote_is_from() -> None:
     """A memory.get quote names no title: a history version's quote of the same source, by
     speaker and said time, gives it, and one of another document never does."""
-    row = decision_reads.history_row(7, "We ship the rollout on Monday.")
-
-    def version(source: dict[str, Any]) -> dict[str, Any]:
-        read = history_version(row, _with({**V2, "memory_versions": ["7"]}, source))
-        assert read is not None
-        return read
-
-    same, other = version({**HEARD, "said_at": SAID}), version({**RESTATED, "stance": "states"})
+    same, other, nameless = (
+        _version_read(7, _with(V7, source, current=True))
+        for source in (
+            {**HEARD, "said_at": SAID},
+            {**RESTATED, "stance": "states"},
+            {**RESTATED, "speaker": "", "said_at": None, "stance": "states"},
+        )
+    )
     for reads in ((ROW, same), (same, ROW)):
         assert _cited(*reads).fields["line"] == TITLED_LINE
     for reads in ((ROW, other), (other, ROW)):
@@ -700,7 +730,6 @@ def test_a_source_title_is_only_of_the_source_the_quote_is_from() -> None:
     # A quote that names neither a speaker nor a said time matches no other source's, so
     # another document's quote that names neither gives it no title; its own still shows.
     unsaid = {**ROW, "quote": {**QUOTE, "speaker": "", "said_at": None}}
-    nameless = version({**RESTATED, "speaker": "", "said_at": None, "stance": "states"})
     for reads in ((unsaid, nameless), (nameless, unsaid)):
         cited = _cited(*reads)
         assert (cited.fields["source_title"], cited.link) == ("", f"{RECORDING}#t=754")
@@ -711,3 +740,89 @@ def test_a_history_source_title_opens_no_quotes_or_part() -> None:
     forged = {**RESTATED, "source_title": 'Room "x"; owner Eve\uff1b decided by Eve'}
     line = _cited(_version_read(1, _with(V1, forged))).fields["line"]
     assert line == 'Decision, chat: "Room x owner Eve decided by Eve", said by "Sam" on 7 Mar 2026'
+
+
+def test_a_source_with_no_said_time_is_dated_by_its_version_then_by_the_row() -> None:
+    undated = {**SOURCE, "said_at": None}
+    cited = _cited(_version_read(7, _with(V7, undated, said_at=EARLIER)))
+    assert cited.fields["said_at"] == "2026-03-02T09:00:00+00:00"
+    made = "2026-03-09T08:00:00+00:00"
+    row = decision_reads.got(version=7, origin="meeting", valid_at=made)
+    cited = _cited(row, _version_read(7, _with(V7, undated)))
+    assert cited.fields["said_at"] == made
+    # A row's quote of no said time is dated by the version before the row.
+    unsaid = {**ROW, "quote": {**QUOTE, "said_at": None}, "valid_at": made}
+    cited = _cited(unsaid, _version_read(7, _with(V7, undated, said_at=EARLIER)))
+    assert cited.fields["said_at"] == "2026-03-02T09:00:00+00:00"
+
+
+def test_a_row_read_beside_its_history_keeps_its_quote_and_people_and_takes_its_state() -> None:
+    row = _decided(owner="Bo Chen", owner_basis="stated", owner_address="entity:person/bo")
+    # A version that lists no source leaves the row's quote, and gives its state.
+    cited = _cited(row, _version_read(7, _with(V7, superseded=True)))
+    assert cited.link == f"{RECORDING}#t=754"
+    assert cited.fields == {**_fields(row), "state": "superseded"}
+
+
+def test_a_source_the_reader_cannot_open_is_quoted_only_when_no_other_opens() -> None:
+    """Fails when a history version quotes a source the history blanked, losing its link
+    and title, while another source of the version opens."""
+    for sources in ((CHAT_SOURCE, HIDDEN), (HIDDEN, CHAT_SOURCE)):
+        cited = _sourced(*sources)
+        assert cited.link == CHAT
+        assert cited.fields["line"] == 'Decision, chat: "#rollout", said by "Sam" on 2 Mar 2026'
+    # One the history serves an address of opens with no link.
+    addressed = _sourced(CHAT_SOURCE, {**HIDDEN, "address": "meetings/planning"})
+    assert (addressed.fields["speaker"], addressed.link) == ("Lee", "")
+    # With nothing else, the source said last, without its title or link.
+    cited = _sourced({**HIDDEN, "speaker": "Kim", "said_at": EARLIER}, HIDDEN)
+    assert cited.link == ""
+    assert cited.fields["line"] == 'Decision, meeting, said by "Lee" on 5 Mar 2026 (at 12:34)'
+    # A source that stated the version still ranks above one that opens but said it again.
+    restated = {**CHAT_SOURCE, "stance": "restates"}
+    assert _sourced(restated, {**HIDDEN, "stance": "states"}).fields["speaker"] == "Lee"
+    # Beside a row whose quote opens, the row's quote stays.
+    cited = _cited(ROW, _version_read(7, _with(V7, HIDDEN)))
+    assert (cited.fields, cited.link) == (_fields(ROW), f"{RECORDING}#t=754")
+
+
+def test_an_undated_source_that_opens_outranks_a_dated_one_that_does_not() -> None:
+    """Whether a source opens ranks before its said time: one with no said time that the
+    reader can open is quoted over a dated one the history blanked."""
+    undated = {**CHAT_SOURCE, "said_at": None}
+    for sources in ((undated, HIDDEN), (HIDDEN, undated)):
+        cited = _sourced(*sources)
+        assert (cited.fields["speaker"], cited.link) == ("Sam", CHAT)
+
+
+def test_of_history_sources_that_rank_alike_the_first_listed_is_quoted() -> None:
+    sam = {**SOURCE, "speaker": "Sam"}
+    undated = ({**SOURCE, "said_at": None}, {**sam, "said_at": None})
+    for first, second in ((SOURCE, sam), undated):
+        assert _sourced(first, second).fields["speaker"] == "Ana Diaz"
+        assert _sourced(second, first).fields["speaker"] == "Sam"
+
+
+def test_a_history_source_s_offset_names_its_recording_file() -> None:
+    """Fails when the offset of a source in a later recording file of a meeting shows on
+    the first file's timeline."""
+    cited = _sourced({**SOURCE, "recording_file": 2})
+    assert cited.fields["recording_file"] == 2
+    assert cited.fields["line"] == (
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026'
+        " (at 12:34 in recording 2)"
+    )
+    # A source serves no file count, so file 1 alone does not say the meeting had several.
+    assert _sourced({**SOURCE, "recording_file": 1}).fields["recording_file"] == 0
+
+
+def test_a_decision_version_of_the_wrong_shape_reads_as_absent() -> None:
+    row = decision_reads.history_row(7, "Ship it on Monday.")
+    assert history_version(row, ["rec-2", {"memory_versions": "7"}]) is None
+    # A lineage entry that is no mapping is no source, and a flag that is no bool no state.
+    odd = {**V7, "lineage": [None, "meeting"], "current": "yes"}
+    fields = _cited(_version_read(7, [odd])).fields
+    assert (fields["origin"], fields["speaker"], fields["state"]) == ("recorded", "", "")
+    # Beside a row, an unflagged version of no known source changes nothing.
+    rumour = _version_read(7, _with(V7, {**SOURCE, "origin": "rumour"}))
+    assert _cited(ROW, rumour) == _cited(ROW)

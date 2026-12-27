@@ -4,6 +4,7 @@ reader."""
 
 from __future__ import annotations
 
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
@@ -631,9 +632,9 @@ def _hit(key: str, excerpt: str, rank: float) -> SearchHit:
     )
 
 
-def test_the_chunk_leg_serves_no_chunk_that_reads_as_a_credential() -> None:
-    from server.memory.app.retrieval.chunks import _served
-
+def _one_credential_chunk() -> tuple[list[SearchHit], list[dict[str, Any]]]:
+    """Three chunk hits and their texts: the first holds a credential, the other two the
+    same plain text."""
     hits = [
         _hit("chunk:s:0", "[user] here is the", 0.9),  # the excerpt is trimmed; the text is not
         _hit("chunk:s:1", _PLAIN, 0.8),
@@ -644,9 +645,16 @@ def test_the_chunk_leg_serves_no_chunk_that_reads_as_a_credential() -> None:
         {"memory_key": "chunk:s:1", "content_full": _PLAIN},
         {"memory_key": "chunk:s:2", "content_full": _PLAIN},
     ]
-    assert [h.memory_key for h in _served(hits, rows, 5)] == ["chunk:s:1", "chunk:s:2"]
+    return hits, rows
+
+
+def test_the_chunk_leg_serves_no_chunk_that_reads_as_a_credential() -> None:
+    from server.memory.app.retrieval.chunks import _served
+
+    hits, rows = _one_credential_chunk()
+    assert [h.memory_key for h in _served("o", hits, rows, 5)] == ["chunk:s:1", "chunk:s:2"]
     # A held-back chunk does not take one of the `n` places.
-    assert [h.memory_key for h in _served(hits, rows, 1)] == ["chunk:s:1"]
+    assert [h.memory_key for h in _served("o", hits, rows, 1)] == ["chunk:s:1"]
 
 
 def test_a_chunk_key_with_a_credential_version_is_held_back() -> None:
@@ -660,7 +668,29 @@ def test_a_chunk_key_with_a_credential_version_is_held_back() -> None:
         {"memory_key": "chunk:s:0", "content_full": f"[user] notes and the key {OPENAI_KEY}"},
         {"memory_key": "chunk:s:1", "content_full": _PLAIN},
     ]
-    assert [h.memory_key for h in _served(hits, rows, 5)] == ["chunk:s:1"]
+    assert [h.memory_key for h in _served("o", hits, rows, 5)] == ["chunk:s:1"]
+
+
+def test_a_second_search_reads_no_chunk_text_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each chunk text is read once per org, whichever hits and searches carry it, and its
+    verdict still holds the chunk back on the next search."""
+    from server.memory.app.retrieval import chunks
+
+    read: list[str] = []
+    reads_high = chunks.reads_high
+
+    def counted(text: str) -> bool:
+        read.append(text)
+        return reads_high(text)
+
+    monkeypatch.setattr(chunks, "reads_high", counted)
+    hits, rows = _one_credential_chunk()
+    for org in ("o", "o", "p"):
+        assert [h.memory_key for h in chunks._served(org, hits, rows, 5)] == [
+            "chunk:s:1",
+            "chunk:s:2",
+        ]
+    assert Counter(read) == dict.fromkeys({r["content_full"] for r in rows}, 2)  # once per org
 
 
 @pytest.mark.asyncio

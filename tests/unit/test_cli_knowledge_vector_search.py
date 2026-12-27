@@ -14,8 +14,8 @@ fallback-only set that sends a method (which would queue a failed build again), 
 that names neither sent at all, a server that ignored the fallback sent the change or
 its apply read as a success, a documents scope line set to `hnsw` without its fallback,
 or one set to another method with it, and a copy line that prints figures or a time for
-a copy that is not being filled, or a filling copy's line without its start time or its
-reason.
+a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
+start time or its reason.
 """
 
 from __future__ import annotations
@@ -345,9 +345,9 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
     assert capsys.readouterr().out.splitlines() == LAYOUT
 
 
-def test_the_copy_line_prints_a_filled_copy_by_its_state_and_a_filling_one_by_its_figures() -> None:
+def test_the_copy_line_prints_a_backfilling_copy_by_its_figures_and_another_by_its_state() -> None:
     # This server answers `ready`, with the copy's times; an older one, during a rolling
-    # upgrade, the other states. A copy that is not being filled prints its state alone.
+    # upgrade, the other states. A copy in any state but `backfilling` prints its state alone.
     ready = {
         "state": "ready",
         "copied": 10,
@@ -485,6 +485,49 @@ def test_a_graph_scope_prints_one_line_a_replica(
     ]
 
 
+@pytest.mark.parametrize(
+    ("table", "figures", "line"),
+    [
+        ("chunk_vectors_2", None, "Index table: chunk_vectors_2."),
+        (
+            "chunk_vectors_2",
+            {"table": "chunk_vectors_2", "parts": 812, "budget": 2500, "share": 0.18},
+            "Index table: chunk_vectors_2 (812 of 2,500 parts; your organization holds 18% "
+            "of its share).",
+        ),
+        (
+            None,
+            {"table": "chunk_vectors_3", "parts": 40, "budget": 2500, "share": 0.0},
+            "Index table: not placed yet; chunk_vectors_3 holds 40 of 2,500 parts; your "
+            "organization holds 0% of its share.",
+        ),
+    ],
+)
+def test_status_names_the_index_table_and_its_parts_where_the_server_reports_them(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    table: str | None,
+    figures: dict[str, Any] | None,
+    line: str,
+) -> None:
+    """The index table the namespace's index is in, and its active parts against the
+    part budget and the org's share of them where the server reports them (to a
+    platform admin)."""
+    status = _status()
+    status["classes"][0]["scopes"][0].update(table=table, part_budget=figures)
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    assert f"    {line}" in capsys.readouterr().out.splitlines()
+
+
+def test_status_from_a_server_that_names_no_table_prints_no_table_line(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _status())]
+    assert _run("status") == 0
+    assert "Index table" not in capsys.readouterr().out
+
+
 def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -568,6 +611,20 @@ def test_the_budget_line_adds_the_parts_share_once_it_is_set() -> None:
     held = {"org_budget": {"memory_share": 0.42, "parts_share": 0.18}}
     assert cli.budget_line(held) == ["Organization budget use: memory 42%, parts 18%"]
     assert cli.budget_line({"org_budget": None}) == []
+
+
+def test_status_of_a_placed_index_ends_with_the_orgs_share_of_its_tables_parts(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An admin's status of a namespace whose index is placed names its table and ends
+    with the org's share of that table's parts beside its memory share."""
+    status = _status(org_budget={"memory_share": 0.42, "parts_share": 0.18})
+    status["classes"][0]["scopes"][0]["table"] = "chunk_vectors_2"
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "    Index table: chunk_vectors_2." in lines
+    assert lines[-1] == "Organization budget use: memory 42%, parts 18%"
 
 
 # --- The dry run ---

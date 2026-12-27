@@ -7,6 +7,7 @@ private repo answering 404 or a revoked token shows in the logs and in
 
 from __future__ import annotations
 
+import argparse
 import logging
 from datetime import UTC
 from typing import Any
@@ -708,3 +709,145 @@ async def test_a_failed_closing_catch_up_leaves_the_entry_to_its_history_walk() 
     assert failing.await_count == 1
     assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
     assert walk.await_args.args[0] == [cfg]
+
+
+# ---- an entry whose name carries a host -------------------------------------------
+
+_REMOTE = "https://github.com/ClickHouse/loom.git"
+_HOSTED = "git.example.com/team/loom"
+# (the entry's name, its remote, the repository GitHub is asked about)
+_NAMES = [
+    (_HOSTED, _REMOTE, "ClickHouse/loom"),
+    (_HOSTED, "git@github.com:ClickHouse/loom.git", "ClickHouse/loom"),
+    ("git.example.com:3000/team/loom", _REMOTE, "ClickHouse/loom"),
+    ("[2001:db8::1]/team/loom", _REMOTE, "ClickHouse/loom"),
+    ("gitea/team/loom", _REMOTE, "ClickHouse/loom"),
+    ("github.com/ClickHouse/loom", _REMOTE, "ClickHouse/loom"),
+    # A plain name is asked about as it stands, whatever the remote names.
+    ("org/loom", _REMOTE, "org/loom"),
+    ("clickhouse/Loom", _REMOTE, "clickhouse/Loom"),
+    ("Org/Repo", "", "Org/Repo"),
+]
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """(read, repository) of each request the fake GitHub gets; it holds nothing."""
+    seen: list[tuple[str, str]] = []
+
+    def reads(name: str, answer: Any) -> None:
+        async def read(repo: str, *_a: Any, **_k: Any) -> Any:
+            seen.append((name, repo))
+            return answer
+
+        monkeypatch.setattr(f"server.clients.github.{name}", read)
+
+    for name in ("merged_prs_since", "github_items_since", "pr_review_comments"):
+        reads(name, [])
+    reads("pr_head_and_base", ("", ""))
+    reads("merged_pr_assignees", {})
+    reads("merged_pr", None)
+
+    async def window(repo: str, *_a: Any, **_k: Any) -> Any:
+        seen.append(("merged_prs_window", repo))
+        for pr in ():
+            yield pr
+
+    monkeypatch.setattr("server.clients.github.merged_prs_window", window)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    monkeypatch.setattr(w, "_SEARCH_GAP_S", 0.0)
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
+async def test_github_is_asked_for_the_remotes_repository_when_the_name_carries_a_host(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
+) -> None:
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
+    seen = _asked(monkeypatch)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    result = w.CodePrHistoryResult()
+    keep = w.KeepOut(cfg, w.WORKER_ACTOR)
+    assert await w._sync_repo(cfg, repo, result, keep) is True
+    await w._sync_items(cfg, repo, result, keep)
+    await w._sync_reviews(cfg, repo, "o", "code-x", [7], keep)
+    await w._fill_from_github(cfg, [{"number": 7}], limit=1)
+    await w.walk_window(cfg, repo, months=0, max_prs=1)
+    await w.merged_pr(cfg, 7)
+    assert [read for read, _ in seen] == [
+        "merged_prs_since",
+        "github_items_since",
+        "pr_review_comments",
+        "pr_head_and_base",
+        "merged_prs_window",
+        "merged_pr",
+    ]
+    assert {repo for _, repo in seen} == {asked}
+    assert result.errors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "remote", "asked"), [_NAMES[0], _NAMES[6]])
+@pytest.mark.parametrize("command", ["prs", "reviews", "items", "assignees"])
+async def test_a_backfill_command_asks_for_the_same_repository(
+    monkeypatch: pytest.MonkeyPatch, command: str, name: str, remote: str, asked: str
+) -> None:
+    from server.cli import code_prs
+
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
+    seen = _asked(monkeypatch)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo._ch.query_all.return_value = [{"pr_number": 7}]
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _args: cfg)
+    monkeypatch.setattr(code_prs, "connect_code_plane", AsyncMock())
+    monkeypatch.setattr("server.settings.settings.code_pr_backfill_months", 0)
+    args = argparse.Namespace(months=0, max_prs=1, prs=1, pages=1, since="")
+    assert await getattr(code_prs, f"_backfill_{command}")(args) == 0
+    assert {repo for _, repo in seen} == {asked}
+
+
+@pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
+def test_links_and_citations_name_the_repository_github_is_asked_about(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
+) -> None:
+    from server.code.app import person_rows
+    from server.code.domain.index.remote import issue_web_url, pr_web_url
+
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote)
+    at = {"git_remote": cfg.git_remote, "pr_source": cfg.pr_source}
+    assert pr_web_url(cfg.repo, 7, **at) == f"https://github.com/{asked}/pull/7"
+    assert issue_web_url(cfg.repo, 7, **at) == f"https://github.com/{asked}/issues/7"
+    monkeypatch.setattr(person_rows, "configured_repos", lambda: [cfg])
+    assert person_rows.login_repositories("o") == {"code-x": asked}
+    assert person_rows.citation_repositories("o") == {"code-x": f"github.com/{asked}"}
+
+
+def test_an_entry_not_read_from_github_keeps_its_name() -> None:
+    cfg = repo_config(repo=_HOSTED, git_remote="https://git.example.com/a/b.git", forge="forgejo")
+    assert (cfg.pr_source, cfg.remote_repo) == ("forgejo", _HOSTED)
+
+
+def test_a_remote_that_names_no_repository_leaves_the_name() -> None:
+    from server.code.domain.index.remote import remote_repo
+
+    for remote in ("", "/srv/git/loom.git", "https://git@github.com/ClickHouse/loom.git"):
+        assert remote_repo(_HOSTED, remote) == _HOSTED
+
+
+@pytest.mark.asyncio
+async def test_a_bare_closing_reference_is_an_issue_of_the_remotes_repository(
+    world: World,
+) -> None:
+    """The closing links of an entry whose name carries a host stand at the addresses of
+    the repository its changes come from."""
+    from server.code.app import closing
+
+    cfg = repo_config(org="acme", namespace="code-widgets", repo=_HOSTED, git_remote=_REMOTE)
+    await closing.record(cfg, [ledger_row(12, "Fixes #7")], {12: "Fixes #7"})
+    (asserted,) = world.batches[0]
+    (link,) = asserted.assertions
+    assert link.from_address == "github://clickhouse/loom/pull/12"
+    assert link.to_address == "github://clickhouse/loom/issues/7"

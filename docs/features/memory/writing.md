@@ -459,10 +459,10 @@ curl -sX POST http://localhost:7777/v1/memory.set \
 With a real embedder, writing `"Production deploys run Monday to Thursday."` to another
 key with `"wait_for_verdict": true` then answers `conflict_verdict: "conflict"`,
 `peers[0].memory_key: "deploy/window/prod"` and a `next` naming
-`memory.update(memory_key='deploy/window/prod', ...)`. Without it, a new key under
-ClickHouse alone answers `pending`, and both rows read `conflicted` once the check lands.
-Over MCP the same write is the `loom_memory_set` tool, which waits for the verdict
-([who waits](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+`memory.update(memory_key='deploy/window/prod', ...)`. Without it, a new key answers
+`pending`, and both rows read `conflicted` once the check lands. Over MCP the same write is
+the `loom_memory_set` tool, which waits for the verdict ([who
+waits](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 ## Changing and retiring facts
 
@@ -2190,10 +2190,16 @@ loom call memory.record.query --namespace eng schema_name=finding filters.item=i
 
 The finding is the row whose `memory_key` is the address's last segment percent-decoded:
 `record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
-to a reader of its own namespace whose token is not bounded to one user and whose label
-scope leaves out no row of the namespace, and only while it is active. When the records
-cannot be read, the links read answers without the findings' links and names
-`knowledge: finding_records_unread` in `degraded`.
+to a reader of its own namespace whose token is not bounded to one user, only while it is
+active, and only when the reader's label scope admits it: a record that carries a removal
+the reader does not hold ([lapsed removals](../../architecture/labels.md#lapsed-removals))
+reads as missing, and its links are dropped. When the records cannot be read, the links
+read answers without the findings' links and names `knowledge: finding_records_unread` in
+`degraded`.
+
+A finding's links carry the removals of the record version the last write or
+confirmation read, the agent's link and each confirmation alike, so a reader the record
+is hidden from is not served them either.
 
 A person who administers the namespace confirms the link they read. In the dashboard, the
 document view's **Links** section lists the finding with **Show leads** on, as
@@ -2212,9 +2218,10 @@ it stands. Once the record's user writes it again from another session, or throu
 another agent, a repeat confirmation takes that record's identity tuple and answers
 `written: true`. Only a person confirms: an agent's token is refused 403 `person_only`
 over HTTP, the op is not served over MCP, and a token bounded to one user is refused 403
-before the op runs. A finding outside the namespace, in a namespace whose rows the
-person's label scope may leave out, or whose schema or record is not active, answers 404
-as a missing one.
+before the op runs. A finding outside the namespace, whose record the person's label scope
+hides, or whose schema or record is not active, answers 404 as a missing one, and so does a
+finding whose record is hidden from the person by the time the confirmation writes. The
+confirmation carries the record's removals, as the agent's link does.
 
 Writing the record again with another address moves the link and retracts every
 confirmation of the old one. Both rows carry the identity tuple of the record they were

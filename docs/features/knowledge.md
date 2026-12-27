@@ -545,6 +545,15 @@ operation.
   requests are offered only on a restricted namespace; Edit items changes each team's
   data sets, and the source's details list its teams
   ([a tracker's teams](#syncing-a-trackers-teams)).
+- An issue's history: a `github` source and a tracker source of teams list each issue's
+  field changes after its comments under **History**, each with who made it and when,
+  for the fields `kind_options.issue_event_fields` names: status, resolution and
+  assignee where the kind reports them by default, and `[]` reads none.
+  `loom knowledge source update --namespace eng --name issues --kind-option 'issue_event_fields:=["status","labels"]'`
+  sets them; in the dashboard, the **History fields** checkboxes of Add a source and
+  Edit items. `loom knowledge source inspect` prints `History fields:`. A changed list
+  writes each issue again
+  ([issue history](../architecture/discussion-contract.md#issue-history)).
 - A tracker source read with an app's client credentials:
   `loom knowledge source add --kind linear --credential-file <file>` or
   `loom knowledge source rotate --credential-file <file>`, the file holding
@@ -1703,8 +1712,8 @@ assigned source. Every other caller gets none of the three keys:
   because the worker read none, the server refused the one uploaded, or the worker found
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
-- `withheld_n1`: documents the worker kept back because the server stored no lists or
-  took no files.
+- `withheld_n1`: documents the worker kept back because the server stored no lists,
+  took no files or composed no issue threads.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -1990,7 +1999,9 @@ whose time ended inside the absence check of its complete listing, and empty oth
 `sync.failed_reasons` says why the last turn's `failed` documents failed, documents by
 reason: the fetch's code (`protocol`, `denied`, `not_found`, `upstream_unavailable`,
 `timeout`), `follow_up_failed` when a follow-up call of the fetch failed, `invalid_text`
-for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`,
+for a text that is not UTF-8, an issue thread's record the reader could not build
+(`shape_record_incomplete`, `shape_column_invalid`) or Loom's format refused
+(`invalid_format`), or Loom's refusal of the upload (`checks_required`,
 `source_address_taken`, `validation_failed`). It is empty for a worker that does not
 report reasons and for a mirrored source, whose counts are shown to none. A document
 whose fetch, or a follow-up call of it, failed with `upstream_unavailable` or `timeout`
@@ -2540,7 +2551,8 @@ without it, as its own text allows.
 Changing the option leaves stored quotes in place until the source rewrites the item.
 A sync that skips an unchanged item makes no page requests. If the source sends a new
 revision with the same text and tags, a single upload can keep the existing chunks and
-quotes. A batch rewrites the item and fetches its links under the current option.
+quotes. A batch rewrites the item and fetches its links under the current option,
+except an issue thread, which it keeps as a single upload does.
 With the option off, or its link gone, the rewritten item has no quote from that link.
 In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
 under the same heading. Only the imported item carries `synced_from`.
@@ -8211,13 +8223,17 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `snippet_truncated`, `text_range` and `next`.
 
 `knowledge.get` takes `fields` too: the answer keeps the named fields beside `found`,
-`source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
-`your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
-`history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), a
-labelled document's `label`, and with `links` the `graph`, `applied`, `ignored_args` and
-`namespaces_unread_count`. An answer whose `fields` leave out `content` covers the whole
-span in one page, and a `cut.next` carries the call's `fields`.
+`source_uri`, `namespace`, `source_class` and the rest of the document's information-flow
+label (`audience_label`, `machine_authored`, `_meta`), on an item of a read of several
+its `deferred`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and
+on a read at another time `as_recorded`, `since` and `history_coverage`) and what says
+which span it holds and how the read continues (`range`, `complete`, `evidence`,
+`body_total`, `truncated`, `cut`, `set_changed`), a labelled document's `label`, with
+`fresh` what the source read now or why it was not read (`fresh`, `fresh_unavailable`),
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count` (a read
+at another time names in `ignored_args` what it does not read), and the `audience` the
+answer was served for. An answer whose `fields` leave out `content` covers the whole span
+in one page, and a `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -11038,6 +11054,12 @@ the replay cache cannot answer under the ClickHouse authority, runs the move aga
 document that moved the first time answers `not_found`. Under the Postgres authority each of
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
+
+A move is audited in both places: the op's own `knowledge.move` row where the documents
+were names where they went (`to_namespace`), and a row where they went names where they
+came from (`from_namespace`). Each name is answered only to a caller who reads that
+namespace, and blank to any other, by `audit.list`, `erasure.export` and the audit tail of
+`namespace.snapshot` ([reading the trail](./observability/audit.md#reading-the-trail)).
 
 ### Documents under legal hold
 

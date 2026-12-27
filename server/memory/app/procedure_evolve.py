@@ -351,16 +351,16 @@ def _fold_agent_stats(value: dict[str, Any], agents_ok: list[tuple[str, bool]]) 
 
 def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str, int]:
     """Fold traces into the row's graph / run_stats / runs in place with the
-    pure merge_run; returns the resulting run_stats."""
-    from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_run
+    pure merge_runs, which copies the graph once for all of them; returns the
+    resulting run_stats."""
+    from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_runs
 
     # For the graph the fold walks: the read this write is conditioned on refused a row
     # held in another shape.
     graph = refuse_unreadable(value)
     stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
     runs = [RunTrace.model_validate(r) for r in value.get("runs") or []]
-    for t in traces:
-        graph, stats, runs = merge_run(graph, stats, runs, t)
+    graph, stats, runs = merge_runs(graph, stats, runs, traces)
     value["graph"] = graph.model_dump()
     value["run_stats"] = stats.model_dump()
     value["runs"] = [r.model_dump() for r in runs]

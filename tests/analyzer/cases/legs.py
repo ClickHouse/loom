@@ -193,6 +193,9 @@ def _leg_input(c: dict[str, Any]) -> Any:
         namespace=NS,
         agent=AGENT if c.get("agent") else "*",
         run_id="r" if c.get("run_id") else "",
+        scope="private",
+        memory_type="procedural" if c.get("typed") else None,
+        category="instructions" if c.get("typed") else "",
         tags=tags,
         tags_soft=False,
         tags_every=every,
@@ -251,16 +254,6 @@ async def _digest_descent(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ch.query_all(digest_descent_sql(" AND ".join(where)), params)
 
 
-# The key-match arm's terms after the org and the namespace condition.
-_KEY_WHERE = " AND ".join(
-    [
-        "e.embedding_model = {model:String}",
-        "e.embedding_dim > 0",
-        "e.tombstoned_at IS NULL",
-        "e.status IN ('active', 'duplicate', 'conflicted')",
-        "(e.agent = {agent:String} OR e.scope = 'shared')",
-    ]
-)
 _KEY_PARAMS = {
     "org": ORG,
     "model": MODEL,
@@ -275,31 +268,37 @@ _KEY_PARAMS = {
 
 
 async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
-    from server.memory.app.search.sql import key_match_component_sql, key_match_sql
-    from server.memory.domain.search_sql import (
-        decision_filter_where,
-        entity_type_where,
-        hard_tag_where,
+    from server.memory.app.search.sql import (
+        _key_match_where,
+        key_match_component_sql,
+        key_match_sql,
     )
 
     params: dict[str, Any] = dict(_KEY_PARAMS)
     label = label_for([NS])
-    names = label_scope.namespaces_sql(label, params, alias="e")
-    where = f"e.org = {{org:String}} AND {names} AND {_KEY_WHERE}"
-    if c["run_id"]:
-        where += " AND e.run_id = {run_id:String}"
-    for term in hard_tag_where(_leg_input(c), params):
-        where += f" AND {term}"
-    for term in entity_type_where(_etype(c), params):
-        where += f" AND {term}"
-    for term in decision_filter_where(decision_filter(c.get("decision", "")), label, params):
-        where += f" AND {term}"
+    where = " AND ".join(
+        _key_match_where(_leg_input({**c, "agent": True}), params, label, _etype(c))
+    )
     names_only = label_scope.key_sql(label, params)
     if c["component"]:
         # The search fills the component's label columns (`key_match._key_match_rows`).
         sql = label_scope.fill(key_match_component_sql(where, names_only), label, params)
     else:
         sql = key_match_sql(where, names_only)
+    await ch.query_all(sql, params)
+
+
+async def _named_key(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.app.search.sql import named_key_sql
+
+    q = _q(
+        scope=c["scope"],
+        reviewed_only=c["reviewed"],
+        user_id="alice" if c["user"] else None,
+        entity_names=_etype(c),
+        decision_filter=decision_filter(c.get("decision", "")),
+    )
+    sql, params = named_key_sql(q, "billing/invoices", per_key=1)
     await ch.query_all(sql, params)
 
 
@@ -1370,6 +1369,14 @@ async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
     await served.served_sums(ORG, [NS], since, ch=ch)
 
 
+async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest lost-read marker of a writer identity key, which a write's hold waits
+    out."""
+    from server.memory.store import run_reads
+
+    await run_reads.item_lost_at(ORG, "wid:tok:jti-1", datetime(2026, 1, 1))
+
+
 async def _sharing_agents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Flow summary's per-agent read with the pack sizes."""
     from server.identity.app.me_routes import (
@@ -1666,6 +1673,29 @@ async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+def _filtered_legs() -> list[Case]:
+    # Leave room to cross every combination with both label scopes.
+    return [
+        Case(
+            name + suffix,
+            HS,
+            drive,
+            {
+                switch: (False, True),
+                "run_id": (False, True),
+                "tags": (False, True, "every"),
+                "typed": (typed,),
+                "entity_type": (False, "few"),
+            },
+        )
+        for name, drive, switch in (
+            ("key_match", _key_match, "component"),
+            ("digest_descent", _digest_descent, "agent"),
+        )
+        for suffix, typed in (("", False), (".category", True))
+    ]
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1719,14 +1749,15 @@ def cases() -> list[Case]:
             },
             rows=_LEXICAL_ROWS,
         ),
+        *_filtered_legs(),
         Case(
-            "key_match",
+            "named_key",
             HS,
-            _key_match,
+            _named_key,
             {
-                "component": (False, True),
-                "run_id": (False, True),
-                "tags": (False, True, "every"),
+                "scope": ("shared", "private"),
+                "reviewed": (False, True),
+                "user": (False, True),
                 "entity_type": (False, "few"),
             },
         ),
@@ -1737,6 +1768,18 @@ def cases() -> list[Case]:
             HS,
             _key_match,
             {"component": (False, True), "run_id": (False,), "decision": _DECISION_KINDS},
+        ),
+        Case(
+            "named_key.decision_filter",
+            HS,
+            _named_key,
+            {
+                "scope": ("private",),
+                "reviewed": (False,),
+                "user": (False,),
+                "entity_type": (False,),
+                "decision": _DECISION_KINDS,
+            },
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
         Case(
@@ -1765,6 +1808,7 @@ def cases() -> list[Case]:
             HS,
             _anchor_pool,
             {
+                "typed": (False, True),
                 "entities": (True, False),
                 "dates": (False, True),
                 "agent": (False, True),
@@ -1792,17 +1836,6 @@ def cases() -> list[Case]:
                 "dates": (False,),
                 "decision": _DECISION_KINDS,
                 "vector_search_quantized_codes": (True, False),
-            },
-        ),
-        Case(
-            "digest_descent",
-            HS,
-            _digest_descent,
-            {
-                "agent": (False, True),
-                "run_id": (False, True),
-                "tags": (False, True, "every"),
-                "entity_type": (False, "few"),
             },
         ),
         Case("digest_descent.decision_filter", HS, _digest_descent, {"decision": _DECISION_KINDS}),
@@ -1924,6 +1957,7 @@ def cases() -> list[Case]:
             ),
         ),
         Case("served.sums", "server.memory.store.served", _served_sums, {}),
+        Case("run_reads.item_lost_at", "server.memory.store.run_reads", _item_lost_at, {}),
         Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
             "scope_ended.runs",

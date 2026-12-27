@@ -1229,13 +1229,15 @@ async def holds_declassify_role(
 
 async def declassifies_namespace(org: str, namespace: str, *, subject: str, reach: ReachAt) -> bool:
     """Whether a caller reads `namespace` and holds its declassify role, with no refusal:
-    the one check `whoami`, the labelled lists and `governance.declassify` make. Raises
-    `LabelStateUnavailable` when the org's settings cannot be read."""
+    the one check `whoami`, the labelled lists and `governance.declassify` make. The role
+    is a stored setting, read from the org's cached settings (`settings_of`): no
+    incarnation is read. Raises `LabelStateUnavailable` when the org's settings cannot be
+    read."""
     from server.auth import authz
 
     if await reach(namespace, authz.Role.VIEWER) is not True:
         return False
-    role = (await facts(org, [namespace]))[namespace].declassify_role
+    role = (await settings_of(org, [namespace]))[namespace].declassify_role
     return await holds_declassify_role(org, namespace, role, subject=subject, reach=reach)
 
 
@@ -1357,7 +1359,8 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     the audience hides, costs rows no read counts (`uncounted`). Label state that cannot be
     read serves no shadow row, and a namespace a set names whose grant the gate could not
     verify holds no set naming it; either way the scope says so (`shadows_unread`), and the
-    removal part of `scope` is kept."""
+    removal part of `scope` is kept. The kept person entries the readable sets carry, those
+    read on the reader's own rows alone included, are noted in `kept_person_entries`."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -1392,15 +1395,22 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         await _per_item_sets(org, entered) if label_scope.lets_in_per_item() else ({}, {})
     )
     shadows: dict[str, tuple[int, ...]] = {}
+    kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
         items = per_item.get(shadow, frozenset())
-        if readable := tuple(
-            s.label_set_id for s in held if not s.item_set_id or s.label_set_id in items
-        ):
-            shadows[shadow] = readable
+        own = own_only.get(shadow, frozenset())
+        readable = [s for s in held if not s.item_set_id or s.label_set_id in items]
+        if readable:
+            shadows[shadow] = tuple(s.label_set_id for s in readable)
+        # A set read on the reader's own rows alone serves the reader's kept rows too: the
+        # kept term binds the request's writer, as that set's own-row term does.
+        kept_sets = [*readable, *(s for s in held if s.label_set_id in own)]
+        if held_kept := {e for s in kept_sets for e in s.entries if label_scope.is_kept_entry(e)}:
+            kept_person_entries[shadow] = frozenset(held_kept)
     return replace(
         scope,
         shadows=shadows,
+        kept_person_entries=kept_person_entries,
         capped=frozenset(s for s, held in sets.items() if held.capped),
         loaded=loaded,
         kept={shadow: held.kept for shadow, held in sets.items() if held.kept},

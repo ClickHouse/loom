@@ -1459,6 +1459,8 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
         if row.get("failure_reason") == REPLAY_PENDING_REASON:
             # A `loom reconcile` replay that did not finish: a census of its scope counts
             # the user's writes made after the erasure, and a resume would delete them.
+            # Or an erasure the reconcile holds back for a legal hold, which its run
+            # after the hold is placed again replays or requeues.
             print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
             rc = 1
             continue

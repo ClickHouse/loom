@@ -449,3 +449,90 @@ def test_single_parameter_names_survive_article_and_identity_parsing(name: str, 
     assert local
     query = _QUERY.replace("the exact message type", role.format(name))
     assert local.shortlist(query, expected_commit=_SHA) == (_FIRST, _SECOND)
+
+
+_INFER = (
+    "How does TypeScript know the exact message type I get back from Relay "
+    "when I use its default signature?"
+)
+_DEFAULT_ROUTE = (
+    "Show how the default type argument leads to the declaration allowing additional "
+    "properties of type number."
+)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _INFER,
+        _INFER.replace("know", "infer").replace("message type", "type of the message"),
+        _INFER.replace("exact", "specific").replace("default signature", "default call signature"),
+        _IDENTITY_QUESTION,
+    ],
+)
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        _DEFAULT_ROUTE,
+        _DEFAULT_ROUTE.replace("the default", "Relay’s default").replace(
+            "allowing", "that permits"
+        ),
+        _BINDING,
+    ],
+)
+def test_bind_the_returned_argument_and_default_declaration(question, request_text):
+    _decision(question + " " + request_text, True)
+    _decision(request_text + " " + question, True)
+
+
+@pytest.mark.parametrize(
+    "part,replacement",
+    [
+        ("message type", "payload type"),
+        ("message type", "message"),
+        ("message type", "message type you supply"),
+        ("the exact message type", "the message implementation"),
+        ("leads to", "to"),
+        ("Show how", "Trace"),
+        ("get back", "send"),
+        ("get back", "do not get back"),
+        ("TypeScript", "Relay"),
+        ("Relay", "Relay and Box"),
+        ("Relay", "Queue"),
+        ("default signature", "other signature"),
+        ("default signature", "default implementation"),
+        ("the default type", "Queue's default type"),
+        ("leads to", "is different from"),
+        ("leads to", "does not lead to"),
+        ("declaration", "caller"),
+        ("additional properties", "additional keys"),
+        ("additional", "required"),
+        ("number", "unknown"),
+        ("allowing", "rejecting"),
+        ("Show how", "Do not show how"),
+    ],
+)
+def test_the_returned_argument_cannot_change_its_owner_or_direction(part, replacement):
+    request = _INFER + " " + _DEFAULT_ROUTE
+    assert part in request
+    _decision(request.replace(part, replacement), False)
+
+
+@pytest.mark.parametrize("params", ["this: R", "this: R, ...input: unknown[]"])
+@pytest.mark.parametrize("description", ["argument", "input", "parameter", "value"])
+def test_an_explicit_receiver_is_not_a_returned_argument(params, description):
+    body = _GATE.replace("message: R", params)
+    assert body != _GATE
+    catalog = _listing(_rows(body))
+    data = {_FIRST: body, _SECOND: _PACKET}
+    q = _INFER.replace("message", description) + " " + _DEFAULT_ROUTE
+    for view in (
+        catalog.with_sources(data, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: data, expected_commit=_SHA),
+    ):
+        assert view
+        assert not view.shortlist(q, expected_commit=_SHA)
+        assert not view.shortlist(_QUERY.replace("message", description), expected_commit=_SHA)
+        assert view.shortlist(
+            "Trace Relay's default type argument to its definition.", expected_commit=_SHA
+        ) == (_FIRST, _SECOND)

@@ -116,8 +116,20 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
         span = {"org": "o", "ns": ns, "model": "m", "dim": 3072}
         for after, upto in (("", "doc://1"), ("doc://1", "doc://9")):
             fill = f"SET materialize_skip_indexes_on_insert = {skip}"
-            ch.run(docs_repo.FILL_STAGING, fill, **span, after=after, upto=upto, rows=100)
-        (row,) = ch.run(docs_repo.PARTITION_IDS_STAGING, org="o", ns=ns, model="m")
+            ch.run(
+                docs_repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill,
+                fill,
+                **span,
+                after=after,
+                upto=upto,
+                rows=100,
+            )
+        (row,) = ch.run(
+            docs_repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).partition_ids,
+            org="o",
+            ns=ns,
+            model="m",
+        )
         pids[ns] = row["partition_id"]
     table = DOCUMENT_INDEX.staging_name
 
@@ -144,7 +156,7 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     (older,) = ch.run(staging.MATERIALIZE_STATE, **later, pid=pids["docs"])
     assert older["ids"] == []
 
-    ch.run(staging.replace_sql(DOCUMENT_INDEX), pid=pids["docs"])
+    ch.run(staging.replace_sql(DOCUMENT_INDEX, DOCUMENT_INDEX.index_table), pid=pids["docs"])
 
     assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="docs")] == [4]
     assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="other")] == [0]
@@ -169,8 +181,13 @@ def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> No
     skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
     span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072, "after": "", "upto": "doc://9"}
     fill = f"SET materialize_skip_indexes_on_insert = {skip}"
-    ch.run(docs_repo.FILL_STAGING, fill, **span, rows=100)
-    (row,) = ch.run(docs_repo.PARTITION_IDS_STAGING, org="o", ns="docs", model="m")
+    ch.run(docs_repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill, fill, **span, rows=100)
+    (row,) = ch.run(
+        docs_repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).partition_ids,
+        org="o",
+        ns="docs",
+        model="m",
+    )
     read = {"table": DOCUMENT_INDEX.staging_name, "since": "2000-01-01 00:00:00.000"}
     read |= {"persist": MATERIALIZE_FAIL_SECONDS, "pid": row["partition_id"]}
 

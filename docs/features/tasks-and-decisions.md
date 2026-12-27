@@ -843,12 +843,13 @@ never the decision's text.
 | `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
 
 Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
-recording or the transcript), `offset_ms` (how far into the recording the quoted turn starts) and `address`, and its
-`stance`: `states` (it stated the decision's first version), `changes` (it changed the decision into this version) or
-`restates` (it said this version again). A source folded past the lineage limit is left out and counted in the
-decision's `lineage_folded`. The title, address and link are served only to a caller who reads the document's
-namespace; the speaker, said time and offset are the decision's own copy, served to anyone who reads the decision. A
-version a person erasure scrubbed names no speaker.
+recording or the transcript), `offset_ms` (how far from the start of its recording file the quoted turn starts),
+`recording_file` (the 1-based recording file `offset_ms` counts from; 0 for chat, an export or a quote not located in a
+recording) and `address`, and its `stance`: `states` (it stated the decision's first version), `changes` (it changed
+the decision into this version) or `restates` (it said this version again). A source folded past the lineage limit is
+left out and counted in the decision's `lineage_folded`. The title, address and link are served only to a caller who
+reads the document's namespace; the speaker, said time, offset and recording file are the decision's own copy, served
+to anyone who reads the decision. A version a person erasure scrubbed names no speaker.
 
 The versions come under the checks the page's rows passed: they are served only when the page lists the decision's
 newest row, so a key whose history lists no version (gone, past its retention window, reached by an unfinished erasure)
@@ -1091,9 +1092,9 @@ reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `pa
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
 and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
 that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
-`origin` and `source_uri` and, for an unconfirmed decision, has an item time inside the window or none. A read that
-could not decide the actions, the read of that source among them, offers none and names
-`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+`origin` and `source_uri` and, when `unconfirmed` is the row's first kind (no pending proposed revision of the list
+comes before it), has an item time inside the window or none. A read that could not decide the actions, the read of
+that source among them, offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Decisions** tab reads this list, with its count
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
@@ -1163,8 +1164,11 @@ reads.
 decision (when `fields` is unset or names it), and each `decision.review_queue` row
 carries it, as search hits, `memory.stack` entries and `memory.for_file` rows do. Every
 read decides it with the decision's trust fields. Its `reasons` gain four values, listed
-after the rule's own reason; `people_unconfirmed` is decided where the decision's record
-is read, by `memory.get`, `memory.get_by_id` and the queue:
+after the rule's own reason; a `memory.get` or `memory.get_by_id` decides
+`people_unconfirmed` only when it serves the people fields or a field of the review
+(`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
+`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
+name `use_guidance` and none of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |

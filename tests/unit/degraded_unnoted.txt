@@ -709,7 +709,7 @@ server/memory/app/graph_write_marks.py::_end::1                                 
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
-server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the delete answers as for a missing key
+server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the answer must not reveal a hidden version
 server/memory/app/handlers.py::_key_still_live::1                                      write  # a kept delete's key state: an unread liveness keeps the ledger, record and summaries, as a live shared version does; the tombstone stands
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write
@@ -802,6 +802,7 @@ server/memory/app/precedents.py::schedule_store._bg::1                          
 server/memory/app/private_notes.py::_records::1                                        fail_closed  # the team's recording switch for a saved private note's answer: unread, it is told as on, so the answer warns that the conversation is recorded; the note is saved either way
 server/memory/app/procedure.py::handle_procedure_record_run::1                         telemetry
 server/memory/app/procedure_evolve.py::_record_evolve_metric::1                        telemetry
+server/memory/app/profile.py::_shadow_carries_items::1                                 fail_closed  # a shadow's label sets, unread: the shadow is told as carrying items, so the scope's load reads the sets again, and one that cannot read them serves no shadow row
 server/memory/app/profile_search.py::_queue_detached::1                                write
 server/memory/app/profile_search.py::queue_profile_reembed::1                          write
 server/memory/app/profile_search.py::reembed_after_write::1                            write
