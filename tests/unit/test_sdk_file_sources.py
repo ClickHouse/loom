@@ -1769,3 +1769,22 @@ def test_named_bound_cannot_lose_a_qualifier(qualifier):
     assert not local.shortlist(
         _INPUT_FIRST.replace("record quota", qualifier + " record quota"), expected_commit=_COMMIT
     )
+
+
+@pytest.mark.parametrize("template", [_TRACE, _INPUT_FIRST])
+@pytest.mark.parametrize(
+    "description,ok",
+    [
+        ("receiving items", True),
+        ("receiving incoming items", True),
+        ("receiving outgoing items", False),
+        ("receiving first incoming items", False),
+        ("receiving incoming file items", False),
+        ("outgoing items", False),
+        ("incoming items", True),
+    ],
+)
+def test_a_trace_step_can_act_on_a_plural_without_an_article(template, description, ok):
+    local, _ = _writers()
+    query = template.replace("receiving the item", description)
+    assert local.shortlist(query, expected_commit=_COMMIT) == ((_BATCH,) if ok else ())

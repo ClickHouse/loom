@@ -317,6 +317,13 @@ def _trace_agrees(trace: str, argument: tuple[bytes, ...]) -> bool:
     # A later mention can repeat or shorten the argument. It cannot add
     # qualifiers that occur only in a comment or a different call.
     phrase: list[bytes] = []
+    # A trace can say "from receiving items" without an article. Only
+    # consume a step verb here. Adjectives such as "outgoing" also end in -ing.
+    trace = re.sub(
+        r"\b(from|while|when) (?:receiving|reading|writing|processing|checking|parsing|skipping) ",
+        r"\1 ",
+        trace,
+    )
     for word in _WORD.findall(trace):
         if word in ("a", "an", "the", "from", "when", "while", "to"):
             phrase.clear()
