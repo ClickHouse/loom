@@ -1939,7 +1939,7 @@ Raised in `server/transport/arg_check.py`, `server/transport/mcp_op.py`. What to
 
 #### `UNKNOWN_BRANCH`
 
-HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read. Category `input`, retryable: no.
+HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status` named `<repository>@<branch>` and the repository indexes no such branch the caller can read. Category `input`, retryable: no.
 
 #### `UNKNOWN_FIELD`
 

@@ -1615,7 +1615,7 @@ module ClickHouse
       CODE = "UNKNOWN_ARGUMENT"
     end
 
-    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status` named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
     class UnknownBranch < Error
       CODE = "UNKNOWN_BRANCH"
     end
