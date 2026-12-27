@@ -194,10 +194,12 @@ async def _run_steps(
             # takes them after its scope. A step whose scope is the namespaces (the label
             # settings) takes the scope there.
             spelled = (["alice"],) if {"user_id", "spellings"} <= params.keys() else ()
+            # The ledger scrub also takes the spellings that name the user and nobody else.
+            named = (["alice"],) if "naming" in params else ()
             claimed = (["n", "n2"],) if "namespaces" in list(params)[1 + len(scope) :] else ()
             keywords = {k: v for k, v in _STEP_KEYWORDS.items() if k in params}
             try:
-                await fn(ORG, *scope, *spelled, *claimed, ch=ch, **keywords)
+                await fn(ORG, *scope, *spelled, *named, *claimed, ch=ch, **keywords)
             except Exception as exc:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
                 # A drive defect (a moved symbol or signature) fails the case once the
                 # other steps have rendered.

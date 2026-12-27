@@ -13,8 +13,10 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -464,6 +466,58 @@ def pg_proven_query_actor(row: str, actor: str, param: str) -> str:
 _PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
 
 
+# The simple case folds Python's str methods cannot show, which RE2 follows: CaseFolding.txt
+# lists each with status `S`, the character's full fold is longer than one character, and
+# its lower case is itself. They pair ΐ, ΰ and the ligature ﬆ with another spelling of each.
+_SIMPLE_ONLY = {"\u1fd3": "\u0390", "\u1fe3": "\u03b0", "\ufb05": "\ufb06"}
+
+
+def _simple_fold(c: str) -> str:
+    """The character `c` folds to under Unicode's simple case folding, by which RE2 reads
+    `(?i)`: its fold in `_SIMPLE_ONLY`, else its case fold when that is one character, else
+    its lower case when that is (`ẞ` folds to `ß`), else `c` itself (`İ`)."""
+    if c in _SIMPLE_ONLY:
+        return _SIMPLE_ONLY[c]
+    for case in (c.casefold(), c.lower()):
+        if len(case) == 1:
+            return case
+    return c
+
+
+@functools.cache
+def _case_classes() -> dict[str, str]:
+    """Each character of a case class that holds a character beyond ASCII, with the
+    bracket of every character that folds as it does (`_simple_fold`): `É` and `é` both
+    give `[Éé]`, and `K`, `k` and the Kelvin sign each give the bracket of the three. Read
+    once, over every code point."""
+    classes: dict[str, set[str]] = {}
+    for point in range(sys.maxunicode + 1):
+        c = chr(point)
+        if (fold := _simple_fold(c)) != c:
+            classes.setdefault(fold, {fold}).add(c)
+    return {
+        c: "[" + "".join(sorted(members)) + "]"
+        for members in classes.values()
+        if not "".join(members).isascii()
+        for c in members
+    }
+
+
+def _any_case(spelling: str) -> str:
+    """`spelling` as ClickHouse and Postgres read it alike under `(?i)`: ASCII punctuation
+    escaped, and each character whose case class holds one beyond ASCII, the ASCII `k` and
+    `s` too, written as the bracket of that class (`_case_classes`). RE2 reads such a
+    bracket as it reads the character alone, and Postgres, which folds ASCII letters alone
+    under "C", then finds every other case of it too. A spelling of ASCII alone is written
+    as before, so a marker that spells its `k` or `s` with the Kelvin sign or the long s is
+    found by RE2 alone."""
+    escaped = _PUNCTUATION.sub(r"\\\1", spelling)
+    if escaped.isascii():
+        return escaped
+    classes = _case_classes()
+    return "".join(classes.get(c, c) for c in escaped)
+
+
 # What ends a `resolve:` marker: the ` | ` before the next one (`conflicts.settle`), the
 # marker of a later move (`MOVE_MARK`) or the end of the trace. A line of its reason does not.
 _MARKER_END = "|".join((r" \| ", MOVE_MARK.replace("\n", r"\n"), "$"))
@@ -480,9 +534,10 @@ def resolver_pattern(spellings: Iterable[str]) -> str:
     the name is never `sa`: the expression checks the characters it consumes, as RE2 has no
     lookbehind. A reason is free text: a spelling in it right before what ends a marker ends
     the match there, so that name is rewritten and the marker's own `<by>`, with no
-    `resolve:` left ahead of it, waits for the step's next run. `spellings` holds at least
-    one."""
-    names = "|".join(_PUNCTUATION.sub(r"\\\1", s) for s in sorted(set(spellings)))
+    `resolve:` left ahead of it, waits for the step's next run. Each spelling is written
+    so that Postgres, reading the trace under "C" (`pg_registry.c_collated`), finds a
+    capital beyond ASCII as RE2 does (`_any_case`). `spellings` holds at least one."""
+    names = "|".join(_any_case(s) for s in sorted(set(spellings)))
     if not names:
         raise ValueError("a resolver pattern names a spelling")
     kinds = f"(?:{HUMAN_PREFIX}(?:{USER})?|{PROCESS_PREFIX})?"
@@ -535,6 +590,13 @@ RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND first_read_at <= {{recorded_at:
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
 EVENT_AUDIENCE_USER = f"has({_USER_AUDIENCES}, lowerUTF8(audience))"
+# Each spelling that names the user and nobody else (`naming`, lower-cased) as an `args`
+# entry holds a user: alone, and as the principal `user:<s>`. An entry holds what its
+# caller typed, so it is matched by a list of its own, not by `spellings`.
+EVENT_USER_FORMS = (
+    "arrayConcat({naming:Array(String)}, "
+    f"arrayMap(s -> concat('{USER}', s), {{naming:Array(String)}}))"
+)
 
 
 def _other_principal(column: str) -> str:
