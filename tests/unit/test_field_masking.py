@@ -1125,18 +1125,25 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # Every knowledge op a viewer or a writer calls that returns content either masks, refuses
 # where a class is hidden from the caller, or is named in the limits; so does each op of
 # another plane that serves knowledge items: the analysis of the documents table and of
-# document sets, a file read's documents part, and the titles of the documents the
-# labelled lists and a declassification's dry run name.
+# document sets, a file read's documents part, the titles of the documents the labelled
+# lists and a declassification's dry run name, the knowledge entries of a stack and of a
+# context pack's, and the passages of a run's reliance record.
 KNOWLEDGE_READS_ELSEWHERE = {
     "insights.query",
     "memory.for_file",
     "governance.labelled_list",
     "governance.declassify",
+    "memory.stack",
+    "context.pack",
+    "run.reliance",
 }
 MASKING_OPS = {
     "memory.for_file",
     "governance.labelled_list",
     "governance.declassify",
+    "memory.stack",
+    "context.pack",
+    "run.reliance",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",

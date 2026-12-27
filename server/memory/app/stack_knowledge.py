@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 
 from server import embedding
+from server.core.field_classes import Cut
 from server.embedding.bound import fit_search_query
-from server.knowledge.app import hit_documents, pg_serving, search, source_search
+from server.knowledge.app import field_masking, hit_documents, pg_serving, search, source_search
 from server.knowledge.app.knowledge_search import not_noise
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.search_legs import LegPools, Serving, read_fusion
@@ -67,6 +69,28 @@ async def _select(
     return selected, used_wide
 
 
+async def _masked(org: str, hits: Sequence[ChunkHit]) -> list[ChunkHit]:
+    """`hits` with the values of a field class hidden from the request masked in each
+    one's text, under the item that stores it and cut on both sides, as a search hit's
+    `content` is (`field_masking.mask_texts`). A text is masked once however many of
+    `hits` hold it, so a hit two selections hold is counted once; a hit the masking leaves
+    whole is the one passed in. Called once the hits are chosen: selection reads the
+    stored text."""
+
+    def text_of(hit: ChunkHit) -> tuple[tuple[str, str], int, str]:
+        return hit.stored_at or (hit.namespace, hit.source_uri), hit.chunk_idx, hit.content
+
+    texts = list(dict.fromkeys(text_of(hit) for hit in hits))
+    masked = await field_masking.mask_texts(
+        org, [(item, (content,)) for item, _, content in texts], "search", cut=Cut.BOTH
+    )
+    shown = {text: content for text, (content,) in zip(texts, masked, strict=True)}
+    return [
+        hit if (content := shown[text_of(hit)]) == hit.content else replace(hit, content=content)
+        for hit in hits
+    ]
+
+
 async def collect(
     org: str, namespace: str, agent: str, seed: str, top_k: int, plan: ReadPlan
 ) -> StackKnowledge:
@@ -110,8 +134,11 @@ async def collect(
     first = await ordinary(top_k)
 
     async def unmarked() -> StackKnowledge:
-        selected = await served_hits(
-            first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()
+        selected = await _masked(
+            org,
+            await served_hits(
+                first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()
+            ),
         )
         states = await hit_documents.source_states(org, selected)
         return StackKnowledge(selected, selected, None, source_states=states)
@@ -147,12 +174,14 @@ async def collect(
     output, used_wide = await _select(mixed[0], mixed_wide, agent, top_k)
     passes.restrict_proofs(pools[:2] if used_wide else pools[:1])
     baseline, _ = await _select(fallback[0], ordinary_wide, agent, top_k)
+    # One masking and one read for both selections: the ordinary one is served after a
+    # lost proof.
+    shown = await _masked(org, [*output, *baseline])
     result = StackKnowledge(
-        output,
-        baseline,
+        shown[: len(output)],
+        shown[len(output) :],
         passes.proofs if passes.proofs.mirrored else None,
-        # One read for both selections: the ordinary one is served after a lost proof.
-        source_states=await hit_documents.source_states(org, [*output, *baseline]),
+        source_states=await hit_documents.source_states(org, shown),
     )
     await result.current()
     return result

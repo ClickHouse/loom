@@ -11,9 +11,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import reach
 from server.auth.reader_identity import ReaderIdentity
 from server.core import per_item_scope, pg, request_work
+from server.core.field_classes import EVERY, MASKED, Declaration
 from server.knowledge.app import (
+    field_masking,
     hit_documents,
     pg_serving,
     search,
@@ -25,11 +28,18 @@ from server.knowledge.app import (
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.store import field_classes as field_classes_store
 from server.knowledge.store import source_candidates
 from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
 from server.memory.app import stack
 from server.observability import degradations
 from server.settings import settings
+from tests.unit._field_class_world import (
+    classed_world,
+    parties_world,
+    requests_with_another_party,
+)
+from tests.unit.principals import acting_as, principal
 from tests.unit.synced_from_world import Reads, copy_address, sync_state, upload_row
 
 NS = "acl-" + "1" * 24
@@ -330,6 +340,122 @@ async def test_later_loss_rebuilds_the_whole_stack_without_retrieval_or_prefix_r
     assert await checked.current() == actual and await checked.ordinary() == actual
     assert world.state.queries == [2, 8] and world.state.prefix_calls == 1
     assert world.state.embeddings == ["question"]
+
+
+# --- a field class hidden from the request ------------------------------------------------
+
+ONE = "doc://made-up/one"
+STORED = "Renewal call. ACME-7 asked for a second seat."
+SHOWN = f"Renewal call. {MASKED} asked for a second seat."
+DECLARED = [Declaration("docs", "customer", "customer_id", "facet:plans/customer")]
+
+
+def _knowledge(output):
+    return [entry for entry in output.entries if entry.section == "knowledge"]
+
+
+async def test_a_stacks_knowledge_entries_mask_the_values_of_a_class_the_request_does_not_read(
+    world, monkeypatch
+):
+    """A knowledge entry's `value` is its chunk masked under the item that stores it, and
+    `tokens` and the budget count the masked text. The plan is marked, so the mixed and the
+    ordinary selection both hold the hit: it is masked, and counted, once. A request that
+    reads the class is served the stored text with no values read."""
+    classed = classed_world(monkeypatch, DECLARED)
+    classed.value(ONE, "ACME-7", ns="docs")
+    world.state.admit = False
+    world.state.first = [hit(ONE, content=STORED), hit("first-b")]
+
+    output = await stack.handle_memory_stack(request())
+
+    entry, other = _knowledge(output)
+    assert (entry.memory_key, entry.value, other.value) == (ONE, SHOWN, "first-b")
+    assert entry.tokens == stack._est_tokens(SHOWN)
+    assert output.tokens_used == sum(e.tokens for e in output.entries)
+    assert classed.counted == [("customer_id", "search", 1)]
+    assert [items for items, _, _ in classed.reads] == [[("docs", ONE), ("docs", "first-b")]]
+    classed.held["docs"] = EVERY
+    whole = _knowledge(await stack.handle_memory_stack(request()))[0]
+    assert (whole.value, whole.tokens) == (STORED, stack._est_tokens(STORED))
+    assert len(classed.reads) == len(classed.counted) == 1
+
+
+async def test_a_stack_served_after_a_lost_proof_masks_its_ordinary_entries(world, monkeypatch):
+    """A marked stack masks its mixed and its ordinary selection in one values read: the
+    mirrored copy under its mirror, whose namespace declares for it, and the ordinary hit
+    both selections hold once. The ordinary entries served once the proof is lost are the
+    masked ones, with no further read."""
+    classed = classed_world(monkeypatch, DECLARED)
+    classed.owners[("acme", NS)] = "docs"
+    classed.value(ONE, "ACME-7", ns="docs")
+    classed.value(URI, "ACME-7", ns=NS)
+    world.state.content = "Seats of ACME-7."
+    world.state.first = [hit(ONE, content=STORED), hit("first-b")]
+
+    checked = await stack.run_checked_stack(request(), world.plan)
+
+    mixed = [entry.value for entry in _knowledge(checked.output)]
+    assert mixed == [f"Seats of {MASKED}.", SHOWN]
+    assert sorted(classed.counted) == [("customer_id", "search", 2)]
+    world.state.revoked = True
+    ordinary = [entry.value for entry in _knowledge(await checked.current())]
+    assert checked.lost and ordinary == [SHOWN, "first-b"]
+    assert len(classed.reads) == len(classed.counted) == 1
+
+
+async def test_a_stack_whose_classes_cannot_be_read_serves_no_knowledge_entry(world, monkeypatch):
+    """Declarations that cannot be read drop the knowledge section, as any failure of it
+    does: the stack serves its other sections, no entry of a document, and `degraded` names
+    `knowledge_dropped`."""
+
+    async def unread(org):
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    world.state.admit = False
+    world.state.first = [hit(ONE, content=STORED), hit("first-b")]
+    degradations.begin()
+
+    output = await stack.handle_memory_stack(request())
+
+    assert [entry.value for entry in output.entries] == ["prefix"]
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "memory.stack: knowledge_dropped"
+    ]
+
+
+async def test_a_stack_run_through_another_party_masks_its_knowledge_entries(world, monkeypatch):
+    """The classes a request reads are those every party of it reads: a stack an admin of
+    the namespace runs under an audience, through a bot or through a trusted caller, and an
+    agent's of a bot, serve the entry masked where that party's grant lists no class; the
+    same person alone reads the stored text, with no values read."""
+    parties_world(monkeypatch, DECLARED)
+    reads = []
+
+    async def item_values(org, items, pairs, *, limit, **_):
+        reads.append(list(items))
+        return [field_classes_store.ItemValue("docs", ONE, "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_classes_store, "item_values", item_values)
+    world.state.admit = False
+    world.state.first = [hit(ONE, content=STORED)]
+
+    async def served(auth, bound):
+        with acting_as(auth), reach.bound(bound, metered=False):
+            return _knowledge(await stack.handle_memory_stack(request()))[0].value
+
+    requests = await requests_with_another_party(
+        monkeypatch, "memory.stack", org="acme", namespace="docs"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        assert await served(auth, bound) == SHOWN, auth
+    assert reads == [[("docs", ONE)]] * 5
+    alone = principal(
+        "admin", org="acme", namespaces=("docs",), subject="u1", service_account=False
+    )
+    assert await served(alone, reach.for_token(alone, "acme")) == STORED
+    assert len(reads) == 5
 
 
 async def test_private_token_overflow_cannot_leave_the_ordinary_stack_truncated(world):

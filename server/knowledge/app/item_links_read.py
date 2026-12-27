@@ -76,7 +76,13 @@ from server.knowledge.api.models_links import (
     NodeCut,
     NodeState,
 )
-from server.knowledge.app import findings, link_targets, source_access, source_publication
+from server.knowledge.app import (
+    field_masking,
+    findings,
+    link_targets,
+    source_access,
+    source_publication,
+)
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import Proofs
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
@@ -2350,9 +2356,12 @@ async def expand(
     namespace is read (`RelationIndex.derived_names`). Hits of one item share its
     expansion; a hit placed nowhere, or whose address no link can name, has none. The
     entity ends of every hit resolve in one `entity_read.resolve_links` call, as the
-    hit's item mentions each (`_with_entities`). The answer retains the proof of every
-    mirrored copy the expansion rests on: each seed's and those its served links rest
-    on (`_admitted`)."""
+    hit's item mentions each (`_with_entities`). Each linked item masks the values of a
+    field class hidden from the request as `knowledge.get` with `links` masks it for the
+    hit's document (`field_masking.mask_answers`, in one values read): the node by its own
+    item, the edge by the item the hit was placed at, where that item is stored. The
+    answer retains the proof of every mirrored copy the expansion rests on: each seed's
+    and those its served links rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
@@ -2389,7 +2398,6 @@ async def expand(
     admitted = {at: a for at in seeds if (a := seen[at]) is not None}
     for nl in read.values():
         admitted |= _admitted(nl.links[:limit], nl)
-    source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))
     built = {
         at: _expansion(seed, read[seed], req, limit, follows[seed.shown_namespace].ix, kinds)
         for at, seed in seeds.items()
@@ -2400,6 +2408,13 @@ async def expand(
         for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
     ]
     await _with_entities(scope.org, linked)
+    # Keyed by where the hit was placed: an edge names no item, so it is masked by the
+    # item its links were read from, which a hit placed at a shadow or a copy does not show.
+    await field_masking.mask_answers(
+        scope.org, [(at, item) for at in seeds for item in built[at].linked], "search"
+    )
+    # Last, so an expansion that fails serves no linked item and retains no proof.
+    source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]
 
 

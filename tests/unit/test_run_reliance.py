@@ -788,6 +788,140 @@ async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.Mo
     }
 
 
+# ------------------------------------------- passages under a hidden field class
+
+ONE = "doc://made-up/one"
+STORED = "Renewal call. ACME-7 asked for a second seat."
+SHOWN = "Renewal call. masked asked for a second seat."
+
+
+def _document_content(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A call that reads the content of one document item of namespace `n` whose receipt
+    names revision 3 and one passage, which the ingestion `V1`, the live one, holds as
+    `STORED`."""
+    from server.knowledge.app import past_time
+    from server.tasks.app import run_as_served
+
+    async def receipted(*_a: Any, **_k: Any) -> Any:
+        return {ONE: [(3, V1, 0)]}, False
+
+    async def as_served(org: str, namespace: str, named: Any) -> Any:
+        assert (org, namespace, named) == ("o", "n", {ONE: [(V1, 0)]})
+        return past_time.ServedPassages(
+            text={(ONE, V1, 0): STORED},
+            stored=frozenset({(ONE, V1)}),
+            live={ONE: (3, V1)},
+            retired={},
+        )
+
+    monkeypatch.setattr(runs_store, "receipted_passages", receipted)
+    monkeypatch.setattr(past_time, "passages_as_served", as_served)
+    items = reliance([_served(ONE, [("", 3)], DOCUMENT)], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    return lambda: run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+
+def _class_declared() -> list[Any]:
+    from server.core.field_classes import Declaration
+
+    return [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+
+
+async def test_a_reliance_passage_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage's `text` is the stored chunk masked under its document, counted under
+    the surface `fetch`, and nothing else of the revision moves: its `match`, `version`
+    and `since` are those a request that reads the class is answered, with the stored
+    text and no values read. A class read while a role it rests on could not be still
+    masks."""
+    from server.core.field_classes import EVERY
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _class_declared())
+    classed.value(ONE, "ACME-7", ns="n")
+    read = _document_content(monkeypatch)
+
+    [masked] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert masked.served is not None
+    assert [(p.chunk_idx, p.text) for p in masked.served.passages] == [(0, SHOWN)]
+    assert (masked.match, masked.served.version, masked.served.since) == ("version", "3", "current")
+    assert classed.counted == [("customer_id", "fetch", 1)]
+    assert [items for items, _, _ in classed.reads] == [[("n", ONE)]]
+    classed.unverified.add("n")
+    [unverified] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert unverified == masked
+    classed.held["n"] = EVERY
+    [whole] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert whole.served is not None
+    assert [(p.chunk_idx, p.text) for p in whole.served.passages] == [(0, STORED)]
+    passages = {"served": {"passages"}}
+    assert whole.model_dump(exclude=passages) == masked.model_dump(exclude=passages)
+    assert len(classed.reads) == len(classed.counted) == 2
+
+
+async def test_a_reliance_read_whose_classes_cannot_be_read_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Declarations that cannot be read fail the content read with 503
+    `field_classes_unavailable` and a 5 s retry hint: no passage is answered."""
+    from server.knowledge.app import field_masking
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    read = _document_content(monkeypatch)
+
+    with pytest.raises(field_masking.FieldClassesUnavailable) as refused:
+        await read()
+
+    e = refused.value
+    assert (e.status_code, e.extra["reason"]) == (503, "field_classes_unavailable")
+    assert e.extra["retry_after_s"] == 5 and "ACME-7" not in e.message
+
+
+async def test_a_reliance_read_through_another_party_masks_its_passages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classes a request reads are those every party of it reads: an admin of the
+    namespace whose read runs under an audience, through a bot or through a trusted
+    caller, and an agent of a bot, are answered the passage masked where that party's
+    grant lists no class; the same person alone reads the stored text, with no values
+    read."""
+    from server.auth import reach
+    from server.knowledge.store import field_classes as store
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    parties_world(monkeypatch, _class_declared())
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, *, limit: int, **_: Any) -> list[Any]:
+        reads.append(list(items))
+        return [store.ItemValue("n", ONE, "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(store, "item_values", item_values)
+    read = _document_content(monkeypatch)
+
+    async def served(auth: Any, bound: Any) -> str:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            [revision] = (await read()).revisions[(DOCUMENT, ONE)]
+        assert revision.served is not None
+        return revision.served.passages[0].text
+
+    requests = await requests_with_another_party(
+        monkeypatch, "run.reliance", org="o", namespace="n"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        assert await served(auth, bound) == SHOWN, auth
+    assert reads == [[("n", ONE)]] * 5
+    alone = principal("admin", org="o", namespaces=("n",), subject="u1", service_account=False)
+    assert await served(alone, reach.for_token(alone, "o")) == STORED
+    assert len(reads) == 5
+
+
 # ------------------------------------------------------- the handler and the read
 
 
