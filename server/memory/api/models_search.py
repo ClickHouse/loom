@@ -838,6 +838,9 @@ class _MemorySearchHit(
     _kept_warning: bool = False
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
+    # A chunk shows its own type. A source passage can carry a stricter class
+    # and never carries the fact's attestation. A later page checks the fact.
+    _row_fact: tuple[str, str, str, bool] | None = None
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
     # reads in place of the hit's class and `verified`; set, true or false, on every hit
@@ -1241,8 +1244,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # search in time. Over MCP an abstaining search says it too. Left out otherwise.
     searched: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and may leave out: the memory leg, partly searched with the
-    # readable namespaces a limit left unread, and one sentence. An answer to a request
-    # that sent a time field carries the past-time block instead.
+    # readable namespaces a limit left unread or the vector search of the question ended
+    # before at a tier, and one sentence. An answer to a request that sent a time field
+    # carries the past-time block instead.
     coverage: Coverage | None = None
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,

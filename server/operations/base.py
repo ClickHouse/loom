@@ -164,7 +164,10 @@ class _LedgerHidden:
 # is, and read by identity from the field's metadata, so the mark changes neither
 # validation nor the schema. The lists of a namespace's or collection's settings that name
 # namespaces or people carry the mark too, and the op's audit row keeps each list of
-# namespaces as how many it names, as it keeps each list of people.
+# namespaces as how many it names, as it keeps each list of people. So do the namespace a
+# document move sends its documents to and the namespaces a declassification drops: the
+# row is filed under the namespace the call addresses and names neither, and the op's
+# audit row names them only to a reader of them.
 LEDGER_HIDDEN = _LedgerHidden()
 
 

@@ -2061,7 +2061,8 @@ The record decides what each section holds:
   preview's selection covers is in `items` already.
 - `read_receipts`: the receipts the requester may see that name the person in the
   exported namespaces, by each email, each member id and email as an unmapped id, and
-  every spelling the directory ties to a Loom user id of theirs.
+  each spelling the directory ties to a Loom user id of theirs that names no other
+  account.
 
 A high-sensitivity memory in `derived_rows`, `decisions` or `added_rows` is served with
 its value beside `sensitivity: high` and its key, id and version, and the page that serves

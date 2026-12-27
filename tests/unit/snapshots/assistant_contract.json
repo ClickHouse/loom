@@ -2073,6 +2073,19 @@
               "default": null,
               "title": "Last Synced At"
             },
+            "mining_queued": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mining Queued"
+            },
             "mode": {
               "anyOf": [
                 {

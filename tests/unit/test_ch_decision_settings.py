@@ -86,6 +86,7 @@ from server.core import (
     idempotency,
     lease_writes,
     org_admins,
+    per_item_scope,
     pg,
 )
 from server.core.ch_params import chunks
@@ -663,6 +664,29 @@ async def _entry_list(client: _SettingsRecorder) -> None:
         named = await saga_steps.naming_spellings("acme", "ada", ["ada"])
     assert named == ["ada", "ada@example.com", "ada@old.example.com"]
     assert len(client.sent) == 4
+
+
+async def _users_spellings(client: _SettingsRecorder) -> None:
+    """The spellings a user erasure selects by, read from the saga: the ties of the user
+    id, the accounts that hold each tied spelling, and the verified aliases at a kept
+    address no account holds. The recorder answers one account that stores an email no
+    provider vouched for, so all three are sent."""
+    record = client.query_all
+    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        if "FROM loom.person_aliases" in sql:
+            return []
+        return [account | {"active": True, "verified": False}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        spellings = await saga_steps.folded_spellings("acme", "ada")
+    assert spellings == ["ada", "ada@example.com"]
+    assert len(client.sent) == 3
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -2473,6 +2497,17 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
             await assigned_sources._require_bound_over_mcp(request)
 
 
+async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
+    """Which of a shadow's label sets hold a row the reader wrote, for a read that serves its
+    own per-item rows: it checks the items of those sets alone, and its run's read record
+    notes no other."""
+    facts = per_item_scope.RequestFacts(op="memory.search", transport="http", own_actor="human:x")
+    own = per_item_scope.resolve(per_item_scope.CensusClass.READ, "own", facts)
+    carried = [namespace_labels.ShadowSet(7, ("team#0",), 9, 1)]
+    with per_item_scope.bound(own):
+        await namespace_labels._holding_own_rows("acme", {"team~derived": carried})
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -2803,6 +2838,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The whole entry list, as the ledger step of a user erasure asks for it.
     "erased user's entry list": _entry_list,
+    # The list each user step that selects by a spelling, the census and the export's
+    # receipts select by.
+    "erased user's spellings": _users_spellings,
     # The org identity source's directory: whose account a record's primary is, the
     # directory aliases a retirement picks and the re-read that keeps one changed since.
     "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),
@@ -3668,7 +3706,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A placement decides on its target read again under the decision's lease, and a new
     # proposal supersedes the pending ones this reads.
     "decision placement target": lambda c: decision_lineage_write._reread(
-        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0)
+        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD), ()
     ),
     "pending proposals a placement supersedes": lambda c: decision_lineage_write._pending(
         "acme", _DECISION
@@ -3819,11 +3857,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A source's card says whether an entry that declares nothing is refused or labelled.
     "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
     # A label's items, which decide whether a row whose label carries them is served, the
-    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    # sets whose items a read of its own rows checks, the namespace each item's reach is
+    # checked on, and the sets that hold an item that left.
     "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
     # The label sets of a key's heads a capped shadow's load did not reach: whether a head
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
+    "label sets holding own rows": _label_sets_holding_own_rows,
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     # Whether a disclosure's caller may publish an item: its collection, document and
     # source's option, read again at the preview and the confirm.

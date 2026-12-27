@@ -1502,7 +1502,8 @@ async def _set_decided(
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
     if set_after_answer.answers_before_verdict(w):
-        # An ordinary new memory: its vectors and verdict follow the answer.
+        # An ordinary new memory, or under ClickHouse alone a key's next value: its vectors
+        # and verdict follow the answer.
         return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 

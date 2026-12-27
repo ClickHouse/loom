@@ -62,6 +62,7 @@ from server.memory.app.declassify import (
 from server.memory.app.labels import parse_ref
 from server.memory.domain.worklist import LABELLED_OUTPUT, Caller, Entry
 from server.memory.store import declassify as store
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -549,10 +550,11 @@ async def _disclosures(
     admitted = await namespace_labels.items_admitted(org, every)
     try:
         sources = await item_check.sources_of(org, every)
-    except Exception as e:  # noqa: BLE001 — titles and source names unread: listed as counts
+    except Exception as e:  # noqa: BLE001 — titles and source names unread: the page is noted
         log.warning(
             "disclosures of %s listed without sources: %s", log_value(org), error_summary(e)
         )
+        degradations.partial("governance.labelled_list", "disclosure_sources_unread", e)
         sources = {}
     out: list[DisclosureRow] = []
     for r in page:

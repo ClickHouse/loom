@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import unquote_plus
 
 from loom.file_intent import location_request
 from loom.file_options import (
@@ -41,24 +42,103 @@ _TAKEN = re.compile(
 )
 _ITEMS = {"value", "entry", "field", "item", "parameter"}
 _NOISE = {"a", "an", "the", "is", "are", "does", "it", "get", "gets", "url", "query"}
+_CALL = re.compile(
+    r'(?<![\w.])((?:[A-Z]\w*\.)?[A-Z]\w*)\(\s*"([\w~-]+)"(?:\s*,\s*"([\w.~-]+)")?\s*\)'
+)
+_USE = re.compile(
+    r"(?:(?:(?:my|our|the|an?) )?(\w+) (?:calls?|uses?|invokes?|called|used|invoked)"
+    r"|with|using|calling|invoking)?",
+    re.I,
+)
 
 
-def _example(report: str) -> str:
+class _Sample(NamedTuple):
+    text: str
+    key: str
+    first_valid: str
+
+
+def _example(report: str) -> _Sample | None:
     """One key, a bad first value, and at least one unambiguously decodable alternative."""
     samples = [s for s in report.split() if any(c in s for c in "%=&")]
     if len(samples) != 1:
-        return ""
+        return None
     fields = samples[0].strip(",`'").split("&")
     if len(fields) < 2 or not all(re.fullmatch(r"[\w~-]+=[\w.~%+-]+", f) for f in fields):
-        return ""
+        return None
     keys, values = zip(*(f.split("=") for f in fields), strict=True)
     if (
         len(set(keys)) != 1
         or not _BAD_ESCAPE.search(values[0])
         or any(map(_BAD_ESCAPE.search, values[1:]))
     ):
-        return ""
-    return samples[0]
+        return None
+    return _Sample(samples[0], keys[0], unquote_plus(values[1]))
+
+
+def _excluded_method(prose: str, name: str) -> bool:
+    """Distinguish skipping a call from a method skipping a malformed input."""
+    text = prose.replace("::", ".").replace(name, "@").lower()
+    glue = (_NOISE - {"it"}) | {
+        "call",
+        "calling",
+        "use",
+        "using",
+        "method",
+        "to",
+        "of",
+        "was",
+        "been",
+    }
+    words = [w for w in re.findall(r"\w+|@", text) if w not in glue and not w.endswith("ly")]
+    for i, verb in enumerate(words):
+        if not _IGNORED.fullmatch(verb):
+            continue
+        after = words[i + 1 :]
+        if after and after[0] in {"@", "it"}:
+            return True
+        if i and words[i - 1] in {"@", "it"} and verb.endswith("ed"):
+            # A past-tense verb can also have the method as its active subject.
+            if after and after[0] == "first":
+                after = after[1:]
+            if not _malformed(after[:2]):
+                return True
+    return False
+
+
+def _registration(context: str, sample: _Sample, catalog: FileCatalog) -> tuple[str, int] | None:
+    """A receiver in prose can disambiguate an unqualified call with literal arguments."""
+    call = _CALL.search(context)
+    if call and (call[2] != sample.key or (call[3] and call[3] != sample.first_valid)):
+        return None
+    if not call or "." in call[1]:
+        # Keep the original qualified-name context. Only a complete, checked call
+        # can consume arguments. A separate parenthetical phrase is prose.
+        prose = context if not call else context[: call.start()] + call[1] + context[call.end() :]
+        names = _ordered_anchors(prose)
+        if len(names) != 1 or (call and names[0] != call[1]) or _excluded_method(prose, names[0]):
+            return None
+        prose = re.sub(r" \([a-zA-Z]+(?: [a-zA-Z]+)+\)", "", prose)
+        if re.search(r'[()"=]', prose):
+            return None
+        return names[0], (2 if call[3] else 1) if call else 0
+    before = context[: call.start()].strip(" `")
+    after = context[call.end() :].strip(" `,.").lower()
+    if after not in {"", "with", "for", "on", "i get", "i receive"} or not (
+        subject := _USE.fullmatch(before)
+    ):
+        return None
+    rows = catalog._matches(call[1])
+    if subject[1] and subject[1].lower() not in {"i", "we", "it"}:
+        rows = [
+            r
+            for r in rows
+            if r.qualified.count("::") == 2
+            and r.qualified.split("::")[1].lower() == subject[1].lower()
+        ]
+    if len(rows) != 1 or rows[0].qualified.count("::") != 2:
+        return None
+    return rows[0].qualified.partition("::")[2].replace("::", "."), 2 if call[3] else 1
 
 
 def _operand(phrase: str, verb: re.Pattern[str]) -> list[str]:
@@ -71,13 +151,16 @@ def _operand(phrase: str, verb: re.Pattern[str]) -> list[str]:
     return []
 
 
-def _operation(clause: str) -> str:
-    bad = _operand(clause, _IGNORED)
-    if (
+def _malformed(bad: list[str]) -> bool:
+    return (
         len(bad) == 2
         and bad[0] in {"bad", "invalid", "malformed", "broken"}
-        and bad[1].removesuffix("s") in _ITEMS | {"escape", "encoding"}
-    ):
+        and (bad[1] == "entries" or bad[1].removesuffix("s") in _ITEMS | {"escape", "encoding"})
+    )
+
+
+def _operation(clause: str) -> str:
+    if _malformed(_operand(clause, _IGNORED)):
         return "continue"
     good = _operand(clause, _TAKEN)
     if (
@@ -90,14 +173,37 @@ def _operation(clause: str) -> str:
     return ""
 
 
+def _decision(body: str) -> bool:
+    parts = re.split(r" (?:when|if) ", body)
+    choice = re.fullmatch(r"(?:decide|determine)s? one (\w+) to (\w+)", parts[0])
+    if not choice or choice[1] not in _ITEMS or not _TAKEN.fullmatch(choice[2]):
+        return False
+    if len(parts) == 1:
+        return True
+    condition = [w for w in parts[1].split() if w not in _NOISE]
+    return (
+        len(parts) == 2
+        and len(condition) == 5
+        and condition[0] == "first"
+        and condition[1] in _ITEMS | {"one"}
+        and condition[2] in {"has", "contains"}
+        and _malformed(condition[3:])
+    )
+
+
 def _choice(action: str) -> str | None:
     body, sep, stage = action.lower().partition(" for ")
     if sep and not re.fullmatch("[a-z]+ing", stage):
         return None
     body = re.sub(r"^(?:where|(?:which|what) (?:file|code|function|method|line)) ", "", body)
+    if subject := re.match(r"does the ([a-z]+)er ", body):
+        if sep:
+            return None
+        stage, body = subject[1], body[subject.end() :]
     clauses = re.split(r",? (and(?: then)?|before|then|after) ", body)
     if len(clauses) == 1:
-        return _root(stage) if _operation(body) else None
+        selected = _operation(body) or _decision(body.removeprefix("does it "))
+        return _root(stage) if selected else None
     if len(clauses) != 3:
         return None
     left, order, right = clauses
@@ -109,28 +215,30 @@ def _choice(action: str) -> str | None:
 
 
 def query_request(query: str, catalog: FileCatalog, *, cold: bool = False) -> str | None:
-    """Require the example and the qualified name before loading a checkout."""
+    """Require the example and one registered method before loading a checkout."""
+    if "%" not in query or "&" not in query or len(query) > 256:
+        return None
+    # A query string delimiter and an indirect object are not separate location requests.
+    text = re.sub(r"(?<!\S)\?(?=[\w~-]+=)", "", query)
+    text = re.sub(r"\b(?:which|what) (?=\w+ to )", "one ", text, flags=re.I)
     if (
-        "%" not in query
-        or "&" not in query
-        or not (ask := location_request(query))
+        not (ask := location_request(text))
         or not (sample := _example(ask.report))
         or (stage := _choice(ask.action)) is None
         or not go_package(catalog)
         or not 1 <= len(catalog._links) <= 256
     ):
         return None
-    context = ask.report.replace(sample, "")
-    anchors = _ordered_anchors(context)
+    context = ask.report.replace(sample.text, "")
     if (
-        len(anchors) != 1
-        or not re.fullmatch(r"[A-Z]\w*\.[A-Z]\w*", anchors[0])
+        not (registration := _registration(context, sample, catalog))
+        or not re.fullmatch(r"[A-Z]\w*\.[A-Z]\w*", registration[0])
         or _OTHER_INTENT.search(context)
         or _EXCLUSION.search(context)
         or re.search(
             r"\b(?:or|not|never|instead|except|no|disabled|removed)\b|n't\b", context, re.I
         )
-        or len(rows := catalog._matches(anchors[0])) != 1
+        or len(rows := catalog._matches(registration[0])) != 1
         or not any(
             link.kind == "calls"
             and link.caller.path == rows[0].path
@@ -140,7 +248,7 @@ def query_request(query: str, catalog: FileCatalog, *, cold: bool = False) -> st
         or (cold and _parser() is None)
     ):
         return None
-    return anchors[0].replace(".", "::") + "|" + stage
+    return _label(registration[0].replace(".", "::"), stage, registration[1])
 
 
 def _skip(step: Node, condition: str) -> bool:
@@ -457,19 +565,25 @@ def _direct_call(step: Node) -> Node | None:
     return values[0] if len(values) == 1 and values[0].type == "call_expression" else None
 
 
-def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
+def _label(method: str, stage: str, arity: int) -> str:
+    return f"{method}|{stage}|{arity}"
+
+
+def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> tuple[int, ...]:
+    """Zero denotes the named method. Concrete calls must also match the forwarded arguments."""
     recv, _ = _receiver(method)
     target = recv + "." + name
     params = _items(method.child_by_field_name("parameters"))
     if not recv or len(params) != 1 or _text(method).count(target + "(") != 1:
-        return False
+        return ()
     source = _child(params[0], "name")
     if (
         not source
         or _rebound(method, mode.value, "len")
         or _rebound(method.child_by_field_name("body"), recv, source)
     ):
-        return False
+        return ()
+    pair = ""
     steps = _body(method)
     for i, step in enumerate(steps):
         if step.type == "for_statement":
@@ -481,7 +595,7 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
                 or len(_body(step)) != 1
                 or _text(steps[0]) != f"{loop[2]} := len({source})"
             ):
-                return False
+                return ()
             if i == 2 and (
                 not loop[3]
                 or steps[1].type != "if_statement"
@@ -489,7 +603,9 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
                 or steps[1].child_by_field_name("alternative")
                 or _child(steps[1], "condition") != f"{loop[2]}%{loop[3]} != 0"
             ):
-                return False
+                return ()
+            if loop[3] == "2" and params[0].type == "variadic_parameter_declaration":
+                pair = f'{source}[{loop[1]}]+"="+{source}[{loop[1]}+1]'
             source += f"[{loop[1]}]"
             step = _body(step)[0]
         elif i:
@@ -506,10 +622,10 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
                 or [_text(n) for n in _body(step, "consequence")]
                 not in (["return " + err], ["return " + recv])
             ):
-                return False
+                return ()
         args = _items(call.child_by_field_name("arguments"))
         if len(args) != slots.arity or _text(args[slots.mode]) != mode.value:
-            return False
+            return ()
         key = _text(args[slots.selector])
         if key != source and not (
             mode.packed
@@ -517,9 +633,19 @@ def _registers(method: Node, name: str, slots: _Slots, mode: _Mode) -> bool:
                 rf'{re.escape(source)}\s*\+\s*"="\s*\+\s*(?:\w+\[[\w+]+\]|\w+|"[^"]*")', key
             )
         ):
-            return False
-        return [_text(n) for n in steps[i + 1 :]] in ([], ["return nil"], ["return " + recv])
-    return False
+            return ()
+        if [_text(n) for n in steps[i + 1 :]] not in ([], ["return nil"], ["return " + recv]):
+            return ()
+        if (
+            len(params[0].children_by_field_name("name")) == 1
+            and _child(params[0], "type") == "string"
+        ):
+            if pair and key.replace(" ", "") == pair:
+                return 0, 2
+            if not i and params[0].type == "parameter_declaration" and key == source:
+                return 0, 1
+        return (0,)
+    return ()
 
 
 def _stages(decls: dict[str, _Decl], owner: str, getter: str) -> set[str]:
@@ -594,8 +720,8 @@ def query_sites(
         for key, api in decls.items():
             if api.row.path != link.caller.path or not key.startswith(host + "::"):
                 continue
-            if _registers(api.node, link.caller.name, slots, mode):
+            for arity in _registers(api.node, link.caller.name, slots, mode):
                 for stage in stages:
-                    label = digest(key + "|" + stage)
+                    label = digest(_label(key, stage, arity))
                     found[label] = path if label not in found else ""
     return found

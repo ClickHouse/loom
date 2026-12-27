@@ -1961,6 +1961,23 @@ keeps no document.
   (`disjoint`), since a call gives a key's rows to one seed. More holders than
   `knowledge_links_traverse_max_nodes` refuses.
 
+A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
+`linked_to` item in a namespace outside that scope under a second one, not under the
+search's plan: a links scope is the addressed namespace and the fan-out, where a search's
+plan binds the namespaces searched. The terms carry those plans, and every search run
+that takes the terms continues them before its first read (`ReadPlan.follow`, from
+`knowledge_search._reading` and `parked_reads.written_since`). Where one of them failed
+or could not be read, it admits no mirrored copy from then on, so a link counts for
+neither filter where a copy that asserts it or that it ends at is checked after that, and
+the search's plan, when it reads mirrors, is failed as a failed candidate read fails it:
+it serves and counts no mirrored copy, names no number for what the per-item scope leaves
+out where it leaves a source out, and adds no entry of its own to `degraded`. The facet
+counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unknown
+where its scope digests as on the first page and no document of the namespaces' own was
+written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
+failed plan. The asks of the search's plan wait what the filters' plans left of
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
+
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
 before it prepares the knowledge scope (`compile_links`), so a refusal answers the whole

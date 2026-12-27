@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.auth import machines
-from server.core import leases, org_registry
+from server.core import leases, org_registry, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.document_formats import MEDIA_FORMATS
@@ -172,7 +172,7 @@ async def _fill(
         if not jobs:
             return 0
         slots = await app_media.take_slots(len(jobs), ttl_s=ingest_run.JOB_LEASE_S)
-    except app_media.STORE_ERRORS as e:
+    except pg.STORE_NOT_NOW as e:
         pass_context.note_failure(e, "transcribe.fill")
         return 0
     for slot, job in zip(slots, jobs, strict=False):

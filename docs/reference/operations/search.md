@@ -113,6 +113,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `dedupe` | Copies of one passage fold by default; knowledge.search folds none by default. |
 | `fields` | Takes the hit fields of every section, such as memory_key, where knowledge.search refuses a name its document and live hits lack. |
 | `format` | A table renders the hits of every section; knowledge.search renders its document and live hits. |
+| `lexical_weight` | Defaults to 1; knowledge.search defaults to 0.5. |
 | `literal` | Defaults to auto, which also runs whole-identifier passes over the documents; knowledge.search defaults to off. |
 | `namespace_scope` | Unset reads all_mine, or this with a time field; knowledge.search defaults to all_mine. |
 | `namespaces` | A name the caller cannot read, or that does not exist, is left out and counted in namespaces_unread_count, where knowledge.search refuses the call. |
@@ -136,7 +137,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
+| `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit or a tier stop, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `truncated` | `bool` | True when the answer was shortened. |
 | `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |

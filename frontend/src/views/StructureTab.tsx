@@ -1690,7 +1690,7 @@ function Vocabulary({
         onFailed={(err, starter) => multiFailed(docsText("ui.structure.bulk.failed", { starter }))(err)}
       />
       {latestFile && (
-        <p className="m-0 mt-1 break-all text-xs text-text-muted">
+        <p className="m-0 mt-1 break-words text-xs text-text-muted">
           {latestFile.commit
             ? docsText("ui.structure.file_notice_at", {
                 source: latestFile.source,
@@ -1702,7 +1702,8 @@ function Vocabulary({
                 source: latestFile.source,
                 by: latestFile.by,
                 ago: relativeTime(latestFile.at),
-              })}
+              })}{" "}
+          {docsText("ui.structure.file_edit_note")}
         </p>
       )}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
@@ -1778,6 +1779,7 @@ function Vocabulary({
               onAcceptWithParent={acceptWithParent}
               orgLayer={orgLayer}
               onReviewOrgChange={setReviewing}
+              files={vocab.files}
             />
           ))}
         </ul>
@@ -1848,6 +1850,7 @@ function Vocabulary({
           entry={editing}
           entries={entries}
           delivery={delivery}
+          files={vocab.files}
           verb={editing === null ? forVerb : null}
           onClose={() => {
             setEditing(undefined);

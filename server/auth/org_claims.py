@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html
 import logging
+import secrets
 import time
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -287,6 +288,17 @@ async def reissue(
     claim = org_admins.secret(name, digest, claim_version)
     reissued = (org_admins.stored_hash(claim, name), claim_version)
     return await update_row(name, version, actor, claim=reissued), claim
+
+
+async def reissue_random(name: str, actor: str) -> tuple[dict[str, Any], str]:
+    """A new claim for org `name`, as `reissue` makes one but random, for the host's
+    `loom org admin add --claim`: a CLI's process may not hold the root secret, and a claim
+    derived under the development default would redeem too, since a redeem compares only
+    its hash. Nothing derives it again: an org.create replay answers no claim for it."""
+    row = await directory_row(name)
+    claim = secrets.token_hex(32)
+    reissued = (org_admins.stored_hash(claim, name), row["owner_claim_version"] + 1)
+    return await update_row(name, row["version"], actor, claim=reissued), claim
 
 
 # -- the landing and the redeem ------------------------------------------------------------

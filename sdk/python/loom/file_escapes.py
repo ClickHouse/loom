@@ -9,6 +9,7 @@ from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import command_text
 from loom.file_selection import _spelling
 
 if TYPE_CHECKING:
@@ -18,16 +19,17 @@ if TYPE_CHECKING:
 
 # Keep the terms on either side of the character names accountable too.
 _MODE_CHANGE = re.compile(
-    r"(?:I|we) (?:turned|switched) (?:off|on) ([a-z]{3,}) (?:escaping|mode), (?:but|yet) ",
+    r"(?:I|we) (?:turned|switched) (?:off|on) ([a-z]{3,}) (?:escaping|mode),? (?:but|yet|and) ",
     re.I | re.ASCII,
 )
 _QUESTION = re.compile(
     r"(?:(?:even )?with ([a-z]{3,}) (?:escaping|mode) (?:disabled|enabled), )?"
     r"(?:(?:where does (?:the )?([a-z]+) escape|which branch escapes) "
     r"|(?:the )?([a-z]+) (still )?escapes )"
-    r"(?:the )?unicode ([a-z0-9 -]+)"
-    r"(?:\. (?:where|which branch) (?:handles?|escapes?|takes care of)"
-    r" (them|both(?: characters)?|(?:those|these) (?:two )?characters))?\??",
+    r"(both )?(?:the )?unicode ([a-z0-9 -]+)"
+    r"(?:\. ((?:where|which branch) (?:handles?|escapes?|takes care of)"
+    r" (?:them|both(?: characters)?|(?:those|these) (?:two )?characters)"
+    r"|(?:show (?:me )?|find |locate )the (?:branch|check) responsible))?\??",
     re.I | re.ASCII,
 )
 
@@ -53,6 +55,7 @@ def _characters(text: str) -> tuple[bytes, ...]:
     if not sep:
         return ()
     # A common noun can occur only once, as in "leftwards and rightwards arrows".
+    right = right.removeprefix("THE UNICODE ").removeprefix("UNICODE ")
     a, b = _point(left), _point(right)
     if not a and not b and " " in right and right.endswith("S"):
         plural = right.rsplit(" ", 1)[1]
@@ -87,11 +90,13 @@ class _Request(NamedTuple):
 def escape_request(query: str) -> _Request | None:
     if len(query) > 256 or "unicode " not in query.lower():
         return None
+    report, sep, followup = query.partition(". ")
+    query = report + sep + command_text(followup)
     change = _MODE_CHANGE.match(query)
     match = _QUESTION.fullmatch(query, change.end() if change else 0)
     if not match:
         return None
-    mode, actor, subject, still, names, follow = match.groups()
+    mode, actor, subject, still, both, names, follow = match.groups()
     if change:
         if mode or not subject:
             return None
@@ -99,7 +104,11 @@ def escape_request(query: str) -> _Request | None:
     if still and not mode:
         return None
     characters = _characters(names)
-    if not characters or bool(subject) != bool(follow) or (follow and len(characters) != 2):
+    if (
+        not characters
+        or bool(subject) != bool(follow)
+        or ((follow or both) and len(characters) != 2)
+    ):
         return None
     return _Request(characters, actor or subject or "", mode or "")
 

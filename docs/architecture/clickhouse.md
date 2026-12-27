@@ -300,16 +300,15 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `control_state`, the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)            | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `control_state`, the migration lock `loom._migration_lock` (and, under ClickHouse-only, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims, the compiler-tier `scip_entry:*` keys and `capture_inbox`)    | Linearizable compare-and-swap across processes; an inbox entry is one Keeper write.   |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/control_state`,
 `/loom/task_leases`, `/loom/agent_run_claims`, `/loom/graph_projections`,
-`/loom/namespace_write_keys`), and
-ClickHouse puts them under the server's `keeper_map_path_prefix`. Two deployments whose
-ClickHouse servers share a Keeper and a prefix share these keys: one migration lock and,
-under ClickHouse-only, one workers lease and every claim between them. Give each deployment
-its own prefix.
+`/loom/namespace_write_keys`, `/loom/capture_inbox`), and ClickHouse puts them under the
+server's `keeper_map_path_prefix`. Two deployments whose ClickHouse servers share a Keeper
+and a prefix share these keys: one migration lock and, under ClickHouse-only, one workers
+lease and every claim between them. Give each deployment its own prefix.
 
 **Why `ReplacingMergeTree` for mutable state.** `ALTER … UPDATE` rewrites whole parts
 asynchronously with no read-your-write guarantee. Lightweight `UPDATE` writes patch parts
@@ -790,9 +789,10 @@ flowchart LR
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
 fan-out would pay each round trip and fail when any failed. The response path keeps only
 what the caller's next read needs: the `memory` row, its `memory_embeddings` row, the
-same-key supersession and the audit receipt. A new key's `memory_embeddings` row follows the
-answer with its verdict ([a verdict reached after the
-answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+same-key supersession and the audit receipt. A write that answers before its verdict, a new
+key or under ClickHouse alone a key's next value, stores its `memory_embeddings` row after
+the answer, over a stub with no vector when it replaces a value
+([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
 namespace in the same process waits for the graph projection and for that verdict
 (`after_write.settle`). A derived table lags its source by seconds; the BM25 legs merge that
