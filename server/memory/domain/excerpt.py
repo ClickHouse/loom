@@ -24,9 +24,8 @@ EXCERPT_LIMIT = 1200
 
 def excerpt_value(excerpt: str, key: str) -> str:
     """The value without the search key, with real line breaks for a JSON string."""
-    if not key:
-        return excerpt
-    text = excerpt.removesuffix(f" (#{key})")
+    # A pack may already have moved the key to the citation before fitting the line.
+    text = excerpt.removesuffix(f" (#{key})") if key else excerpt
     if text.startswith('"') and text.endswith('"'):
         try:
             return str(json.loads(text))

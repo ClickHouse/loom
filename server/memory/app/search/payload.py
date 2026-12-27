@@ -638,7 +638,8 @@ async def _apply_snippets(
     grounded = _resolve_dates(hits, input)
     for hit in hits:
         if len(hit.content_excerpt) > chars:
-            _set_excerpt(hit, query_snippet(hit.content_excerpt, terms, chars), input)
+            snippet = query_snippet(hit.content_excerpt, terms, chars, key=hit.memory_key)
+            _set_excerpt(hit, snippet, input)
     return grounded
 
 
@@ -1032,7 +1033,7 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
         elif bodies == "excerpt" or summary:
             # The excerpt limit can be smaller than the window the caller requested.
             if getattr(input, "snippet_chars", None) is not None:
-                new = query_snippet(body, recall.query_tokens(input.query), limit)
+                new = query_snippet(body, recall.query_tokens(input.query), limit, key=h.memory_key)
             else:
                 new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:

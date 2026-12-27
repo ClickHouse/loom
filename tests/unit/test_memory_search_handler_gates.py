@@ -150,10 +150,33 @@ async def _run(env: SimpleNamespace, **overrides: Any):
     return await handle_memory_search(_input(**overrides))
 
 
-async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monkeypatch):
+@pytest.fixture
+def current_snippet_hit(monkeypatch):
+    from server.memory.app.search import guidance
+
+    async def heads(keys):
+        return {key: {"version": 42, "status": "active"} for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+
+    def hit(key: str, *, sim: float, content_excerpt: str, temporal_anchor: str = "") -> SearchHit:
+        return replace(
+            _svc_hit(key, sim=sim),
+            content_excerpt=content_excerpt,
+            identity=("a", "-", "-"),
+            version=42,
+            row_namespace="ns",
+            temporal_anchor=temporal_anchor,
+        )
+
+    return hit
+
+
+async def test_snippets_read_the_matched_revision_past_the_clip(
+    search_env, monkeypatch, current_snippet_hit
+):
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
-    from server.memory.app.search import guidance
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.store import MemoryRow
 
@@ -163,18 +186,9 @@ async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monk
         + "Other notes. " * 50
     )
     clip = build_excerpt(value, memory_key="network")
-    hit = replace(
-        _svc_hit("network", sim=0.95),
-        content_excerpt=clip,
-        identity=("a", "-", "-"),
-        version=42,
-        row_namespace="ns",
-        temporal_anchor="2024-05-13",
-    )
-    search_env.hits = [hit]
-
-    async def heads(keys):
-        return {key: {"version": 42, "status": "active"} for key in keys}
+    search_env.hits = [
+        current_snippet_hit("network", sim=0.95, content_excerpt=clip, temporal_anchor="2024-05-13")
+    ]
 
     async def bodies(identity, keys, **kwargs):
         return [
@@ -183,7 +197,6 @@ async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monk
             )
         ]
 
-    monkeypatch.setattr(guidance, "guidance_heads", heads)
     monkeypatch.setattr("server.memory.store.get_many_by_keys", bodies)
     version = 42
     args = {"query": "src/net.py retry_delay", "recipe": "fast"}
@@ -277,11 +290,14 @@ async def test_snippets_keep_a_late_match_on_a_parked_page_and_resolve_dates(mon
         assert "retry_delay" not in page.content_excerpt
 
 
-async def test_snippets_fit_resolved_dates_without_losing_the_match(search_env, monkeypatch):
+async def test_snippets_fit_resolved_dates_without_losing_the_match(
+    search_env, monkeypatch, current_snippet_hit
+):
     monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 40)
     search_env.hits = [
-        replace(
-            _svc_hit("network", sim=0.95),
+        current_snippet_hit(
+            "network",
+            sim=0.95,
             content_excerpt="Yesterday we finally fixed retry_delay.",
             temporal_anchor="2024-05-13",
         )
@@ -314,13 +330,14 @@ async def test_snippets_wait_for_the_parent_query_on_an_iterative_retry(search_e
     assert "Use retry_delay." in out.results[1].content_excerpt
 
 
-async def test_pack_shares_a_small_budget_among_five_snippets(search_env):
+async def test_pack_shares_a_small_budget_among_five_snippets(search_env, current_snippet_hit):
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
 
     search_env.hits = [
-        replace(
-            _svc_hit(f"rule-{i}", sim=0.95 - i * 0.01),
+        current_snippet_hit(
+            f"rule-{i}",
+            sim=0.95 - i * 0.01,
             content_excerpt="Preamble. " * 65 + f"Use retry_delay = {i}. " + "Details. " * 55,
         )
         for i in range(5)

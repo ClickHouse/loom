@@ -309,13 +309,15 @@ async def _assemble_final_hits(
 
 
 def _summary_chars(input: Any, limit: int) -> int:
-    """The length the block charges a summary served by its head: `limit`, the excerpt
-    `_apply_bodies` clips it to under `short_summaries` with `bodies` full or excerpt;
-    else 0, its stored length."""
+    """Charge the excerpt length for short summaries, or 0 for the stored length.
+
+    A context pack also serves short summaries, even when it defers the cut until
+    it has selected a query snippet from the full text.
+    """
     bodies = getattr(input, "bodies", "full") or "full"
-    return (
-        limit if getattr(input, "short_summaries", False) and bodies in ("full", "excerpt") else 0
-    )
+    pack = getattr(input, "_context_pack_block_tokens", 0) > 0
+    short = pack or getattr(input, "short_summaries", False)
+    return limit if short and bodies in ("full", "excerpt") else 0
 
 
 def _diversify_session_cap(input: Any, query_shape: str) -> int:

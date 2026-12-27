@@ -497,6 +497,36 @@ def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch
     ]
 
 
+@pytest.mark.parametrize("chars", [200, 500])
+def test_excerpt_snippets_find_a_match_after_an_encoded_newline(search_state, monkeypatch, chars):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.domain.excerpt import build_excerpt
+
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 200)
+    text = build_excerpt(json.dumps("Background. " * 25 + "\nbackoff = 3"), memory_key="network")
+    search_state.hits_by_ns["ns"] = [_svc("network", 0.9, text=text)]
+    out = _search(query="backoff", bodies="excerpt", snippet_chars=chars)
+    (hit,) = out.results
+    assert "backoff = 3" in hit.content_excerpt
+    assert len(hit.content_excerpt) <= 200
+
+    pack = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="backoff",
+                only_sections=["memories"],
+                snippet_chars=chars,
+                section_token_budgets={"memories": 80},
+            )
+        )
+    )
+    assert "backoff = 3" in pack.rendered
+
+
 @pytest.mark.parametrize("snippet_chars", [None, 80])
 def test_the_search_serves_a_summary_by_its_head(search_state, snippet_chars):
     search_state.hits_by_ns["ns"] = [
@@ -1313,6 +1343,37 @@ def test_the_plugins_keep_the_call_a_pack_line_ends_with(search_state, monkeypat
             env={**os.environ, "HOME": str(tmp_path)},  # its recall key, not the user's
         ).stdout
         assert f" ...[cut here: {found[1]} reads the whole record]" in out, (plugin, out)
+
+
+@pytest.mark.parametrize("snippet_chars", [None, 80])
+def test_a_pack_charges_only_the_summary_head_and_keeps_the_chunk(search_state, snippet_chars):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    summary = ("PR summary words. " * 60 + "Check the backoff. " + "Details. " * 20)[:1200]
+    chunk = _svc("c1", 0.8, text="the update path refuses the column " * 5)
+    search_state.hits_by_ns["ns"] = [
+        _svc("k0", 0.9, "kind:summary", text=summary),
+        replace(chunk, source="chunk"),
+    ]
+    pack = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="backoff",
+                only_sections=["memories"],
+                include_chunks=True,
+                snippet_chars=snippet_chars,
+                section_token_budgets={"memories": 300},
+            )
+        )
+    )
+    assert "memory:ns/k0" in pack.rendered
+    assert "memory:ns/c1" in pack.rendered
+    if snippet_chars is not None:
+        assert "Check the backoff." in pack.rendered
 
 
 def test_a_small_pack_keeps_the_leading_summary_and_its_call(search_state):

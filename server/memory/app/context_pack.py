@@ -2441,6 +2441,7 @@ async def _pack_memories(st: _PackState) -> None:
         quality_filter=True,  # facts, not junk
         # The pack budgets the excerpts itself, independent of namespace defaults.
         bodies="full",
+        # The assembler charges the summary head even when _pack_snippets cuts it later.
         short_summaries=input.snippet_chars is None,
         recipe=(
             "quality"
