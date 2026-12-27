@@ -17,11 +17,13 @@ until the evidence comes. When a person store cannot be read, every mailbox is r
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from server.core import mail_domains
 from server.core.errors import BadConfigError, ValidationError
 from server.core.hashing import sha256_value
 from server.core.keyed_hash import CONTACT_RE
@@ -204,7 +206,8 @@ class MailConfig:
     attestations: Mapping[str, Attestation] = field(default_factory=dict)
     credential_ack: bool = False
     external_senders: ExternalSenders = "include"
-    # Addresses and `@domain`s whose messages are left out, lower-cased, in the order sent.
+    # Addresses and `@domain`s whose messages are left out, in the form
+    # `sender_exclusions_of` keeps them, in the order sent.
     sender_exclusions: tuple[str, ...] = ()
     automated_senders: AutomatedSenders = "exclude"
     attachment_names: AttachmentNames = "on"
@@ -222,15 +225,6 @@ class MailConfig:
             if (value := getattr(self, key)) != default:
                 body[key] = list(value) if isinstance(value, tuple) else value
         return json.dumps(body, sort_keys=True)
-
-
-# The sender fields of `MailConfig` and their defaults.
-_SENDER_DEFAULTS: Final[Mapping[str, object]] = {
-    "external_senders": "include",
-    "sender_exclusions": (),
-    "automated_senders": "exclude",
-    "attachment_names": "on",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,25 +375,25 @@ def mail_config(raw: str) -> MailConfig | None:
         )
         for a, t in attested.items()
     }
-    external, automated = body.get("external_senders"), body.get("automated_senders")
-    exclusions, names = body.get("sender_exclusions") or [], body.get("attachment_names")
+    # A sender field the column leaves out takes `MailConfig`'s default.
+    senders = {f: body[f] for f in SENDER_FIELDS if body.get(f) is not None}
+    exclusions = senders.get("sender_exclusions", [])
     if not (
-        external in (None, *EXTERNAL_SENDERS)
-        and automated in (None, "include", "exclude")
-        and names in (None, "on", "off")
+        senders.get("external_senders") in (None, *EXTERNAL_SENDERS)
+        and senders.get("automated_senders") in (None, "include", "exclude")
+        and senders.get("attachment_names") in (None, "on", "off")
         and isinstance(exclusions, list)
         and all(isinstance(e, str) for e in exclusions)
     ):
         raise MailUnreadable("the card's sender fields are not in a form this build reads")
+    if "sender_exclusions" in senders:
+        senders["sender_exclusions"] = tuple(exclusions)
     return MailConfig(
         shape=SHAPE,
         mailboxes=tuple(mailboxes),
         attestations=attestations,
         credential_ack=bool(body.get("credential_ack")),
-        external_senders=external or "include",
-        sender_exclusions=tuple(exclusions),
-        automated_senders=automated or "exclude",
-        attachment_names=names or "on",
+        **senders,
     )
 
 
@@ -447,17 +441,23 @@ def merge_attestations(
 
 
 def sender_exclusions_of(sent: Sequence[str]) -> tuple[str, ...]:
-    """The sent exclusions lower-cased, each once in the order sent: each an address or an
-    `@domain`, BAD_CONFIG otherwise. The wire holds the list to `SENDER_EXCLUSIONS_MAX`."""
-    found = tuple(dict.fromkeys(e.strip().lower() for e in sent))
-    for entry in found:
-        local, at, domain = entry.rpartition("@")
-        if not at or "." not in domain or any(c.isspace() or c == "@" for c in local + domain):
+    """The sent exclusions each once in the order sent, in the form a sender is matched in
+    (`email_thread.apply_senders`): an address as its local part lower-cased at its
+    domain's normal form, an `@domain` as `@` and that form (`mail_domains.normalized`:
+    NFKC, lower-cased, its IDNA A-label, no trailing dot), so either spelling of a domain
+    matches; BAD_CONFIG for an entry that is neither. The wire holds the list to
+    `SENDER_EXCLUSIONS_MAX`."""
+    found: dict[str, None] = {}
+    for entry in sent:
+        local, at, domain = entry.strip().rpartition("@")
+        normal = mail_domains.normalized(domain)
+        if not at or not normal or any(c.isspace() or c == "@" for c in local):
             raise BadConfigError(
-                f"sender_exclusions: {entry!r} is neither an address nor an @domain",
+                f"sender_exclusions: {entry.strip()!r} is neither an address nor an @domain",
                 reason="sender_exclusions",
             )
-    return found
+        found[f"{local.lower()}@{normal}"] = None
+    return tuple(found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +471,12 @@ class SenderFields:
 
 
 NO_SENDER_FIELDS: Final = SenderFields()
+# The sender fields of a mail source, and their defaults (`MailConfig`'s), which the
+# card's column leaves out.
+SENDER_FIELDS: Final = tuple(f.name for f in dataclasses.fields(SenderFields))
+_SENDER_DEFAULTS: Final[Mapping[str, object]] = {
+    f.name: f.default for f in dataclasses.fields(MailConfig) if f.name in SENDER_FIELDS
+}
 
 
 def config_after(

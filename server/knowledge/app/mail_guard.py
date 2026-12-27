@@ -57,7 +57,7 @@ from server.knowledge.domain.mail_guard import (
 )
 from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.domain.source_contract import Terms
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import person_addresses
 from server.memory.app.provenance import writer_actor
@@ -74,20 +74,14 @@ JOURNAL_KIND: Final = "mailbox_attestations"
 REFUSED_PREFIX: Final = "mailbox_refused:"
 FACTS_RETRY_S: Final = 5  # not a setting: a hint, after a person store could not be read
 ROLLOUT_RETRY_S: Final = 30  # not a setting: a hint while a later build's mail fields are unread
-# The sender fields, taken once every live process runs `MAIL_TERMS_MIGRATION`.
-SENDER_FIELDS: Final = (
-    "external_senders",
-    "sender_exclusions",
-    "automated_senders",
-    "attachment_names",
-)
 # The mail fields of `knowledge.source.update`'s card, and with `shape` those of
-# `knowledge.source.worker_assign` and its preview.
+# `knowledge.source.worker_assign` and its preview. The sender fields are taken once every
+# live process runs `MAIL_TERMS_MIGRATION`.
 MAIL_CARD_FIELDS: Final = (
     "mailboxes",
     "mailbox_attestations",
     "mailbox_credential_ack",
-    *SENDER_FIELDS,
+    *rules.SENDER_FIELDS,
 )
 FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
 
@@ -98,7 +92,7 @@ async def require_fleet(sent: Mapping[str, Any] | None = None) -> None:
     reads those too. Every caller asks before it writes anything, so the refusal is
     resendable on an op that is not idempotent too (`retryable`)."""
     await _require_at(rules.MAIL_SOURCES_MIGRATION)
-    if sent and any(f in sent for f in SENDER_FIELDS):
+    if sent and any(f in sent for f in rules.SENDER_FIELDS):
         await _require_at(rules.MAIL_TERMS_MIGRATION)
 
 
@@ -305,7 +299,7 @@ def _config_from_sent(
         credential_ack=sent.get("mailbox_credential_ack"),
         at=at.isoformat(),
         most=_most(),
-        senders=rules.SenderFields(**{f: sent[f] for f in SENDER_FIELDS if f in sent}),
+        senders=rules.SenderFields(**{f: sent[f] for f in rules.SENDER_FIELDS if f in sent}),
     )
 
 
@@ -491,12 +485,16 @@ class ThreadGate:
 
     async def access_status(self, mailbox: str, access: AccessList | None) -> str:
         """'' when a thread of `mailbox` carrying `access` may be written, else its put
-        status (`mail_access.check_access`), once every live process runs
-        `MAIL_TERMS_MIGRATION`: before that no worker reports a mailbox's members, and the
-        put is held to its list as any upload is."""
-        if not await mail_access.mail_terms_open():
+        status (`mail_access.check_access`). A source every reader of its namespace reads
+        holds its puts to no list. A mirrored source's put is held to its mailbox's report
+        once every live process runs `MAIL_TERMS_MIGRATION`: before that no worker reports
+        a mailbox's members, and the put is held to its list as any upload is."""
+        if self._src.access != MIRRORED_ACCESS or not await mail_access.mail_terms_open():
             return ""
-        return mail_access.check_access(self._src, self._entries, mailbox, access)
+        # A mirrored source's put with no list was answered `access_missing` as its list
+        # was read (`source_worker_turns.put_home`, `upload_home`).
+        assert access is not None
+        return mail_access.check_access(self._entries, mailbox, access)
 
     async def senders(self) -> SenderRules:
         """What a thread keeps of each message by its sender, from the card's mail fields

@@ -22,11 +22,12 @@ cell router verifies no domain, so there every sender is outside.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 from server.auth import identity_index
-from server.core import instances
+from server.core import instances, mail_domains
 from server.core.hashing import sha256_text
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import conformance
@@ -40,7 +41,7 @@ from server.knowledge.domain.mail_guard import (
     terms_line,
 )
 from server.knowledge.domain.source_contract import Terms
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 
 log = logging.getLogger(__name__)
@@ -91,27 +92,17 @@ def _names_more(access: AccessList) -> bool:
     return bool(access.groups or access.domains or access.owner or access.anyone or access.unread)
 
 
-def check_access(
-    src: KnowledgeSource,
-    entries: Mapping[str, Mapping[str, Any]],
-    mailbox: str,
-    access: AccessList | None,
-) -> str:
-    """The put status of a thread of `mailbox` carrying `access` on `src`, whose sync
-    state's mailbox entries are `entries`; '' when it may be written. A source every
-    reader of its namespace reads sends no list and is never refused here. Else, in
-    order: `mailbox_members_unknown` with no report or an incomplete one; `access_missing`
-    with no list; `access_mismatch` for a list that names more than addresses, or whose
-    addresses hash otherwise than the report. A list past the deployment's entry cap was
-    answered `acl_too_large` as it was read (`worker_mail.over_cap`), and nothing is
-    truncated."""
-    if src.access != MIRRORED_ACCESS:
-        return ""
+def check_access(entries: Mapping[str, Mapping[str, Any]], mailbox: str, access: AccessList) -> str:
+    """The put status of a thread of `mailbox` carrying `access` on a mirrored source
+    whose sync state's mailbox entries are `entries`; '' when it may be written. As the
+    guide orders them: a put with no list, or one past the deployment's entry cap, was
+    answered `access_missing` or `acl_too_large` as its list was read
+    (`worker_mail.list_past_cap`), and nothing is truncated; then `mailbox_members_unknown`
+    with no report or an incomplete one, and `access_mismatch` for a list that names more
+    than addresses, or whose addresses hash otherwise than the report."""
     reported = _report(entries, mailbox)
     if not reported:
         return MEMBERS_UNKNOWN
-    if access is None:
-        return "access_missing"
     if _names_more(access) or members_sha256(access.emails) != reported:
         return MISMATCH
     return ""
@@ -150,23 +141,25 @@ def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None
 
 
 async def inside_domains(org: str) -> frozenset[str]:
-    """The mail domains `org` verified, kept `DOMAINS_CACHE_S` per process. None on a
-    deployment with no cell router, which verifies no domain, and for `DOMAINS_RETRY_S`
-    after its router did not answer: then every sender is outside, so an unread list
-    stores no more than the terms allow."""
+    """The mail domains `org` verified, each in its normal form (`mail_domains.normalized`,
+    as a sender's domain is read), kept `DOMAINS_CACHE_S` per process from before the read.
+    An empty set on a deployment with no cell router, which verifies no domain, and
+    for `DOMAINS_RETRY_S` after its router did not answer: then every sender is outside,
+    so an unread list stores no more than the terms allow."""
     if not identity_index.on():
         return frozenset()
     found = _domains.get(org, MISS)
     if found is not MISS:
         return found
+    started = time.monotonic()
     try:
         rows = await identity_index.domains(org)
     except Exception as e:  # noqa: BLE001 — an unread domain list reads every sender as outside
         log.info("mail sender rules: verified domains unread: %s", type(e).__name__)
         _domains.put(org, frozenset(), ttl_s=DOMAINS_RETRY_S)
         return frozenset()
-    found = frozenset(str(r.get("domain") or "").strip().lower() for r in rows) - {""}
-    _domains.put(org, found)
+    found = frozenset(mail_domains.normalized(r.get("domain")) for r in rows) - {""}
+    _domains.put(org, found, started=started)
     return found
 
 

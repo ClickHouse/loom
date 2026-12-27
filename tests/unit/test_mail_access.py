@@ -49,6 +49,9 @@ from tests.unit.test_source_worker_mirrored import _Mirrors
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_batch import _batch, _entry, _statuses
+from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
+from tests.unit.test_source_worker_put_batch import vectors as vectors  # the fixture
 
 _FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -96,22 +99,33 @@ def test_the_members_hash_is_the_workers_on_the_shared_fixture() -> None:
         (_entries(A, B), AccessList(emails=(A,)), "access_mismatch"),
         (_entries(A, B), AccessList(emails=(A, B), groups=("eng@example.com",)), "access_mismatch"),
         (_entries(A, B), AccessList(emails=(A, B), anyone=True), "access_mismatch"),
-        (_entries(A, B), None, "access_missing"),
         (_entries(A, B, complete=False), AccessList(emails=(A, B)), "mailbox_members_unknown"),
         ({}, AccessList(emails=(A, B)), "mailbox_members_unknown"),
     ],
 )
 def test_a_threads_list_is_admitted_only_when_it_hashes_to_its_mailboxs_report(
-    entries: dict[str, Any], access: AccessList | None, status: str
+    entries: dict[str, Any], access: AccessList, status: str
 ) -> None:
     """Fails when a thread is written with a list other than its mailbox's delegates or
     members as the last complete report has them, or with a group, a domain or anyone."""
-    assert mail_access.check_access(_mirrored_src(), entries, HELP, access) == status
+    assert mail_access.check_access(entries, HELP, access) == status
 
 
-def test_a_source_every_reader_reads_holds_no_list_to_a_report() -> None:
-    src = SimpleNamespace(access=NAMESPACE_ACCESS)
-    assert mail_access.check_access(src, {}, HELP, None) == ""  # type: ignore[arg-type]
+async def test_a_source_every_reader_reads_holds_no_list_to_a_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread of a source every reader of its namespace reads, which carries
+    no list, is held to a member report it never has."""
+    monkeypatch.setattr(mail_access, "mail_terms_open", lambda: _answer(True))
+    src = cast(Any, SimpleNamespace(access=NAMESPACE_ACCESS))
+    gate = mail_guard.ThreadGate(src, {}, lambda: _answer(Terms("allowed")))
+    assert await gate.access_status(HELP, None) == ""
+    gate = mail_guard.ThreadGate(_mirrored_src(), {}, lambda: _answer(Terms("allowed")))
+    assert await gate.access_status(HELP, AccessList(emails=(A,))) == "mailbox_members_unknown"
+
+
+async def _answer(value: Any) -> Any:
+    return value
 
 
 async def test_the_list_for_an_upload_is_the_newest_threads_while_the_report_holds(
@@ -240,6 +254,45 @@ def test_a_reply_keeps_none_of_the_text_of_a_message_left_out(
     assert "Our price" not in text and "Vic Vendor" not in text
     assert text.endswith("wrote at 2026-02-01T09:01:00Z:\nAgreed.")
     assert len(thread.parts[0].composed.turns) == 1
+
+
+def test_a_domain_matches_in_either_spelling() -> None:
+    """Fails when an exclusion or a verified domain spelled as an A-label misses a sender
+    whose address spells it as a U-label, or the other way round: the excluded message
+    would be kept, and an inside sender read as outside."""
+    exclusions = rules.sender_exclusions_of(["@Bücher.Example.", "BEN@XN--BCHER-KVA.example"])
+    assert exclusions == ("@xn--bcher-kva.example", "ben@xn--bcher-kva.example")
+    vendor = {"name": "Vic Vendor", "email": "vic@bücher.example"}
+    thread = _composed(
+        SenderRules(inside=_INSIDE, exclusions=frozenset(exclusions)),
+        _message(0, _ASK, "Shall we launch on Monday?"),
+        _message(1, vendor, "Our quote is attached."),
+    )
+    assert "Our quote" not in thread.parts[0].composed.text and thread.excluded_left_out == 1
+    inside = SenderRules(inside=frozenset({"xn--bcher-kva.example"}), external="exclude")
+    thread = _composed(inside, _message(0, vendor, "Our quote is attached."))
+    assert "Our quote is attached." in thread.parts[0].composed.text
+
+
+@pytest.mark.parametrize("entry", ["@localhost", "nobody", "a b@example.com", "@"])
+def test_an_exclusion_that_names_no_domain_is_refused(entry: str) -> None:
+    with pytest.raises(LoomServerError) as refused:
+        rules.sender_exclusions_of([entry])
+    assert refused.value.extra["reason"] == "sender_exclusions"
+
+
+async def test_verified_domains_are_read_in_one_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a domain the router keeps in another spelling than a sender's address
+    reads that sender as outside."""
+
+    async def domains(org: str) -> list[dict[str, Any]]:
+        return [{"domain": "Bücher.Example."}, {"domain": ""}, {"domain": "example.com"}]
+
+    monkeypatch.setattr(mail_access.identity_index, "on", lambda: True)
+    monkeypatch.setattr(mail_access.identity_index, "domains", domains)
+    ttl_cache.clear_all()
+    found = await mail_access.inside_domains(ops.ORG)
+    assert found == frozenset({"xn--bcher-kva.example", "example.com"})
 
 
 def test_attachment_names_off_lists_no_attachment() -> None:
@@ -736,16 +789,8 @@ def test_a_list_past_the_cap_answers_acl_too_large(
     assert ops._put(claim, _thread(access=_access(world, A, B))).status == "acl_too_large"
 
 
-def test_a_put_unchanged_past_the_rederive_age_is_written_again(
-    world: ops._World,
-    library: ops._Library,
-    claims: Any,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a worker-fed copy under terms bounded to 7 days is answered `unchanged`
-    once it is past its re-derive age, so the leg would purge a copy the worker still
-    sends, or when its copy does not name when it was derived."""
-    src = world.assign()
+def _bounded_to_a_week(monkeypatch: pytest.MonkeyPatch, src: Any) -> None:
+    """`src`'s card bounds its copies to 7 days."""
     card = (src.namespace, src.name, src.source_id)
 
     async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
@@ -753,10 +798,25 @@ def test_a_put_unchanged_past_the_rederive_age_is_written_again(
         return {card: {"terms_override": terms}} if card in [tuple(k) for k in keys] else {}
 
     monkeypatch.setattr(catalog_store, "read_cards", read_cards)
+
+
+def test_a_put_unchanged_past_the_rederive_age_is_written_again(
+    world: ops._World,
+    lane: ops._Library,
+    vectors: Any,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker-fed copy under terms bounded to 7 days is answered `unchanged`
+    once it is past its re-derive age, so the leg would purge a copy the worker still
+    sends, when its copy does not name when it was derived, or when the copy written anew
+    keeps the vectors of the one derived earlier."""
+    src = world.assign()
+    _bounded_to_a_week(monkeypatch, src)
     uri = assigned_uri(src.source_id, "page-1")
     claim = ops._claim().claim
     assert ops._put(claim).status == "stored"
-    metadata = json.loads(library.docs[uri]["metadata"])
+    metadata = json.loads(lane.docs[uri]["metadata"])
     assert metadata["source_terms"] == rolling.TERMS
     assert metadata["derived_at"] == world.now.replace(microsecond=0).isoformat()
     assert ops._put(claim).status == "unchanged"
@@ -764,5 +824,35 @@ def test_a_put_unchanged_past_the_rederive_age_is_written_again(
     world.now += timedelta(days=6)
     ttl_cache.clear_all()
     claim = ops._claim().claim
+    calls = lane.embedder.calls
     assert ops._put(claim).status == "stored"
-    assert json.loads(library.docs[uri]["metadata"])["derived_at"] > metadata["derived_at"]
+    assert json.loads(lane.docs[uri]["metadata"])["derived_at"] > metadata["derived_at"]
+    # Every window was embedded again, though the live chunks hold its vector.
+    assert lane.embedder.calls == calls + 1
+
+
+def test_a_batch_entry_past_the_rederive_age_is_embedded_again(
+    world: ops._World,
+    lane: ops._Library,
+    vectors: Any,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a put_batch entry of a worker-fed source under terms bounded to 7 days
+    is answered `unchanged` past its re-derive age, or is written anew with the vectors
+    of the copy derived earlier."""
+    src = world.assign()
+    _bounded_to_a_week(monkeypatch, src)
+    uri = assigned_uri(src.source_id, "page-1")
+    claim = ops._claim().claim
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    derived = json.loads(lane.docs[uri]["metadata"])["derived_at"]
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["unchanged"]
+    ops._done(claim)
+    world.now += timedelta(days=6)
+    ttl_cache.clear_all()
+    claim = ops._claim().claim
+    calls = lane.embedder.calls
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    assert json.loads(lane.docs[uri]["metadata"])["derived_at"] > derived
+    assert lane.embedder.calls == calls + 1

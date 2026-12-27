@@ -199,14 +199,16 @@ takes the defaults only, since it takes no `kind_options`: its window is 28 days
 re-derivation on. A rolling source's contract card shows `rolling(N)` as its admin's
 choice, and `modes` for it is refused (reason `rolling_days`).
 
-A source a worker feeds is rolling when its terms in force bound its copies: its spec's
-declared terms, tightened by its card's `terms` ([source contracts](source-contract.md)),
-are `bounded` with N days. Loom cannot derive such a copy again, since the worker holds
-the content: the governance pass purges each copy past its expire age with no fetch, and
-a put of an item unchanged past its re-derive age is written anew. Every check that
-decides by a source's window (the sweep, a suite pin, a decision sample's draw, a
-removal's purge and the revocation purge) reads a worker-fed source's from its terms
-(`source_windows.window`).
+A source a worker feeds, one assigned to a worker subject, is rolling when its terms in
+force bound its copies: its spec's declared terms, tightened by its card's `terms`
+([source contracts](source-contract.md)), are `bounded` with N days. Loom cannot derive
+such a copy again, since the worker holds the content: the governance pass purges each
+copy past its expire age with no fetch, and a put or batch entry of an item unchanged past
+its re-derive age is written anew. Every write of such a source embeds again with no
+stored vector reused, as a native rolling source's does. Every check that decides by a
+source's window (the sweep, a suite pin, a decision sample's draw, a removal's purge and
+the revocation purge) reads a worker-fed source's from its terms
+(`source_windows.window`), and tells the two kinds of source apart the same way.
 
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the

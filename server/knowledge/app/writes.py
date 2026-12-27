@@ -4078,6 +4078,9 @@ class SourceBatch:
     # The quoted sections the worker's write appended to an entry's text
     # (`unfurl_app.apply`), before the screen; an entry left out quotes none.
     unfurled: Mapping[str, unfurl.Sections] = field(default_factory=dict)
+    # False for a source under a rolling window: a stored vector is of a copy derived
+    # earlier, so every window is embedded again.
+    reuse_vectors: bool = True
 
 
 @dataclass(frozen=True)
@@ -4425,7 +4428,8 @@ async def _embed_entries(
     (`key_outputs.profiles_kept`).
 
     A source worker's batch (`b.source`) sends the `windows` it cut each entry into,
-    entry by entry (`_entry_windows`), and embeds as its own write path: its embedding
+    entry by entry (`_entry_windows`), reuses no stored vector when its source rolls
+    (`SourceBatch.reuse_vectors`), and embeds as its own write path: its embedding
     call's length answer, Loom's or the provider's (`length_refusal`), is raised as
     EmbedderInputTooLarge, whichever window it was, the one place the batch reads one."""
     org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.priors
@@ -4469,6 +4473,7 @@ async def _embed_entries(
                 source_uris=live,
                 copies_of=[e.source_uri for e in entries],
                 path=path,
+                reuse=b.source is None or b.source.reuse_vectors,
             )
         except Exception as e:  # re-raised: a batch's length answer under its own type
             if b.source is None or not length_refusal(e):

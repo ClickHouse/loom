@@ -3826,7 +3826,8 @@ class CopyWriter(NamedTuple):
     unfurl_by: Callable[[], float] | None = None
     # Of a source under a rolling window (`turn_window`): a held copy derived before this
     # time, or naming no derivation, is written anew even when unchanged, and every copy
-    # written says when it was derived. None for a source under no window.
+    # written says when it was derived and embeds its text again, reusing no stored
+    # vector. None for a source under no window.
     rederive_before: datetime | None = None
 
 
@@ -4054,6 +4055,8 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=w.op,
                 embed_path="worker_put",
+                # A stored vector is of a copy derived earlier: a rolling copy embeds again.
+                reuse_vectors=w.rederive_before is None,
                 before_store=record,
                 screened=stored,
                 hidden=hidden,

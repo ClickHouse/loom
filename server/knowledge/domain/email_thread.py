@@ -31,6 +31,7 @@ from typing import Annotated, Any, Final, NamedTuple
 from pydantic import BeforeValidator, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core import mail_domains
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.kinds import author_tags, mail
 from server.knowledge.domain.mail_guard import ExternalSenders
@@ -249,7 +250,9 @@ class SenderRules:
     verified domains, any other sender being outside; `external`, the rule in force for
     an outside sender (`mail_guard.external_senders_effective`); `exclusions`, addresses
     and `@domain`s whose messages are left out; whether automated mail is kept; and
-    whether a message's turn lists its attachments' names and sizes."""
+    whether a message's turn lists its attachments' names and sizes. The domains and
+    exclusions are in their normal form (`mail_domains.normalized`,
+    `mail_guard.sender_exclusions_of`)."""
 
     inside: frozenset[str] = frozenset()
     external: ExternalSenders = "include"
@@ -258,12 +261,12 @@ class SenderRules:
     attachment_names: bool = True
 
 
-# What a thread keeps with no sender field set and terms that allow outside bodies.
-KEEP_ALL: Final = SenderRules()
-
-
-def _domain(address: str) -> str:
-    return address.rpartition("@")[2] if "@" in address else ""
+def _sender(address: str) -> tuple[str, str]:
+    """A sender's address and its domain in the form exclusions and verified domains are
+    kept in: the local part at the domain's normal form (`mail_domains.of_email`), so a
+    U-label and its A-label match; '' for each when the address has no such domain."""
+    domain = mail_domains.of_email(address)
+    return (f"{address.rpartition('@')[0]}@{domain}", domain) if domain else ("", "")
 
 
 class Kept(NamedTuple):
@@ -287,9 +290,8 @@ def apply_senders(messages: Sequence[mail.EmailMessage], rules: SenderRules) -> 
     left_out: list[mail.EmailMessage] = []
     external = 0
     for m in messages:
-        address = m.sender.address
-        domain = _domain(address)
-        if address in rules.exclusions or (domain and f"@{domain}" in rules.exclusions):
+        address, domain = _sender(m.sender.address)
+        if address in rules.exclusions or f"@{domain}" in rules.exclusions:
             left_out.append(m)
             continue
         if not domain or domain not in rules.inside:
@@ -323,7 +325,7 @@ def compose(
     *,
     window_days: int,
     per_thread_max: int,
-    senders: SenderRules = KEEP_ALL,
+    senders: SenderRules,
 ) -> Thread | None:
     """`record`, the thread `document_id`, as its parts: one conversation, the record's
     or else the document's, its messages kept as `senders` says (`apply_senders`), cut at
@@ -354,7 +356,6 @@ __all__ = [
     "CONTINUES",
     "EMAIL_THREAD_SHAPE_MIGRATION",
     "FORMAT",
-    "KEEP_ALL",
     "MAILBOX_KEY",
     "MAX_PARTS",
     "MEDIA_TYPE",

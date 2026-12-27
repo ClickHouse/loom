@@ -14447,7 +14447,8 @@ fn default_knowledge_source_inspect_output_mailboxes() -> Option<Vec<KnowledgeSo
 fn default_knowledge_source_inspect_output_mail_terms_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_inspect_output_external_senders_effective() -> Option<String> {
+fn default_knowledge_source_inspect_output_external_senders_effective(
+) -> Option<KnowledgeSourceInspectOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps() -> Option<f64>
@@ -15073,7 +15074,8 @@ fn default_knowledge_source_entry_mailboxes() -> Option<Vec<KnowledgeSourceMailb
 fn default_knowledge_source_entry_mail_terms_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_entry_external_senders_effective() -> Option<String> {
+fn default_knowledge_source_entry_external_senders_effective(
+) -> Option<KnowledgeSourceEntryExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {
@@ -16159,7 +16161,8 @@ fn default_knowledge_source_worker_assign_output_mailboxes() -> Option<Vec<Knowl
 fn default_knowledge_source_worker_assign_output_mail_terms_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_worker_assign_output_external_senders_effective() -> Option<String> {
+fn default_knowledge_source_worker_assign_output_external_senders_effective(
+) -> Option<KnowledgeSourceWorkerAssignOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWorkerAssignOutputSwitch
@@ -16225,7 +16228,7 @@ fn default_knowledge_source_worker_assign_preview_output_mail_terms_line() -> Op
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_external_senders_effective(
-) -> Option<String> {
+) -> Option<KnowledgeSourceWorkerAssignPreviewOutputExternalSendersEffective> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_preview_sha256() -> String {

@@ -194,8 +194,8 @@ A deployment that stores no mirrored source refuses such an assignment 422 `BAD_
 reads it, it is confirmed as a switch to the namespace is: the assignment is refused 412
 `PRECONDITION_FAILED` (`preview_required`) until it sends the `preview_sha256` its
 preview answered with the namespace's `readers`. `loom knowledge source assign` shows that
-preview and the command that confirms it; the dashboard's review says so and its save
-sends the hash.
+preview, the namespace's live grants and the command that confirms it, every option it
+was given included; the dashboard's review says so and its save sends the hash.
 
 The worker lists each mailbox's members at every pass, from the same call that reads its
 evidence, and sends the list with every put of one of its threads, as the thread's access
@@ -246,6 +246,9 @@ declared contract, no outside body is stored. The org's verified domains
 deployment that runs no cell router, which verifies no domain, reads every sender as
 outside: there `include` keeps no outside body unless the terms allow it, and `exclude`
 leaves every message out. Every sender is outside too while the domains cannot be read.
+An exclusion and a verified domain match a sender's domain in either spelling, its
+Unicode form or its IDNA A-label (`xn--`), with no trailing dot, and an exclusion that
+names no such domain is refused 422 `BAD_CONFIG` (`sender_exclusions`).
 A thread's first part counts the messages left out for an outside sender
 (`external_left_out`) and for an exclusion (`excluded_left_out`); a reply keeps none of
 the text it quotes of a message left out. Attachment content is never read or stored,
@@ -265,8 +268,9 @@ rolling. Loom derives nothing again itself, since the worker holds the content: 
 past the window is purged with the decisions mined from it, with no call to the
 provider, and is written again when the worker next sends its thread, which for a source
 that lists only changed threads is its next full listing. A thread put unchanged once
-its copy is past the window's re-derive age is written anew, so a thread the worker
-keeps sending is not purged.
+its copy is past the window's re-derive age is written anew and embedded again, so a
+thread the worker keeps sending is not purged, and no vector outlives the copy it was
+derived from.
 
 `knowledge.source.list`, `knowledge.source.inspect`, the assignment and its preview answer
 the line the card shows for the terms, `mail_terms_line`; the dashboard, the card and

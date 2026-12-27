@@ -120,7 +120,7 @@ async def thread_of(
     return Answer(status="too_large") if thread is None else thread
 
 
-async def over_cap(answer: Answer) -> Answer:
+async def list_past_cap(answer: Answer) -> Answer:
     """A thread's answer before its record is read: a list past the deployment's entry cap
     is `acl_too_large` once the claim lists `mail_terms` (`mail_access.mail_terms_open`),
     so the card asks for the source to be read collection-wide; any other answer as it
@@ -146,7 +146,7 @@ async def _admitted(
     the private scope of a mirror (`write`)."""
     admitted = await worker_originals.admit(turn, input, checked, now, fmt="")
     if isinstance(admitted, Answer):
-        return await over_cap(admitted)
+        return await list_past_cap(admitted)
     inflated = turns.upload_text(input)
     if inflated is None:
         return Answer(status="too_large")
@@ -324,4 +324,4 @@ async def _write_part(
     return await discussion(turn, part_copy, item)
 
 
-__all__ = ["EMAIL_THREAD_SHAPE", "over_cap", "put", "thread_of", "upload_of", "write"]
+__all__ = ["EMAIL_THREAD_SHAPE", "list_past_cap", "put", "thread_of", "upload_of", "write"]

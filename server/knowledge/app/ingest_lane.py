@@ -71,6 +71,7 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from time import monotonic
 from typing import Any, Final
 
@@ -248,6 +249,9 @@ class _Lane:
         # a write included: reading one costs the call the same whether or not it is
         # written, and a gzip payload inflates far past its size.
         self.text_bytes = 0
+        # Of a source under a rolling window, once `_decided` read it: a copy derived
+        # before this time is written anew, and the write reuses no stored vector.
+        self.rederive_before: datetime | None = None
         self._unfurl_by: float | None = None
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
@@ -781,15 +785,16 @@ async def _decided(
     """Put's decision before its write over each screened entry, in order, writing
     nothing: the address another writer holds (SOURCE_ADDRESS_TAKEN) and the source's
     copy cap (`over_cap`, each new copy of the call counted, the turn's access probe
-    never) as put decides them (`turns.CopyRoom`), the copy left as it is (`unchanged`),
-    then the entry's label from one read of the request's run evidence, its removal
-    entries stored first. The entries to write, up to the first that failed."""
+    never) as put decides them (`turns.CopyRoom`), the copy left as it is (`unchanged`,
+    unless its source rolls and it was derived before `lane.rederive_before`, which this
+    reads), then the entry's label from one read of the request's run evidence, its
+    removal entries stored first. The entries to write, up to the first that failed."""
     turn, src = lane.turn, lane.turn.src
     # Counted after the keep-out read, whose retirements leave fewer live copies.
     room = turns.CopyRoom.of(turn, lane.home)
     out: list[_ToWrite] = []
     try:
-        before = await turns.rederive_before(turn, lane.now)
+        before = lane.rederive_before = await turns.rederive_before(turn, lane.now)
     except Exception as failure:  # noqa: BLE001 — an unread card ends the batch at its first entry, as a put's would
         lane.fail(planned[0].place, failure)
         return out
@@ -967,6 +972,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     },
                     hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
                     unfurled={w.p.uri: w.unfurled for w in to_write if w.unfurled is not None},
+                    reuse_vectors=lane.rederive_before is None,
                 ),
             )
     except EmbedderInputTooLarge as failure:

@@ -185,6 +185,7 @@ from server.knowledge.app import (
     source_access,
     source_locate,
     source_search,
+    source_windows,
     source_worker_turns,
     vector_ivf_maintenance,
 )
@@ -4568,6 +4569,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # The list a mail source's upload is stored with: its mailbox's newest thread's.
+    "newest thread list of a mailbox": lambda c: source_store.mailbox_access(
+        "acme",
+        "docs",
+        "s1",
+        "help@example.com",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A worker-fed source's terms in force, which decide its rolling window: a purge, a
+    # refused pin, a draw and whether a put derives its copy again.
+    "worker-fed source's card terms": lambda c: source_windows.card_of(_ASSIGNED),
+    "worker-fed sources' cards": lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})]),
+    "sources' windows": lambda c: source_windows.windows([_ASSIGNED]),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
@@ -4601,6 +4615,9 @@ _STOOD_IN = {
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,
+    "worker-fed source's card terms": pytest.mark.source_controls,
+    "worker-fed sources' cards": pytest.mark.source_controls,
+    "sources' windows": pytest.mark.source_controls,
 }
 
 

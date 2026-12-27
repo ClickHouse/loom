@@ -62250,7 +62250,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace needs --preview-sha256",
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: mirrored for a new mail source, namespace for any other new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace, and a new mail source sent namespace, need --preview-sha256",
                "metavar": null
               },
               {
@@ -62541,7 +62541,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Confirms a switch to --access namespace: the preview_sha256 its --dry-run printed. Without it the switch is refused, and its preview is printed with the command that confirms it",
+               "help": "Confirms a switch to --access namespace, or a new mail source sent --access namespace: the preview_sha256 its --dry-run printed. Without it the call is refused, and its preview is printed with the command that confirms it",
                "metavar": "HASH"
               },
               {

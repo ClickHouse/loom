@@ -217,16 +217,12 @@ def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
 async def _windows(
     details: Sequence[tuple[KnowledgeSource, Mapping[str, Any]]],
 ) -> dict[str, rolling.Rolling | None]:
-    """{source id: its window} of each source and its sync state (`source_windows`): a
+    """{source id: its window} of each source and its sync state (`source_windows.split`): a
     native source's from its kind and options, with no read; a worker-fed source's from its
     terms in force, its card read with its org's others. An org whose cards cannot be read
     leaves its worker-fed sources out, so none of them is swept or cleared as if its terms
     bound nothing; the others are swept."""
-    out = {s.source_id: rolling.rolling_of(s) for s, _ in details if not is_assigned(s)}
-    fed: dict[str, list[source_windows.Fed]] = defaultdict(list)
-    for s, detail in details:
-        if is_assigned(s):
-            fed[s.org].append((s, detail))
+    out, fed = source_windows.split(details)
     for org, some in sorted(fed.items()):
         try:
             out |= await source_windows.fed_windows(org, some)
