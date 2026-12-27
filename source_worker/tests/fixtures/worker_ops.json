@@ -1706,7 +1706,7 @@
         },
         "mime_type": {
           "default": "",
-          "pattern": "^(text/(plain|markdown))?$",
+          "pattern": "^(text/(plain|markdown)|application/vnd\\.loom\\.issue-thread\\+json)?$",
           "type": "string"
         },
         "modified_at": {

@@ -4739,7 +4739,7 @@
           "maximum": 5000,
           "minimum": 10,
           "type": "integer",
-          "description": "The field changes, 10 to 5000, one issue document of a code host or tracker source keeps as History turns: the first and the latest, one line counting the others. A change applies at each issue's next write."
+          "description": "The field changes, 10 to 5000, one issue document of a code host or tracker source, or an issue thread a worker or a push sends, keeps as History turns: the first and the latest, one line counting the others. A change applies at each issue's next write."
         },
         "knowledge_links_expand_max": {
           "default": 10,

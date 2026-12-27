@@ -23723,6 +23723,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+965. **A worker or push source's issue thread is composed only once every live build
+     composes it** (`481_issue_thread_shape_gate.sql`, no statement). N-1 refuses the
+     record (`application/vnd.loom.issue-thread+json`) as invalid input: its put model
+     refuses the media type with 422. Its `put_batch` input counts the record among the
+     document types, which travel as base64, so it refuses the whole call with 422: for
+     the record's `identity` or `gzip` encoding, and for more than four records a call.
+     The worker sends such a call again in halves until the record goes alone, and
+     counts the document failed as that `put`'s refusal. N lists `issue_thread_put`
+     among a claim's `server_features` only once every live replica runs migration 481
+     (`instances.fleet_at_cached(ISSUE_THREAD_SHAPE_MIGRATION)`), and before then
+     answers a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a
+     `put_batch` entry of one with `failed`, error code `OVERLOADED`. A worker or a push
+     session of N sends a record only to a claim that lists the word, and counts it
+     `withheld_n1` otherwise, so worker N against server N-1 sends none and its copies
+     stay as they are; a worker of N-1 sends no record. N's commit takes three more
+     failed reasons, `invalid_format`, `shape_record_incomplete` and
+     `shape_column_invalid`. A worker of N counts a document under one only in a turn
+     whose claim listed the word, so N-1, whose commit refuses a reason it does not
+     name, never gets one. **Rollback**: N-1 serves each copy N composed as written, its
+     event turns included; its claim lists no `issue_thread_put`, so workers and push
+     sessions send no record and count it `withheld_n1`.
+     `tests/unit/test_source_worker_put_shapes.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

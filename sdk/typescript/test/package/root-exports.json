@@ -18,6 +18,8 @@
   "GENERATED_OP_COUNT",
   "INGEST_DONE",
   "INVALID_RESPONSE_CODE",
+  "ISSUE_THREAD_MEDIA_TYPE",
+  "ISSUE_THREAD_PUT",
   "IdempotentConflict",
   "IdempotentInProgress",
   "KEPT_WRITE_WARNING",

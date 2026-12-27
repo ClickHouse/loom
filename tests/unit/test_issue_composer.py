@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from server.erasure.domain import speaker_match
 from server.knowledge.app import discussion_hits
 from server.knowledge.domain.discussion import (
     DOCUMENT_MAX_BYTES,
@@ -203,6 +204,20 @@ def test_each_comment_is_a_turn_oldest_first_and_cites_its_own_link():
         0,
         {"ignored_author": 0, "hidden": 0, "empty": 0},
     )
+
+
+def test_an_unnamed_author_keeps_the_first_participant_so_a_commenter_never_authors():
+    """Fails when an issue whose author the record names by nothing, with an empty body,
+    makes its first commenter participant 0, which the person erasure reads as the issue's
+    author."""
+    record = _record(body="", comments=(_comment(1, "first"),), author="", author_id="")
+    composed = _compose(record)
+    assert composed.participants == (Participant("", "", ""), Participant("ben", "", "id-ben"))
+    [turn] = composed.turns
+    assert turn.speaker_ref == 1
+    turn_map = composed.turn_map(topic="Crash on start", item_time=OPENED)
+    assert turn_map.speaker_keys() == ("name:ben",)
+    assert speaker_match.role_of(turn_map, [turn.turn_id]) == "commented"
 
 
 def test_hidden_empty_and_ignored_comments_are_left_out_and_counted():
