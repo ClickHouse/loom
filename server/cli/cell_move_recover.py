@@ -9,7 +9,8 @@ then seals the org's row at that cell under that owner; no command of the move b
 
 - **`open` or `aborted`:** C1 stays the authority, and the move ends as `abort` ends it:
   C1's constraints dropped and its row `held`, then C2 emptied of the org and its row
-  `moved` naming C1. The router then settles the restores.
+  `moved` naming C1. The router then settles the restores; a rerun once the abort's steps
+  let the cells go only settles them.
 - **`flipping` or `flipped`:** C2 is or becomes the authority, and the move's fence goes
   on both cells again, since a restore may bring their tables back without it. C1 holds
   every write it acknowledged under its sealed row until removal starts. Each of C2's
@@ -233,8 +234,14 @@ async def recover(cells: move.Cells, directory: move.Directory, org: str) -> dic
     checked = await directory.check(org, str(cells.source.cell), str(settings.cell))
     await move.check_stores(cells, checked)
     found = checked["move"]
-    if found is None:
-        raise Refused(f"org {org!r} has no unfinished move")
+    # A `recover` that stopped after the abort's last step, which lets the move's cells go,
+    # and before `/recovered` leaves an aborted move `check` no longer finds: only its
+    # settling is left.
+    released = found is None
+    if released:
+        found = await directory.latest(org)
+        if found is None or (found["state"], found["stopped"]) != ("aborted", True):
+            raise Refused(f"org {org!r} has no unfinished move")
     if (found["from_cell"], found["to_cell"]) != (cells.source.cell, settings.cell):
         raise Refused(f"move {found['move_id']} of {org!r} is not from the source to here")
     if not found["stopped"]:
@@ -249,11 +256,12 @@ async def recover(cells: move.Cells, directory: move.Directory, org: str) -> dic
     taken = await move.claim(cells, directory, found, owner)
     result: dict[str, Any] = {"org": org, "move_id": taken["move_id"], "owner": owner["owner"]}
     if taken["state"] in ("open", "aborted"):
-        ended = await move.end_before_flip(cells, directory, taken, owner)
+        if not released:
+            await move.end_before_flip(cells, directory, taken, owner)
         await directory.call(
             "POST", f"/{taken['move_id']}/recovered", {"owner": owner["owner"], "copied": []}
         )
-        return {**result, "state": ended["state"]}
+        return {**result, "state": "aborted"}
     the = cell_move_copy.Move(taken["move_id"], owner["owner"], org)
     # A restore of either cell may bring back its tables without the move's fence.
     await move.put_fences(cells)

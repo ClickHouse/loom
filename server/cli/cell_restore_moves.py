@@ -12,11 +12,12 @@ running.
   each org's row follows its placement: `held` where the org is placed here, and `moved`
   (to the cell it is placed on, naming the org's host there) elsewhere, where the
   directory records an ended move that took the org from this cell, with removal's
-  deletes run here unless the row came back as that move's end left it and the restored
-  ClickHouse backup started an hour or more after it (`Settle.emptied`); any other row of
-  an org placed elsewhere refuses. A restore to a point before an hour past the last W
-  (the flip, or a later copy again) of the move that brought an org here is refused unless
-  `--accept-loss` names the org: such a backup may lack the move's copy.
+  deletes run here unless the row came back as that move's end left it and ClickHouse was
+  not restored or was restored from a backup that started an hour or more after it
+  (`Settle.emptied`); any other row of an org placed elsewhere refuses. A restore to a
+  point before an hour past the last W (the flip, or a later copy again) of the move that
+  brought an org here is refused unless `--accept-loss` names the org: such a backup may
+  lack the move's copy.
 
 Then the constraints and move records of every move but a stopped one are deleted, and with
 no move stopped the move's fence is dropped.
@@ -194,28 +195,19 @@ class Settle:
                 await self._moved(org, cell, placed[org]["host"])
 
     def emptied(self, row: Any, last_opened: str | None) -> bool:
-        """Whether the cell holds none of the org's rows, so removal's deletes need not run
-        again. Postgres holds none when the row came back `moved` with no move, as removal
-        leaves it, from a change an hour or more past the open of the org's last ended move
-        that named this cell (`last_opened`, from the router, which no restore reaches): the
-        row is that move's end, and no later move put the org's rows here. ClickHouse holds
-        none when restored from a backup that started an hour or more after that change.
-        The hour is the margin between the router's, the cell's and a backup host's clocks.
-        Any other row is emptied again: a row from before a later move into this cell does
-        not show the rows that move copied, a ClickHouse backup older than the change brings
-        back rows removal deleted, and a restore given no ClickHouse point gives nothing to
-        judge that store by."""
-        if (row["state"], row["move_id"], row["source_residue"]) != ("moved", None, False):
-            return False
-        ch_point = self.points.get("clickhouse_point")
-        if ch_point is None or last_opened is None:
+        """Whether removal's deletes need not run again: the row came back `moved` with no
+        move from a change an hour or more past `last_opened`, and ClickHouse, where a point
+        says it was restored, from a backup that started an hour or more after that change
+        (docs/architecture/cells.md, "Restoring a cell a move names")."""
+        removed = (row["state"], row["move_id"], row["source_residue"]) == ("moved", None, False)
+        if not removed or last_opened is None:
             return False
         margin = timedelta(seconds=BACKUP_AFTER_FLIP_S)
         changed: datetime = row["state_at"]
-        return (
-            changed >= datetime.fromisoformat(last_opened) + margin
-            and datetime.fromisoformat(ch_point) >= changed + margin
-        )
+        if changed < datetime.fromisoformat(last_opened) + margin:
+            return False
+        ch_point = self.points.get("clickhouse_point")
+        return ch_point is None or datetime.fromisoformat(ch_point) >= changed + margin
 
     async def _held(self, org: str) -> None:
         status = await move.write_tenancy(

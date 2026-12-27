@@ -2312,16 +2312,16 @@ its backup (`server/cli/cell_restore_moves.py`).
   leaves it, `moved` with no move; its last change lies an hour or more past the opening of
   the org's last ended move that named the cell, which the router records and no restore
   reaches, so the row is that move's end and no later move put the org's rows here; and
-  ClickHouse was restored from a backup that started an hour or more after that change. Any
-  other row is emptied again: a row from before a later move into the cell does not show the
-  rows that move copied, a ClickHouse backup older than the change brings back rows removal
-  had deleted, and a restore given no ClickHouse point gives nothing to judge that store by.
-  The hour is the margin between the clocks of the router, the cell and a backup host. An
-  org placed nowhere, or placed elsewhere with no such move, refuses. The restore refuses
-  while an org placed on the cell arrived by a move whose last W lies less than an hour
-  before the earliest restored point, or at any time when no point is given, unless
-  `--accept-loss` names the org: such a backup may lack the copy. More than 1,000 such orgs
-  refuse outright, since no restore checks them all.
+  ClickHouse was not restored, as a restore given no ClickHouse point says, so it keeps
+  removal's deletes, or was restored from a backup that started an hour or more after that
+  change. Any other row is emptied again: a row from before a later move into the cell does
+  not show the rows that move copied, and a ClickHouse backup older than the change brings
+  back rows removal had deleted. The hour is the margin between the clocks of the router,
+  the cell and a backup host. An org placed nowhere, or placed elsewhere with no such move,
+  refuses. The restore refuses while an org placed on the cell arrived by a move whose last
+  W lies less than an hour before the earliest restored point, or at any time when no point
+  is given, unless `--accept-loss` names the org: such a backup may lack the copy. More than
+  1,000 such orgs refuse outright, since no restore checks them all.
 - In both cases it drops every move constraint (`loom_out_*`) and deletes every move record,
   except the stopped move's constraints and records; with no move stopped it also drops the
   move's fence, which a backup taken during a move brings back.

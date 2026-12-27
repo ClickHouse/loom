@@ -844,7 +844,8 @@ async def placed(cell: str, orgs: list[str]) -> dict[str, dict[str, Any]]:
     was aborted, and when that move opened (`last_opened`, None where no ended move named
     `cell`). What a restore no move names settles a tenancy row by: a row of an org placed
     elsewhere is emptied only where such a move took the org away and names the org's host
-    there, and it is that move's end only where it changed after the move opened."""
+    there, and it is that move's end only where it changed an hour or more after the move
+    opened."""
     async with directory.session() as conn:
         rows = await conn.fetch(
             "SELECT o.org, p.cell, c.host, c.current_fp->'fields'->>'org_host_suffix' AS "

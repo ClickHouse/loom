@@ -82,11 +82,13 @@ record new backups of C2 that started an hour or more after `recover` ended, the
 `backed-up` and `remove` as above.
 
 A cell restored after its moves ended settles each org's row by its placement, and deletes
-again the rows of each org that moved away unless the restored ClickHouse backup started an
-hour or more after the org's removal there and no move into the cell came later, so give the
-points of the stores you restored. It refuses a backup that may lack the copy of an org
-moved to it less than an hour before the restored points; restore from a later backup, or
-name each org whose writes since its move you accept to lose with `--accept-loss acme`.
+again the rows of each org that moved away unless no move into the cell came after the org's
+removal there and ClickHouse was not restored or its backup started an hour or more after
+that removal, so give the points of the stores you restored. Each org whose rows it deletes
+again lengthens the run, so give `--wait` room for them. It refuses a backup that may lack
+the copy of an org moved to it less than an hour before the restored points; restore from a
+later backup, or name each org whose writes since its move you accept to lose with
+`--accept-loss acme`.
 
 ## What `loom doctor` reports
 

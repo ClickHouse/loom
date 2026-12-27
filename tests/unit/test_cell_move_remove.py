@@ -490,7 +490,9 @@ async def _nothing(*_args):
     return None
 
 
-async def _recover(monkeypatch, found, c1_row, c2_row) -> tuple[list[str], dict[str, Any]]:
+async def _recover(
+    monkeypatch, found, c1_row, c2_row, latest=None
+) -> tuple[list[str], dict[str, Any]]:
     from server.cli import cell_move_apply as apply
     from server.settings import settings
 
@@ -513,7 +515,8 @@ async def _recover(monkeypatch, found, c1_row, c2_row) -> tuple[list[str], dict[
 
     monkeypatch.setattr(move, "claim", claim)
     monkeypatch.setattr(move, "check_stores", _nothing)
-    monkeypatch.setattr(move, "put_fences", _nothing)
+    monkeypatch.setattr(move, "put_fences", step("fences"))
+    monkeypatch.setattr(move, "end_before_flip", step("end_before_flip"))
     monkeypatch.setattr(move, "write_tenancy", write)
     for name in ("write_registry", "raise_task_seq", "move_in", "moved"):
         monkeypatch.setattr(apply, name, step(name))
@@ -523,6 +526,9 @@ async def _recover(monkeypatch, found, c1_row, c2_row) -> tuple[list[str], dict[
         async def check(self, org, from_cell, to_cell):
             assert (from_cell, to_cell) == ("c1", "c2")
             return {"move": found}
+
+        async def latest(self, org):
+            return latest
 
         async def call(self, method, path, body=None):
             if method == "POST":
@@ -547,6 +553,7 @@ async def test_recover_of_a_flipping_move_writes_9a_and_9b_before_the_switch(mon
     steps, got = await _recover(monkeypatch, found, sealed, incoming)
     assert got["state"] == "flipped" and got["copied_again"] == []
     assert steps == [
+        "fences",
         "own c2",
         "own c1",
         "incoming c2",
@@ -570,6 +577,7 @@ async def test_recover_leaves_a_source_its_removal_finished_at_alone(monkeypatch
     steps, got = await _recover(monkeypatch, found, removed, sealed)
     assert got["state"] == "flipped"
     assert steps == [
+        "fences",
         "own c2",
         "incoming c2",
         "write_registry",
@@ -587,7 +595,24 @@ async def test_a_recover_rerun_after_its_switch_copies_nothing_again(monkeypatch
     held = {"state": "held", "move_id": THE.move_id, "peer_cell": "c1"}
     steps, got = await _recover(monkeypatch, found, moved, held)
     assert "copied_again" not in got
-    assert steps == ["own c2", "own c1", "switch", "move_in", "moved", "recovered"]
+    assert steps == ["fences", "own c2", "own c1", "switch", "move_in", "moved", "recovered"]
+
+
+async def test_recover_of_an_aborted_move_ends_it_as_abort_does_then_settles(monkeypatch):
+    found = _stopped("aborted", [_restore("c2", "incoming", None, owner=B)])
+    steps, got = await _recover(monkeypatch, found, None, None)
+    assert got["state"] == "aborted" and steps == ["end_before_flip", "recovered"]
+
+
+async def test_a_recover_rerun_after_the_abort_let_the_cells_go_only_settles(monkeypatch):
+    # The first run's abort steps ended with the release, and `/recovered` failed: the
+    # router's `check` no longer finds the move, but it is still stopped.
+    aborted = _stopped("aborted", [_restore("c2", "incoming", None, owner=B)])
+    steps, got = await _recover(monkeypatch, None, None, None, latest=aborted)
+    assert got["state"] == "aborted" and steps == ["recovered"]
+    for latest in (None, {**aborted, "stopped": False}, {**aborted, "state": "done"}):
+        with pytest.raises(move.Refused, match="no unfinished move"):
+            await _recover(monkeypatch, None, None, None, latest=latest)
 
 
 async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
@@ -803,9 +828,10 @@ async def test_rows_follow_their_placement_after_moves_ended(monkeypatch):
         (_row(), None, T + 2 * HOUR, T - timedelta(minutes=30), False),
         # No ended move named this cell.
         (_row(), None, T + 2 * HOUR, None, False),
-        # No ClickHouse point: nothing shows what that store holds.
-        (_row(), T, None, T - HOUR, False),
-        (_row(), None, None, T - HOUR, False),
+        # No ClickHouse point: the restore left that store as removal left it.
+        (_row(), T, None, T - HOUR, True),
+        (_row(), None, None, T - HOUR, True),
+        (_row(), T, None, T - timedelta(minutes=30), False),
         (_row(move_id="m" * 32), None, T + 2 * HOUR, T - HOUR, False),
         (_row("held"), None, T + 2 * HOUR, T - HOUR, False),
         ({**_row(), "source_residue": True}, None, T + 2 * HOUR, T - HOUR, False),
@@ -836,3 +862,53 @@ async def test_an_emptied_rows_peer_follows_the_placement(monkeypatch):
     assert writes == []
     await settle._peer(row, "c3", "acme.c3.example")
     assert writes == [("acme", "c3", "acme.c3.example")]
+
+
+class _Records(FakeConn):
+    def __init__(self):
+        super().__init__()
+        self.deleted: list[Any] = []
+
+    async def execute(self, sql, *args):
+        self.deleted.append(args)
+
+
+@pytest.mark.parametrize(
+    ("keep", "dropped", "fence_dropped"),
+    [
+        # No move stopped: every move's constraints and records go, and the move's fence.
+        (None, ["m" * 8, "s" * 8], True),
+        # A stopped move keeps its constraints, its records and the fence it needs.
+        ("s" * 32, ["m" * 8], False),
+    ],
+)
+async def test_leftovers_drop_the_fence_only_with_no_move_stopped(
+    monkeypatch, keep, dropped, fence_dropped
+):
+    from server.cli import cell_move_fence as fence
+    from server.core import cell_triggers
+
+    calls: list[str] = []
+
+    async def side(client, cluster):
+        return "side"
+
+    async def shown(side, databases):
+        return {"m" * 8, "s" * 8}
+
+    async def drop(side, databases, prefix, seconds):
+        calls.append(prefix)
+
+    async def drop_fence(conn):
+        calls.append("fence")
+        return []
+
+    monkeypatch.setattr(fence, "side", side)
+    monkeypatch.setattr(fence, "moves_shown", shown)
+    monkeypatch.setattr(fence, "drop", drop)
+    monkeypatch.setattr(cell_triggers, "drop_fence", drop_fence)
+    conn = _Records()
+    settle = restore_moves.Settle(conn, None, FakeDirectory({}), None, {})
+    assert await settle.leftovers(keep) == dropped
+    assert calls == dropped + (["fence"] if fence_dropped else [])
+    assert conn.deleted == [(keep,)] * len(remove.MOVE_TABLES)
