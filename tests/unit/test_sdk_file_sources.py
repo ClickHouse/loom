@@ -2321,3 +2321,19 @@ def test_a_comment_can_repeat_a_request_without_implementing_the_check() -> None
     for wrong in ("read the file", "write the stream buffer"):
         altered = _guarded_reader(action=f'throw new Error("Cannot {wrong} in a worker")')
         assert not altered.shortlist(_DENIAL, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("object_name", "actor", "message"),
+    [
+        ("stream state", "worker", "Cannot read the stream stats in a worker"),
+        ("stream buffer", "cache", "Cannot read the stream buffer while caching"),
+        ("stream buffer", "store", "Cannot read the stream buffer while storing"),
+        ("stream buffer", "worker", "Cannot read the stream buffers in a worker"),
+        ("stream buffer", "worker", "Cannot read the stream buffer in workers"),
+    ],
+)
+def test_an_error_requires_the_named_action_object_and_context(object_name, actor, message):
+    query = _DENIAL.replace("worker", actor).replace("stream buffer", object_name)
+    view = _guarded_reader(action=f'throw new Error("{message}")')
+    assert not view.shortlist(query, expected_commit=_COMMIT)

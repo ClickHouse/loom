@@ -239,6 +239,13 @@ class _Repeated(NamedTuple):
     action: tuple[bytes, ...]
     success: set[bytes]
     failure: set[bytes]
+    prohibition: bytes
+
+
+def _prohibition(verb: str, obj: str, context: str) -> bytes:
+    # Stems help rank a passage but can conflate state with stats.
+    # All three parts come from the same restricted clause grammar.
+    return _digest(f"{verb} {obj} {context}")
 
 
 # The success and failure share an action. Bind the two contexts before
@@ -302,7 +309,7 @@ def _repeated_action(query: str) -> _Repeated | None:
         or not (success | failure).isdisjoint(action)
     ):
         return None
-    return _Repeated(name, action, success, failure)
+    return _Repeated(name, action, success, failure, _prohibition(good[1], good[2], bad[1]))
 
 
 class _SourceQuery(NamedTuple):
@@ -671,11 +678,10 @@ def _guard_candidates(catalog: FileCatalog) -> dict[str, list[tuple[str, LocalFu
 class _ErrorEvidence(NamedTuple):
     path: str
     terms: frozenset[bytes]
-    events: frozenset[bytes]
-    action: tuple[bytes, ...]
+    prohibition: bytes
 
     def supports(self, repeat: _Repeated) -> bool:
-        return repeat.failure <= self.events and self.action == repeat.action
+        return self.prohibition == repeat.prohibition
 
 
 def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEvidence:
@@ -686,20 +692,19 @@ def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEviden
         r"(?:while|when|in|during) (?:the |an? )?([a-z]+)(?: is (?:executing|running|active))?",
         first,
     )
-    action: tuple[bytes, ...] = ()
+    prohibition = b""
     if clause:
         if direct := re.fullmatch(_DIRECT_ACTION, clause[1]):
-            action = _verb_object(direct[1], direct[2])
+            prohibition = _prohibition(direct[1], direct[2], clause[2])
         elif call := re.fullmatch(r"call ([a-z]+)\.((?:read|get)[A-Z]\w*)\(\)", clause[1]):
             # A prohibited call names a read only for the named accessor
             # on this receiver. Other calls must not imply that operation.
             if call[2] == name:
-                action = _verb_object("read", call[1])
+                prohibition = _prohibition("read", call[1], clause[2])
     return _ErrorEvidence(
         path,
         frozenset(_terms(guard + " " + message)),
-        frozenset(_terms(clause[2])) if clause else frozenset(),
-        action,
+        prohibition,
     )
 
 
