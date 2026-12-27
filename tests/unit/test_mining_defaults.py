@@ -286,13 +286,13 @@ def test_mining_for_a_source_never_mined_is_refused_before_any_probe(
     fake: _Store, changes: dict[str, Any], why: str, sent: dict[str, Any]
 ) -> None:
     """Fails when an add of a source whose documents are never mined stores, or probes
-    for, mining options or mining sent on instead of refusing them with the sentence an
-    update gives."""
+    for, mining options or mining sent on instead of refusing them with the sentence and
+    the reason, the field sent, an update gives."""
     added = _add(**sent, **changes)
     with pytest.raises(BadConfigError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert str(refused.value) == why
-    assert refused.value.to_detail()["reason"] == "mine_decisions"
+    assert refused.value.to_detail()["reason"] == next(iter(sent))
     assert fake.probes == [] and fake.rows == {}
 
 

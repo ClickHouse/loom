@@ -437,7 +437,11 @@ def test_an_add_stores_its_mining_options_before_the_source_row(
     sent = {"daily_budget_usd": 2, "exclude": rules, "reset": ["quiet_period_s"]}
     _add(**PAGES, mining=sent)
     row = governed.controls["design-decks"]
-    assert json.loads(row["mining_json"]) == {"daily_budget_usd": 2.0, "exclude": rules}
+    assert json.loads(row["mining_json"]) == {
+        "daily_budget_usd": 2.0,
+        "default_reason": "origin_not_listed",
+        "exclude": rules,
+    }
     assert row["source_id"] == fake.rows[(ORG, NS, "design-decks")].source_id
     assert governed.order == ["controls", "source"]
 
