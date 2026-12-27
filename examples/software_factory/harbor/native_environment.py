@@ -24,7 +24,7 @@ def claude_code_options(solver: dict) -> dict[str, str]:
 
 
 def mcp_endpoint(url: str, schema_profile: str | None) -> str:
-    endpoint = url.rstrip("/") + "/mcp?toolset=coding&schema_profile=compact"
+    endpoint = url.rstrip("/") + "/mcp?toolset=coding"
     if schema_profile is None:
         return endpoint
     if schema_profile not in MCP_SCHEMA_PROFILES:

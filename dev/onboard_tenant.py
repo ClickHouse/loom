@@ -150,7 +150,7 @@ def _next_steps(*, base_url: str, org: str, namespace: str, agent: str, env_path
           set -a && . {env_path} && set +a
 
           # Claude Code / any MCP client — coding toolset
-          claude mcp add --transport http loom {base}/mcp?toolset=coding&schema_profile=compact \\
+          claude mcp add --transport http loom "{base}/mcp?toolset=coding&schema_profile=compact" \\
             -H "Authorization: Bearer $LOOM_API_KEY" -s user
 
           # Python SDK (reads LOOM_API_KEY from the environment)
