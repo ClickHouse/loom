@@ -72,7 +72,8 @@ resume from.
 their own access lists that you may read, within each collection's `bulk_per_item`
 limit. When an answer counts keys it left out for want of it, a line before the coverage
 sentence gives the count: each page counts those of its own window, and `--all` adds the
-pages' counts up. When a collection's limit withheld such keys, a line names the limit.
+pages' counts up. When an answer names a collection limit that withheld such keys, a line
+names that limit.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
 `--known-as-of`, or with `--as-of` the record that applied then for each key, with

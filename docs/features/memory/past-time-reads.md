@@ -1104,7 +1104,8 @@ within each collection's `bulk_per_item` limit ([which reads serve per-item
 content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). When
 an answer counts keys it left out for want of it, a line before the coverage sentence
 gives the count: each page counts those of its own window, and `--all` adds the pages'
-counts up. When a collection's limit withheld such keys, a line names the limit.
+counts up. When an answer names a collection limit that withheld such keys, a line names
+that limit.
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
 result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:
