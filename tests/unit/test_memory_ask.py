@@ -485,11 +485,11 @@ async def test_the_bridge_follow_names_its_query_by_the_class_of_the_pool_it_rea
             memory_ask_entity_follow_top_k=6,
             memory_ask_decompose_max_parts=4,
             memory_ask_decompose_part_top_k=8,
-            memory_ask_exclude_unverified_external=True,
         ),
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=True,
     )
     run.ranked = hits
     await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
@@ -516,7 +516,7 @@ async def test_the_searches_that_fill_the_pool_hold_out_what_the_pool_holds_out(
         raise _Read
 
     monkeypatch.setattr(pipeline, "_retrieve", _retrieve)
-    run = SimpleNamespace(settings=SimpleNamespace(memory_ask_exclude_unverified_external=held))
+    run = SimpleNamespace(held_out=held)
     with pytest.raises(_Read):
         await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
     assert seen == [held] and not probation.held_out()

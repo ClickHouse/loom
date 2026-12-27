@@ -694,7 +694,9 @@ and, under the Postgres authority, Postgres too, read as the union. A resume rea
 items back and acts on exactly what was recorded, and a replay after a restore of either
 store finds the lists in the other. `speaker.purge_versions` purges below the recorded
 heads. `speaker.receipts` records nothing: the receipts step finds its rows again on each
-run.
+run. Beside the receipts it deletes the citation credits that name the person by an
+identifier that is no Loom user id, as the end user or the subject a trusted caller acted
+for, and name no Loom user id ([citation credits](read-receipts.md#citation-credits)).
 
 No count of the person's items refuses a request or stops a saga. Every list is read a
 page at a time in (namespace, address) order: the recorded items 1,000 a read (both
@@ -782,6 +784,7 @@ listed `held` is left out where a wait row of the erasure names it:
 | `decision_people:pg:memory_current`                                                                                                                                  | Under the Postgres authority, the live heads of a kept decision, or of a purged decision's key, whose people fields were cleared that still hold one of the person's people tags.                                                                                                                                                                                                                      | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules`                                                                                                                                  | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                                                                                                                                                        | `speaker.rewrite`        |
 | `loom.read_receipts`, `loom.read_receipts_private`                                                                                                                   | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                                                                                                                                                      | `speaker.receipts`       |
+| `loom.citation_credits`                                                                                                                                              | The same of the citation credits, which name the person as the end user or the subject a trusted caller acted for.                                                                                                                                                                                                                                                                                     | `speaker.receipts`       |
 | `derived:<table>`                                                                                                                                                    | Rows of the recorded derived rows: an erased memory's versions up to the one that ended its judged head that hold text, and that head while it is still live (a later write is not counted), a scrubbed memory's named versions, the rows of the head an erased document's removal named, and a scrubbed document's named revisions. Held documents are left out.                                      | `speaker.derived`        |
 | `derived:pg:<table>`                                                                                                                                                 | Under the Postgres authority, the same of the memories in `memory_current` and `memory_journal`.                                                                                                                                                                                                                                                                                                       | `speaker.derived`        |
 | `added:<table>`                                                                                                                                                      | What the added rows' recorded outcomes left: an erased memory's versions still holding text or its head not tombstoned, an erased document's rows, the versions below a kept head, and the person's units still in an item whose units were removed. Held documents are left out.                                                                                                                      | `speaker.added`          |
@@ -2086,8 +2089,10 @@ migrations each earlier build of the saga waited for: 261 knows the scope, and 2
 `speaker.receipts` erases, which a replica below it would skip on a resume while its
 census passed with the receipts left. Until then `erasure.request` answers 503
 `OVERLOADED`, reason `rollout_incomplete`, with the message `machines.ROLLOUT_INCOMPLETE`
-and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 747). A
-non-empty `reference` is written
+and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 747). The
+citation credits the step also deletes need no gate of their own: none is written while a
+replica below their migration serves (`476_citation_credits.sql`). A non-empty
+`reference` is written
 only once every live replica runs migration 261, which stores it; until then the request
 answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
 rollback, a build N-1 reads an unfinished speaker saga as an unknown scope: memory intake

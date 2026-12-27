@@ -21,6 +21,7 @@ import pytest
 
 from server.core import ch_params
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS
+from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_decision_strata import (
     DecisionSampleInput,
     OriginFigures,
@@ -36,13 +37,17 @@ from server.memory.app.decision_sample import MinedOn, Review
 from server.memory.domain.decision_people import PEOPLE_FIELDS
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
+from server.memory.store import decision_reviews as review_store
 from server.memory.store import decision_sample as sample_store
+from server.memory.store.rows import MemoryRow
 from server.observability import otel_probes
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS, TASK = "acme", "policies", "t1"
 T0 = datetime(2027, 4, 1, tzinfo=UTC)
 ANA, BO, CY = "ana@example.com", "bo@example.com", "cy@example.com"
+# The review read itself, which the `world` fixture replaces with its own stub.
+READ_REVIEWS = decision_sample.reviews
 
 
 def _reviewed(
@@ -602,6 +607,96 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert again.figures == out.figures and again.by_source == out.by_source
     assert (again.below_gate, again.reported_at) == (out.below_gate, out.reported_at)
     assert len(world.inserted) == 1, "a get writes nothing"
+
+
+def _review_row(
+    memory_id: str, n: int, action: str, before: str, after: str, *fields: str
+) -> dict[str, Any]:
+    """A stored review record of decision `memory_id`, as the records read answers it."""
+    return {
+        "namespace": NS,
+        "mid": memory_id,
+        "at": (T0 + timedelta(seconds=n)).replace(tzinfo=None),
+        "review_id": f"r{n:02d}",
+        "action": action,
+        "via": "decision.review",
+        "actor": f"human:{ANA}",
+        "participant": 0,
+        "sha256_before": before,
+        "sha256_after": after,
+        "fields": list(fields),
+        "reason": "",
+        "note": "",
+        "withdraws": "",
+    }
+
+
+async def test_a_stored_correction_reaches_the_people_figures_through_the_review_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report folds each sampled decision's stored review records itself: a person's
+    correction at the current content counts the decision as correct and each people field
+    it changed, named as its record names it, as a miss of that field's figure."""
+    monkeypatch.setattr(app.decision_sample, "reviews", READ_REVIEWS)
+    items = [
+        _precision(n, "meeting", "calls")
+        | {"memory_id": f"00000000-0000-4000-8000-{n:012d}"}
+        | {"body": json.dumps({"maker": True, "owner": True, "due": False})}
+        for n in range(30)
+    ]
+    world.add(*items)
+    heads = {
+        r["memory_id"]: MemoryRow(
+            memory_id=r["memory_id"],
+            org=ORG,
+            namespace=NS,
+            agent=EXTRACTOR_AGENT,
+            user_id="-",
+            session_id="-",
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            value={"decision": f"Ship release {n}"},
+            confidence=1.0,
+            version=n + 1,
+            pinned=False,
+            created_at=T0.replace(tzinfo=None),
+            expires_at=None,
+            actor=f"human:{ANA}",
+        )
+        for n, r in enumerate(items)
+    }
+    stored = []
+    for n, (memory_id, head) in enumerate(heads.items()):
+        now = served_content_sha256(head.value)
+        if n < 2:
+            stored.append(_review_row(memory_id, n, "correct", "a" * 64, now, "owner"))
+        elif n == 2:
+            stored.append(_review_row(memory_id, n, "correct", "a" * 64, now, "decision_maker"))
+        else:
+            stored.append(_review_row(memory_id, n, "confirm", now, now))
+
+    async def heads_by_ids(org: str, ns: str, ids: Sequence[str]) -> dict[str, MemoryRow]:
+        return {i: heads[i] for i in ids if i in heads}
+
+    def records(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked = {tuple(p) for p in params["pairs"]}
+        return [r for r in stored if (r["namespace"], r["mid"]) in asked]
+
+    ch = RecordingCH().on("FROM loom.decision_reviews", records)
+    monkeypatch.setattr(review_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+
+    out = await app.handle_decision_sample(_input("report"))
+    figs = out.figures["meeting"]
+    counted = {k: (f.hits, f.n, f.state) for k, f in figs if k in ds.REVIEWED_KEYS}
+    assert counted == {
+        "decision_precision": (30, 30, "pass"),
+        "maker_precision": (29, 30, "pass"),
+        "owner_precision": (28, 30, "pass"),
+        "due_precision": (0, 0, "too_few"),
+    }
+    asked = [tuple(p) for c in ch.calls for p in c.params["pairs"]]
+    assert sorted(asked) == sorted((NS, i) for i in heads), "every sampled decision is read"
 
 
 async def test_recall_scores_quotes_placed_in_turns_against_the_settled_gold(

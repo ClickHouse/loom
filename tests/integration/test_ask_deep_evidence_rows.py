@@ -86,6 +86,7 @@ async def _opened(org: str, ns: str, *hits: Any) -> list[tuple[str, ...]]:
         hits=hits,
         max_chars_per_memory=1000,
         max_chars_total=5000,
+        held_out=True,
     )
     return [(*t.memory_keys, t.content) for t in turns]
 

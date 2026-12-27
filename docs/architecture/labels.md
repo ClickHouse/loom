@@ -2790,40 +2790,40 @@ entry of an earlier incarnation and the label's item set stay.
 A confirm stores each new label set first, then rewrites each row through its table's
 writer: under the target's shadow while the label still names a namespace or carries
 items, under the target once it holds neither, with the version under the other name
-retired, so the key keeps
-one current version. A memory row that stays keeps its vectors and chunks, relabelled; one
-that moves is queued for embedding, as a copy is. A document that stays is stored again
-with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
-document a source sync owns refuses. The confirm lowers each dropped removal entry's
-`est_rows` by the rows rewritten that carried it, and never clears one: the label upkeep
-worker's count does. A rewritten row keeps its writer as its actor, and the audit row and
-the journal record name who declassified it. The actor names who wrote the content, so the
-writer of a memory row left in the shadow keeps its access to revise or delete it
-(`label_scope.OWN_ACTOR_COLUMNS`), the declassifier gains none to content it did not
-write, and the selection's writer filter and a listed row's `writer` go on naming who
-wrote it. It is not atomic across rows: a row that fails stops the confirm and leaves the
-rows before it declassified, and a row that changed after the confirm's selection was
-read, or a document another write holds at that moment, is left as it was, so
-`declassified` counts fewer rows than `count` and the next dry run shows it. A row counts
-as rewritten once its new version is stored. A memory row's version under the other name
-that fails to retire is logged and left, and the confirm goes on: reads resolve the two
-names by the version served. A moved memory row whose embedding fails to queue stops the
-confirm, counted as rewritten; a document the move refuses for any reason but another
+retired, so the key keeps one current version. A memory row that stays keeps its vectors
+and chunks, relabelled; one that moves is queued for embedding, as a copy is. A document
+that stays is stored again with its chunks relabelled, and the links, facet values and
+derivation record it owns are written again under its new label; one that moves goes as
+`knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers
+each dropped removal entry's `est_rows` by the rows rewritten that carried it, and never
+clears one: the label upkeep worker's count does. A rewritten row keeps its writer as its
+actor, and the audit row and the journal record name who declassified it. The actor names
+who wrote the content, so the writer of a memory row left in the shadow keeps its access
+to revise or delete it (`label_scope.OWN_ACTOR_COLUMNS`), the declassifier gains none to
+content it did not write, and the selection's writer filter and a listed row's `writer` go
+on naming who wrote it. It is not atomic across rows: a row that fails stops the confirm
+and leaves the rows before it declassified, and a row that changed after the confirm's
+selection was read, or a document another write holds at that moment, is left as it was,
+so `declassified` counts fewer rows than `count` and the next dry run shows it. A row
+counts as rewritten once its new version is stored. A memory row's version under the other
+name that fails to retire is logged and left, and the confirm goes on: reads resolve the
+two names by the version served. A moved memory row whose embedding fails to queue stops
+the confirm, counted as rewritten; a document the move refuses for any reason but another
 write holding it stops the confirm with nothing of it changed. A failed relabel of a row's
-vectors or chunks is logged and leaves them under the old label, which serves fewer
-readers. The confirm writes one `governance.declassified` audit row (the id of each row it
-wrote, by kind, a digest of the selector, counts, never a title) and a widening governance
-journal record for the rows it wrote (counts alone: the ids, up to `declassify_rows_max`,
-are more than a journal record holds), also when a later row failed, each counting those
-rows, and only then lowers the estimates, a failure of which is logged. A journal record
-that fails leaves the rows rewritten, logged and counted as any widening record written
-after its change is, so the confirm still answers what it wrote, or the refusal that
-stopped it. The selection and
-the reviewed confirm's read of the audit log decide what a confirm does, so they read with
-the decision settings and sequential consistency. The lists decide nothing and read with
-the default settings, but their reads of the label sets and of what waits for review (the
-`labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
-sequential consistency, as a read after the caller's own confirm does.
+vectors or chunks, or of the rows a document owns, is logged and leaves them under the old
+label, which serves fewer readers. The confirm writes one `governance.declassified` audit
+row (the id of each row it wrote, by kind, a digest of the selector, counts, never a
+title) and a widening governance journal record for the rows it wrote (counts alone: the
+ids, up to `declassify_rows_max`, are more than a journal record holds), also when a later
+row failed, each counting those rows, and only then lowers the estimates, a failure of
+which is logged. A journal record that fails leaves the rows rewritten, logged and counted
+as any widening record written after its change is, so the confirm still answers what it
+wrote, or the refusal that stopped it. The selection and the reviewed confirm's read of
+the audit log decide what a confirm does, so they read with the decision settings and
+sequential consistency. The lists decide nothing and read with the default settings, but
+their reads of the label sets and of what waits for review (the `labelled_output` kind,
+the `namespaces` view's `pending` and the backlog) read with sequential consistency, as a
+read after the caller's own confirm does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites
