@@ -109,7 +109,7 @@ async def test_a_replica_that_is_not_ready_says_answers_are_unavailable(
     make_runner: Callable[..., Runner],
     home_views: list[str],
 ) -> None:
-    down = State(0.0, (Failure("loom_unreachable", ""),), (), ("handbook",))
+    down = State(0.0, (Failure("loom_not_ready", ""),), (), ("handbook",))
     await make_runner(readiness=lambda: down).home.home_opened(home_opened(platform))
     assert home(platform) == ("home_limited", f"{WELCOME}\nAnswers are unavailable right now.")
     assert home_views == ["unavailable"]

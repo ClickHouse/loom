@@ -234,6 +234,7 @@
   "code.search::lesson_namespaces": 1,
   "code.search::llm_legs": 1,
   "code.search::min_fan_in": 1,
+  "code.search::omit_pick_cause": 1,
   "code.search::pr_leg_before": 1,
   "code.search::reply_chars": 1,
   "code.search::report": 1,
