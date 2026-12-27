@@ -85,7 +85,7 @@ from server.core import (
     request_work,
     set_ids,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, retrieve_task
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import (
@@ -735,12 +735,9 @@ _ScopeKey = tuple[str, tuple[str, ...] | None, Rows, Hashable]
 scope_memo: ContextVar[tuple[object, dict[_ScopeKey, LabelScope]] | None] = ContextVar(
     "loom_label_scopes", default=None
 )
-# The gate's answer for each label namespace the current request's scopes asked about, by
-# (org, namespace, the request's reach): its scopes over other targets ask it no second
-# time (`_admission`). Bound and started again with `scope_memo`.
-reach_memo: ContextVar[dict[tuple[str, str, Any], bool | None] | None] = ContextVar(
-    "loom_label_reach", default=None
-)
+# The gate's checks of the label namespaces the current request's scopes asked about, which
+# its scopes share (`_admission`). Bound and started again with `scope_memo`.
+reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", default=None)
 
 
 # The login handle each address a request reads as stands for, by (org, address): the
@@ -788,7 +785,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if bound is None or bound[0] is not auth:
         bound = (auth, {})
         scope_memo.set(bound)
-        reach_memo.set({})
+        reach_memo.set(GateChecks())
     memo = bound[1]
     key = scope_key(org, targets)
     found = memo.get(key)
@@ -1820,7 +1817,7 @@ def _audience_hides_a_person(entries: Iterable[str], admit: AdmitContext) -> boo
     )
 
 
-# The namespaces one admission, or one dry run's targets, asks the gate about at once.
+# Gate checks run at once for one request's label scopes, or for one dry run's targets.
 # not a setting: one request's fan-out; the client pools bound the total
 _GATE_CHECKS_AT_ONCE: Final = 16
 
@@ -1839,29 +1836,39 @@ async def _admission(
     withheld from it (`LabelScope.uncounted`). The checks decide which rows a read may
     show, not a namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
-    namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
-    person), the context also says whom the request reads as, its bot, its audience
-    (`_person_context`) and its writer identity (`reader_identity.writer_identity`).
-    Beside it, whether the gate could not verify one of `names`, in this call or earlier
-    in the request."""
-    from server.auth import authz, reader_identity
+    namespace (`reach_memo`), whatever scope asks: scopes built at the same time share the
+    check in flight, which runs while any of them awaits it (`_awaited`). A check that
+    raised or was cancelled fails the scopes awaiting it, and the next scope that needs it
+    asks again. With `needs_persons` (a set may name a person), the context also says whom
+    the request reads as, its bot, its audience (`_person_context`) and its writer identity
+    (`reader_identity.writer_identity`). Beside it, whether the gate could not verify one
+    of `names`, in this call or earlier in the request."""
+    from server.auth import reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
-    from server.core.background import bounded_gather
 
     memo = reach_memo.get()
     bound = reach.current()
-    known = {} if memo is None else memo
-    asked = sorted(n for n in names if (org, n, bound) not in known)
-    with request_work.handler_checks_unnoted():
-        verdicts = await bounded_gather(
-            _GATE_CHECKS_AT_ONCE, (authz.row_reach(org, n) for n in asked)
-        )
-    for name, verdict in zip(asked, verdicts, strict=True):
-        if verdict is None:
-            note_answered_unverified()
-        known[(org, name, bound)] = verdict
-    held = [n for n in sorted(names) if known[(org, n, bound)]]
+    gate = GateChecks() if memo is None else memo
+    checks: dict[str, _GateCheck] = {}
+    for name in sorted(names):
+        key = (org, name, bound)
+        check = gate.started.get(key)
+        if check is None or _failed(check.task):
+            # shared: another leg's scope may await the check, so it runs outside the asking
+            # scope's best-effort claim, cut and read budget
+            task = asyncio.create_task(
+                _gate_check(org, name, gate.slots), context=ch.shared_context()
+            )
+            task.add_done_callback(retrieve_task)
+            check = gate.started[key] = _GateCheck(task)
+        checks[name] = check
+    answers = await _awaited(list(checks.values()))
+    verdicts = dict(zip(checks, answers, strict=True))
+    unverified = None in verdicts.values()
+    if unverified:
+        note_answered_unverified()
+    held = [name for name, verdict in verdicts.items() if verdict]
     incarnations = await facts(org, held)
     auth = current_auth()
     reader, bot, audience = (
@@ -1876,7 +1883,59 @@ async def _admission(
         audience=audience,
         writer=reader_identity.writer_identity(auth, bot_family=bot) if needs_persons else "",
     )
-    return admit, any(known[(org, n, bound)] is None for n in names)
+    return admit, unverified
+
+
+@dataclass
+class _GateCheck:
+    """The gate's check of one label namespace for a request, and how many of its scopes
+    await it now."""
+
+    task: asyncio.Task[bool | None]
+    waiting: int = 0
+
+
+@dataclass
+class GateChecks:
+    """The gate's checks a request's label scopes share, by (org, namespace, the request's
+    reach), and the slots they take turns on, whichever scope started them."""
+
+    started: dict[tuple[str, str, Any], _GateCheck] = field(default_factory=dict)
+    slots: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(_GATE_CHECKS_AT_ONCE)
+    )
+
+
+async def _awaited(checks: list[_GateCheck]) -> list[bool | None]:
+    """The answers of `checks`. A scope that stops waiting (its leg cut at a deadline, or
+    another of its checks raised) leaves each check to the scopes still awaiting it, and
+    cancels those no scope awaits any longer."""
+    for check in checks:
+        check.waiting += 1
+    try:
+        return await asyncio.gather(*(asyncio.shield(check.task) for check in checks))
+    finally:
+        for check in checks:
+            check.waiting -= 1
+            if not check.waiting:
+                check.task.cancel()
+
+
+async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> bool | None:
+    """`authz.row_reach` on (org, namespace), holding one of `slots`. Unnoted
+    (`handler_checks_unnoted`): a repeat of the call need not still reach the namespace."""
+    from server.auth import authz
+
+    async with slots:
+        with request_work.handler_checks_unnoted():
+            return await authz.row_reach(org, namespace)
+
+
+def _failed(task: asyncio.Task[bool | None]) -> bool:
+    """Whether `task` raised, was cancelled or is being cancelled: no scope joins it."""
+    return task.cancelling() > 0 or (
+        task.done() and (task.cancelled() or task.exception() is not None)
+    )
 
 
 async def _person_context(
