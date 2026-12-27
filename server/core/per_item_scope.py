@@ -44,6 +44,7 @@ No I/O.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -230,6 +231,10 @@ def refusing(scope: PerItemScope, limits: Mapping[str, Limit]) -> str | None:
     return None
 
 
+# One read of the limits of some collections: {collection: {limit name: its limit}}.
+type LimitsRead = asyncio.Future[Mapping[str, Mapping[str, Limit]]]
+
+
 @dataclass(slots=True)
 class _Bound:
     scope: PerItemScope
@@ -241,6 +246,9 @@ class _Bound:
     uncounted: bool = False
     # What the request left out that the caller's per-item check admits, each once.
     left_out: set[Hashable] = field(default_factory=set)
+    # The read of each collection's limits the request made, by (org, collection)
+    # (`limits_read`).
+    limits: dict[tuple[str, str], LimitsRead] = field(default_factory=dict)
 
 
 _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=None)
@@ -271,6 +279,14 @@ def current() -> PerItemScope:
     """The request's scope; `UNBOUND` outside one."""
     held = _bound.get()
     return held.scope if held is not None else UNBOUND
+
+
+def limits_read() -> dict[tuple[str, str], LimitsRead] | None:
+    """The reads of collection limits the request made, by (org, collection), which its
+    later plans take instead of reading again; None outside a request. Kept with the
+    request's binding, so no read outlives the request."""
+    held = _bound.get()
+    return held.limits if held is not None else None
 
 
 def note_left_out(items: Iterable[Hashable] = ()) -> None:

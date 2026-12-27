@@ -1887,9 +1887,14 @@ search and listing show such a copy only to a reader its list names
 copy, the reader who derived it among them. A read narrowed to an audience, or one whose
 per-item scope serves no item (`server/core/per_item_scope.py`), gets a plan that admits no
 item. A set is readable when every item is admitted: it joins the shadow's
-readable sets, and `LabelScope.per_item` names it. An answer that could not be verified, a
-check that fails and a process with no check installed admit nothing, and an unverified
-answer marks the reply the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX`
+readable sets, and `LabelScope.per_item` names it. A set whose items are all admitted, but
+some only past a collection limit that refuses the caller (`item_check.check` answers
+those apart, [collection limits](access-lists.md#collection-limits)), is read on the
+reader's own rows alone: `LabelScope.own_only` names it, and it renders through the own
+term, bound to the request's writer (`LabelScope.own_actor`), on a read that names the
+memory table (`table="loom.memory"`); every other read leaves its rows out. An answer
+that could not be verified, a check that fails and a process with no check installed admit
+nothing, and an unverified answer marks the reply the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX`
 (20,000) item rows, and checks only the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets;

@@ -23,7 +23,7 @@ from server.core import authority_copy, ch_params, governance_journal, label_sco
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.governance_journal import GovernanceBypass
-from server.core.label_scope import RETIRED_ITEM, ItemRef, item_set_id
+from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, item_set_id
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import link_checks
 from server.knowledge.store import document_purge
@@ -692,13 +692,13 @@ async def test_a_whole_purge_retires_the_label_items_naming_the_document_on_clic
     again = await labels.record_item_set(ORG, [a])
     assert again == item_set_id([a], 1)
 
-    async def admit_all(org: str, wanted: Any) -> frozenset[ItemRef]:
-        return frozenset(wanted)
+    async def admit_all(org: str, wanted: Any) -> ItemsChecked:
+        return ItemsChecked(frozenset(wanted))
 
     monkeypatch.setattr(label_scope, "_item_check", admit_all)
     namespace_labels.items_memo.set(None)
     carried = [ShadowSet(11, (), alone, 1), ShadowSet(12, (), both, 2), ShadowSet(13, (), again, 1)]
-    assert await namespace_labels._readable_item_sets(ORG, carried) == frozenset({again})
+    assert (await namespace_labels._readable_item_sets(ORG, carried)).read == {again}
     assert RETIRED_ITEM in (await namespace_labels.item_sets(ORG, [alone]))[alone]
 
 

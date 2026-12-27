@@ -351,16 +351,18 @@ such as a CLI login or a personal token, and not a service account, an agent's t
 a token that acts for someone else; or `off`, no caller. Empty, the default, applies the
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
-A value this build does not know reads as `off`. Neither limit binds a question or keyed
-read an agent calls without the automatic mark, a person's own reads on the dashboard or
-a person's data export (`erasure.export` of a `user_id`). The dashboard asks for per-item
-content on the bulk and recall reads and on the reads an earlier release's clients make
-on their own, so a person sees there what their access admits.
+A value this build does not know reads as `off`. Neither limit binds a caller's own rows
+read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`), a question or
+keyed read an agent calls without the automatic mark, a person's own reads on the
+dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard asks
+for per-item content on the bulk and recall reads and on the reads an earlier release's
+clients make on their own, so a person sees there what their access admits.
 
 A read that a limit refuses leaves the collection's per-item content out: its documents
-and the memories derived from them, the caller's own too. The reads that count what they
-leave out, the document searches (`knowledge.search`, `search.query`) and the knowledge
-of `context.pack`, then answer the `include_per_item` entry of `applied` with
+and the memories derived from them, except the memories the caller wrote, on the reads
+above; a search serves none of them. The reads that count what they leave out, the
+document searches (`knowledge.search`, `search.query`) and the knowledge of
+`context.pack`, then answer the `include_per_item` entry of `applied` with
 `reason: "clamped"` and the limit's name in `setting` ([the read
 envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
 `knowledge.list`, leaves the collection's documents out and answers no entry. The entry

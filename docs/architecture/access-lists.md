@@ -397,20 +397,26 @@ repository's document search, drops them and notes nothing, so it counts nothing
 answers no entry whether or not a limit refused a collection. It is decided by the sources
 the plan binds, never by a copy, so the answer is the same whether or not a copy matched;
 the count of the left-out sources is the same count as above, of copies the caller's own
-check admits. The limits are read for each plan from a replica that has every change of
-the row and never cached, so a narrowed limit binds from the next plan. A failed read
-serves no copy, notes `mirror_unread` and names no count. The memory stack of
+check admits. The limits are read once a request, from a replica that has every change
+of the row, and every plan of the request takes that read (`per_item_scope.limits_read`);
+nothing keeps it past the request, so a narrowed limit binds from the next one. A failed
+read serves no copy, notes `mirror_unread` and names no count. The memory stack of
 `context.pack` counts the left-out copies of a plan it serves from, as the document search
 does; a failed count fails that plan, so it serves the admitted collections' copies no
 more than the refused ones, and notes `mirror_unread` when the plan had such copies to
 serve.
 
 A row whose label carries per-item entries takes the clamp through the check of its items
-([labels](labels.md#per-item-entries)): `item_check.check` reads the items' lists through
-`source_access.prepare`, without the count, so under a clamped scope it admits no item of
-a refused collection, and a row that carries one is left out of the read, the caller's own
-rows too. Nothing counts such a row in `left_out` or names the limit for it. A failed read
-of the limits admits no item and marks the answer the server's, as an unverified item
+([labels](labels.md#per-item-entries)): `item_check.check` checks the items' lists through
+a plan that takes no limit (`source_access.prepare` with `clamps=False`), then answers
+apart each admitted item whose collection sets a limit that refuses the caller
+(`source_access.refused_collections`). A row that carries such an item is left out of the
+read unless the caller wrote it: its set is read on the reader's own rows alone
+(`LabelScope.own_only`), on the reads whose statement names the memory table's writer
+column, `memory.get`, `memory.bulk_get` and `memory.list` with its count. A search leg
+reads embeddings or chunks, which name no writer, so it serves no such row, the caller's
+own neither. Nothing counts such a row in `left_out` or names the limit for it. A failed
+read of the limits admits no item and marks the answer the server's, as an unverified item
 check does.
 
 ## The fleet gate

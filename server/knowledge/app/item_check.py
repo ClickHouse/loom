@@ -10,9 +10,12 @@ document still serves it, its source's listing is current, and its list admits t
 reader. A copy shared with the whole org or by link is admitted to every reader its entry
 admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
-audience-narrowed request gets a plain plan, which admits no item. The check is installed
-by `server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item
-per request.
+audience-narrowed request gets a plain plan, which admits no item. The plan takes no
+collection limit: of the items it admits, those whose collection sets a limit the
+request's clamp refuses are answered apart (`label_scope.ItemsChecked.clamped`), so the
+reader's own rows that carry them are still read. The check is installed by
+`server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
+request.
 
 A write drawn from per-item reads asks which of its target's readers every item's list
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
@@ -35,7 +38,7 @@ from server.core import ch, pg
 from server.core.background import bounded_gather
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, ItemsChecked
 from server.core.logging_config import log_value
 from server.knowledge.app import source_access
 from server.knowledge.domain import group_cap
@@ -57,15 +60,18 @@ CHECK_BATCH: Final = 500
 REACH_CHECKS_AT_ONCE: Final = 16
 
 
-async def check(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef] | None:
-    """The items of `items` whose current list admits the current request; None when an
-    answer could not be verified (a namespace's reach unverified, a plan unread or a
-    failed read), which admits none."""
+async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
+    """The items of `items` whose current list admits the current request, those of them
+    whose collection, the namespace their mirror mirrors, sets a limit the request's
+    clamp refuses answered as `clamped` (`source_access.refused_collections`); None when
+    an answer could not be verified (a namespace's reach unverified, a plan unread or a
+    failed read), which admits none. A failed read of the limits raises, which admits
+    none too."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
     if not by_mirror:
-        return frozenset()
+        return ItemsChecked(frozenset())
     # Which namespace's reach an item is checked against decides access: a decision read.
     with ch.decision_reads(), ch.sequential_reads():
         named = await mirrors_repo.owners_of([(org, m) for m in by_mirror], live_only=True)
@@ -77,8 +83,8 @@ async def check(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef] | None
     readable = {n for n, reached in zip(names, reach, strict=True) if reached}
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
-        return frozenset()
-    plan = await source_access.prepare(org, sorted(readable))
+        return ItemsChecked(frozenset())
+    plan = await source_access.prepare(org, sorted(readable), clamps=False)
     admitted: set[ItemRef] = set()
     for start in range(0, len(wanted), CHECK_BATCH):
         batch = wanted[start : start + CHECK_BATCH]
@@ -89,7 +95,11 @@ async def check(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef] | None
         if plan.failed or plan.unread:
             return None
         admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
-    return frozenset(admitted)
+    refused = await source_access.refused_collections(
+        org, sorted({owners[i.mirror] for i in admitted})
+    )
+    clamped = frozenset(i for i in admitted if owners[i.mirror] in refused)
+    return ItemsChecked(frozenset(admitted) - clamped, clamped)
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.

@@ -267,7 +267,7 @@ async def test_memory_stack_under_a_refusing_limit_counts_nothing_and_answers_no
 
     async def prepare(org, namespaces):
         # `prepare`'s clamp step over the fixture's mapped sources.
-        await source_access._clamp(world.plan, per_item_scope.current())
+        await source_access._clamp(world.plan)
         source_access._bind(world.plan)
         return world.plan
 

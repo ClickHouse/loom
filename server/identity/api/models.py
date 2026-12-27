@@ -147,8 +147,8 @@ FacetPersonGroupingField = Annotated[
 # A collection's limits on the per-item content (documents read through their own access
 # lists) an agent, a bot, a token or a CLI login is served when it asks for it, set by
 # collection.settings_set: a person's decision, refused on MCP, since they bind agents.
-# Neither binds a question or keyed read an agent calls deliberately, a person's dashboard
-# reads or a person's data export.
+# Neither binds a caller's own rows read by key or listed, a question or keyed read an
+# agent calls deliberately, a person's dashboard reads or a person's data export.
 RecallPerItemField = Annotated[
     StoredLimit | None,
     Field(

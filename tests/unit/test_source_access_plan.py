@@ -890,10 +890,8 @@ async def test_a_scope_that_admits_items_serves_the_copy(world):
 
 
 def _clamped(caller_kind: per_item_scope.CallerKind = "other") -> per_item_scope.PerItemScope:
-    """A deliberate recall read's scope: the recall limit clamps it."""
-    facts = per_item_scope.RequestFacts(
-        op="knowledge.search", transport="mcp", caller_kind=caller_kind
-    )
+    """A recall read's scope that asks for per-item content: the recall limit clamps it."""
+    facts = per_item_scope.RequestFacts(op="context.pack", transport="mcp", caller_kind=caller_kind)
     return per_item_scope.resolve(per_item_scope.CensusClass.RECALL, True, facts)
 
 
@@ -1033,6 +1031,31 @@ async def test_a_refused_collections_stale_sources_are_dropped(world, monkeypatc
     with per_item_scope.bound(_clamped()):
         plan = await app.prepare("acme", ["docs"], keeps_stale=True)
     assert plan.stale_sources == {} and plan.sources == {}
+
+
+async def test_a_request_reads_each_collections_limits_once(world, monkeypatch):
+    """Every plan of a request takes its one read of a collection's limits, and the next
+    request reads again, so a limit an administrator narrowed binds it. Fails when each
+    plan reads the limits, or when a read outlives its request."""
+    read = _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    with per_item_scope.bound(_clamped()):
+        plans = await asyncio.gather(*(app.prepare("acme", ["docs"]) for _ in range(2)))
+        plans.append(await app.prepare("acme", ["docs"]))
+    assert read.await_count == 1
+    assert all(plan.sources == {} for plan in plans)
+    with per_item_scope.bound(_clamped()):
+        await app.prepare("acme", ["docs"])
+    assert read.await_count == 2
+
+
+async def test_a_failed_limits_read_fails_every_plan_of_the_request(world, monkeypatch):
+    read = _limits(monkeypatch, RuntimeError("private row"))
+    degradations.begin()
+    with per_item_scope.bound(_clamped()):
+        plans = [await app.prepare("acme", ["docs"]) for _ in range(2)]
+    read.assert_awaited_once()
+    assert all(plan.unread for plan in plans)
+    assert [await plan.check([candidate()], chunks=True) for plan in plans] == [[], []]
 
 
 def _member_row(group: str, **changes):

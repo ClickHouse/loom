@@ -39,6 +39,9 @@ READ, BULK, RECALL, RENDERED = (
 NONE, OWN, ADMITTED = Rows.NONE, Rows.OWN, Rows.ADMITTED
 # A deliberate read: an MCP tool call, which is never an earlier client's.
 MCP = RequestFacts(op="knowledge.search", transport="mcp")
+# A recall read and a bulk read over MCP, which a clamp binds by their class.
+PACK = RequestFacts(op="context.pack", transport="mcp")
+LIST = RequestFacts(op="memory.list", transport="mcp")
 
 
 @pytest.fixture
@@ -278,17 +281,17 @@ def test_the_recall_limit_refuses_before_the_bulk_one_and_only_within_the_clamp(
     assert refusing(automatic_bulk, both_off) == RECALL_LIMIT
     assert refusing(automatic_bulk, {RECALL_LIMIT: "any", BULK_LIMIT: "off"}) == BULK_LIMIT
     assert refusing(automatic_bulk, {RECALL_LIMIT: "any", BULK_LIMIT: "any"}) is None
-    deliberate_bulk = resolve(BULK, True, MCP)
+    deliberate_bulk = resolve(BULK, True, LIST)
     assert refusing(deliberate_bulk, {RECALL_LIMIT: "off", BULK_LIMIT: "any"}) is None
     person = resolve(
-        RECALL, True, RequestFacts(op="memory.search", transport="http", caller_kind="people")
+        RECALL, True, RequestFacts(op="context.pack", transport="http", caller_kind="people")
     )
     assert refusing(person, {RECALL_LIMIT: "people", BULK_LIMIT: "off"}) is None
     assert refusing(person, {RECALL_LIMIT: "off", BULK_LIMIT: "off"}) == RECALL_LIMIT
 
 
 def test_a_clamp_names_the_limit_of_its_scope_that_left_content_out(unbound: None) -> None:
-    per_item_scope.bind(resolve(RECALL, True, MCP))
+    per_item_scope.bind(resolve(RECALL, True, PACK))
     with per_item_scope.counting():
         per_item_scope.note_clamped(BULK_LIMIT)  # outside this scope's clamp: not named
     entry = per_item_scope.applied_entry()

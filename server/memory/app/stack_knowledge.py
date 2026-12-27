@@ -9,7 +9,7 @@ from server.embedding.bound import fit_search_query
 from server.knowledge.app import hit_documents, pg_serving, search, source_search
 from server.knowledge.app.knowledge_search import not_noise
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
-from server.knowledge.app.search_legs import LegPools, read_fusion
+from server.knowledge.app.search_legs import LegPools, Serving, read_fusion
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_ranking import ordinary_families
@@ -96,35 +96,40 @@ async def collect(
 
         return (await pg_serving.served_search(org, ranked, width))[0]
 
-    async def collect_pass(width: int, fallback: list[ChunkHit]) -> None:
-        legs = captured[0]
-        serving, fallback = await legs.serving(fallback)
+    async def collect_pass(width: int, served: Serving) -> None:
+        serving, fallback = served
         await passes.collect(
-            legs.query, serving, legs=("semantic",), fallback=fallback, top_k=width, fusion=fusion
+            captured[0].query,
+            serving,
+            legs=("semantic",),
+            fallback=fallback,
+            top_k=width,
+            fusion=fusion,
         )
 
     first = await ordinary(top_k)
-    if plan.left_out_sources:
-        legs = captured[0]
+    legs = captured[0]
+    # The count and the first served pass take the same heads, read apart once.
+    served = await legs.serving(first) if plan.left_out_sources or plan.marked else None
+    if plan.left_out_sources and served is not None:
         # A served pass is shadowed only by the ordinary heads it reads beside the copies.
-        serving, _ = await legs.serving(first)
         await source_search.count_left_out(
-            plan, legs.query, legs=("semantic",), ordinary=ordinary_families(serving)
+            plan, legs.query, legs=("semantic",), ordinary=ordinary_families(served[0])
         )
-    if not plan.marked:
+    if served is None or not plan.marked:
         selected = await served_hits(
             first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()
         )
         states = await hit_documents.source_states(org, selected)
         return StackKnowledge(selected, selected, None, source_states=states)
     passes = SearchPasses(plan)
-    await collect_pass(top_k, first)
+    await collect_pass(top_k, served)
     width = hits_to_ask(top_k)
     wider = None
     if width > top_k:
         try:
             wider = await ordinary(width)
-            await collect_pass(width, wider)
+            await collect_pass(width, await captured[0].serving(wider))
         except Exception as err:  # noqa: BLE001 — a wider ordinary failure must preserve the usable first pass
             degradations.partial("memory.stack", "knowledge_short", err)
             wider = None

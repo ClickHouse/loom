@@ -1,15 +1,17 @@
 """A collection's limits on the per-item content a clamped read serves
 (`server.core.per_item_scope`): the limits each of a read's collections sets, its own or the
 deployment default (`limits_for`), and when `collection.settings_set` may change them
-(`admit`). Read per request and never cached: a wider limit kept after an administrator
-narrowed it would serve the content."""
+(`admit`). Read once per request and never kept past it: a wider limit kept after an
+administrator narrowed it would serve the content."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.auth import machines
+from server.core import per_item_scope
 from server.core.ch import CHClient
 from server.core.per_item_scope import (
     BULK_LIMIT,
@@ -31,10 +33,25 @@ def stored_of(row: Mapping[str, Any] | None) -> dict[str, StoredLimit]:
     return {name: served_limit((row or {}).get(name, "")) for name in LIMIT_NAMES}
 
 
-async def limits_for(org: str, collections: Sequence[str]) -> dict[str, dict[str, Limit]]:
+async def limits_for(org: str, collections: Sequence[str]) -> dict[str, Mapping[str, Limit]]:
     """{collection: {limit name: the limit it sets}} for each of `collections`: its own,
-    else the deployment default, which also binds a name with no directory row. A failed
-    read raises: the caller serves no per-item content."""
+    else the deployment default, which also binds a name with no directory row. A request
+    reads each collection's once, the plans that read at once sharing one read
+    (`per_item_scope.limits_read`); outside a request each call reads. A failed read
+    raises, for every plan of the request that waits on it: the caller serves no per-item
+    content."""
+    held = per_item_scope.limits_read()
+    if held is None:
+        return dict(await _read(org, collections))
+    wanted = list(dict.fromkeys(collections))
+    if missing := [ns for ns in wanted if (org, ns) not in held]:
+        read = asyncio.ensure_future(_read(org, missing))
+        held.update(((org, ns), read) for ns in missing)
+    return {ns: (await held[(org, ns)])[ns] for ns in wanted}
+
+
+async def _read(org: str, collections: Sequence[str]) -> Mapping[str, Mapping[str, Limit]]:
+    """`limits_for`'s read, from a replica that has every change of the rows."""
     stored = await namespaces_repo.per_item_limits(org, collections)
     defaults: dict[str, Limit] = {
         RECALL_LIMIT: settings.knowledge_recall_per_item_default,

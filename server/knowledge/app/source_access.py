@@ -1151,12 +1151,19 @@ async def note_audience_mirrors(org: str, namespaces: Sequence[str]) -> None:
 
 
 async def prepare(
-    org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
+    org: str,
+    namespaces: list[str],
+    *,
+    keeps_stale: bool = False,
+    counts_left_out: bool = False,
+    clamps: bool = True,
 ) -> ReadPlan:
     """Read public registrations first, then bind one marked, fail-closed mirror plan.
     `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`),
     `counts_left_out` for one that counts what the request's per-item scope leaves out (a
     search, a pack's knowledge), which the plan's reads then mark (`ReadPlan.counting`).
+    `clamps` false for the check of a row's items, which applies the collection limits
+    itself (`item_check.check`), since a row the reader wrote is read past them.
 
     The plan follows the items of the request's per-item scope (`per_item_scope.current`).
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
@@ -1205,8 +1212,8 @@ async def prepare(
                 await _prepare(plan, sources, plan._reader_subject)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
-                elif scope.clamp:
-                    await _clamp(plan, scope)
+                elif clamps and scope.clamp:
+                    await _clamp(plan)
                 _bind(plan)
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         if not serves:
@@ -1217,30 +1224,26 @@ async def prepare(
         degradations.partial("knowledge", "mirror_unread")
         plan.marked = plan.unread = True
         request_work.mark_mirrored()
-        if scope.clamp and counts_left_out:
+        if clamps and scope.clamp and counts_left_out:
             # The read never learned which collections a limit refuses, so a count it
             # took would read as exact.
             per_item_scope.note_uncounted()
     return plan
 
 
-async def _clamp(plan: ReadPlan, scope: per_item_scope.PerItemScope) -> None:
+async def _clamp(plan: ReadPlan) -> None:
     """Take out of `plan` each source whose collection, the namespace that registers it,
-    sets a limit that refuses the caller (`per_item_scope.refusing`): its copies are
-    served to no one, and such a source whose listing is stale is dropped from
-    `stale_sources`, since no sync would serve its copies. A plan prepared to count what
-    the scope leaves out (`counts_left_out`) binds those sources to `left_out_sources`,
-    to count the copies the caller's check admits, and names the limit in the answer
-    (`note_clamped`); any other plan drops them and names nothing, as its read counts
-    nothing. Decided by the sources the plan binds, never by a copy, so the answer is the
-    same whether or not a copy matched. A failed read of the limits raises, and `prepare`
-    then serves no copy and the answer names no count."""
+    sets a limit that refuses the caller (`refused_collections`): its copies are served to
+    no one, and such a source whose listing is stale is dropped from `stale_sources`,
+    since no sync would serve its copies. A plan prepared to count what the scope leaves
+    out (`counts_left_out`) binds those sources to `left_out_sources`, to count the copies
+    the caller's check admits, and names the limit in the answer (`note_clamped`); any
+    other plan drops them and names nothing, as its read counts nothing. Decided by the
+    sources the plan binds, never by a copy, so the answer is the same whether or not a
+    copy matched. A failed read of the limits raises, and `prepare` then serves no copy
+    and the answer names no count."""
     collections = sorted({*plan.sources.values(), *plan.stale_sources.values()})
-    limits = await per_item_limits.limits_for(plan.org, collections)
-    refused: dict[str, str] = {}
-    for ns in collections:
-        if (limit := per_item_scope.refusing(scope, limits[ns])) is not None:
-            refused[ns] = limit
+    refused = await refused_collections(plan.org, collections)
     if not refused:
         return
     if plan.counts_left_out:
@@ -1249,6 +1252,22 @@ async def _clamp(plan: ReadPlan, scope: per_item_scope.PerItemScope) -> None:
         plan.left_out_sources |= {k: ns for k, ns in plan.sources.items() if ns in refused}
     plan.sources = {k: ns for k, ns in plan.sources.items() if ns not in refused}
     plan.stale_sources = {k: ns for k, ns in plan.stale_sources.items() if ns not in refused}
+
+
+async def refused_collections(org: str, collections: Sequence[str]) -> dict[str, str]:
+    """{collection: the limit that refuses the caller} for each of `collections` whose
+    limit, its own or the deployment default, the request's clamp names and refuses the
+    caller (`per_item_scope.refusing`), the recall limit before the bulk one. Reads
+    nothing under a scope no limit clamps; a failed read of the limits raises."""
+    scope = per_item_scope.current()
+    if not scope.clamp or not collections:
+        return {}
+    limits = await per_item_limits.limits_for(org, collections)
+    return {
+        ns: limit
+        for ns in collections
+        if (limit := per_item_scope.refusing(scope, limits[ns])) is not None
+    }
 
 
 def _bind(plan: ReadPlan) -> None:

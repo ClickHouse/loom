@@ -62,7 +62,8 @@ export interface FieldControlProps {
 
 // What neither per-item limit binds.
 const UNBOUND =
-  "Neither limit binds a question or keyed read an agent makes deliberately, " +
+  "Neither limit binds a caller's own rows read by key or listed, " +
+  "a question or keyed read an agent makes deliberately, " +
   "a person's own reads on the dashboard or a person's data export.";
 
 // Help under a row.

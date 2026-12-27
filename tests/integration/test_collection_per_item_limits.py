@@ -6,9 +6,14 @@ nothing it may read left out; `off` refuses the person too, whose answer counts 
 passage left out, but never their dashboard session, which takes no limit and answers no
 entry; '' takes the deployment default again.
 
-A defect these fail on: a limit a read does not apply, one that binds a dashboard session,
-an entry that does not name the limit that refused the call, a count of what the caller
-may not read, and a cleared limit that keeps refusing."""
+A row whose label carries a copy's item, served in this process (`per_item_writes`), is
+read by the readers the copy's list admits under `any`. Under `off` a reader's
+`memory.list` and automatic `memory.get` leave it out, except for the person who wrote it
+and for a dashboard session; `people` serves it to a person again.
+
+A defect these fail on: a limit a read does not apply, one that binds a dashboard session
+or a caller's own rows, an entry that does not name the limit that refused the call, a
+count of what the caller may not read, and a cleared limit that keeps refusing."""
 
 from __future__ import annotations
 
@@ -20,6 +25,16 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration.per_item_writes import AGENT as WRITER_AGENT
+from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    ENG,
+    R1,
+    Writes,
+    labelled_reads,
+    per_item,
+    served,
+    writes,
+)
 
 OWNER = "source-owner"
 AGENT = "agent-reader"
@@ -141,3 +156,87 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
             await ch.disconnect()
         finally:
             await pg.close_pool()
+
+
+# The rows the row case reads, each with what its `memory.get` names beside the key: bot w's
+# row and x's labelled row carry `P`'s item, and x's kept row carries it with x's own entry.
+ROWS = {"pricing": {}, "labelled-note": {}, "kept-note": {"user_id": "x"}}
+NOTE = "The list price rises four percent next quarter."
+
+
+async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_writers(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """x read the copy `P`, whose list names x and l, then wrote `labelled-note`, labelled
+    for `P`'s readers, and `kept-note`, kept for x. `P`'s mirror mirrors `eng`, which sets
+    no limit, so the deployment defaults bind it: the bulk one on `memory.list`, the recall
+    one on a `memory.get` marked automatic. Fails when a refused limit serves such a row,
+    when it hides a row from the person who wrote it, or when it binds a dashboard
+    session."""
+    from server.auth import sign_in_client
+    from server.auth.jwt import mint_token
+    from server.settings import settings
+
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("labelled-note", NOTE, per_item_outcome="labelled")
+    await writes.ok("kept-note", NOTE)
+    w.tokens["l-dashboard"] = mint_token(
+        "l",
+        w.org,
+        [ENG, R1],
+        ["viewer"],
+        ttl_seconds=600,
+        is_service_account=False,
+        session_id=f"s-{uuid4().hex[:8]}",
+        first_party=True,
+        sign_in_client=sign_in_client.DASHBOARD,
+    )
+
+    def limit(value: str) -> None:
+        monkeypatch.setattr(settings, "knowledge_bulk_per_item_default", value)
+        monkeypatch.setattr(settings, "knowledge_recall_per_item_default", value)
+
+    async def got(who: str) -> set[str]:
+        """The rows `who`'s automatic `memory.get` of each key serves."""
+        found = set()
+        for key, more in ROWS.items():
+            body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": key, **more}
+            answer = await w.ok(
+                who,
+                "memory.get",
+                {**body, "include_per_item": True},
+                **{"X-Loom-Read": "automatic"},
+            )
+            if answer["found"]:
+                found.add(key)
+        return found
+
+    async def listed(who: str) -> set[str]:
+        """The rows of `ROWS` `who`'s `memory.list` serves."""
+        body = {"namespace": ENG, "agent": WRITER_AGENT, "include_per_item": True}
+        entries = (await w.ok(who, "memory.list", body))["entries"]
+        return {e["memory_key"] for e in entries} & set(ROWS)
+
+    labelled = {"pricing", "labelled-note"}
+    limit("any")
+    assert await got("xw") == set(ROWS)
+    assert await got("l") == labelled
+    assert labelled <= await listed("l")
+
+    # `off` refuses every caller: l reads none of the rows, and x only the two it wrote.
+    limit("off")
+    assert await got("xw") == {"labelled-note", "kept-note"}
+    assert "pricing" not in await listed("xw")
+    assert "labelled-note" in await listed("xw")
+    assert await got("l") == set()
+    assert not await listed("l")
+    # A dashboard session takes no limit.
+    assert await got("l-dashboard") == labelled
+    assert labelled <= await listed("l-dashboard")
+
+    # `people` admits a person.
+    limit("people")
+    assert await got("l") == labelled
+    assert labelled <= await listed("l")
