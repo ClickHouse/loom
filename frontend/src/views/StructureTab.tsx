@@ -912,9 +912,9 @@ function Vocabulary({
   const identity = orgScope ? { ...current, namespace: ORG_LAYER } : current;
   // How a sentence names the scope: the org at the org scope, never its reserved namespace.
   const where = scopeWords(identity);
-  // At the org scope, each term with the namespaces that copy, hide or shadow it: a read of
-  // the whole org's vocabulary, so asked for only while shown, which the address keeps
-  // (`?reach=1`).
+  // At the org scope, each term the org layer holds a row of with the namespaces that copy,
+  // hide or shadow it: a read of the whole org's vocabulary, so asked for only while shown,
+  // which the address keeps (`?reach=1`).
   const [withReach, setWithReach] = useState(() => orgScope && urlParam("reach") === "1");
   const section = useSection<OntologyList>((signal) => listOntology(identity, { signal, withReach }));
   const { data, setData, error } = section;

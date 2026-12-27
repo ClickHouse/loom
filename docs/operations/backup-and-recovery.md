@@ -1038,15 +1038,20 @@ says; then:
    to the other store's (the `legal_holds` step below); if that step fails it exits 1 with
    no erasure run, and is run again.
    Over the typed records written since the point, it then sends again each Postgres head
-   ClickHouse lacks and closes each active ClickHouse record no head holds, after running
-   the first boot's record copies if the restore predates them ([storage
-   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both. After a
-   Postgres restore, `--apply` also stores in the label removal summary each removal entry
-   a ClickHouse row carries, since ClickHouse keeps the rows published after the point and
-   a row whose entry the restored summary lacks would be read by every reader its removal
-   leaves out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That
-   read scans every table whose rows carry removals, so an applied reconcile of either store
-   runs under the deadline of the republish's bulk statements, not the read timeout.
+   ClickHouse lacks, sends again at its version each head ClickHouse holds with other
+   label columns than its writer's memory row carries
+   ([labels](../architecture/labels.md#every-rewrite-carries-them)), and closes each
+   active ClickHouse record no head holds, after running the first boot's record copies if
+   the restore predates them ([storage
+   layout](../architecture/storage-layout.md#deliveries)); the dry run counts the heads it
+   would send, those sent at their version included, and the records it would close.
+   After a Postgres restore, `--apply` also stores in the label removal summary each
+   removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
+   the point and a row whose entry the restored summary lacks would be read by every
+   reader its removal leaves out
+   ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read scans
+   every table whose rows carry removals, so an applied reconcile of either store runs
+   under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, with

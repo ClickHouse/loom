@@ -8214,10 +8214,10 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
-with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), a
+labelled document's `label`, and with `links` the `graph`, `applied`, `ignored_args` and
+`namespaces_unread_count`. An answer whose `fields` leave out `content` covers the whole
+span in one page, and a `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 

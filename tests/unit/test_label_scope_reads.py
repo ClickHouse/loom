@@ -325,6 +325,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:live_writer_record",
             "server.memory.store.records:supersede_active_record",
             "server.memory.store.records:tombstone_kind_records",
+            "server.memory.store.records_copy:heads_of_keys",
             "server.memory.store.redaction:_key_history",
             "server.memory.store.redaction:profile_keys_built_from",
             "server.memory.store.refusals:_delete_old_vector",
@@ -982,11 +983,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
-        "a Postgres record write's read, under the key's record lock, of the head it replaces "
-        "with its writer's label fields: it folds onto the head only when `admits` passes "
-        "(`records._served_head`), restates over another writer's labelled head "
-        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
-        "label"
+        "a Postgres record write's reads, under the key's record lock, of the head it replaces "
+        "with its writer's label fields and of its own writer's row at the key: it folds onto "
+        "the head only when `admits` passes (`records._served_head`), restates over another "
+        "writer's labelled head (`records._foreign_label`), quotes it in no conflict row when "
+        "either row carries a label, and publishes the head's closed version with the head's "
+        "label and the record with its own writer's"
     ),
     "server.memory.store.records:key_heads": (
         "a finding's keyed head read: its record write decides on every row, and the links "

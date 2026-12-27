@@ -39942,7 +39942,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "with --scope org: a REACH column, the namespaces that copy, hide or shadow each term",
+           "help": "with --scope org: a REACH column, the namespaces that copy, hide or shadow each term the org layer holds a row of",
            "metavar": null
           },
           {

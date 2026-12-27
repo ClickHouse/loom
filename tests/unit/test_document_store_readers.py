@@ -533,7 +533,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # documents a later page of a link-filtered search serves again, those of the sample
     # a source profile preview draws, those of a link audit's sampled owners, and those
     # of the items an entity suggestion's example or an address decision's dry run
-    # names a mention by, each then checked by `visible`
+    # names a mention by, each then checked by `visible`; and those a source profile
+    # preview reads once a chunk is planned, of items it checked before it read their
+    # text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._readable_heads",
@@ -542,6 +544,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile.preview",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
     ),
