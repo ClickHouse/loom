@@ -257,7 +257,12 @@ def _span(lines: list[str], row: _Declaration) -> str:
     return "\n".join(s.strip() for s in block if s.strip() and not s.lstrip().startswith("//"))
 
 
-def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str]]:
+class SliceSite(NamedTuple):
+    path: str
+    exclusive: bool
+
+
+def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, SliceSite]]:
     # Raw literals and block comments can contain convincing code at line starts.
     if "`" in text or "/*" in text:
         return
@@ -276,6 +281,7 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str]]:
         return
     lines = text.replace("\r\n", "\n").split("\n")
     structs = {r.qualified: _span(lines, r) for r in rows if r.kind == "struct"}
+    single = sum(r.kind in ("function", "method") for r in rows) == 1
     for r in rows:
         if r.kind != "function" or not (method := _span(lines, r)):
             continue
@@ -305,10 +311,16 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str]]:
                 and guard + " bool" in structure
                 and pattern + " *regexp.Regexp" in structure
             ):
-                yield value, suffix[1].lower()
+                # A verified branch is positive evidence. Only a complete
+                # method with no competing functions can rule out another order.
+                remaining = body[match.end() :]
+                exclusive = single and remaining in ("", "\nreturn false\n}", "\nreturn true\n}")
+                yield value, suffix[1].lower(), SliceSite(r.path, exclusive)
 
 
-def slice_sites(catalog: FileCatalog, sources: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
+def slice_sites(
+    catalog: FileCatalog, sources: Mapping[str, str]
+) -> Iterator[tuple[str, str, SliceSite]]:
     if not all(path.endswith(".go") for path in sources):
         return
     grouped: dict[str, list[_Declaration]] = defaultdict(list)
@@ -317,5 +329,4 @@ def slice_sites(catalog: FileCatalog, sources: Mapping[str, str]) -> Iterator[tu
             grouped[row.path].append(row)
     for path, text in sources.items():
         if "MatchString(" in text and "Index(" in text:
-            for value, part in _sites(text, grouped[path]):
-                yield value, part, path
+            yield from _sites(text, grouped[path])

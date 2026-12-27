@@ -754,3 +754,35 @@ def test_a_comment_is_not_a_second_method():
     assert not catalog.shortlist(_REVERSED, expected_commit=_HEAD)
     local = catalog.with_sources(sources, expected_commit=_HEAD)
     assert local and not local.shortlist(_REVERSED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("operation", ["MatchString(path)", "Match([]byte(path))"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file removes the extension from the path after matching the path?",
+        "Where does the matcher remove the extension after matching the path?",
+    ],
+)
+def test_a_later_branch_can_match_before_removal(operation, question):
+    suffix = """    path := readPath(input)
+    if !m.pattern.MatchString(path) {
+        return false
+    }
+    if pos := strings.LastIndex(path, "."); pos != -1 {
+        path = path[:pos]
+    }
+    return path != ""
+}
+"""
+    source = _DISPATCH.partition("    return false\n}")[0] + suffix.replace(
+        "MatchString(path)", operation
+    )
+    catalog, sources = _files(source)
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and view.shortlist(question, expected_commit=_HEAD) == (_PATH,)
+        assert view.shortlist(_ASK, expected_commit=_HEAD) == (_PATH,)
