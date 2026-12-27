@@ -165,11 +165,11 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
     """Fails when a bound the check compares a target with is missing from `RELEASES`, or
     a release is missing from the target line or the upgrade guide's rollback section."""
     source = Path(doctor_rollback.__file__).read_text()
-    bounds = {*re.findall(r"target_schema < (\w+_MIGRATION)", source)}
-    bounds.add("LINK_CHECK_LABELS_MIGRATION")  # at or above it, the target line alone
+    # Below each bound a line runs; at or above the last one, the target line alone.
+    bounds = {*re.findall(r"target_schema (?:<|>=) (\w+_MIGRATION)", source)}
     covered = {migration for migration, _what in doctor_rollback.RELEASES}
     assert {getattr(doctor_rollback, name) for name in bounds} == covered
-    monkeypatch.setattr(instances, "schema_version", lambda: LINK_CHECK_LABELS_MIGRATION)
+    monkeypatch.setattr(instances, "schema_version", lambda: KEPT_SIDES_MIGRATION)
     detail = doctor_rollback._target_line(BELOW)[2]
     guide = Path(__file__).parents[2] / "docs" / "operations" / "upgrades.md"
     section = guide.read_text().split("### Rolling back below the label releases\n", 1)[1]
@@ -370,8 +370,17 @@ def test_unread_derived_rows_fail() -> None:
     assert grade == FAIL and detail.startswith("could not read the derived rows")
 
 
-def _block(n: int) -> dict[str, Any]:
-    return {"org": "acme", "namespace": "notes~derived", "agent": "a", "block_key": f"k{n:03d}"}
+def _block(n: int, **identity: str) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "notes~derived",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "block_key": f"k{n:03d}",
+        **identity,
+    }
 
 
 def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
@@ -382,9 +391,23 @@ def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
     grade, detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"]
     assert grade == FAIL
     assert detail.startswith("1 working-memory block(s) are stored in a derived shadow")
-    assert "acme/notes/a/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
+    assert "acme/notes/a/-/-/-/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
     blocks = [sql for sql in ch.sent if "block_key" in sql and sql not in ch.kept_sent]
     assert len(blocks) == 1 and "tombstoned_at IS NULL" in blocks[0]
+
+
+def test_a_block_is_named_by_the_identity_its_delete_takes() -> None:
+    """Fails when two blocks that share a key under different people or runs print as one
+    name, or when a name leaves out a field `working_memory.delete` needs to find it."""
+    ch = FakeCH(
+        blocks=[
+            {**_block(1, user_id="ana"), "total": 2},
+            {**_block(1, session_id="s1", run_id="cc-s1"), "total": 2},
+        ]
+    )
+    detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"][1]
+    assert "org/namespace/agent/user_id/session_id/run_id/block_key" in detail
+    assert "acme/notes/a/ana/-/-/k001, acme/notes/a/-/s1/cc-s1/k001" in detail
 
 
 def test_blocks_past_the_read_are_counted() -> None:
@@ -437,7 +460,7 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
     ch = FakeCH(blocks=[_block(9)])
     grade, detail = doctor_rollback._labelled_blocks_line(ch)[1:]
-    assert grade == FAIL and "acme/notes/a/k001" in detail
+    assert grade == FAIL and "acme/notes/a/-/-/-/k001" in detail
     assert ch.sent == []  # the ClickHouse copy is never read
 
 
@@ -1094,6 +1117,100 @@ def test_below_the_reader_release_a_shadow_row_fails_with_its_count() -> None:
     grade, detail = _lines(BELOW, ch)["rollback_label_state"]
     assert grade == FAIL and detail.startswith("1 shadow row(s)")
     assert sorted(ch.tables) == sorted(LABELLED_TABLES)
+
+
+def _no_postgres(read: Any) -> Any:
+    """The lines that open their own Postgres connection (the blocks' read) fail apart."""
+    raise ConnectionError("connection refused")
+
+
+@pytest.mark.parametrize(("shadow", "removed"), [(1, 0), (0, 2)])
+def test_under_postgres_a_labelled_row_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch, shadow: int, removed: int
+) -> None:
+    """Fails when a shadow row or a row with removal entries the Postgres authority
+    committed, which ClickHouse has not received yet, leaves the line passing."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == doctor_rollback._PG_LABELLED_STATE:
+            return [{"shadow_rows": shadow, "reach_removed_rows": removed}]
+        return []
+
+    out = doctor_rollback.rollback_checks(
+        BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0, pg_query=twin
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
+    assert grade == FAIL
+    held = f"Postgres holds {shadow} shadow row(s) and {removed} row(s) with removal entries"
+    assert f"{held} ClickHouse may lack" in detail
+
+
+def test_under_postgres_the_rows_clickhouse_may_lack_are_counted_first() -> None:
+    """Fails when ClickHouse is counted before Postgres: a row delivered between the two
+    reads would be in neither count, and the line would pass while it exists."""
+    order: list[str] = []
+    ch = FakeCH()
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("clickhouse")
+        return ch(sql, params)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert sql == doctor_rollback._PG_LABELLED_STATE
+        order.append("postgres")
+        return [{"shadow_rows": 0, "reach_removed_rows": 0}]
+
+    assert doctor_rollback._label_state_line(query, twin)[1] == PASS
+    assert order[0] == "postgres" and order.count("clickhouse") == len(LABELLED_TABLES) + 1
+
+
+def test_under_postgres_the_label_state_count_waits_the_scan_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of every working-memory block and of the undelivered rows is
+    cut at the diagnostic bound of a few seconds: on a large deployment the line would
+    fail on every run. The other Postgres reads keep that bound."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 321.0)
+    waited: dict[str, float | None] = {}
+
+    class Conn:
+        def __init__(self, statement_s: float | None) -> None:
+            self.statement_s = statement_s
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            waited[sql] = self.statement_s
+            if sql == doctor_rollback._PG_LABELLED_STATE:
+                return [{"shadow_rows": 0, "reach_removed_rows": 0}]
+            return []
+
+    def pg_read(read: Any, *, statement_s: float | None = None) -> Any:
+        import asyncio
+
+        return asyncio.run(read(Conn(statement_s)))
+
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
+    doctor_rollback.rollback_checks(BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0)
+    assert waited[doctor_rollback._PG_LABELLED_STATE] == 321.0
+    assert waited[doctor_rollback._PG_ITEM_LABEL_SET] == doctor._DOCTOR_PG_STATEMENT_S
+
+
+def test_under_postgres_an_unread_labelled_head_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == doctor_rollback._PG_LABELLED_STATE:
+            raise ConnectionError("connection refused")
+        return []
+
+    out = doctor_rollback.rollback_checks(
+        BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0, pg_query=twin
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
+    assert grade == FAIL and detail.startswith("could not read the labelled state")
 
 
 def test_below_the_reader_release_a_default_label_fails() -> None:

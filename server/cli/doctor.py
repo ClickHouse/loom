@@ -565,10 +565,16 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
 
 
 _DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+# not a setting: the share of that bound a statement may take; the rest opens the session
+_DOCTOR_PG_STATEMENT_S = 5.0
 
 
-def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
-    """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
+def _doctor_pg_read[T](
+    read: Callable[[Any], Awaitable[T]], *, statement_s: float = _DOCTOR_PG_STATEMENT_S
+) -> T:
+    """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
+    `statement_s` seconds and the whole read by that and the time left to open the session
+    (`_DOCTOR_PG_READ_S` in all for the default)."""
     import asyncio
 
     from server.core import pg
@@ -580,12 +586,13 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
             await connect_declared(
                 ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
             )
-            async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
                 return await read(conn)
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
+    opening_s = _DOCTOR_PG_READ_S - _DOCTOR_PG_STATEMENT_S
+    return asyncio.run(asyncio.wait_for(go(), timeout=statement_s + opening_s))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:

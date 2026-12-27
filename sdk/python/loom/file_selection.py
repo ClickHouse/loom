@@ -12,6 +12,7 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_intent import command_text
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -268,7 +269,10 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     """A name only in the target of a later action may identify the wrong file."""
     # In "find the batch exporter that writes to the ledger", a file named
     # ledger needs some declaration evidence for the exporter itself.
-    if description := _DESCRIBED.match(query) or _WALK.fullmatch(query):
+    # A request preface must not hide the subject. Strip it for this veto
+    # only, since two bare words can also match a file and a declaration.
+    command = command_text(query)
+    if description := _DESCRIBED.match(command) or _WALK.fullmatch(command):
         subject = _parts(description[1])
         if (
             len(subject) >= 2
@@ -679,6 +683,28 @@ def _dependencies(
     return tuple(names)
 
 
+def _independent_name(query: str, row: Mapping[str, Any], leaf: str, terms: set[str]) -> bool:
+    """A lower-ranked declaration needs more than its module name in prose."""
+    # A two-word topic may spell one identifier with no camel-case break.
+    if joined := re.fullmatch(r"([A-Za-z]+)[\s-]+([A-Za-z]+)[?.!]?", query.strip()):
+        if leaf.strip("_").lower() == (joined[1] + joined[2]).lower().removesuffix("s"):
+            return True
+    stem = _root(PurePosixPath(row["path"]).stem.strip("_"))
+    member = terms & _parts(leaf)
+    if stem in terms:
+        return bool(member - {stem}) or bool(re.search(rf"\b{re.escape(leaf)}\b", query))
+    if row["kind"] not in ("class", "class_skeleton"):
+        return True
+    # A class header has no action to corroborate a loose match. Check
+    # consecutive words in the query as well as in the type name.
+    name = _spelling(leaf, all_words=True)
+    for phrase in re.split(r"[^\s\w-]+", query):
+        words = tuple(_root(word) for word in re.findall(r"\w+", phrase))
+        if any(words[i : i + len(name)] == name for i in range(len(words) - len(name) + 1)):
+            return True
+    return False
+
+
 def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     words = re.findall(r"\b[A-Za-z]{3,}\b", query)
     names = {r["path"]: pair for r in rows if r["path"] in files and (pair := _python_names(r))}
@@ -726,7 +752,17 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
             matches.append(path)
     if explicit:
         return tuple(explicit) if len(explicit) == 1 else ()
-    return tuple(matches) if len(matches) == 1 else ()
+    if len(matches) != 1:
+        return ()
+    path = matches[0]
+    owner, leaf = names[path]
+    # Apply the veto after checking for rivals. Rejecting a weak match
+    # must not promote another candidate.
+    if not owner and path != rows[0]["path"]:
+        row = next(r for r in rows if r["path"] == path)
+        if not _independent_name(query, row, leaf, terms):
+            return ()
+    return (path,)
 
 
 def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:

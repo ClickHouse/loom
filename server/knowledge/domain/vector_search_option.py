@@ -4,8 +4,9 @@ prints, and what a viewer of the status may see.
 
 A set names one of the four methods, `brute_force` (the class's scan method, named in
 the reply) or `default` (the scope's override cleared, so it reads the class default
-and follows a later change of it). A scope is `''` (the whole namespace) for every
-class, or `agent:<agent>` for conversations.
+and follows a later change of it), what a documents scope reads while its graph cannot
+serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class, or
+`agent:<agent>` for conversations.
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -39,6 +40,9 @@ from server.settings import (
 )
 
 RequestedMethod = Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]
+# What a documents scope reads while its graph cannot serve: its coded copy, through its
+# clusters once they are verified, or a full-precision scan.
+RequestedFallback = Literal["copy", "exact"]
 # The warnings a dry run or a scope's status gives; a change that adds one widens this.
 WarningCode = Literal[
     "below_min_size",
@@ -77,6 +81,11 @@ _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
 }
 
 # Refusals of a set, raised before any write.
+NOTHING_TO_SET: Final = "Name a method, a fallback or both."
+FALLBACK_NOT_OFFERED: Final = (
+    "Only document namespaces read a coded copy when their graph cannot serve; other "
+    "scopes take the exact path."
+)
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
 # An agent's conversations are a partition of the namespace's conversation graph, which
@@ -131,6 +140,8 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# A graph past the class's scan threshold whose coded copy is not clustered and verified.
+REASON_COPY_NOT_CLUSTERED: Final = "copy_not_clustered"
 # A documents whole-namespace scope that follows the class default, a graph, with no
 # build asked for: below the graph minimum (the read path's `below_min_size`), or past
 # it while a source of the namespace has not completed its first full listing or while
@@ -241,6 +252,11 @@ DETAIL: Final[Mapping[str, str]] = {
     REASON_DELETES_PENDING: (
         "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "
         "into their clusters."
+    ),
+    REASON_COPY_NOT_CLUSTERED: (
+        "The namespace holds at least {rows} rows ({setting}): its graph serves once its "
+        "coded copy is clustered and passes its recall check, so a search the graph "
+        "cannot serve reads the nearest clusters; {serving} serves until then."
     ),
     KEPT_BY_UPGRADE: (
         "Kept on {configured} by the upgrade although past the minimum size; choose the "
@@ -575,6 +591,7 @@ VIEWER_FIELDS: Final = frozenset(
         "detail",
         "progress",
         "recall",
+        "fallback",
         "warnings",
     }
 )

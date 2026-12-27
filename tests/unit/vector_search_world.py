@@ -113,6 +113,10 @@ class World:
         # tables.
         self.managed = False
         self.service_parts = 0
+        # The `total` each row's detail records, by (namespace, slot): a copy's live rows.
+        self.totals: dict[tuple[str, str], int] = {}
+        # The namespace's searches of the last day, and those its fallback answered.
+        self.searches: tuple[int, int] | Exception = (0, 0)
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -226,11 +230,13 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         if spec != DOCUMENT_INDEX:
             return index_state.SlotValues(w.values(spec))
         asked = vi.index_state(w.row).asks_graph()
+        vectors = {key: index_state.SlotVectors(MODEL, n) for key, n in w.totals.items()}
         return index_state.SlotValues(
             w.values(spec),
             w.serving_graphs(spec),
             w.upgraded,
             w.moves(spec),
+            vectors,
             graphs={NS} if asked else (),
             waiting=w.waiting,
         )
@@ -343,6 +349,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "written_7d", written_7d)
+    monkeypatch.setattr(repo, "fallback_searches", lambda *a, **k: _value(w.searches))
     monkeypatch.setattr(memory_build, "graph_rows", graph_rows)
     monkeypatch.setattr(class_index_build, "graph_rows", class_graph_rows)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))

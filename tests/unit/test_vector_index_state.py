@@ -375,6 +375,7 @@ _BUILD_ROW = (
     "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, written_at) "
     "SELECT {org:String}, {ns:String}, 'build', 'building', {detail:String}, now64(3)"
 )
+_CLUSTERS_ROW = _BUILD_ROW.replace("'build', 'building'", f"'{vi.CLUSTERS}', 'clustering'")
 _FILL_STARTED = "SELECT toString(now64(3, 'UTC') - toIntervalSecond({ago:Int32})) AS t"
 
 
@@ -637,11 +638,60 @@ async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
     assert db.statements() == [pg_state.STATE]
 
 
+# Copy rows of two orgs that share namespace names, and another slot of a named pair.
+_PAIRED_ROWS = [
+    ("o", "a", "copy/documents", '{"total": 1}'),
+    ("o", "b", "copy/documents", '{"total": 2}'),
+    ("p", "a", "copy/documents", '{"total": 3}'),
+    ("p", "b", "copy/documents", '{"total": 4}'),
+    ("o", "a", vi.METHOD, "{}"),
+]
+_PAIRS = [("o", "a"), ("p", "b")]
+
+
+def _paired(read: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
+    return sorted((r["org"], r["namespace"], r["detail"]["total"]) for r in read)
+
+
+@needs_clickhouse
+async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path) -> None:
+    """A read of (org, namespace) pairs gives the rows of those namespaces alone: not a
+    pair's namespace name in another org, nor another slot. No pair reads nothing."""
+    ch = _Local(tmp_path)
+    for org, ns, slot, detail in _PAIRED_ROWS:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, 'ready', "
+            "{detail:String}, now64(3)",
+            org=org,
+            ns=ns,
+            slot=slot,
+            detail=detail,
+        )
+    kept = KeptCH(tmp_path)
+    copy = ["copy/documents"]
+    read = await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=_PAIRS, ch=kept)
+    assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
+    assert await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=[], ch=kept) == []
+
+
+async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, detail in _PAIRED_ROWS:
+        db.put(org, ns, slot, vi.READY, json.loads(detail))
+    read = await index_state.read_slots(DOCUMENT_INDEX, ["copy/documents"], pairs=_PAIRS)
+    assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
+    assert db.statements() == [pg_state.PAIR_SLOT_ROWS]
+
+
 @needs_clickhouse
 def test_the_wait_is_what_is_left_of_the_fill_limit(tmp_path: Path) -> None:
     """On ClickHouse's clock: nothing with no build row, nothing when the last fill
     started longer ago than a fill statement may run, the rest of the limit otherwise,
-    and the whole limit when the fill start cannot be read."""
+    and the whole limit when the fill start cannot be read. A graph namespace's clusters
+    build stamps its starts on its `clusters` row, which is waited out the same way."""
     ch = _Local(tmp_path)
 
     def wait(*namespaces: str) -> float:
@@ -666,6 +716,9 @@ def test_the_wait_is_what_is_left_of_the_fill_limit(tmp_path: Path) -> None:
     assert wait("garbled") == float(vi.FILL_TIME_LIMIT_SECONDS)
     ch.run(_BUILD_ROW, org="other", ns="old", detail=ch.state()[("recent", "build")]["detail"])
     assert wait("old") == 0.0  # another org's build of the same namespace name
+    started = ch.run(_FILL_STARTED, ago=80)[0]["t"]
+    ch.run(_CLUSTERS_ROW, org="o", ns="graph", detail=json.dumps({vi.FILL_STARTED_AT: started}))
+    assert 30.0 <= wait("graph") <= 40.0
 
 
 _METHOD_AHEAD = _METHOD_ROW.replace("toIntervalSecond({at:Int32})", "toIntervalHour({at:Int32})")
@@ -1053,9 +1106,10 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
     assert await pg_state.org_build_states(bad) == []
     assert await pg_state.build_state("o", bad) == vi.index_state({"org": "o", "namespace": bad})
     assert await pg_state.pending_drops(bad) == []
-    assert await pg_state.fill_wait_seconds(bad, None, slot=vi.BUILD, limit_s=60) == 0.0
-    assert await pg_state.fill_wait_seconds("o", [bad], slot=vi.BUILD, limit_s=60) == 0.0
+    assert await pg_state.fill_wait_seconds(bad, None, slots=(vi.BUILD,), limit_s=60) == 0.0
+    assert await pg_state.fill_wait_seconds("o", [bad], slots=(vi.BUILD,), limit_s=60) == 0.0
     assert await pg_state.read_slots([vi.BUILD], org="o", namespace=bad) == ([], 0)
+    assert await pg_state.read_slots([vi.BUILD], pairs=[("o", bad), (bad, "n")]) == ([], 0)
     await pg_state.write_method(bad, "ns", vi.HNSW, actor="a")
     await pg_state.write_reset("o", [bad], detail="{}", actor="a")
     await pg_state.write_build("o", bad, vi.BUILDING, detail="{}", actor="a")
@@ -1064,6 +1118,8 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
     assert sent == []
     with pytest.raises(ValueError):
         await pg_state.read_slots([vi.BUILD], namespace="a")  # a namespace of no org
+    with pytest.raises(ValueError):
+        await pg_state.read_slots([vi.BUILD], org="o", pairs=[("o", "a")])
     assert sent == []
 
     # the storable names are reset once each, and an actor Postgres cannot store is blank

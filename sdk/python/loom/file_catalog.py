@@ -11,6 +11,7 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
+from loom.file_intent import command_text
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
@@ -130,7 +131,7 @@ class FileCatalog:
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
-        return paths if paths and can_use_sources(query, paths, self) else ()
+        return paths if paths and can_use_sources(command_text(query), paths, self) else ()
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str

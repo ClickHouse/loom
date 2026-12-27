@@ -665,7 +665,10 @@ strong links first, and counts the rest as capped.
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
 one person's assertion is written or retracted beside another person's of the same
-class. Each assertion passes the registry as above; the per-item cap does not apply. An
+class. Each assertion passes the registry as above; the per-item cap does not apply.
+With `relabel` it also writes again each other row of the owner, tombstones too, that
+carries other label columns than the item's, at a new version with the item's and its
+writer and payload kept. An
 agent's finding, a record of a schema that declares `link`
 ([findings as links](../features/memory/writing.md#findings-as-links)), is owned by its
 record's address, `record:<namespace>/<schema>/<key>`. A record write asserts the agent's
@@ -1577,18 +1580,38 @@ refuses it, as for every other read that serves a copy.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
-keyed head read of the records for every finding address of the batch and one schema read
-per distinct schema, gathered, and neither when the batch holds no finding address. The
-record is a live node of kind `record` in its own namespace, titled with its title
-field's text (at most 200 characters) or `<schema>/<key>`. It resolves only in a
-namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record)
-whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
-record's own label columns are not read), only for a token not bounded to one user, since
-records are keyed with no user, and only while the record is active. Otherwise, and when
-either read fails, the finding's links are dropped and the read still answers; when a read
-fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
-when its record resolves in the row's namespace, which then counts as the namespace of an
-item asserting the link the reader may read.
+keyed read of the records for every finding address of the batch and one schema read per
+distinct schema, gathered, and neither when the batch holds no finding address. The record
+is a live node of kind `record` in its own namespace, titled with its title field's text
+(at most 200 characters) or `<schema>/<key>`. It resolves only in a namespace of the
+reader's own (`scope.namespaces`: a finding address names its namespace), only for a token
+not bounded to one user, since records are keyed with no user, only while the record is
+active, and only to the version the namespace itself holds that the reader's label scope
+admits (`memory_records.target_records`): the read takes the label condition over the
+namespaces' own rows, so a record that carries a removal the reader does not hold resolves
+nothing, and a version in the namespace's derived shadow is never read. Under the Postgres
+authority the read takes the namespaces' heads, each judged by its writer's memory row at
+the key, as the record write judges the head it folds onto. Otherwise, and when either
+read fails, the finding's links are dropped and the read still answers; when a read fails,
+`degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept when its
+record resolves in the row's namespace, which then counts as the namespace of an item
+asserting the link the reader may read.
+
+A finding's links come only from the version of its record the namespace itself holds.
+A record write asserts the agent's link only while the version it stored is that version
+(`findings.record_written`), and the link row copies that version's removals with
+`label_set_id = 0`. The write decides on that version whatever its writer's label scope
+admits, as every write decides on the rows it replaces: a version hidden from its writer
+still moves the agent's link and retracts the stale confirmations, which a reader who
+holds its entries would otherwise resolve against it. A confirmation reads the same
+version under the person's label scope, before the finding's lease and again under it,
+answers a hidden or missing one with the one 404 body of a missing finding, and copies its
+removals onto the person's link. An equal assertion writes no row, so both then write
+again every other row of the finding that carries other removals, with that version's,
+at a new version and with its writer and payload kept (`assert_exact` with `relabel`): a
+rewrite by the same user leaves no row with the removals of the version that last
+changed its payload. A link is served only while both its row and its record pass the
+reader's label scope.
 
 A decision's address, and a version's, resolves the same way to the extractor's mined
 decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
@@ -1597,12 +1620,14 @@ gathered with the findings read, and none when the batch holds no decision addre
 decision is a live node of kind `decision` in the namespace that stores it, titled with
 the outcome of the version it names (at most 120 characters; none for a decision whose
 row is `high`), of the source class its record stores (`imported` for a record that
-stores none, so its text is fenced as copied). It resolves under the same conditions as
-a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
-the decision holds an active record and, for a version, that version is held; a decision
-whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
-resolves in the row's namespace. When a read fails, the decision links are dropped and
-`degraded` names `knowledge: decisions_unread`
+stores none, so its text is fenced as copied). It resolves in a namespace of the reader's
+own, only for a token not bounded to one user, while the extractor's row is served (not
+deleted, tombstoned or marked wrong), the decision holds an active record and, for a
+version, that version is held; a decision whose rows live in a mirror resolves nothing. A
+decision's own label columns are not read: it resolves only in a namespace whose rows the
+reader's label scope leaves none out of (`LabelScope.leaves_out`). A lineage row is kept
+when its decision resolves in the row's namespace. When a read fails, the decision links
+are dropped and `degraded` names `knowledge: decisions_unread`
 ([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors

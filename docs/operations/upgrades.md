@@ -4326,19 +4326,20 @@ carry removals (migration 420), the release that checks a label's per-item entri
 (migration 427), the release that records per-item reads (migration 435), the release
 whose writes keep a row's per-item entries (migration 463), the release that stores task
 and run lines with their per-item entries (migration 466), the release that stores a
-question's line and readers (migration 468) and the release whose link target checks
-carry removals (migration 475). A build below migration 427 serves a row whose
-label carries items to every reader its other entries admit; a build below the derived
-release serves a thread title, a link, a facet or a derivation record that carries
-removals to every reader of its namespace; a build below the block release reads a block
-under its namespace alone; a build below the writing release stores a bot's write without
-the label its reads call for; a build below the reading release serves labelled rows to
-every reader of the namespace. The lines below say what a build below each later release
-does. A target at or above migration 475 gets the target line alone. Before any rollback,
-run the check on the build you roll back from, with the target build's schema version:
-the number of its last migration, the highest-numbered file in that release's
-`schemas/migrations/`, which its processes write into `loom.instances` as
-`schema_version`:
+question's line and readers (migration 468), the release whose link target checks
+carry removals (migration 475) and the release that leaves a person's kept version
+beside the shared version of its key (migration 477). A build below migration 427
+serves a row whose label carries items to every reader its other entries admit; a build
+below the derived release serves a thread title, a link, a facet or a derivation record
+that carries removals to every reader of its namespace; a build below the block release
+reads a block under its namespace alone; a build below the writing release stores a
+bot's write without the label its reads call for; a build below the reading release
+serves labelled rows to every reader of the namespace. The lines below say what a build
+below each later release does. A target at or above migration 477 gets the target line
+alone. Before any rollback, run the check on the build you roll back from, with the
+target build's schema version: the number of its last migration, the highest-numbered
+file in that release's `schemas/migrations/`, which its processes write into
+`loom.instances` as `schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4367,14 +4368,17 @@ Follow its lines:
   the rollback is done. Both flags are refused without `--rollback-to`.
 - `rollback_label_state`, below the reading release, fails while a shadow row, a row with
   removal entries or a namespace default label exists. It reads every row of the labelled
-  tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Declassify or erase
-  that state first, or roll forward instead.
+  tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Under the Postgres
+  authority it first counts, with the same wait, the memory and document rows Postgres
+  has not yet delivered to ClickHouse and every working-memory block, which only Postgres
+  holds. Declassify or erase that state first, or roll forward instead.
 - `rollback_labelled_blocks`, below the block release, fails while a working-memory block
   is stored in a shadow, read from Postgres under the Postgres authority, and names each
-  block as `<org>/<namespace>/<agent>/<block_key>`, the first 20 of them before it counts
-  the rest. The older build does not read such a block, and its next write to the block
-  drops the block's earlier text. Roll forward instead, or delete those blocks
-  (`working_memory.delete`) first. On ClickHouse it waits up to
+  block as `<org>/<namespace>/<agent>/<user_id>/<session_id>/<run_id>/<block_key>`, the
+  first 20 of them before it counts the rest. The older build does not read such a block,
+  and its next write to the block drops the block's earlier text. Roll forward instead, or
+  delete those blocks first: `working_memory.delete` takes each one's namespace, agent,
+  user_id, session_id, run_id and block_key. On ClickHouse it waits up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_derived_state`, below the derived release, fails while a derived row in
   ClickHouse, or a thread head in Postgres under its authority, carries removals. Title

@@ -163,6 +163,41 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     assert after == []
 
 
+async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_superseded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow row a failed supersede left live beside a newer version of its
+    key under the target is written over that version, which would serve the older text
+    and lose the newer write without an error, or is left live, which every later dry run
+    would select again under a confirm that never declassifies it."""
+    row = _row(5)
+    current = SimpleNamespace(version=5, tombstoned_at=None)
+    newer = SimpleNamespace(version=7, tombstoned_at=None)
+    after: list[str] = []
+    superseded: list[tuple[list[Any], str]] = []
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[0]: newer, keys[1]: current}
+
+    async def unexpected(*a: Any, **kw: Any) -> None:
+        after.append("written")
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        superseded.append((rows, op))
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(declassify_places, "queue_written", unexpected)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
+    assert after == []
+    assert superseded == [([current], "governance.declassify")]
+
+
 async def test_a_memory_row_counts_once_its_version_landed(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

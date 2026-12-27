@@ -397,6 +397,21 @@ async def test_a_graph_a_build_keeps_serving_is_read_and_counted_from_postgres(
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 
+async def test_a_clusters_build_that_keeps_its_graph_serving_is_read_from_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """Postgres's state read flags a `clusters` row whose build keeps the namespace's
+    graph serving until the clusters verify (`vi.GRAPH_KEPT`), which the cached state
+    names in `serving_graphs` as it does from ClickHouse's detail; a `clusters` row
+    without it is not flagged."""
+    db.put(ORG, "a", vi.CLUSTERS, vi.QUEUED, {vi.GRAPH_KEPT: True})
+    db.put(ORG, "b", vi.CLUSTERS, vi.CLUSTERING, {"method": vi.IVF})
+
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values.serving_graphs == {("a", vi.CLUSTERS)}
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
 async def test_an_indexed_namespace_holds_a_method_when_postgres_holds_its_row(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -4,6 +4,7 @@ namespace; an answer of many rows reads each target's lapsed removals once."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,8 +31,11 @@ def reach(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, Role], bool]:
     return held
 
 
-def _row(**cols: Any) -> dict[str, Any]:
-    return {"namespace": "team~derived", "input_namespaces": [], "reach_removed": [], **cols}
+def _row(**cols: Any) -> SimpleNamespace:
+    """A served row as the reads pass it: its namespace and label columns as attributes."""
+    return SimpleNamespace(
+        **{"namespace": "team~derived", "input_namespaces": [], "reach_removed": [], **cols}
+    )
 
 
 async def test_none_for_an_unlabelled_row(reach: dict[tuple[str, Role], bool]) -> None:
