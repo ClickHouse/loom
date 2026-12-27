@@ -2211,9 +2211,9 @@ _JUDGE_FIX: Final[Mapping[str, str]] = {
     "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
     "answer_judge_model to a model whose provider key is set.",
     "same_family": "Set a judge model of another family than the assistant's with `loom "
-    "settings set answer_judge_model <model>`: a model whose name starts with claude is "
-    "anthropic's, with gpt, o1, o3, o4 or chatgpt openai's, and any other is of the "
-    "provider it runs on.",
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is of "
+    "the anthropic family, one whose name starts with gpt, o1, o3, o4 or chatgpt is of the "
+    "openai family, and any other model is of the provider it runs on.",
     "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
     "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
     "online-judge, write its snapshot with --mode snapshot, and set "

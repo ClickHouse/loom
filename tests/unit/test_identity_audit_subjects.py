@@ -56,7 +56,6 @@ from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
-from server.transport import post_rows
 from tests.unit.ch_fake import RecordingCH
 
 ISSUER = "https://tokens.acme.example/users"
@@ -105,7 +104,7 @@ def _subject(name: str, sent: Sent, answer: Any) -> dict[str, Any]:
     assert op.audit
     asked = sent if isinstance(sent, BaseModel) else op.input_model(**sent)
     body = answer.model_dump(mode="json") if isinstance(answer, BaseModel) else answer
-    subject = post_rows._audit_subject(op, asked, body)
+    subject = audit.op_subject(op, asked, body)
     stored: dict[str, Any] = json.loads(json.dumps(subject, sort_keys=True))
     return stored
 

@@ -28,7 +28,7 @@ from server.erasure.store import speaker_items
 from server.memory.app import decision_versions_read as dvr
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import MemoryKey
+from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import record_rewrites
@@ -255,7 +255,7 @@ async def test_a_rewrite_clearing_the_persons_keys_deletes_only_the_conflicts_ho
     ]
 
 
-E_KEY = (NS, sd.EXTRACTOR_AGENT, "-", "-", "k1")
+E_KEY = (NS, EXTRACTOR_AGENT, "-", "-", "k1")
 P_KEY = (NS, "planner", "-", "-", "k1")
 _EXTRACTOR = E_KEY[1:4]
 _PLANNER = P_KEY[1:4]
@@ -412,4 +412,4 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     for k in (E_KEY, P_KEY):
         assert await sd.scrub_versions("acme", k, judged[k].scrub, redacted_by="erasure") == 0
     assert stamped == [(E_KEY, ["e0"], "e1"), (P_KEY, ["p0"], "p1")]
-    assert redacted == [(f"m-{sd.EXTRACTOR_AGENT}", 10), ("m-planner", 12)]
+    assert redacted == [(f"m-{EXTRACTOR_AGENT}", 10), ("m-planner", 12)]

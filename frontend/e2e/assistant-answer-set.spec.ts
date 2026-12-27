@@ -110,7 +110,7 @@ test("an ask reads the home's default set within what the person reads, and a ch
   await page.getByRole("textbox", { name: "Question" }).fill("What changed?");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
   await expect(page.getByRole("list", { name: "Conversation" })).toContainText("Here is what changed.");
-  expect(asked[0]?.loom).toEqual({ namespaces: ["docs-public"] });
+  expect(asked[0]?.loom).toEqual({ citation_retry: true, clarify: true, namespaces: ["docs-public"] });
 
   await chip(page).click();
   await popover(page).getByRole("checkbox", { name: "Release notes" }).click();

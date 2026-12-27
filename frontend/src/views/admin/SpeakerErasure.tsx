@@ -594,7 +594,7 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [erasing, setErasing] = useState(false);
-  const exportFile = useExportFile(SPEAKER_PREVIEW_MS);
+  const exportFile = useExportFile();
   // Why Export person data opened no file (the browser's save picker refused it).
   const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choices>({

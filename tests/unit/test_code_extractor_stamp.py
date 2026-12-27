@@ -282,6 +282,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "TypeScript / JavaScript type, value and member reference edges, the "
         "TypeScript lane's own; applied by the same targeted backfill as lang_typescript.py"
     ),
+    "lang_typescript_locals.py": (
+        "Lexically scoped declarations, applied by the same targeted backfill as lang_typescript.py"
+    ),
     "lang_typescript_nodes.py": (
         "TypeScript / JavaScript syntax-tree helpers the TypeScript parser walks "
         "with; applied by the same targeted backfill as lang_typescript.py"
@@ -411,6 +414,7 @@ def test_stage_partition_is_pinned() -> None:
             "edges_treesitter.py",
             "tree_walk.py",
             "registration.py",
+            "ts_call_sites.py",
             "ts_receivers.py",
             "py_receivers.py",
             "py_member_reads.py",
@@ -453,6 +457,7 @@ def test_stage_partition_is_pinned() -> None:
         "tokenize.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -479,6 +484,7 @@ def test_stage_partition_is_pinned() -> None:
         "spans.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -499,6 +505,7 @@ def test_stage_partition_is_pinned() -> None:
         "spans.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",

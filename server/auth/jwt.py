@@ -291,6 +291,10 @@ class AuthorizationClaims:
     # token. A `read_only` one holds `roles`, `ns_roles` and `ns_working` at viewer
     # (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
+    # A `read_only` token whose `roles` claim names org_admin, which `roles` holds at viewer:
+    # `refusal_now` checks the role was kept, as verification does on the claim. False on
+    # every other token, whose `roles` names the role itself.
+    org_admin_at_viewer: bool = False
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
     # `subject` under their consent `delegation_id` (server/auth/consent.py); '' on every
     # other token. Kept apart from `impersonated_by`, so mirrored documents read as the
@@ -678,11 +682,6 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     refused = subject_refusal(sub) if isinstance(sub, str) else BLANK_SUBJECT
     if refused:
         raise TokenError(f"claim 'sub': {refused}")
-    try:
-        _check_not_revoked(decoded)
-    except RevocationUnavailable as e:
-        e.delegation = "act" in decoded
-        raise
 
     roles: list[Role] = []
     for name in _str_list(decoded, "roles"):
@@ -695,16 +694,14 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     org = decoded.get("org", "")
     if not isinstance(org, str):
         raise TokenError("claim 'org' must be a string")
-    if Role.ORG_ADMIN in roles and org not in ("", "*"):
-        _check_org_admin_kept(decoded, org)
-    _check_org_scim(decoded, org)
-    _check_revoked_in_org(decoded, org)
+    _check_still_held(decoded, org, org_admin=Role.ORG_ADMIN in roles, delegation="act" in decoded)
     act, delegation_id, delegation_group = _delegation_claims(decoded)
     aud_principal = _aud_principal_claim(decoded)
     exp = decoded.get("exp")
     flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
     ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
     working_roles = _working_claim(decoded)
+    org_admin_at_viewer = flags.read_only and Role.ORG_ADMIN in roles
     if flags.read_only:
         # The claim alone makes the token read-only, whichever build minted it: every role
         # it names is served at viewer, and an entry that names no role still confers none.
@@ -740,6 +737,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
         bot_flags=flags,
+        org_admin_at_viewer=org_admin_at_viewer,
         sign_in_client=_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM),
         act=act,
         delegation_id=delegation_id,
@@ -974,7 +972,6 @@ async def authenticate_token(
     Caller routes supply their configured fallback for an org-less or wildcard bearer;
     the returned token identity remains unchanged.
     """
-    from server.auth import login, scim
     from server.core import cell
 
     org_issuer = None if secret is not None else await _read_ahead(token)
@@ -994,7 +991,18 @@ async def authenticate_token(
     from server.auth import dpop
 
     dpop.enforce(auth, token)
-    org = fallback_org if auth.org in ("", "*") else None
+    await check_admitted(auth, org=fallback_org if auth.org in ("", "*") else None)
+    return auth
+
+
+async def check_admitted(auth: AuthorizationClaims, *, org: str | None = None) -> None:
+    """Refuse a verified token on the state read past the token itself: its person is not
+    actively provisioned (`scim.refuses_auth`, in ``org`` for a token of no one org), it
+    carries flags this build cannot enforce (`bot_flags.check_enforced`), or the delegation
+    it reads under no longer holds (`consent.verify`). AuthUnavailable when that state
+    cannot be read. For an answer that outlives its request too, beside `refusal_now`."""
+    from server.auth import login, scim
+
     try:
         refused = (
             await scim.refuses_auth(auth, org=org)
@@ -1012,7 +1020,6 @@ async def authenticate_token(
         from server.auth import consent
 
         await consent.verify(auth)
-    return auth
 
 
 def _verify_end_user(
@@ -1248,6 +1255,57 @@ def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
             f"a subject this token was made from is revoked{REVOKED_PRINCIPAL_NEXT}",
             reason="revoked",
         )
+
+
+def _check_still_held(
+    decoded: dict[str, Any], org: str, *, org_admin: bool, delegation: bool
+) -> None:
+    """Refuse a token revoked since its mint, as verification and `refusal_now` both judge
+    it: by its id, its sign-in session or its holders (`_check_not_revoked`), its org admin
+    role removed when it claims one (``org_admin``) in a named org, or its holders
+    deprovisioned or revoked in ``org``. A revocation list this process cannot read counts
+    as a ``delegation`` token's own refusal (`AuthUnavailable.delegation`)."""
+    try:
+        _check_not_revoked(decoded)
+    except RevocationUnavailable as e:
+        e.delegation = delegation
+        raise
+    if org_admin and org not in ("", "*"):
+        _check_org_admin_kept(decoded, org)
+    _check_org_scim(decoded, org)
+    _check_revoked_in_org(decoded, org)
+
+
+def refusal_now(auth: AuthorizationClaims) -> TokenError | None:
+    """The refusal a token verified earlier would get now, or None while it still holds:
+    past its `exp`, or revoked as verification judges it (`_check_still_held`), where a
+    revocation list that is not loaded or is stale refuses, as it does there. For an
+    answer that outlives the request that verified its token, an MCP listen stream. An end
+    user's token, whose revocation is keyed by its org (`_verify_end_user`), is refused
+    rather than judged by another key. It reads no store, so the state verification reads
+    past the token, the person's provisioning and a delegation, is `check_admitted`'s."""
+    from server.core.principals import USER
+
+    if auth.subject.startswith(USER):
+        return TokenError("an end user's token is judged only at its request")
+    if auth.expires_at is not None and time.time() >= auth.expires_at:
+        return TokenError("token expired", reason="expired")
+    claims: dict[str, Any] = {
+        "jti": auth.token_id,
+        "sid": auth.session_id,
+        "sub": auth.subject,
+        "iat": auth.issued_at,
+        "parents": list(auth.parents),
+        "parent_subjects": list(auth.parent_subjects),
+        "parent_iats": list(auth.parent_iats),
+        "creator": auth.creator,
+    }
+    org_admin = Role.ORG_ADMIN in auth.roles or auth.org_admin_at_viewer
+    try:
+        _check_still_held(claims, auth.org, org_admin=org_admin, delegation=bool(auth.act))
+    except TokenError as e:  # AuthUnavailable is one: an unread revocation list refuses
+        return e
+    return None
 
 
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:

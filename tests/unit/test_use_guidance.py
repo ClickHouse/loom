@@ -1,5 +1,6 @@
 """The permitted next step for one revision with the evidence the reader can inspect."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -208,3 +209,19 @@ def test_a_guidance_decided_for_another_code_state_keeps_its_dispute_object() ->
     # a guidance with no object gains none
     plain = at_code_state(guidance_for_row(ROW, code_state="fresh"), "unknown")
     assert plain.definition_dispute is None and "definition_dispute" not in plain.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("origin", "state"), [("recorded", "unconfirmed"), ("document", "confirmed")]
+)
+def test_an_unconfirmed_owner_is_its_own_reason(origin: str, state: str) -> None:
+    """Fails when a decision that holds only a people lead (a recorded one, or a mined one
+    a person confirmed) reads as an unconfirmed mined decision, or says nothing of it."""
+    from server.memory.api.models_trust import Confirmation
+    from server.memory.app.decision_trust import TrustFields, facts_of
+
+    t = TrustFields(origin=origin, confirmation=Confirmation(state=state), lead=True)
+    reasons = guidance_for_row(ROW | REVIEW, discussion=facts_of(t)).reasons
+    assert "people_unconfirmed" in reasons and "discussion_unconfirmed" not in reasons
+    led = guidance_for_row(ROW | REVIEW, discussion=facts_of(replace(t, lead=False))).reasons
+    assert "people_unconfirmed" not in led

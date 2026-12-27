@@ -3238,7 +3238,9 @@ async def head_by_key(
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
     label = label_scope.every_row(ns) if for_write else await label_scope.scope(org, [ns])
-    where += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where += " AND " + label_scope.pg_namespaces(
+        label, label_scope.binder(args), table="loom.memory"
+    )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
@@ -3299,7 +3301,8 @@ async def heads_for_identity(
     agent so does a user or session of '-'. Where several identities hold a key, a
     served head answers first, then the newest (`WILDCARD_KEY_ORDER`); `retained_only`
     leaves out a 'high' head past its retention window first, as ClickHouse's bulk read
-    does."""
+    does. A head of a set read on the reader's own rows alone (`LabelScope.own_only`)
+    answers only to the reader who wrote it, as `head_by_key` answers it."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3311,7 +3314,7 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns])
+    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
@@ -3393,7 +3396,9 @@ async def served_key_heads(
     if not ids:
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where = "c.org = $1 AND " + label_scope.pg_namespaces(
+        label, label_scope.binder(args), table="loom.memory"
+    )
     where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "

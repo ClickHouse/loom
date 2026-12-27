@@ -976,9 +976,10 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
 and `knowledge.source.worker.renew`), `source.worker.write`
-(`knowledge.source.worker.commit`, `knowledge.source.worker.put` and
-`knowledge.source.worker.put_identities`), `run.progress` and `default` (`server/core/ratelimit.py`,
-`DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
+(`knowledge.source.worker.commit`, `knowledge.source.worker.put`,
+`knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`),
+`run.progress` and `default` (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Every tier
+that applies to the call must admit it:
 
 | Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1154,7 +1154,10 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    payload_encoding: str = Field("identity", description="How `payload` carries the text.")
+    # Every encoding an upload may name; a put and a put_batch entry each narrow it.
+    payload_encoding: Literal["identity", "gzip", "base64"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
     access: AccessListIn | None = Field(
         None,
         description="Who may read the document, as the upstream listed it: required on a "

@@ -331,6 +331,69 @@ namespace it reads denies it, the panel stops counting person fields and says wh
 ones it stopped counting. Either way it says which namespaces turned grouping off and
 keeps each such field as a filter.
 
+### Per-item limits of a collection
+
+Two settings of a shared collection bound the per-item content, documents read through
+their own access lists ([which reads serve
+it](../architecture/access-lists.md#which-reads-serve-per-item-content)), that a read
+sending `include_per_item: true` is served from the collection:
+
+- `recall_per_item` binds the recall reads (`context.pack`, `memory.for_file`,
+  `session.brief_get`) and every read a client marks as one it made on its own
+  (`X-Loom-Read: automatic`);
+- `bulk_per_item` binds the bulk reads (`memory.list`, `memory.bulk_get`, `memory.keys`,
+  `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
+  document, so this limit binds the memories derived from the collection's documents
+  ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
+  `true` serves none of those memories.
+
+Each takes `any`, every caller; `people`, a call with a person behind its credential: a
+person's sign-in, such as a CLI login, a token that reads as the person who created it,
+even one an agent holds, or a root token that is no service account and acts for nobody
+else, and not a service account's own token, an end user's token that names an agent, a
+delegated token or an impersonation; or `off`, no caller. Empty, the default, applies the
+deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
+`any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
+A value this build does not know reads as `off`. Neither limit binds a caller's own rows
+read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`), a
+question or keyed read an agent calls without the automatic mark, a person's own reads on
+the dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard
+asks for per-item content on the bulk and recall reads and on the reads an earlier
+release's clients make on their own, so a person sees there what their access admits.
+
+A read that a limit refuses leaves the collection's per-item content out: its documents
+and the memories derived from them, except the memories the caller wrote, on the reads
+above; a search serves none of them. The reads that count what they leave out, the
+document searches (`knowledge.search`, `search.query`) and the knowledge of
+`context.pack`, then answer the `include_per_item` entry of `applied` with
+`reason: "clamped"` and the limit's name in `setting` ([the read
+envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
+`knowledge.list`, leaves the collection's documents out and answers no entry. The entry
+names the limit whether or not any of the collection's documents matched, and counts in
+`left_out` only the documents the caller's own access admits, never a memory, so when a
+limit leaves out memories the caller's access admits, the entry answers `left_out: null`.
+A failed read of the limits serves no per-item content, notes `mirror_unread` in
+`degraded` and answers `left_out: null`.
+
+An administrator of the collection sets them through `collection.settings_set`, from a
+person's credential: an MCP call is refused. A call that sends the stored values changes
+nothing. A change answers 503 `OVERLOADED`, reason `rollout_incomplete` (`retry_after_s`
+30), until every live replica runs the migration that adds them, and is committed before
+the call answers. Each change is journalled ([governance
+journal](../reference/governance-journal.md)): a narrower value restricts, a wider one
+widens, and a change to or from the deployment's default records both. A platform
+admin's change of a deployment default waits the same way, with 409 `fleet_not_ready`,
+when it is narrower than `any`.
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research recall_per_item=off bulk_per_item=people
+```
+
+`namespace.get` and `collection.list` read them back. In the dashboard they are the
+**Per-item content in recall, for agents, bots, tokens and the CLI** and **Per-item
+content in bulk reads, for agents, bots, tokens and the CLI** rows of a collection's
+Governance tab; a namespace's settings do not show them.
+
 ### Settings of a namespace or a collection
 
 A namespace and a shared collection both take these fields, each from an admin of the
@@ -370,6 +433,9 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
 only, and MCP refuses every one of them.
+
+A collection also takes `recall_per_item` and `bulk_per_item` on its Governance tab
+([per-item limits](#per-item-limits-of-a-collection)), which a namespace does not.
 
 ## Membership and grants
 
@@ -1255,7 +1321,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, decisions of meetings and threads, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                 |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, decisions that wait for review, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                    |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
@@ -1463,10 +1529,11 @@ and
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
-recorded from a meeting, a chat, an email thread or an issue thread that wait for a person
-to confirm them ([below](#conversation-decisions-in-the-worklist)), the
-`decision_owner_inactive` kind the open decisions whose owner's account was deactivated or
-removed ([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
+that wait for a reviewer: a proposed revision, a mined decision no person confirmed, or
+an owner or decision maker no person confirmed
+([below](#conversation-decisions-in-the-worklist)), the `decision_owner_inactive` kind the
+open decisions whose owner's account was deactivated or removed
+([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1518,7 +1585,7 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-decisions of meetings and threads, decisions whose owner left, proposals, link suggestions,
+decisions that wait for review, decisions whose owner left, proposals, link suggestions,
 change requests, duplicates, learnings, drafted answers, skill drafts, document drafts,
 suite drafts, extractor audits, channels waiting for their notice, channels a propose item
 offered, questions, corrections, labelled outputs, then memories that name something of a
@@ -1675,54 +1742,63 @@ and the other kinds answer.
 
 #### Conversation decisions in the worklist
 
-The `discussion_decision` kind lists the decisions mined from a meeting, a chat, an email
-thread or an issue thread in the last 30 days that no person confirmed yet, as
+The `discussion_decision` kind lists the decisions of the last 30 days that wait for a
+reviewer, as
 [`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
-them by default, newest meeting or conversation first. Readers are served such a decision
-as unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
-the decision's key, `ref` its memory id, which `decision.review` takes, `agent`
-`loom-decisions`, as the queue lists only the extractor's rows, `state` its origin
-(`meeting`, `chat`, `email` or `issue`) and `revision` null. `waiting_since` is the time of the meeting or conversation.
-An entry carries no quote and no outcome.
+them by default, newest first: a decision with a pending proposed revision, a decision
+mined from a meeting, a chat conversation, an email thread, an issue or a document that
+no person confirmed yet, and a decision whose owner or decision maker no person confirmed,
+recorded ones included. Readers are served a mined decision no person confirmed as
+unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
+the decision's key, `ref` its memory id, which `decision.review` takes, `agent` its
+writer (`loom-decisions` for a mined one), `state` the first kind it waits for
+(`proposed_revision`, `unconfirmed` or `people_lead`) and `revision` null.
+`waiting_since` is when it was said: the item's time, the revision's statement or the
+version's. An entry carries no quote and no outcome.
 
-`total` counts every decision that waits in the 30 days, whoever took part in its
-conversation: it is the op's `total` with no filter, before the op's review records drop
-from its page a decision a review confirmed moments ago, so it can hold such a decision.
-The kind is listed to every viewer and matches no caller's conversations, so every
-caller is answered the same. The dashboard's Meetings and chat tab opens on the decisions
-from conversations the caller took part in when any wait, and once none of those is left
-says how many others wait. A writer
-confirms a decision, corrects it or marks it wrong (`settle_op: decision.review`,
-`settle_role: writer`), and a person who took part in the conversation confirms it with
-read access. While a replica runs a build that reads no review record, the kind is in
-`not_listed` with `cause: unavailable` and `OVERLOADED`, as the op answers.
+`total` counts every decision that waits in the 30 days, whoever took part in its item:
+it is the op's `total` with no filter, before the op's reads drop from its page a
+decision a review settled moments ago, so it can hold such a decision. The kind is
+listed to every viewer and matches no caller's items, so every caller is answered the
+same. The dashboard's Meetings and chat tab opens on the decisions from conversations
+the caller took part in when any wait, and once none of those is left says how many
+others wait. A writer confirms a decision, corrects it, marks it wrong, or accepts or
+declines its revision (`settle_op: decision.review`, `settle_role: writer`), and a person
+who took part in the item confirms it with read access. While a replica runs a build that
+reads no review record, the kind is in `not_listed` with `cause: unavailable` and
+`OVERLOADED`, as the op answers.
 
 #### Decisions whose owner left in the worklist
 
 The `decision_owner_inactive` kind lists the open decisions whose owner's account the
 identity provider deactivated or removed over SCIM: one entry per person and namespace,
 whatever the decisions' dates and whether a person confirmed them. A decision is open
-while it is served (not superseded, rejected, deleted, expired or past its stated
-validity) and has no recorded outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
+while it is active (not superseded, rejected, conflicted, deleted, expired or past its
+stated validity) and has no recorded outcome. An owner is matched by the person keys of
+its owner tags, never by a name. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
 `label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
-kind's entry carries `open_count`. The kind's `total` counts the entries, one per person,
-and `capped` says that the directory held more deactivated people than one read takes
-(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
-key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+kind's entry carries `open_count`. `loom worklist` names
+`loom review list --kind owner_inactive`, which lists every open decision whose owner
+left. The kind's `total` counts the entries, one per person, and `capped` says that the
+directory held more deactivated people than one read takes (10,000). Only a linked owner
+counts: an owner stored as a name alone carries no person key
+([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader
 below it is not shown who left, and it counts only the decisions the caller's labels let
-it read. A writer reviews each decision with `decision.review` (`settle_role: writer`).
-A decision stops counting once its own row names another owner, as when the writer that
-recorded it records it again with its new owner as the same agent, user and session, or
-once it is superseded, rejected, deleted, expired or past its stated validity, or has a
-known outcome; a decision
-of the same key another writer records is a row of its own and leaves it counted. When
-the directory cannot be read the kind is in `not_listed` with `cause: unavailable`. After
-each `decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open
+it read. A writer reviews each decision with `decision.review` (`settle_role: writer`),
+whose `correct` sets the new owner; `decision.review_queue` with `kind: owner_inactive`,
+and `loom review list --kind owner_inactive`, list the decisions themselves. A decision
+stops counting once its own row names another owner, as when a correction or the writer
+that recorded it records it again with its new owner as the same agent, user and session,
+or once it is superseded, rejected, conflicted, deleted, expired or past its stated
+validity, or has a known outcome; a decision of the same key another writer records is a
+row of its own and leaves it counted. When the directory cannot be read the kind is in
+`not_listed` with `cause: unavailable`. After each `decision_cascade` pass, the gauge
+`loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
 in every org of the namespace directory, and
 [`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires

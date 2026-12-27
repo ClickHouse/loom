@@ -211,11 +211,16 @@ class Held:
 
 @contextlib.asynccontextmanager
 async def holding(
-    org: str, namespace: str, memory_key: str, memory_id: str | None = None
+    org: str,
+    namespace: str,
+    memory_key: str,
+    memory_id: str | None = None,
+    *,
+    wait_s: float = LEASE_WAIT_S,
 ) -> AsyncIterator[Held]:
     """The review lease of the extractor's decision `memory_key` of `namespace` for the
     block: of the row `memory_id` names, else of the row read now; none for a key with no
-    row. OverloadedError when another holds it past `LEASE_WAIT_S`."""
+    row. OverloadedError when another holds it past `wait_s`."""
     from server.memory.app.decision_review import review_lease
 
     if memory_id is None:
@@ -224,7 +229,7 @@ async def holding(
     lease = (
         contextlib.nullcontext()
         if memory_id is None
-        else review_lease(org, memory_id, wait_s=LEASE_WAIT_S)
+        else review_lease(org, memory_id, wait_s=wait_s)
     )
     async with lease:
         yield Held(org, namespace, memory_key, memory_id)
@@ -267,6 +272,24 @@ async def assert_set(
     the gates open (`ready`), nor while another holds the lease past `LEASE_WAIT_S`.
     Raises what the reads and the write raise."""
     return await _assert(org, namespace, memory_key, add=add, drop=drop, erase=erase) is not None
+
+
+async def after_rewrite(
+    org: str, namespace: str, memory_key: str, writer: tuple[str, str, str]
+) -> None:
+    """Send the set of the decision `memory_key` of `namespace` once decision.outcome, or a
+    reviewer's correction or accept of a proposed revision, wrote it a new version under
+    `writer` (agent, user_id, session_id), so the version's `supersedes` link is not left
+    to the decision's next lineage event (`assert_set`); nothing for a writer other than
+    the extractor. A set not sent is logged and left to that event: the version stands."""
+    if writer != EXTRACTOR_WRITER:
+        return
+    try:
+        await assert_set(org, namespace, memory_key)
+    except Exception as e:  # noqa: BLE001 — the version is written; its links can wait
+        log.warning(
+            "decision %s/%s: lineage links left to its next event: %s", namespace, memory_key, e
+        )
 
 
 async def link_scope(org: str, namespace: str, memory_key: str, link: ScopeLink) -> bool:
@@ -402,6 +425,7 @@ __all__ = [
     "LEASE_WAIT_S",
     "SENDS_AT_ONCE",
     "Held",
+    "after_rewrite",
     "assert_set",
     "erase_purged",
     "holding",

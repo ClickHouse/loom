@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -30,6 +31,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain import decision_strata as ds
 from tests.integration import _lineage as lineage
 from tests.integration.test_decision_strata_draw import RULE, _namespace, _person
 from tests.integration.test_decision_strata_draw import client as client  # the fixture
@@ -112,6 +114,20 @@ async def _rows(org: str, namespace: str) -> list[dict[str, Any]]:
         FROM loom.decision_strata FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND row_kind != 'task'
         ORDER BY row_kind, item_id, labeller""",
+        {"org": org, "ns": namespace},
+    )
+    return [dict(r) for r in got]
+
+
+async def _claims(org: str, namespace: str) -> list[dict[str, Any]]:
+    """The namespace's claim rows as merged, with the time each was written: seats go by
+    it."""
+    from server.core.ch import get_client
+
+    got = await get_client().query_all(
+        """SELECT item_id, labeller, state, ts
+        FROM loom.decision_strata FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND row_kind = 'claim'""",
         {"org": org, "ns": namespace},
     )
     return [dict(r) for r in got]
@@ -267,13 +283,19 @@ async def test_three_claims_for_the_last_seat_seat_two(
     org: str, client: httpx.AsyncClient, mint_test_token: Callable[..., str]
 ) -> None:
     """Fails when a claim does not read the set's claims again after writing its own, so
-    that three writers racing for a two-seat set all hold it."""
+    that three writers racing for a two-seat set all hold it. The two first by claim time
+    are seated and each is told so; a third whose earlier claim commits after their
+    re-reads may also be told it took the set, and holds no seat."""
     ns, _ = await _drawn(client, mint_test_token, org, meetings=1)
     tokens = [_person(mint_test_token, org, ns, role="writer") for _ in range(3)]
     outs = await asyncio.gather(*(_ok(client, t, org, ns, action="claim") for t in tokens))
-    assert sorted(len(o["items"]) for o in outs) == [0, 1, 1]
-    held = [r for r in await _rows(org, ns) if r["row_kind"] == "claim" and r["state"] == "held"]
-    assert len({r["labeller"] for r in held}) == 2
+    answered = sorted(len(o["items"]) for o in outs)
+    assert answered in ([0, 1, 1], [1, 1, 1]), answered
+    by_item: dict[str, list[ds.ClaimRow]] = defaultdict(list)
+    for r in await _claims(org, ns):
+        by_item[str(r["item_id"])].append(ds.ClaimRow.of(r))
+    seated = {ds.claimants(rows, kind="labelling") for rows in by_item.values()}
+    assert len(seated) == 1 and len(next(iter(seated))) == 2, seated
 
 
 async def test_a_writer_labels_what_they_claimed_and_reaches_no_admin_suite_operation(

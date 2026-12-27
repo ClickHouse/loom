@@ -603,12 +603,15 @@ earlier pull request's `backport_reference_invalid`; neither asserts a link. A r
 whose labels the pull request carries and whose pattern this server version cannot
 compile, as when a later version stored it, is counted `backport_rule_unloadable`; no
 later rule is tried, and the backport link the pull request holds stays as it is. A
-profile holds at most 16 rules. An apply or a dry run refuses a repeated name, a rule with no
-pattern, a `reference` that names a pattern the rule does not set, a pattern RE2
-refuses and a `reference` pattern without a group `n`, each as `backport_rule_invalid`
-with `field` naming the rule and its part (`profile.backports[2].title`), and backport
-rules on a source of another kind (`backports_kind`). An apply that stores backport
-rules waits until every server runs a version that derives them (503
+profile holds at most 16 rules. A source's add, and an apply or a dry run that sends
+`backports`, refuses a repeated name, a rule with no pattern, a `reference` that names a
+pattern the rule does not set, a pattern RE2 refuses and a `reference` pattern without a
+group `n`, each as `backport_rule_invalid` with `field` naming the rule and its part
+(`profile.backports[2].title`). A change that does not send them leaves the stored rules
+unchecked, so a rule only a later version compiles does not hold back the source's other
+edits. Backport rules on a source of another kind are refused either way
+(`backports_kind`). An apply or a dry run that changes the backport rules, unless it
+removes them all, waits until every server runs a version that derives them (503
 `rollout_incomplete`, retried after 30 seconds).
 
 ## Preview, then apply

@@ -610,8 +610,8 @@ Fields for every `decision` op: [operations/decision.md](operations/decision.md)
 | [`decision.pr_block`](operations/decision.md#decisionpr_block) | Render the Loom decisions block of a pull request's description: the current decisions of the runs linked to the PR that the caller may read, spliced into `body`. | viewer | read | no |  |
 | [`decision.precedents`](operations/decision.md#decisionprecedents) | BEFORE deciding, ask what was decided in similar situations: semantic search over past decisions (optionally within a category), each with its reasoning, rejected alternatives, and — when known… | viewer | read | no |  |
 | [`decision.record`](operations/decision.md#decisionrecord) | Record a DECISION as a first-class object — call it whenever you choose between options that matter later (a vendor, a design, a fix, a rollback). | writer | idempotent | no | yes |
-| [`decision.review`](operations/decision.md#decisionreview) | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark. | viewer | idempotent | hidden | yes |
-| [`decision.review_queue`](operations/decision.md#decisionreview_queue) | The discussion decisions of `namespace` that wait for a person, newest item first; with marked_wrong, the decisions whose mark stands, newest mark first. | viewer | read | no |  |
+| [`decision.review`](operations/decision.md#decisionreview) | Confirm, correct or mark wrong a decision, withdraw your own confirmation or mark, or accept or decline its proposed revision. | viewer | idempotent | hidden | yes |
+| [`decision.review_queue`](operations/decision.md#decisionreview_queue) | The decisions of `namespace` that wait for a reviewer, newest first; with marked_wrong, the decisions whose mark stands, newest mark first. | viewer | read | no |  |
 
 ### delegation
 
@@ -1333,7 +1333,7 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.unblock`](operations/task.md#taskunblock) | Move a blocked task back to todo; the inbox's owner side, or the poster when the task is blocked on the sender, may call it. | writer | write | no |  |
 | [`task.update`](operations/task.md#taskupdate) | Edit the brief. | writer | write | no |  |
 | [`task.updates`](operations/task.md#taskupdates) | The sender's cursor: events on tasks this caller posted (or, with ``inbox``, every event in an inbox the caller owns) after ``since_seq``. | viewer | read | no |  |
-| [`task.wont_do`](operations/task.md#taskwont_do) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |
+| [`task.wont_do`](operations/task.md#taskwont_do) | Close a task as wont_do with a reason; the owner of an in_progress task sends ``fence``. | writer | write | no |  |
 
 ### tracker
 

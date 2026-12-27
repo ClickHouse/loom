@@ -724,18 +724,12 @@ async def test_with_no_filter_nothing_is_judged(precedents: SimpleNamespace) -> 
 
 
 @pytest.mark.asyncio
-async def test_the_precedents_search_reads_no_people_fields(precedents: SimpleNamespace) -> None:
-    """The precedents read its decisions' records itself, so its search leaves the people
-    fields out of the hits' trust read."""
-    await _precedents(precedents)
-    assert precedents.searches[0]._hit_people is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("people", [True, False])
-async def test_the_hit_trust_read_wants_the_people_fields_unless_told_not_to(
-    monkeypatch: pytest.MonkeyPatch, people: bool
+async def test_the_hit_trust_read_wants_the_people_fields(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a search leaves the people fields out of its hits' trust read: their
+    records read also finds the active records a mined decision's edges speak by, so
+    without it that read runs after the edge read instead of beside it."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.api.models_trust import PEOPLE_SERVED
     from server.memory.app.search import guidance
@@ -748,7 +742,6 @@ async def test_the_hit_trust_read_wants_the_people_fields_unless_told_not_to(
 
     monkeypatch.setattr(guidance, "trust_fields", trust_fields)
     body = MemorySearchInput(org=ORG, namespace=NS, query="q")
-    body._hit_people = people
     hit = _MemorySearchHit(
         memory_key="decision:a",
         memory_type="decision",
@@ -760,7 +753,7 @@ async def test_the_hit_trust_read_wants_the_people_fields_unless_told_not_to(
     await guidance._hit_trust(body, [hit], set(), 1.0, parked=False)
     [want] = wanted
     assert "origin" in want
-    assert want.isdisjoint(PEOPLE_SERVED) is not people
+    assert want >= set(PEOPLE_SERVED) & set(_MemorySearchHit.model_fields)
 
 
 # ------------------------------------------------------------------ the origin's own statement

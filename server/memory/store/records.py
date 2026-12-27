@@ -210,7 +210,7 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id, source_class,
+  identity_agent, user_id, session_id, source_class, version,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
@@ -477,6 +477,9 @@ class DecisionRecord(NamedTuple):
     # The class the record stores; '' for a record an older build wrote. A decision whose
     # writer's row is absent is read by it.
     source_class: str = ""
+    # The record row's stored version, which an in-place rewrite of it is conditioned on
+    # (`RecordChange.read_version`); 0 from a read that does not take it.
+    version: int = 0
 
     @property
     def made_at(self) -> datetime:
@@ -893,13 +896,13 @@ async def first_versions(
     return {str(r["rid"]): int(r["first_version"]) for r in rows}
 
 
-# Every version each writer holds of its key, with its content hash, over the sort key's
-# prefix: the stamps the key's records are matched to
+# Every version each writer holds of its key, with its content hash and its actor, over the
+# sort key's prefix: the stamps the key's records are matched to
 # (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
 # Each version is a row of its own, read under the request's label condition.
 _WRITER_VERSIONS = """
 SELECT agent, user_id, session_id, memory_key, version,
-  toStringCutToZero(content_sha256) AS sha
+  toStringCutToZero(content_sha256) AS sha, actor
 FROM loom.memory_versions
 WHERE org = {org:String}
   AND /*label*/
@@ -916,9 +919,9 @@ async def writer_versions(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str, str, str], list[Version]]:
     """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
-    key that writer holds, with its content hash, in no order, bound a slice at a time; a
-    slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
-    listed twice."""
+    key that writer holds, with its content hash and actor, in no order, bound a slice at a
+    time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
+    twice is listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
     sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
     rows = await query_all_sliced(
@@ -927,7 +930,9 @@ async def writer_versions(
     out: dict[tuple[str, str, str, str], list[Version]] = {}
     for r in rows:
         writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        out.setdefault(writer, []).append(Version(int(r["version"]), str(r["sha"])))
+        out.setdefault(writer, []).append(
+            Version(int(r["version"]), str(r["sha"]), str(r["actor"] or ""))
+        )
     return out
 
 
@@ -938,8 +943,8 @@ async def active_decision_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, the keys bound a slice at a time; under
-    Postgres the keys' heads."""
+    """The active decision records under `keys`, each with its stored version, the keys
+    bound a slice at a time; under Postgres the keys' heads."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -963,6 +968,7 @@ async def active_decision_records(
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
             str(r.get("source_class") or ""),
+            int(r.get("version") or 0),
         )
         for r in rows
     ]

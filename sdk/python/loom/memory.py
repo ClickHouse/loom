@@ -23,7 +23,7 @@ import asyncio
 import builtins
 import contextvars
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from loom._decision_filters import DecisionOrigin, add_decision_filters
 from loom.ops import (
     Citation,
+    DecisionVersionOut,
     EventFlag,
     KindState,
     MemoryAggregateOutput,
@@ -714,9 +715,15 @@ class MemorySearchHit:
 class HistoryRows(list[dict[str, Any]]):
     """One page of `MemoryClient.history`: the revisions, newest first (it IS a
     ``list`` of rows), plus ``next_cursor``, which reads the page of older revisions
-    and is None when none remain."""
+    and is None when none remain, and ``decision_versions``, a decision's versions
+    oldest said first, on the first page of a decision key read with no ``since`` or
+    ``until`` ([] otherwise)."""
 
     next_cursor: str | None = None
+
+    def __init__(self, rows: Iterable[dict[str, Any]] = ()) -> None:
+        super().__init__(rows)
+        self.decision_versions: list[DecisionVersionOut] = []
 
 
 class MemorySetResult(MemorySetOutput, total=False):
@@ -849,24 +856,11 @@ _SEARCH_FALSY_IS_A_VALUE = frozenset(
 
 
 def _search_payload(
-    *,
-    org: str,
-    namespace: str,
-    query: str,
-    scope: str,
-    top_k: int,
-    search_mode: str,
-    alpha: float,
-    auto_touch: bool,
-    agent_id: str | None = None,
-    tag_boost: float = 0.3,
-    category_boost: float = 0.3,
-    **knobs: Any,
+    *, org: str, namespace: str, agent_id: str | None = None, **fields: Any
 ) -> dict[str, Any]:
-    """The `/v1/memory.search` body for `MemoryClient.search`: the wire
-    defaults always, each optional knob only when set (None is unset), so the
-    server's own default governs any unset field. Knobs ride in the order given."""
-    payload: dict[str, Any] = {
+    """The `/v1/memory.search` body for `MemoryClient.search`: the identity, then
+    `_search_fields(**fields)`."""
+    return {
         "org": org,
         "namespace": namespace,
         # Membership is the read boundary: omitting agent_id reads across
@@ -874,6 +868,47 @@ def _search_payload(
         # an explicit agent_id only to narrow to that one author's rows.
         # (Writes still bind the constructor agent — authorship.)
         "agent": agent_id or "*",
+        **_search_fields(**fields),
+    }
+
+
+def recall_body(query: str, *, top_k: int, auto_touch: bool = True, **knobs: Any) -> dict[str, Any]:
+    """The `memory.search` body of a framework adapter's recall, sent through
+    `Agent.automatic_read`, which fills in the identity: what `MemoryClient.search(query,
+    top_k=top_k, auto_touch=auto_touch, **knobs)` sends, its wire defaults included, so
+    neither a namespace's retrieval defaults nor the server's choice of mode changes the
+    recall. It also asks for the stored clip with no ranking terms (`bodies="full"`,
+    `explain=False`), whatever the namespace's search defaults, and from a server a release
+    behind too."""
+    return _search_fields(
+        query=query,
+        scope="private",
+        top_k=top_k,
+        search_mode="rrf",
+        alpha=0.5,
+        auto_touch=auto_touch,
+        bodies="full",
+        explain=False,
+        **knobs,
+    )
+
+
+def _search_fields(
+    *,
+    query: str,
+    scope: str,
+    top_k: int,
+    search_mode: str,
+    alpha: float,
+    auto_touch: bool,
+    tag_boost: float = 0.3,
+    category_boost: float = 0.3,
+    **knobs: Any,
+) -> dict[str, Any]:
+    """The `memory.search` fields past the identity: the wire defaults always, each
+    optional knob only when set (None is unset), so the server's own default governs
+    any unset field. Knobs ride in the order given."""
+    payload: dict[str, Any] = {
         "query": query,
         "scope": scope,
         "top_k": top_k,
@@ -998,7 +1033,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
     )
 
 
-def _search_result(result: dict[str, Any]) -> MemorySearchResult:
+def search_result(result: dict[str, Any]) -> MemorySearchResult:
+    """The `MemorySearchResult` of a `memory.search` answer, as `MemoryClient.search`
+    returns it and a framework adapter's recall reads it."""
     return MemorySearchResult(
         [_parse_search_hit(r) for r in result.get("results", [])],
         taken_up_results=tuple(
@@ -2473,7 +2510,10 @@ class MemoryClient:
         it was recorded, `end` when the next listed revision was). The return
         is the page's rows, a list whose `next_cursor` is set while older
         revisions remain: call again with the same key, identity, `since` and
-        `until` and `cursor=rows.next_cursor`. Raises `LoomError` when the
+        `until` and `cursor=rows.next_cursor`. On the first page of a decision
+        key read with no `since` or `until`, `rows.decision_versions` lists the
+        decision's versions by said time, each naming the rows that hold its
+        text by `version_text` (`memory_versions`). Raises `LoomError` when the
         server names `since`, `until` or `cursor` in `ignored_args`: it did not
         read the bound and answered the newest revisions.
 
@@ -2498,6 +2538,7 @@ class MemoryClient:
             )
         rows = HistoryRows(r.get("rows", []))
         rows.next_cursor = r.get("next_cursor")
+        rows.decision_versions = list(r.get("decision_versions", []))
         return rows
 
     async def changes(
@@ -3319,7 +3360,7 @@ class MemoryClient:
         # loom.ops.MemorySearchInput for the names.
         payload.update(extra)
         result = await self._agent.transport.post("/v1/memory.search", payload)
-        return _search_result(result)
+        return search_result(result)
 
     async def read_traces(
         self,

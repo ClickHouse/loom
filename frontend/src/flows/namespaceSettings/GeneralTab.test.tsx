@@ -38,6 +38,8 @@ const INFO: NamespaceInfo = {
   label_person_writes: false,
   decision_categories: [],
   label_settings: null,
+  recall_per_item: "",
+  bulk_per_item: "",
   created_at: "",
   updated_at: "",
 };

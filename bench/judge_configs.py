@@ -358,6 +358,8 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
 SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
     "claim_verifier": JudgeSpec(
         "bench.claim_verifier",
+        # The tool result a call past the verifier's tool budget gets.
+        prompts=("bench.agent_loop:BUDGET_MESSAGE",),
         prompt_functions=("load_prompts", "render", "claim_text", "render_claim", "render_results"),
         budgets=(
             ("extract_max_tokens", "EXTRACT_MAX_TOKENS"),
@@ -365,6 +367,11 @@ SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
             ("request_waits_429", "REQUEST_WAITS_429"),
             ("evidence_pages_max", "EVIDENCE_PAGES_MAX"),
         ),
+        # Left out: the tool loop's `_post`, which sends the payload it is given under its
+        # timeout and the request counts named above; `_usage`, which records each
+        # request's token counts; `_head`, which records each request's head (the system
+        # prompt's digest, the tools offered, the container, whether a tool was forced and
+        # the message count); and `_timed`, which records how long each tool call took.
         scoring=(
             "Verifier.judge_answer",
             "Verifier._judge",
@@ -393,8 +400,11 @@ SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
             "stands",
             "Verifier.verify_claim",
             "bench.agent_loop:run_loop",
+            "bench.agent_loop:_send",
+            "bench.agent_loop:_post_negotiated",
             "bench.agent_loop:_payload",
             "bench.agent_loop:_run_calls",
+            "bench.agent_loop:_tool_result",
             "bench.agent_loop:fit_result",
             "bench.agent_loop:_trim_json_list",
             "bench.agent_loop:_largest_list",
@@ -435,6 +445,7 @@ SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
             "_UNESCAPED",
             "_SLOT",
             "bench.agent_arms:ERROR_EXCERPT_CHARS",
+            "bench.agent_loop:MAX_NEGOTIATION",
             "bench.agent_loop:_CUT_MARKER_ROOM",
             "bench.agent_loop:_NESTED_LIST_KEYS",
             "bench._gate:JUDGED",

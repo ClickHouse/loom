@@ -244,7 +244,7 @@ async def test_the_review_queue_tests_the_removals_on_the_decision_rows(
     from server.memory.store import review_queue
 
     ch = RecordingCH(strict=False)
-    filters = review_queue.QueueFilters(origins=("meeting",), since=None)
+    filters = review_queue.QueueFilters(origins=("meeting",), since=None, kinds=("unconfirmed",))
     await review_queue.queue_keys(ORG, NS, filters, aliases=(), after=None, limit=5, ch=ch)
     (page,) = ch.calls
     rows = page.sql[page.sql.index("m AS (") : page.sql.index("mine AS (")]

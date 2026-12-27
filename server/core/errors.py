@@ -459,7 +459,14 @@ class ValidationError(LoomServerError):
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
-    be written alone for their labels, which another call writes."""
+    be written alone for their labels, which another call writes.
+    `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
+    `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
+    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
+    writes, as does the check of a correction plan's `procedure` item; nothing was
+    written. The row's writer writes it again in Loom's shape: with `procedure.add` when
+    a name makes its key, with `memory.set` of the value otherwise, and a copied row by
+    the import that copied it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -527,22 +534,35 @@ PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
     "this token's writes for labels_token_run_window_s seconds after each one. Start a new "
     "run only for work unrelated to those items."
 )
+# The refusal of a write a person must read (a question) from a writer with no person,
+# drawn from more per-item reads than a labelled row carries (`write_label_max_items`): it
+# could be kept only for the writer itself, which no person reads as.
+PER_ITEM_OVER_LABEL_LIMIT_TEXT: Final = (
+    "This write draws on more restricted items than a labelled row can carry, and its "
+    "writer has no person it could be kept for, so no person could read it. Nothing was "
+    "stored."
+)
+PER_ITEM_OVER_LABEL_LIMIT_NEXT: Final = (
+    "Write it from a run that read fewer restricted items, or from an agent that acts for "
+    "a person, which keeps it for that person."
+)
+_OVER_LIMIT: Final = {
+    "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
+    "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
+}
 
 
 class PerItemLabelOverLimitError(ValidationError):
     """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
-    per-item reads than one row carries, and nothing was stored. `cause` says which bound
-    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do. Every write that
-    takes per-item reads names a key (a memory key, a document's address, a block), whose
-    current version the refusal leaves as it was."""
+    per-item reads than one row carries, and nothing was stored. `cause` says which bound:
+    `kept_limit` (`kept_label_max_items`), or `label_limit` (`write_label_max_items`) for a
+    write a person must read from a writer with no person; `next_step` says what to do.
+    Every write that takes per-item reads names a key (a memory key, a document's address,
+    a block, a question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit"]) -> None:
-        super().__init__(
-            PER_ITEM_OVER_KEPT_LIMIT_TEXT,
-            reason="per_item_label_over_limit",
-            cause=cause,
-            next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,
-        )
+    def __init__(self, *, cause: Literal["kept_limit", "label_limit"]) -> None:
+        text, next_step = _OVER_LIMIT[cause]
+        super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
 
 
 class LabelTooWideError(ValidationError):
@@ -1199,7 +1219,8 @@ class NotAQuestionInboxError(LoomServerError):
 
 class QuestionAnsweredError(LoomServerError):
     """409 — the question was already answered, or an earlier decision settled it; the
-    answer is the decision `decision_key` in `decision_namespace`. A second answer is not
+    answer is the decision `decision_key` in `decision_namespace`, empty when none was
+    recorded. An answer kept on its question records none. A second answer is not
     recorded: revise that decision instead."""
 
     code = "QUESTION_ANSWERED"
@@ -1342,6 +1363,15 @@ class PreconditionFailedError(LoomServerError):
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.
+    `task.wont_do`, `run.progress` and `run.complete` answer it with
+    `reason: "kept_for_another"` when their text would join text another author's write
+    kept private: on the run ops, replace every text field of the line in one write, or
+    ask that author to; `task.wont_do` keeps the task's outcome, so only the author who
+    kept it, or a writer that read no restricted item, can write the reason. They answer
+    it with `reason: "items_gone"` when that text drew on restricted items an erasure or
+    a whole purge has since removed: on the run ops, replace every text field of the line
+    in one write; `task.wont_do` takes the reason only from a writer that read no
+    restricted item.
     `curator.opinions_request` answers it for a prerequisite of the curator that does
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is
@@ -2699,12 +2729,16 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait when the org's field class declarations could not be read or are more
     than one read takes, or a mirror's owner, the caller's grants or the values the items
     hold under a classed field could not be read (docs/architecture/sharing.md, Field
-    classes): nothing was served, so resend the call. Values past one read's bound are
-    served: the items' texts read `masked` whole. A write that is stored (a metadata
-    update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
-    answers it: its answer's texts, for a hold each document title, read `masked` whole
-    and `degraded` names `field_classes_unread`.
+    classes): nothing was served, so resend the call. A read that refuses the values it
+    cannot mask also answers it where a class is hidden from the request only in a
+    namespace whose classes were read while a role could not be (the caller's as an admin
+    of the namespace, a bot's, a trusted caller's or a person audience's) or while the
+    creator a service account inherits from could not be read, as the request may read the
+    class there. Values past one read's bound are served: the items' texts read `masked`
+    whole. A write that is stored (a metadata update, a dataset approval, a draft decision,
+    each corrections op but `knowledge.corrections.get`, a legal hold's `place`, `update`
+    and `release`) never answers it: its answer's texts, for a hold each document title,
+    read `masked` whole and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

@@ -900,12 +900,12 @@ def _home_pick(monkeypatch: pytest.MonkeyPatch, admits: Any) -> None:
     async def _pick(*_: Any) -> str:
         return "personal-alice"
 
-    async def _admits(self: Any, namespace: str, role: Any) -> bool:
+    async def _verdict(self: Any, namespace: str, role: Any, **_: Any) -> bool:
         return bool(admits(namespace))
 
     monkeypatch.setattr(settings, "identity_provider", "trust-network")
     monkeypatch.setattr(caller_home, "_pick_default", _pick)
-    monkeypatch.setattr(authz.CachedGate, "admits", _admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", _verdict)
 
 
 @pytest.mark.parametrize(

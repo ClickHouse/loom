@@ -119,10 +119,14 @@ class ReviewEntry(BaseModel):
     actor: str
     # When, UTC.
     at: datetime
-    # True when the reviewer's verified email was on the item's participant list.
+    # True when the reviewer took part in the item: one of their verified emails or
+    # verified aliases was among its people's recorded emails, or one of their person keys
+    # among theirs or its speaker's.
     participant: bool
-    # correct: the names of the fields the correction changed (outcome, reasoning,
-    # alternatives); withdraw: ["as_admin"] when a namespace admin undid another's mark.
+    # correct (an accepted proposed revision is one): the names of the fields it changed
+    # (outcome, reasoning, alternatives, decision_maker, owner, due); confirm: the people
+    # fields it turned reviewed (decision_maker, owner, due); withdraw: ["as_admin"] when a
+    # namespace admin undid another's mark.
     fields: list[str] = Field(default_factory=list)
     # correct only: the decision's text before and after the correction, as memory.history
     # serves those versions (redactions applied); null when that version is no longer
@@ -168,6 +172,61 @@ class ReviewEntry(BaseModel):
             withdraws=r.withdraws,
             source_class=next((copied[h] for h in versions if h in copied), ""),
         )
+
+
+# A field a proposed revision changes, as its display text compares.
+RevisionField = Literal["outcome", "reasoning", "alternatives", "decision_maker", "owner", "due"]
+
+
+class RevisionSource(BaseModel):
+    """The document whose statement proposed a revision."""
+
+    # Its title; '' when you cannot read the namespace that holds it.
+    title: str = ""
+    # Where it came from: meeting, chat, email, issue or document.
+    origin: Origin = "document"
+    # The recording's share link, else the document's own link; '' when none is known or
+    # you cannot read it.
+    link: str = ""
+
+
+class RevisionChange(BaseModel):
+    """One field a proposed revision changes, as display text."""
+
+    field: RevisionField
+    # The field as the current version holds it; '' when empty, and on a list that serves
+    # no words of the decision (its sensitivity is high).
+    current: Annotated[str, CONTENT] = ""
+    # The field as the revision would hold it; '' as `current`.
+    proposed: Annotated[str, CONTENT] = ""
+
+
+class ProposedRevisionOut(BaseModel):
+    """A version of a confirmed decision that a later statement made, waiting for a writer
+    to accept (it becomes the current version, confirmed as written) or decline it."""
+
+    @model_serializer(mode="wrap")
+    def _omit_fresh(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.stale:
+            data.pop("stale", None)
+        return data
+
+    # The id decision.review's accept and decline take.
+    proposed_revision_id: str
+    # The version it would replace.
+    base_record_id: str
+    # When its statement was said, UTC; null when unknown.
+    said_at: datetime | None = None
+    # True when the decision changed after it was proposed: it can only be declined, and a
+    # change it holds is made by correcting the decision. Left out when false.
+    stale: bool = False
+    # The document that stated it.
+    source: RevisionSource = Field(default_factory=RevisionSource)
+    # The quotes it rests on; each `text` '' where the read serves no words of the decision.
+    quotes: list[QuoteOut] = Field(default_factory=list)
+    # The fields it changes against the current version, in a fixed order.
+    changes: list[RevisionChange] = Field(default_factory=list)
 
 
 # The people fields a decision row serves beside `decision_maker`, each left out of the
@@ -266,8 +325,9 @@ class DecisionPeopleOut(DecisionPeopleFields):
     omitted_when_empty: ClassVar[tuple[str, ...]] = (*PEOPLE_OMITTED_WHEN_EMPTY, "unlinked")
 
     # The person fields (`decision_maker`, `owner`) stored as a name alone, linked to no
-    # person: an email of someone with a Loom account, or a person's address, links the
-    # person; other text is kept as a name. Left out when empty.
+    # person, a `self` decision maker excepted: an email of someone with a Loom account, or
+    # a person's address, links the person; other text is kept as a name. Left out when
+    # empty.
     unlinked: list[str] = Field(default_factory=list)
 
     def set_people(
@@ -281,11 +341,12 @@ class DecisionPeopleOut(DecisionPeopleFields):
 class DecisionTrustOut(DecisionPeopleFields):
     """The fields every decision row carries."""
 
-    # Where the decision came from, as the source that speaks for it holds it (its live
-    # sources before its kept ones before the others; among those, one that holds a quote
-    # before one that holds none, then the latest said): meeting (a meeting transcript),
-    # chat (a Slack thread or channel-day), email (an email thread), issue (an issue
-    # thread), document (any other document); recorded for a decision with no source
+    # Where the decision came from, as the source that speaks for it holds it (never one
+    # that supports a proposal waiting for review; one that supports its current version
+    # first, then its live sources before its kept ones before the others, then one that
+    # holds a quote before one that holds none, then the latest said): meeting (a meeting
+    # transcript), chat (a Slack thread or channel-day), email (an email thread), issue (an
+    # issue thread), document (any other document); recorded for a decision with no source
     # (decision.record by an agent or a person). The `origin` filter keeps a decision while
     # any live or kept source of that origin remains, so such a decision may serve another
     # origin, and a mined decision whose sources are all gone, kept by `recorded`, serves a
@@ -307,6 +368,8 @@ DECISION_TRUST_FIELDS = ("origin", "confirmation", "check_flags", *PEOPLE_SERVED
 _ASKED_FOR = (
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",

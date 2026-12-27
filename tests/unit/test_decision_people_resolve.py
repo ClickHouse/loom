@@ -91,6 +91,8 @@ def test_what_names_no_person_verifiably_stays_a_name_and_is_unlinked(directory)
     assert unlinked(people) == ["decision_maker", "owner"] and notes == []
     keyed = People(decision_maker=PersonRef("Ana", ("k1",)), owner=PersonRef("team", group="g"))
     assert unlinked(keyed) == []
+    writer = People(decision_maker=PersonRef("claude"), decision_maker_basis="self")
+    assert unlinked(writer) == []
 
 
 def test_a_person_s_keys_are_bounded(directory) -> None:

@@ -3327,9 +3327,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   `integer`) refuses the call `param_invalid` with `rewrite.param`, `rewrite.schema`
   (null for an undeclared name), `rewrite.value` and `rewrite.text`, and no part runs.
   On the command line `n:=5` sends the number 5 and `n=5` the text 5. A parameter left
-  out takes its default. A composite call takes `id`, `op` and `params` alone: another
-  call field, such as `fields` or `max_rows`, refuses it `param_invalid` naming the
-  field, and `estimate_only` refuses it `estimate_unsupported`.
+  out takes its default, except a default the card leaves out, which binds nothing. A
+  composite call takes `id`, `op` and `params` alone: another call field, such as
+  `fields` or `max_rows`, refuses it `param_invalid` naming the field, and
+  `estimate_only` refuses it `estimate_unsupported`.
 - **A name that does not run**, with no approved version, removed, or in a namespace the
   caller does not read, answers as an operation that does not exist.
 - **Waves and the deadline.** The parts run in their waves, the parts of a wave at once,
@@ -3351,11 +3352,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   other parts still run. A part bound to one that did not answer is
   `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
   skipped for that, is `skipped`/`input_empty`, which narrows the call and leaves its
-  coverage complete. An op
-  limit below what a binding fills, such as `knowledge_fetch_max_items`, refuses the part
-  `limit_exceeded` with `rewrite.setting`, `rewrite.limit` and `rewrite.sent`. A list a
-  binding fills past the most its field takes is cut to it and named in the part's
-  `applied`.
+  coverage complete. An op limit below what a binding fills, such as
+  `knowledge_fetch_max_items`, refuses the part `limit_exceeded` with `rewrite.setting`,
+  `rewrite.limit` and `rewrite.sent`. A list a binding fills past the most its field
+  takes is cut to it and named in the part's `applied`.
 - **The answer.** The call is `ok` when every part answered whole, `unavailable` when
   none answered, else `partial`. Its entry holds `composite` (`name`, the `digest` that
   ran and `receipt`, the hash of the composite, the digest, the bound parameters and each
@@ -3373,8 +3373,9 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
   longer with every result left out is refused `reply_budget_too_small`, with
   `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its share answer with no
-  `next`. Only a part whose result the entry keeps records its read receipts.
+  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
+  share answer with no `next`. Only a part whose result the entry keeps records its read
+  receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 
@@ -5014,9 +5015,10 @@ has since named its owner, gains them, while the rest of its row stays as it is.
 decision maker, or a stated owner and the due date it committed to, that a later run's
 reply leaves out is kept while that run restates the decision as stored; a run that
 finds the decision changed records only the people its own quotes state of it. An
-assignee lead is read from the issue's head as it is on each run. A decision whose
-outcome is recorded keeps the people it has, since recording it again would lose the
-outcome.
+assignee lead is read from the issue's head as it is on each run; a run that cannot read
+the thread's turns keeps the stored lead of the same name with its keys. A decision
+whose outcome is recorded keeps the people it has, since recording it again would lose
+the outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
@@ -11414,9 +11416,10 @@ extracted in the put and stored with the file as its original, an audio or video
 queued for transcription and its transcript stored as the copy once it is ready (the
 recording's `participants` fill the transcript's participant list and no labelled speaker
 is tied to one), and an upload whose size or SHA-256 differs answers `object_mismatch`,
-storing nothing. A document whose extraction failed leaves no job to remember the failure:
-each listing that names it uploads and extracts it again, and counts it again, until the
-file or its row is fixed. The put's `labels` and `derived_from_run` label the copy as a
+storing nothing. A document whose extraction failed, or whose extracted text is larger
+than a copy may hold (`too_large`), leaves no job to remember the outcome: each listing
+that names it uploads and extracts it again, and counts it again, until the file or its
+row is fixed. The put's `labels` and `derived_from_run` label the copy as a
 text put's: the probe that asks for the bytes refuses a declaration the put would refuse,
 and an audio or video file's copy is stored with the label computed when its put queued
 the transcription. Its `links` and `facets` are kept with the copy as a text put's are,

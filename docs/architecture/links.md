@@ -779,12 +779,17 @@ read every derivation record of the namespace, so each is cut within its lease o
 the second pass at nine tenths of what is left of the lease's block, a wave's at half of
 what is left of its claim's. A cut pass ends as a failed one does and leaves the rest of
 the block its time: the removal's is logged, and a wave's fails the wave as any of its
-failed steps does. For a day after a removal, the governance pass retracts what the
-removed source still holds ([below](#repairing-a-removed-sources-links)). A declarer's
-links survive the removal; only their item's deletion removes them. A moved item's live
-links and aliases are written again under its new address at new versions with their
-`asserted_at` kept, before the old address's tombstone retracts them (`carry_on_move`); a
-failed carry is logged and the move stands.
+failed steps does. A board listing keeps no derivation record, so neither pass reaches
+the board links a sync turn still running wrote after the first retraction: once the row
+is retired, the removal tombstones the links of the source's listing of each board its
+board state names, and a listing that writes after that reads the source retired and
+tombstones its board's links itself. For a day after a removal, the governance pass
+retracts what the removed source still holds
+([below](#repairing-a-removed-sources-links)). A declarer's links survive the removal;
+only their item's deletion removes them. A moved item's live links and aliases are
+written again under its new address at new versions with their `asserted_at` kept,
+before the old address's tombstone retracts them (`carry_on_move`); a failed carry is
+logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares

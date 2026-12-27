@@ -166,7 +166,14 @@ test("(2) a checkout behind the index: the server lists what changed since the b
     assert.equal(await readDecision(dir, "c.py"), "changed_since_index");
     assert.equal(await readDecision(dir, "b.py"), "answered");
     assert.deepEqual(changedPathsOf(seen), [
-      { org: "o", namespace: "code-x", base_commit: base, as_of: asOf, consumer: "claude-code-shunt" },
+      {
+        org: "o",
+        namespace: "code-x",
+        base_commit: base,
+        as_of: asOf,
+        consumer: "claude-code-shunt",
+        include_per_item: "own",
+      },
     ]);
   });
 });
