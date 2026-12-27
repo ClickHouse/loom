@@ -1028,6 +1028,35 @@ async def test_a_declaration_must_add_evidence_to_an_incidental_module(
     assert result.preview is preview
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Which two files implement read_frame and send_frame?", ("pkg/frames.py", "pkg/utils.py")),
+        ("Find the 3 files behind read_frame and send_frame", ()),
+        ("List both files for frames", ()),
+        ("Which two files handle frames?", ()),
+        ("Show me exactly 2 source files that handle frames", ()),
+        ("Name 12 files that handle frames", ()),
+        ("Follow frames to the writer. Where are those two methods defined?", ()),
+        ("Where are frames read from two files?", ("pkg/frames.py",)),
+        ("Which frames reader merges three files?", ("pkg/frames.py",)),
+    ],
+)
+async def test_an_explicit_file_count_applies_to_the_answer_only(
+    query: str, expected: tuple[str, ...]
+) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == expected
+    assert tool_files(query, "code-lib", preview) == (None, expected)
+
+
 async def test_distinct_named_owners_can_settle_two_location_questions() -> None:
     from loom.file_selection import tool_files
 

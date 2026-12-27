@@ -127,8 +127,8 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        answer = _locations(query, match(self._modules, query))
-        return answer or connected(query, (), self._owners, self._links)
+        answer = match(self._modules, query) or connected(query, (), self._owners, self._links)
+        return _locations(query, answer)
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

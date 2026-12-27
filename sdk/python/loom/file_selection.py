@@ -404,10 +404,30 @@ _WHERE = re.compile(
 )
 
 
+_COUNTED_LOCATIONS = re.compile(
+    r"(?<!\.)(?<!::)\b(?:which|what|show|find|locate|list|name|identify|where\s+are)\s+"
+    r"(?:me\s+)?(?:(?:the|those|these|exactly)\s+)?"
+    r"(both|two|three|four|five|[2-9]|[1-9][0-9]+)\s+"
+    r"(?:(?:distinct|separate|source|implementation)\s+)?"
+    r"(files|paths|methods|functions|definitions)\b",
+    re.I,
+)
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Hold back a short list when the query asks for more locations."""
-    if len(paths) > 1 and _EXCLUSION.search(query):
+    """Withhold suggestions that conflict with the number of requested locations."""
+    if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
         return ()
+    # Count only requested results. A decoder reading two files is one operation.
+    for match in _COUNTED_LOCATIONS.finditer(query):
+        number, unit = match[1].lower(), match[2].lower()
+        expected = {"both": "2", "two": "2", "three": "3"}.get(number, number)
+        if unit in ("files", "paths"):
+            if str(len(paths)) != expected:
+                return ()
+        elif len(paths) == 1:
+            # A filename cannot establish that both declarations are in it.
+            return ()
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):

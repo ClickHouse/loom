@@ -18,6 +18,7 @@ from loom.file_selection import (
     _EXCLUSION,
     _QUESTION_START,
     _checked_files,
+    _locations,
     _ordered_anchors,
     _root,
     repository_path,
@@ -516,7 +517,9 @@ class SourceCatalog:
         files = _checked_files(namespace, preview)
         if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
             return ()
-        paths = tuple(files)[:2]
+        paths = _locations(query, tuple(files)[:2])
+        if not paths:
+            return ()
         if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
             return ()
         if files.keys() - {doc.path for doc in self._documents}:
@@ -588,5 +591,5 @@ class SourceCatalog:
         if all(
             best.passage >= r.passage and best.score > best.lead * r.score for r in rivals
         ) or self._owner(best, rivals, parts, terms):
-            return (best.doc.path,)
+            return _locations(query, (best.doc.path,))
         return ()

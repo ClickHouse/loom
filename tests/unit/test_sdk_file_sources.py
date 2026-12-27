@@ -787,6 +787,7 @@ async def test_live_preview_and_source_ranking_agree_on_two_files(question: str)
 @pytest.mark.parametrize(
     "question",
     [
+        "Find three files. " + _TWO_STEPS,
         "Where does checkout record the invoice currency?",
         "Show where checkout records the invoice currency and where the queue resumes delivery.",
         _TWO_STEPS + " Where is the shipping label?",
