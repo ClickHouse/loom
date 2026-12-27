@@ -705,8 +705,13 @@ async def test_a_restore_of_a_cell_a_move_names_records_then_seals_the_row(monke
 
 
 async def test_a_restore_that_stops_a_move_prints_the_recover_command(monkeypatch, capsys):
-    found = {"org": "acme", "move_id": "m" * 32, "state": "open"}
-    found |= {"from_cell": "c1", "to_cell": "c2"}
+    found = {
+        "org": "acme",
+        "move_id": "m" * 32,
+        "state": "open",
+        "from_cell": "c1",
+        "to_cell": "c2",
+    }
     directory = FakeDirectory({"/recovery": {"move": found}, f"/{'m' * 32}/restored": {}})
 
     async def write(conn, sql, *args):
