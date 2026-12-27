@@ -1,6 +1,6 @@
 """`conversation.undo_import`: a call tombstones the next page of one import batch (the
-caller's live, unsaved turns of it, at most ten threads and one bound parameter of keys)
-under every page thread's lease, with the embeddings reconciled before and after its one
+caller's live, unsaved turns of it in the namespace and its derived shadow, at most ten
+threads and one bound parameter of keys) under every page thread's lease, with the embeddings reconciled before and after its one
 waited mutation and the title of each thread it emptied blanked after it; the call that
 reads the last page blanks the titles a failed call left; a dry run counts the batch's
 distinct turns, and the threads an apply changes."""
@@ -28,6 +28,8 @@ from server.knowledge.domain.conversations import TITLE_REFUSED, title_refused
 from tests.unit.claims_fake import HeldLease, held_leases
 
 ME = ("human:a@x.io", "process:a-token")
+# The derived shadow of namespace `n`: it holds the turns an import drew from per-item reads.
+SHADOW = "n~derived"
 BATCH = "imp_0123456789abcdef"
 OTHER_BATCH = "imp_fedcba9876543210"
 
@@ -49,7 +51,8 @@ class BatchCH:
     """loom.conversations and loom.conversation_threads as the undo's statements see
     them: the page and size reads and the page mutation are evaluated over `rows`, the
     emptied-thread reads and the insert over `threads` (thread id to its live version),
-    the first `failing_inserts` inserts raise; embedding reconciles are logged."""
+    the first `failing_inserts` inserts raise; embedding reconciles are logged with the
+    name they reconcile."""
 
     rows: list[Row]
     leases: list[HeldLease] = field(default_factory=list)
@@ -76,7 +79,7 @@ class BatchCH:
         return [
             r
             for r in self.rows
-            if r.namespace == p["ns"]
+            if r.namespace in p["nss"]
             and r.writer in p["writers"]
             and r.batch == p["batch"]
             and r.tombstoned_at is None
@@ -94,10 +97,13 @@ class BatchCH:
                     "threads": len({(r.agent, r.thread_id) for r in rows}),
                 }
             ]
-        if "SELECT DISTINCT agent, thread_id, msg_id" in sql:
-            keys = sorted({(r.agent, r.thread_id, r.msg_id) for r in self._batch(p)})
+        if "SELECT DISTINCT namespace, agent, thread_id, msg_id" in sql:
+            keys = sorted({(r.agent, r.thread_id, r.msg_id, r.namespace) for r in self._batch(p)})
             self.events.append(("page", None))
-            return [{"agent": a, "thread_id": t, "msg_id": m} for a, t, m in keys[: p["turns"]]]
+            return [
+                {"namespace": ns, "agent": a, "thread_id": t, "msg_id": m}
+                for a, t, m, ns in keys[: p["turns"]]
+            ]
         if sql.startswith("SELECT 1 FROM ("):  # the reconcile's check: nothing left unheld
             return []
         if "HAVING countIf(tombstoned_at IS NULL) = 0" in sql:
@@ -105,7 +111,7 @@ class BatchCH:
             gone = {
                 r.thread_id
                 for r in self.rows
-                if r.namespace == p["ns"]
+                if r.namespace in p["nss"]
                 and r.writer in p["writers"]
                 and r.batch == p["batch"]
                 and r.tombstoned_at
@@ -131,7 +137,7 @@ class BatchCH:
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
         p = dict(params or {})
         if sql.startswith("INSERT INTO loom.conversation_embeddings"):
-            self.events.append(("reconcile", (p["agent"], p["tid"], tuple(p["ids"]))))
+            self.events.append(("reconcile", (p["ns"], p["agent"], p["tid"], tuple(p["ids"]))))
             return
         assert "ALTER TABLE loom.conversations" in sql and "mutations_sync = 2" in sql
         self.alters.append(p)
@@ -191,6 +197,45 @@ async def test_undo_tombstones_only_the_callers_batch_rows(
     assert alter["writers"] == list(ME) and alter["batch"] == BATCH and alter["ns"] == "n"
     assert await _undo() == ConversationUndoImportOutput(batch_id=BATCH)
     assert len(ch.alters) == 1  # nothing left: no second mutation
+
+
+async def test_undo_reaches_the_batch_turns_in_the_derived_shadow(
+    monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
+) -> None:
+    """Fails when a dry run or an undo reads only the namespace: the turns the run drew
+    from per-item reads, which it stored in the derived shadow, would survive the undo and
+    go uncounted. A turn held under both names is one turn, and its thread one thread; the
+    embeddings are reconciled under each name that holds the thread's turns, and the title
+    of a thread the namespace holds no live turn of is blanked."""
+    rows = [
+        Row("ingest-cli", "t1", "a"),
+        Row("ingest-cli", "t1", "kept", namespace=SHADOW),
+        Row("ingest-cli", "t1", "a", namespace=SHADOW),
+        Row("ingest-cli", "t2", "only-kept", namespace=SHADOW),
+        Row("ingest-cli", "t2", "other-batch", namespace=SHADOW, batch=OTHER_BATCH),
+    ]
+    ch = _install(monkeypatch, rows, leases)
+    ch.threads = {"t2": _thread_row("t2", "Staging deploy notes", datetime(2026, 1, 3))}
+    dry = await _undo(dry_run=True)
+    assert (dry.turns_removed, dry.threads, dry.more) == (3, 2, False)
+    out = await _undo()
+    assert (out.turns_removed, out.threads, out.more) == (3, 2, False)
+    assert _live(rows) == {"other-batch"}
+    [alter] = ch.alters
+    assert alter["nss"] == ["n", SHADOW]
+    assert alter["keys"] == [
+        ("ingest-cli", "t1", "a"),
+        ("ingest-cli", "t1", "kept"),
+        ("ingest-cli", "t2", "only-kept"),
+    ]
+    assert [lease.name for lease in leases] == [_lease_name("t1"), _lease_name("t2")]
+    reconciled = [state for event, state in ch.events if event == "reconcile"]
+    assert reconciled[:3] == [
+        ("n", "ingest-cli", "t1", ("a",)),
+        (SHADOW, "ingest-cli", "t1", ("a", "kept")),
+        (SHADOW, "ingest-cli", "t2", ("only-kept",)),
+    ]
+    assert ch.threads["t2"]["title"] == ""
 
 
 async def test_undo_pages_threads_and_reports_more(
@@ -291,8 +336,8 @@ async def test_undo_reconciles_embeddings_before_and_after_the_mutation(
     rows = [Row("ingest-cli", "t1", "a"), Row("ingest-cli", "t1", "b"), Row("bot", "t2", "c")]
     ch = _install(monkeypatch, rows, leases)
     await _undo()
-    reconcile_t1 = ("reconcile", ("ingest-cli", "t1", ("a", "b")))
-    reconcile_t2 = ("reconcile", ("bot", "t2", ("c",)))
+    reconcile_t1 = ("reconcile", ("n", "ingest-cli", "t1", ("a", "b")))
+    reconcile_t2 = ("reconcile", ("n", "bot", "t2", ("c",)))
     assert [e if e[0] != "alter" else ("alter",) for e in ch.events] == [
         ("page", None),
         reconcile_t2,
@@ -471,16 +516,24 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
     monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
 ) -> None:
     """Under the Postgres authority a page's tombstones are heads: no mutation of
-    loom.conversations, each head at the newest ts the page read, and the turns and
-    threads counted from the keys the heads took, which leave out a turn saved since."""
+    loom.conversations, each head at the newest ts the page read under the name that holds
+    it, and the turns and threads counted from the keys the heads took, which leave out a
+    turn saved since; a turn held under both names counts once."""
     from server.core import pg
     from server.knowledge.app import state_publish, state_tombstones
 
     at = datetime(2026, 9, 1, 12, 0)
     page = [
-        {"agent": "cli", "thread_id": "t1", "msg_id": "m1", "last_ts": at},
-        {"agent": "cli", "thread_id": "t1", "msg_id": "m2", "last_ts": at},
-        {"agent": "cli", "thread_id": "t2", "msg_id": "saved-since", "last_ts": at},
+        {"namespace": "n", "agent": "cli", "thread_id": "t1", "msg_id": "m1", "last_ts": at},
+        {"namespace": "n", "agent": "cli", "thread_id": "t1", "msg_id": "m2", "last_ts": at},
+        {"namespace": SHADOW, "agent": "cli", "thread_id": "t1", "msg_id": "m2", "last_ts": at},
+        {
+            "namespace": "n",
+            "agent": "cli",
+            "thread_id": "t2",
+            "msg_id": "saved-since",
+            "last_ts": at,
+        },
     ]
     events: list[Any] = []
 
@@ -488,17 +541,17 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
         return page
 
     async def embeddings(org, namespace, agent, tid, *, msg_ids, when):
-        events.append(("embeddings", tid, tuple(msg_ids)))
+        events.append(("embeddings", namespace, tid, tuple(msg_ids)))
 
     async def tombstone(org, namespace, rows, *, at, summary_msg_id=""):
-        events.append(("heads", sorted(rows)))
+        events.append(("heads", namespace, sorted(rows)))
         return {(t, a, m) for t, a, m, _ in rows if m != "saved-since"}, None
 
     async def untitle(org, namespace, tids, *, when):
         events.append(("untitle", sorted(tids)))
 
     async def replayed(org, namespace, keys):
-        events.append(("probe", sorted(keys)))
+        events.append(("probe", namespace, sorted(keys)))
 
     async def no_left(input, writers, *, apply):
         return [], False
@@ -521,12 +574,18 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
 
     assert (out.turns_removed, out.threads, out.more) == (2, 1, False)
     keys = [("t1", "cli", "m1"), ("t1", "cli", "m2"), ("t2", "cli", "saved-since")]
+    shadowed = [("t1", "cli", "m2")]
+    embeddings_of_page = [
+        ("embeddings", "n", "t1", ("m1", "m2")),
+        ("embeddings", SHADOW, "t1", ("m2",)),
+        ("embeddings", "n", "t2", ("saved-since",)),
+    ]
     assert events == [
-        ("embeddings", "t1", ("m1", "m2")),
-        ("embeddings", "t2", ("saved-since",)),
-        ("heads", [(*key, at) for key in keys]),
+        *embeddings_of_page,
+        ("heads", "n", [(*key, at) for key in keys]),
+        ("heads", SHADOW, [(*key, at) for key in shadowed]),
         ("untitle", ["t1", "t2"]),
-        ("embeddings", "t1", ("m1", "m2")),
-        ("embeddings", "t2", ("saved-since",)),
-        ("probe", keys),
+        *embeddings_of_page,
+        ("probe", "n", keys),
+        ("probe", SHADOW, shadowed),
     ]

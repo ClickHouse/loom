@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -12,6 +13,7 @@ from server.knowledge.store.conversations import ThreadLockBusy, WalkedTurn
 from server.knowledge.workers import conversation_embed_repair as repair
 from server.llm import customer
 from server.workers import holds, pass_context
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, ddl_less_vector_codec
 
 _NOW = datetime(2026, 7, 1, 12, 0, 0)
 
@@ -499,13 +501,54 @@ async def test_turns_left_for_later_that_fill_the_pass_are_stepped_past(walk, mo
 @pytest.mark.asyncio
 async def test_each_embed_is_for_the_turns_writer_and_user(walk) -> None:
     """The walk's model call names the turn's org, namespace, writer and user, and no
-    subject for a turn that names no writer."""
-    walk.turns = [_turn(30, "person"), _turn(29, "unwritten", writer="")]
+    subject for a turn that names no writer. A turn its namespace's derived shadow holds
+    is that namespace's, as its append was."""
+    walk.turns = [
+        _turn(30, "person"),
+        _turn(29, "unwritten", writer=""),
+        _turn(28, "kept")._replace(namespace="ns~derived"),
+    ]
     await _pass()
     assert walk.attributions == [
         customer.Attribution("o1", "ns", "alice", "u1"),
         customer.Attribution("o1", "ns", "", "u1"),
+        customer.Attribution("o1", "ns", "alice", "u1"),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+@pytest.mark.asyncio
+async def test_the_walk_reads_a_shadow_turn_with_its_namespace() -> None:
+    """Fails when the walk joins a turn's own name to the namespace registry: a turn drawn
+    from per-item reads, which its namespace's derived shadow holds, would never be walked,
+    and a vector its append did not store would never be repaired. A shadow of a namespace
+    that does not record conversations is not read."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    class _Dated(LocalCH):
+        """clickhouse-local answers a time as text, which the client reads as a datetime."""
+
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            rows = await super().query_all(sql, params, **kw)
+            return [{**r, "ts": datetime.fromisoformat(r["ts"])} for r in rows]
+
+    at = (_NOW - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    ch = _Dated(
+        ddl("namespaces"),
+        ddl("conversations"),
+        ddl_less_vector_codec("conversation_embeddings"),
+        "INSERT INTO loom.namespaces (org, namespace, active, conversation_logging_enabled)"
+        " VALUES ('o', 'ns', true, true), ('o', 'quiet', true, false)",
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        f" content, ts, label_set_id) VALUES ('o', 'ns', 'a', 't', 'm0', 'user', 'x', '{at}', 0),"
+        f" ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'y', '{at}', 9),"
+        f" ('o', 'quiet~derived', 'a', 't', 'm2', 'user', 'z', '{at}', 9)",
+    )
+    after = WalkedTurn(_NOW - timedelta(days=1), "", "", "", "", "")
+    turns = await conversation_repo.turns_to_embed(
+        after, since=after.ts, until=_NOW, limit=10, ch=ch
+    )
+    assert [(t.namespace, t.msg_id) for t in turns] == [("ns", "m0"), ("ns~derived", "m1")]
 
 
 @pytest.mark.asyncio

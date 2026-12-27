@@ -330,6 +330,16 @@ async def message_exists(
     return bool(row and row.get("ok"))
 
 
+class TurnHome(NamedTuple):
+    """Where a request addresses a stored turn (`message_home`): the name that holds it
+    and, in its thread's derived shadow, the label sets of the copies there the request
+    reads (`label_sets`), which every read of the turn by its msg_id keeps to. In the
+    thread's namespace `label_sets` is None: the request addresses every copy there."""
+
+    namespace: str
+    label_sets: tuple[int, ...] | None = None
+
+
 async def message_home(
     org: str,
     namespace: str,
@@ -338,21 +348,44 @@ async def message_home(
     msg_id: str,
     *,
     ch: _CHClient | None = None,
-) -> str | None:
-    """The name that holds a turn, a tombstoned one too, as `message_exists` finds it: its
-    thread's namespace, or that namespace's derived shadow for a turn drawn from per-item
-    reads (`naming.key_names`); None when neither holds it. A re-sent append, an import,
-    a save and an unsave address the turn by its msg_id under either name."""
+) -> TurnHome | None:
+    """Where the request addresses a turn of the thread's namespace `namespace` by its
+    msg_id, a tombstoned one too, as `message_exists` finds it: that namespace when it
+    holds a copy, else its derived shadow when the request's label condition admits a copy
+    there (`label_scope.kept_rows`), a turn drawn from per-item reads; None when neither
+    holds one. A copy another reader holds in the shadow reads as absent, so the request
+    stores its own turn under the msg_id and learns nothing of the other. A re-sent append,
+    an import, a save and an unsave find the turn under either name."""
+    copies = await _turn_copies(org, namespace, agent, thread_id, msg_id, ch=ch)
+    if any(c["namespace"] == namespace for c in copies):
+        return TurnHome(namespace)
+    held = await label_scope.kept_rows(org, namespace, copies) if copies else []
+    if not held:
+        return None
+    sets = tuple(sorted({int(c["label_set_id"]) for c in held}))
+    return TurnHome(naming.shadow_of(namespace), sets)
+
+
+async def _turn_copies(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The name and label columns of each copy of a turn under the names of its thread's
+    namespace (`naming.key_names`), one per label set, which `message_home` judges."""
     ch = ch or _default_client()
     with own_write_reads():
-        row = await ch.query_one(
+        return await ch.query_all(
             """
-            SELECT namespace FROM loom.conversations
+            SELECT DISTINCT namespace, label_set_id, input_namespaces, reach_removed
+            FROM loom.conversations
             WHERE org = {org:String} AND namespace IN {nss:Array(String)}
               AND agent = {agent:String} AND thread_id = {tid:String}
               AND msg_id = {mid:String}
-            ORDER BY namespace
-            LIMIT 1
             """,
             params={
                 "org": org,
@@ -362,7 +395,6 @@ async def message_home(
                 "mid": msg_id,
             },
         )
-    return str(row["namespace"]) if row else None
 
 
 class StoredMessage(BaseModel):
@@ -396,11 +428,14 @@ async def message_state(
     msg_id: str,
     *,
     user_id: str,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> StoredMessage | None:
     """The stored rows of (thread_id, msg_id) folded into one verdict, or None
     when no row exists. Matches the rows `message_exists` dedupes on, so
-    save_message decides on the same rows an append would skip over."""
+    save_message decides on the same rows an append would skip over. With `label_sets`
+    (`TurnHome.label_sets`) only the rows of those label sets: in a derived shadow,
+    another reader's turn under the same msg_id is not the request's."""
     ch = ch or _default_client()
     tombstoned = turn_liveness.tombstoned_sql(_KEY_BOUND, heads=pg.enabled())
     with own_write_reads():
@@ -412,7 +447,7 @@ async def message_state(
                    argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    argMax(writer, ts) AS writer,
-                   argMax(label_set_id, ts) AS label_set_id,
+                   argMax(label_set_id, ts) AS last_label_set_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
                    groupUniqArray(user_id) AS owners,
@@ -422,6 +457,7 @@ async def message_state(
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND agent = {{agent:String}} AND thread_id = {{tid:String}}
               AND msg_id = {{mid:String}}
+              AND ({{every:Bool}} OR label_set_id IN {{sets:Array(UInt64)}})
             """,
             params={
                 "org": org,
@@ -430,6 +466,8 @@ async def message_state(
                 "tid": thread_id,
                 "mid": msg_id,
                 "uid": user_id,
+                "every": label_sets is None,
+                "sets": sorted(label_sets or ()),
             },
         )
     if not row or not int(row["n"]):
@@ -445,7 +483,7 @@ async def message_state(
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
         writer=str(row.get("writer") or ""),
-        label_set_id=int(row.get("label_set_id") or 0),
+        label_set_id=int(row.get("last_label_set_id") or 0),
     )
     if not pg.enabled():
         return stored
@@ -2008,12 +2046,14 @@ async def turns_to_embed(
     """The user and assistant turns stored in (`since`, `until`] that hold no embedding row
     with a vector under any model, past `after` in the walk's order (ts, org, namespace,
     thread_id, agent, msg_id), at most `limit` of them, in namespaces that are live and
-    record conversations, as the titler reads them. A turn whose embed failed holds a row
-    with no vector and is read, unless the walk stored that row: the walk stores a failed
-    row only when the text was the cause, and records its attempt (`embed_attempts`). A
-    vector of another model is a re-embed's to replace, not the walk's. An embedding row's
-    ts is its turn's or later, so the rows that count are read from the walk's place on, and
-    the bound on `ts` lets both reads skip the parts before it."""
+    record conversations, as the titler reads them, and in those namespaces' derived
+    shadows, which hold their turns drawn from per-item reads (`naming.target_sql`). A
+    turn whose embed failed holds a row with no vector and is read, unless the walk stored
+    that row: the walk stores a failed row only when the text was the cause, and records
+    its attempt (`embed_attempts`). A vector of another model is a re-embed's to replace,
+    not the walk's. An embedding row's ts is its turn's or later, so the rows that count
+    are read from the walk's place on, and the bound on `ts` lets both reads skip the
+    parts before it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "since": since,
@@ -2045,7 +2085,7 @@ async def turns_to_embed(
             INNER JOIN (
                 SELECT org, namespace FROM {namespaces}
                 WHERE active = true AND conversation_logging_enabled = true
-            ) AS n ON c.org = n.org AND c.namespace = n.namespace
+            ) AS n ON c.org = n.org AND {naming.target_sql("c.namespace")} = n.namespace
             WHERE c.ts >= {{ats:DateTime64(3)}} AND c.ts > {{since:DateTime64(3)}}
               AND c.ts <= {{until:DateTime64(3)}}
               AND c.role IN ('user', 'assistant')

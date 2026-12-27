@@ -7,15 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-
-def _home_of(exists):
-    """A fake `message_home` over a fake `message_exists`: the addressed namespace when it
-    says the turn exists."""
-
-    async def home(org, namespace, agent, thread_id, msg_id, **_):
-        return namespace if await exists(org, namespace, agent, thread_id, msg_id) else None
-
-    return home
+from tests.unit.conversation_fakes import home_of
 
 
 @pytest.mark.parametrize("selector", ["author", "runner"])
@@ -84,7 +76,7 @@ async def test_conversation_rows_take_run_identity_from_the_body(
     monkeypatch.setattr(store, "append", written)
     monkeypatch.setattr(store, "namespace_logging_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(store, "message_exists", AsyncMock(return_value=False))
-    monkeypatch.setattr(store, "message_home", _home_of(store.message_exists))
+    monkeypatch.setattr(store, "message_home", home_of(store.message_exists))
     body = dict(
         org="org", namespace="ns", agent="runner", user_id="runner-user", thread_id="thread"
     )

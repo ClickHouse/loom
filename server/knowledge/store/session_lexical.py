@@ -581,28 +581,34 @@ async def session_writers(
     embedded or kept for extraction, live or deleted: who may delete it (`delete_verdict`).
     The embeddings count on their own: retention expires a turn's row but not its embedding,
     which keeps part of the turn's text. A row with no writer adds ''. A session with no
-    rows is left out. A session's rows in its namespace's derived shadow count with it."""
+    rows is left out. A session's rows in its namespace's derived shadow, its turns drawn
+    from per-item reads, count with it where the request's label condition admits them: a
+    turn another reader holds there counts for nobody else, so whether the caller may
+    delete the session tells them nothing of a turn they cannot read."""
     if not pairs:
         return {}
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "pairs": _with_shadows(pairs)}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
+    held = f"(NOT {naming.shadow_name_sql()} OR {names})"
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT namespace, thread_id AS session_id, writer
         FROM loom.conversations
-        WHERE org = {org:String}
-          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
         SELECT DISTINCT namespace, thread_id AS session_id, writer
         FROM loom.conversation_embeddings
-        WHERE org = {org:String}
-          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
         SELECT DISTINCT namespace, session_id, writer
         FROM loom.memory_evidence
-        WHERE org = {org:String}
-          AND (namespace, session_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, session_id) IN {{pairs:Array(Tuple(String, String))}}
         """,
-        params={"org": org, "pairs": _with_shadows(pairs)},
+        params=params,
     )
     writers: dict[tuple[str, str], set[str]] = {}
     for r in rows:
@@ -622,21 +628,26 @@ async def conversation_turn_numbers(
     if not keys:
         return []
     ch = ch or _default_client()
-    pairs = sorted({(ns, sid) for ns, sid, _ in keys})
-    params: dict[str, Any] = {"org": org, "pairs": pairs, "keys": sorted(set(keys))}
+    pairs = {(ns, sid) for ns, sid, _ in keys}
+    params: dict[str, Any] = {
+        "org": org,
+        "pairs": _with_shadows(pairs),
+        "keys": sorted(set(keys)),
+        # The turns of `keys` under either name of their thread's namespace.
+        "held": sorted({(n, sid, mid) for ns, sid, mid in keys for n in naming.key_names(ns)}),
+    }
     names, key = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
-    home = naming.target_sql()
-    on_page = "(namespace, thread_id, msg_id) IN {keys:Array(Tuple(String, String, String))}"
     turns = _conversation_turns(
-        f"{key} AND ({home}, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
-        on_page.replace("(namespace,", f"({home},", 1),
+        f"{key} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
+        "(namespace, thread_id, msg_id) IN {held:Array(Tuple(String, String, String))}",
         names,
     )
     return await ch.query_all(
         f"""
         SELECT namespace, thread_id, msg_id, h, n, turn_text, writers
         FROM ({turns})
-        WHERE {on_page} AND live
+        WHERE (namespace, thread_id, msg_id) IN {{keys:Array(Tuple(String, String, String))}}
+          AND live
         """,
         params=params,
     )

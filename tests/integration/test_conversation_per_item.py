@@ -9,6 +9,10 @@ other turn is listed to x alone. x's turn sent `labelled` is stored for the read
 list admits: x and l read and count it, r, the bot b and an admin of every namespace do
 not. A turn x appended before reading `P` is everyone's, the positive control, so an empty
 read cannot pass by accident. Deleting the session erases the kept turn with the rest.
+
+A turn is addressed only where its writer reads it: the bot w's turn under the msg_id of
+x's kept turn is w's own turn, each reader numbers the turns it reads, and w deletes a
+session whose turns in `eng` are all w's, x's kept turn with them.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from server.knowledge.domain.session_refs import format_ref
 from tests.integration.per_item_world import SHADOW
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
@@ -33,6 +38,7 @@ pytestmark = pytest.mark.asyncio
 
 PLAIN = "The team meets on Tuesdays."
 NOTE = "The list price rises four percent next quarter."
+LATER = "The offsite moves to the harbour office."
 
 
 class Thread:
@@ -50,8 +56,14 @@ class Thread:
         self, msg_id: str, text: str, op: str = "conversation.append", **more: Any
     ) -> dict[str, Any]:
         """x's turn `msg_id` of this thread, sent by `op`; its answer."""
+        return await self.say_as("xw", msg_id, text, op, **more)
+
+    async def say_as(
+        self, who: str, msg_id: str, text: str, op: str = "conversation.append", **more: Any
+    ) -> dict[str, Any]:
+        """The turn `msg_id` of this thread that `who` sent by `op`; its answer."""
         turn = {"thread_id": self.id, "msg_id": msg_id, "role": "user", "content": text}
-        return await self.call("xw", op, {**turn, **more})
+        return await self.call(who, op, {**turn, **more})
 
     async def read_by(self, who: str) -> tuple[list[str], int]:
         """The turns `who`'s thread read holds, oldest first, and the count it answers."""
@@ -155,3 +167,50 @@ async def test_deleting_the_session_erases_its_kept_turn(thread: Thread) -> None
     assert out["status"] == "completed", out
     assert await thread.stored() == {}
     assert await thread.read_by("xw") == ([], 0)
+
+
+async def test_another_writers_turn_under_a_kept_turns_msg_id_is_their_own(
+    thread: Thread,
+) -> None:
+    """Fails when x's kept turn answers the bot w's turn under its msg_id as a duplicate:
+    w's turn would be dropped, and the answer would tell w that a turn it cannot read
+    exists."""
+    _kept(await thread.say("m1", NOTE))
+    answer = await thread.say_as("w", "m1", LATER)
+    assert (answer["stored"], answer["reason"], answer["withheld"]) == (True, "", None), answer
+    assert await thread.stored() == {ENG: 2, SHADOW: 1}
+    for who in ("l", "r"):
+        assert await thread.read_by(who) == ([PLAIN, LATER], 2), who
+
+
+async def test_each_reader_numbers_the_turns_it_reads(thread: Thread) -> None:
+    """Fails when a reader's refs count a kept turn it cannot read, or leave out one it
+    can: l's ref would name a turn l does not read, and the window around it would skip or
+    reveal one."""
+    _kept(await thread.say("m1", NOTE))
+    await thread.say_as("w", "m2", LATER)
+    search = {"agent": "*", "query": "harbour", "search_mode": "lexical", "thread_id": thread.id}
+    for who, turn, window in (("xw", 3, [PLAIN, NOTE, LATER]), ("l", 2, [PLAIN, LATER])):
+        [hit] = (await thread.call(who, "conversation.search", search))["hits"]
+        assert hit["ref"] == format_ref(thread.id, turn), (who, hit)
+        around = await thread.call(who, "conversation.get", {"agent": "*", "ref": hit["ref"]})
+        assert [t["content"] for t in around["turns"]] == window, (who, around)
+
+
+async def test_a_writer_deletes_their_session_and_the_turn_kept_for_another(
+    thread: Thread,
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when x's kept turn counts among the writers of a session whose turns in `eng`
+    are all the bot w's: w could not delete it, and the refusal would tell w the turn
+    exists. The kept turn is erased with the session."""
+    own = Thread(writes)
+    await own.say_as("w", "m0", PLAIN)
+    _kept(await own.say("m1", NOTE))
+    get = {"agent": "*", "thread_id": own.id}
+    assert (await own.call("w", "conversation.get", get))["deletable"] is True
+    assert (await own.call("xw", "conversation.get", get))["deletable"] is False
+    body = {"thread_id": own.id, "confirm_thread_id": own.id}
+    out = await own.call("w", "conversation.delete", body)
+    assert out["status"] == "completed", out
+    assert await own.stored() == {}

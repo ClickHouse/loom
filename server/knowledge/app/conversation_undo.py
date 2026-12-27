@@ -1,5 +1,6 @@
 """`conversation.undo_import`: tombstone the turns one `loom ingest-transcript` run wrote,
-one page per call, and only those the caller wrote and nobody saved."""
+one page per call, and only those the caller wrote and nobody saved, in the namespace and
+in its derived shadow, which holds the turns the run drew from per-item reads."""
 
 from __future__ import annotations
 
@@ -24,8 +25,8 @@ from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_threads
 from server.memory.app.provenance import session_owner
 
-# not a setting: bounds one request's embedding reconciles (two per thread), and the
-# titles it blanks that an earlier call left
+# not a setting: bounds one request's embedding reconciles (two per thread and name that
+# holds its turns), and the titles it blanks that an earlier call left
 UNDO_THREADS_PER_CALL: Final = 10
 # not a setting: bounds the page read; page_of cuts it to one bound parameter
 UNDO_TURNS_PER_CALL: Final = 1000
@@ -71,14 +72,16 @@ async def handle_conversation_undo_import(
             input.org, input.namespace, writers, input.batch_id, turns=UNDO_TURNS_PER_CALL
         )
     page = batches.page_of(rows, max_threads=UNDO_THREADS_PER_CALL)
-    taken = sum(len(ids) for ids in page.values())
-    removed, threads = taken, len(page)
+    turns = batches.page_turns(page)
+    taken = len(turns)
+    removed, threads = taken, len({(agent, tid) for agent, tid, _ in turns})
     when = naive_utc_now()
     if taken:
         # Every page thread's lease, in one global order, so two undos never wait on each
-        # other in a cycle; a thread id two agents share is one lease.
+        # other in a cycle; a thread id two agents share is one lease, and so is a thread
+        # under both names (`saved_message_write_lock`).
         async with AsyncExitStack() as stack:
-            for tid in sorted({tid for _, tid in page}):
+            for tid in sorted({tid for _, tid, _ in turns}):
                 await stack.enter_async_context(
                     conversation_repo.saved_message_write_lock(input.org, input.namespace, tid)
                 )
@@ -88,7 +91,7 @@ async def handle_conversation_undo_import(
                 await batches.tombstone_batch_page(
                     input.org, input.namespace, writers, input.batch_id, page, when=when
                 )
-        if len(rows) == UNDO_TURNS_PER_CALL or taken < len(rows):
+        if len(rows) == UNDO_TURNS_PER_CALL or sum(map(len, page.values())) < len(rows):
             return out.model_copy(
                 update={"turns_removed": removed, "threads": threads, "more": True}
             )
@@ -106,42 +109,53 @@ async def handle_conversation_undo_import(
     await conversation_repo.untitle_emptied_threads(input.org, input.namespace, left, when=when)
     more = len(left) == UNDO_THREADS_PER_CALL
     return out.model_copy(
-        update={"turns_removed": taken, "threads": len(page) + len(left), "more": more}
+        update={"turns_removed": taken, "threads": threads + len(left), "more": more}
     )
 
 
 async def _tombstone_page_heads(
     input: ConversationUndoImportInput,
-    page: Mapping[tuple[str, str], Sequence[str]],
+    page: Mapping[tuple[str, str, str], Sequence[str]],
     rows: Sequence[Mapping[str, Any]],
     when: datetime,
 ) -> tuple[int, int]:
     """Under the Postgres authority, one page's tombstones as heads, in
-    `tombstone_batch_page`'s order: each thread's embeddings, the turns, the titles of the
-    threads it emptied, the embeddings again. Returns the turns and the threads it
-    tombstoned, which leave out a turn saved or tombstoned since the page was read. A
-    publication of the page's turns that has not landed, its own or a call's before it,
-    answers PUBLICATION_PENDING once the writes are done."""
+    `tombstone_batch_page`'s order: each thread's embeddings, the turns under each name
+    that holds them, the titles of the threads it emptied, the embeddings again. Returns
+    the turns and the threads it tombstoned, which leave out a turn saved or tombstoned
+    since the page was read. A publication of the page's turns that has not landed, its own
+    or a call's before it, answers PUBLICATION_PENDING once the writes are done."""
     org, namespace = input.org, input.namespace
-    newest = {(str(r["agent"]), str(r["thread_id"]), str(r["msg_id"])): r["last_ts"] for r in rows}
-    keys = [(tid, agent, mid) for (agent, tid), ids in page.items() for mid in ids]
-    for (agent, tid), ids in page.items():
+    newest = {
+        (str(r["namespace"]), str(r["agent"]), str(r["thread_id"]), str(r["msg_id"])): r["last_ts"]
+        for r in rows
+    }
+    keys: dict[str, list[tuple[str, str, str]]] = {}
+    for (name, agent, tid), ids in page.items():
+        keys.setdefault(name, []).extend((tid, agent, mid) for mid in ids)
+    for (name, agent, tid), ids in page.items():
         await conversation_repo.tombstone_embeddings(
-            org, namespace, agent, tid, msg_ids=list(ids), when=when
+            org, name, agent, tid, msg_ids=list(ids), when=when
         )
-    taken, pending = await state_tombstones.tombstone(
-        org, namespace, [(t, a, m, newest[(a, t, m)]) for t, a, m in keys], at=when
-    )
+    taken: set[tuple[str, str, str]] = set()
+    pending = None
+    for name, held in keys.items():
+        tombstoned, missed = await state_tombstones.tombstone(
+            org, name, [(t, a, m, newest[(name, a, t, m)]) for t, a, m in held], at=when
+        )
+        taken |= tombstoned
+        pending = pending or missed
     await conversation_repo.untitle_emptied_threads(
-        org, namespace, {tid for _, tid in page}, when=when
+        org, namespace, {tid for _, _, tid in page}, when=when
     )
-    for (agent, tid), ids in page.items():
+    for (name, agent, tid), ids in page.items():
         await conversation_repo.tombstone_embeddings(
-            org, namespace, agent, tid, msg_ids=list(ids), when=when
+            org, name, agent, tid, msg_ids=list(ids), when=when
         )
     if pending is not None:
         raise pending
-    await state_publish.replayed(org, namespace, keys)
+    for name, held in keys.items():
+        await state_publish.replayed(org, name, held)
     return len(taken), len({(agent, tid) for tid, agent, _ in taken})
 
 

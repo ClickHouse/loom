@@ -9,9 +9,10 @@ each through the replayed-import path (`conversations.finish_turn_embedding`), w
 a turn deleted, expired, never embedded or embedded meanwhile as it is, at no try of the
 pass. A turn whose embed fails on the walk for its text (too long for the model, or refused
 or not answered while the provider embeds a probe) is not read again. It reads only
-namespaces that record conversations. A suspended or deleting org's turns, and those of an
-org whose model calls are switched off, are passed over. Each embed is for the turn's org,
-namespace, writer and user.
+namespaces that record conversations, and their derived shadows, which hold the turns drawn
+from per-item reads. A suspended or deleting org's turns, and those of an org whose model
+calls are switched off, are passed over. Each embed is for the turn's org, namespace,
+writer and user.
 
 The cursor, on the pass's loom.worker_status row, is the last turn walked, or the last
 before the first turn the walk left for a later pass, which the next pass reads again: a
@@ -37,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from server.clients._http_errors import CredentialsRefused
-from server.core import org_registry
+from server.core import naming, org_registry
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now
 from server.embedding.embedder import provider_for
@@ -109,8 +110,10 @@ def _set_cursor(turn: WalkedTurn) -> None:
 
 
 def _attribution(turn: WalkedTurn) -> customer.Attribution:
-    """Whom `turn`'s embed is for: its org and namespace, its writer and its user."""
-    return customer.Attribution(turn.org, turn.namespace, subject_of(turn.writer), turn.user_id)
+    """Whom `turn`'s embed is for: its org and its thread's namespace (a turn its derived
+    shadow holds is that namespace's, as its append was), its writer and its user."""
+    namespace = naming.target_of(turn.namespace)
+    return customer.Attribution(turn.org, namespace, subject_of(turn.writer), turn.user_id)
 
 
 async def _repair(turn: WalkedTurn) -> conversations.TurnEmbedding:

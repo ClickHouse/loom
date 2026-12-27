@@ -2991,30 +2991,45 @@ a turn (`stores_turns`: `conversation.append`, `conversation.import` and
 `conversation.save_message`) take the per-item outcome of the item reads that attribute it
 alone (`labels.turn_label`), settled as a task line is, and take `per_item_outcome` and
 answer `withheld`, `withheld_from_readers` and `applied` as an op that stores content does.
-A turn no item attributes is stored in the thread's namespace, as before. A kept turn
-carries its person's kept entry and is filed under their login handle
-(`labels.person_user`), so a user erasure under that handle reaches it, and a request that
-names another user is refused 422 `person_entry_user`; a withheld one carries its writer
-identity's entry; either, and a labelled one, carries the items as an item set and is
-stored in the thread's derived shadow with its label set, which its vector row carries
-too. The label set and its items are stored before the turn (`labels.record_write`). A
-request that served an item itself and whose reads attribute its turn to nothing is
-refused 503 `derivation_pending`: the item's read is not recorded yet, and the turn would
-be stored for every reader of the thread.
+A turn no item attributes is stored in the thread's namespace. A kept turn carries its
+person's kept entry and is filed under their login handle (`labels.person_user`), so a user
+erasure under that handle reaches it, and a request that names another user is refused 422
+`person_entry_user`; a withheld one carries its writer identity's entry; either, and a
+labelled one, carries the items as an item set and is stored in the thread's derived shadow
+with its label set, which its vector row carries too. The label set and its items are
+stored before the turn (`labels.record_write`). A request that served an item itself and
+whose reads attribute its turn to nothing is refused 503 `derivation_pending`: the item's
+read is not recorded yet, and the turn would be stored for every reader of the thread.
 
 A turn is addressed by its msg_id under either name of its thread's namespace
 (`conversations.message_home`): a re-sent append or import, a save and an unsave find it
-wherever it is stored, and the thread's lock covers both names. The reads of a thread take
-the label condition on each row, so a shared conversation serves a kept turn to its person
-alone and a labelled one to the readers every item admits. A session's numbering numbers
-the turns of both names together under the thread's namespace, and a shadow turn the
-condition hides is not numbered, so the thread counts nothing of it for any other reader: a
-turn's ref is the reader's, and two readers of a thread with a kept turn number the turns
-after it apart. A search hit and a ref read name the thread's namespace, never the shadow.
-No derivation reads a shadow turn (`labels.derivable`), so no title, summary or extraction
-holds its text, and compaction leaves it live and verbatim. A session delete, its census
-and its Postgres heads cover both names (`predicates.SESSION_THREAD`); a namespace erasure
-reaches the shadow with its target, and a user erasure reaches the turn by its user.
+wherever it is stored, and the thread's lock covers both names. A copy in the shadow counts
+only where the request's label condition admits it, and a read of the turn by its msg_id
+keeps to the label sets of the copies it admits (`TurnHome.label_sets`): a copy another
+reader holds reads as absent, so the request stores its own turn under the msg_id and its
+answer tells it nothing of the other. The msg_id is looked up before the turn's label, so a
+re-sent turn writes nothing, records no label set and meets none of a label's refusals. Two
+turns under one msg_id in the shadow share that key's vector row, as two agents' turns
+under one msg_id do in a namespace: the vector of the one stored second is not written. The
+reads of a thread take the label condition on each row, so a shared conversation serves a
+kept turn to its person alone and a labelled one to the readers every item admits. A
+session's numbering numbers the turns of both names together under the thread's namespace,
+and a shadow turn the condition hides is not numbered, so the thread counts nothing of it
+for any other reader: a turn's ref is the reader's, and two readers of a thread with a kept
+turn number the turns after it apart. A search hit and a ref read name the thread's
+namespace, never the shadow. No derivation reads a shadow turn (`labels.derivable`), so no
+title, summary or extraction holds its text, and compaction leaves it live and verbatim.
+The embedding repair walk reads a shadow turn with its namespace's, so a vector its append
+did not store is repaired.
+
+A session delete, its census and its Postgres heads cover both names
+(`predicates.SESSION_THREAD`); a namespace erasure reaches the shadow with its target, and
+a user erasure reaches the turn by its user. Who may delete a session counts, of the
+shadow's turns, the writers of those the caller reads (`session_lexical.session_writers`):
+a turn another reader holds there neither refuses a caller who wrote every other turn nor
+clears the session's `deletable`, so the answer tells the caller nothing of it, and it is
+erased with the session. `conversation.undo_import` reads, counts and tombstones a batch
+under both names.
 
 A turn's row keeps its namespace's retention by the name it is stored under: a shadow turn
 takes its org's default, as every shadow row does, whatever its namespace sets. A

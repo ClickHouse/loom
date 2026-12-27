@@ -21,17 +21,8 @@ from server.cli._transcript_exports import (
     sanitize_display_title,
 )
 from tests.unit.cli_notes import NOTED, run_notes_of
+from tests.unit.conversation_fakes import home_of
 from tests.unit.transcript_fakes import Server as _Server
-
-
-def _home_of(exists):
-    """A fake `message_home` over a fake `message_exists`: the addressed namespace when it
-    says the turn exists."""
-
-    async def home(org, namespace, agent, thread_id, msg_id, **_):
-        return namespace if await exists(org, namespace, agent, thread_id, msg_id) else None
-
-    return home
 
 
 def _args(src: Path, **kw: Any) -> argparse.Namespace:
@@ -319,7 +310,7 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
@@ -519,7 +510,7 @@ def _import_server(monkeypatch: pytest.MonkeyPatch, written_rows: list[Any]) -> 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
@@ -982,7 +973,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "message_state", fake_state)
@@ -1405,7 +1396,7 @@ async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
@@ -1660,7 +1651,7 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     monkeypatch.setattr(conversation_repo, "message_state", fake_state)
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)

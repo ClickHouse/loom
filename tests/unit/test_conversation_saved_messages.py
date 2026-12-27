@@ -16,20 +16,11 @@ from server.knowledge.api.models_conversations import (
     ConversationSearchSavedMessagesInput,
     ConversationUnsaveMessageInput,
 )
-from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
+from server.knowledge.store.conversations import StoredEmbedding, StoredMessage, TurnHome
 from server.memory.app import after_write
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit._fake_credentials import OPENAI_KEY
-
-
-def _home_of(exists):
-    """A fake `message_home` over a fake `message_exists`: the addressed namespace when it
-    says the turn exists."""
-
-    async def home(org, namespace, agent, thread_id, msg_id, **_):
-        return namespace if await exists(org, namespace, agent, thread_id, msg_id) else None
-
-    return home
+from tests.unit.conversation_fakes import home_of
 
 
 @pytest.fixture(autouse=True)
@@ -114,7 +105,7 @@ class _Store:
 
         async def message_home(_org: str, namespace: str, *_a: object, **_kw: object) -> Any:
             # The turn in the addressed namespace when the first answer holds it.
-            return namespace if self.states[0] is not None else None
+            return TurnHome(namespace) if self.states[0] is not None else None
 
         async def embedding_state(*_a: object, **_kw: object) -> StoredEmbedding:
             return embedding
@@ -470,7 +461,7 @@ async def test_a_transcript_embedding_landing_after_a_save_is_flagged(
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", logging_on)
     monkeypatch.setattr(conversation_repo, "message_exists", exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     monkeypatch.setattr(conversation_repo, "append", record)
     monkeypatch.setattr(conversation_repo, "insert_embedding", insert_embedding)
@@ -663,8 +654,8 @@ def _stub_unsave(
     async def fake_unsave(table: str, *_a: object, **kw: object) -> None:
         calls.append({"table": table, **kw})
 
-    async def fake_home(_org: str, namespace: str, *_a: object, **_kw: object) -> str:
-        return namespace
+    async def fake_home(_org: str, namespace: str, *_a: object, **_kw: object) -> TurnHome:
+        return TurnHome(namespace)
 
     monkeypatch.setattr(conversation_repo, "saved_message_owner", fake_owner)
     monkeypatch.setattr(conversation_repo, "message_home", fake_home)

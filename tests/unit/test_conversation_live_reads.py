@@ -263,10 +263,10 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 # What ClickHouse-only sends, by builder: the SHA-256 of its statements (`_digest`), cut to
 # 16 hex digits. A change of a builder's ClickHouse-only text pins its new digest here.
 DIGESTS = {
-    "batch_page": "6f8c72770c4de3a3",
-    "batch_size": "b23e6ce0b41cabbc",
+    "batch_page": "2dc35c330ebe55dc",
+    "batch_size": "3143b2ffe4efe944",
     "candidate_partitions": "5fcf6ec01c29fbfa",
-    "conversation_turn_numbers": "ca9c6462527ebe63",
+    "conversation_turn_numbers": "725182be4be5fd92",
     "conversation_window": "df736562ab3df860",
     "count_thread_msgs": "3070c2c43af3aeaa",
     "embedding_state": "55f099608d88cae8",
@@ -280,7 +280,7 @@ DIGESTS = {
     "live_threads": "8a3a6aff736237ad",
     "live_turns": "8a942bcac23aca28",
     "message_exists": "4520f2e6b9daab41",
-    "message_state": "f76f084a2c9f9559",
+    "message_state": "6f2e65277d169351",
     "opening_turns": "5dfd4a88e284a71a",
     "rank_conversations": "8a6b79a3c1974954",
     "rank_conversations.saved": "43f63b872838fa0b",
@@ -710,6 +710,10 @@ ALLOWED = {
     "server/core/vectors/index/classes.py": (
         "the conversations vector class, whose graph holds conversation_embeddings' and "
         "session_summaries' rows by their own tombstone and user, no statement"
+    ),
+    "server/cli/doctor_rollback.py": (
+        "a rollback check asks whether any turn carries a label set; its tombstone test "
+        "reads another table"
     ),
     "server/core/governance_journal.py": (
         "the tables a removal path deletes from, and a record's user, no statement"

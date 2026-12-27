@@ -16,20 +16,11 @@ from server.embedding._provider import EmbedderInputTooLarge
 from server.embedding.outage import PROBE_TEXT
 from server.memory.app import after_write
 from tests.unit._fake_credentials import OPENAI_KEY
+from tests.unit.conversation_fakes import home_of
 
 
 async def _no_label(_ctx):
     return None
-
-
-def _home_of(exists):
-    """A fake `message_home` over a fake `message_exists`: the addressed namespace when it
-    says the turn exists."""
-
-    async def home(org, namespace, agent, thread_id, msg_id, **_):
-        return namespace if await exists(org, namespace, agent, thread_id, msg_id) else None
-
-    return home
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +68,7 @@ def _patch_append(monkeypatch, *, append, embed):
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", exists)
     monkeypatch.setattr(
-        conversation_repo, "message_home", _home_of(conversation_repo.message_exists)
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
     )
     # No item attributes the turn, whoever the token is.
     monkeypatch.setattr(h.labels, "turn_label", _no_label)
@@ -292,8 +283,10 @@ class _MemoryStore:
         return bool(self._turn(agent, thread_id, msg_id))
 
     async def message_home(self, org, ns, agent, thread_id, msg_id, **k):
+        from server.knowledge.store.conversations import TurnHome
+
         rows = self._turn(agent, thread_id, msg_id)
-        return rows[0].namespace if rows else None
+        return TurnHome(rows[0].namespace) if rows else None
 
     async def append(self, row, **k):
         self.messages.append(row)

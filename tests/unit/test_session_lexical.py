@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.naming import shadow_name_sql
 from server.knowledge.domain.session_reach import NamespaceReach, Reach, delete_verdict
 from server.knowledge.store import session_lexical as S
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -147,8 +149,16 @@ async def test_turn_numbers_read_the_page_sessions_once() -> None:
     keys = [("ns", "t", "m2"), ("ns", "t", "m1"), ("ns", "t", "m1")]
     await S.conversation_turn_numbers("o", keys, ch=ch)
     sql, params, _ = ch.calls[0]
-    assert params["pairs"] == [("ns", "t")]
+    # the session under both names, read by the primary key; the page's turns as served
+    assert params["pairs"] == [("ns", "t"), ("ns~derived", "t")]
+    assert "(namespace, thread_id) IN {pairs:Array(Tuple(String, String))}" in sql
     assert params["keys"] == [("ns", "t", "m1"), ("ns", "t", "m2")]
+    assert params["held"] == [
+        ("ns", "t", "m1"),
+        ("ns", "t", "m2"),
+        ("ns~derived", "t", "m1"),
+        ("ns~derived", "t", "m2"),
+    ]
     # deleted turns, and turns the label scope leaves out, are numbered; only live ones
     # it admits are served
     live = "countIf(tombstoned_at IS NULL AND (namespace = {ls_t0:String})) > 0 AS live"
@@ -312,13 +322,15 @@ async def test_session_writers_read_every_row_of_the_session() -> None:
     )
     assert await S.session_writers("o", [], ch=ch) == {} and ch.calls == []
     got = await S.session_writers("o", [("ns", "t"), ("ns", "s"), ("ns", "t")], ch=ch)
-    # a turn the shadow holds counts its writer with the session's
+    # a shadow turn the statement admits counts its writer with the session's
     assert got == {("ns", "t"): {"human:a", "human:b"}}
     sql, params, _ = ch.calls[0]
     # deleted rows count too: a writer deletes only a session that was all theirs
     assert "tombstoned_at" not in sql and params["pairs"] == _BOTH_NAMES
     assert "FROM loom.conversations" in sql and "FROM loom.memory_evidence" in sql
     assert "FROM loom.conversation_embeddings" in sql
+    # a shadow row counts only where the request's label condition admits it
+    assert sql.count(f"(NOT {shadow_name_sql()} OR (namespace = {{ls_t0:String}}))") == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
@@ -354,3 +366,79 @@ async def test_session_writers_against_the_schema() -> None:
     }
     # so human:a wrote only part of `u`
     assert delete_verdict(got[("ns", "u")], ("human:a",), admin=False) == "part"
+
+
+def _reads_sets(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
+    """The request reads `ns` and the label sets `sets` of its derived shadow."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        held = {"ns~derived": sets} if sets else {}
+        return label_scope.LabelScope(targets=targets, shadows=held)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+# One thread of `ns`: two turns of the namespace and, in its derived shadow, a turn kept for
+# x (label set 9) and a turn labelled for its items' readers (label set 7).
+_THREAD = (
+    "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, content,"
+    " ts, writer, label_set_id) VALUES"
+    " ('o', 'ns', 'a', 't', 'm0', 'user', 'opening', '2026-01-01 10:00:00', 'human:w', 0),"
+    " ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'kept', '2026-01-01 10:01:00', 'human:x', 9),"
+    " ('o', 'ns', 'a', 't', 'm2', 'user', 'later', '2026-01-01 10:02:00', 'human:w', 0),"
+    " ('o', 'ns~derived', 'a', 't', 'm3', 'assistant', 'labelled', '2026-01-01 10:03:00',"
+    " 'human:x', 7)"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+@pytest.mark.parametrize(
+    ("sets", "window", "refs"),
+    [
+        ((), ["opening", "later"], {"m2": 2}),
+        ((7,), ["opening", "later", "labelled"], {"m2": 2, "m3": 3}),
+        ((7, 9), ["opening", "kept", "later", "labelled"], {"m2": 3, "m3": 4}),
+    ],
+)
+async def test_a_reader_numbers_the_shadow_turns_it_reads_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+    sets: tuple[int, ...],
+    window: list[str],
+    refs: dict[str, int],
+) -> None:
+    """Fails when a shadow turn the reader's label condition leaves out keeps a number: the
+    reader's window would count it and their refs after it skip one. The shadow's turns the
+    reader reads are numbered with the namespace's, and a ref names the namespace."""
+    _reads_sets(monkeypatch, *sets)
+    ch = LocalCH(ddl("conversations"), _THREAD)
+    rows = await S.conversation_window("o", "ns", "t", range(1, 6), ch=ch)
+    assert [(r["n"], r["turn_text"]) for r in rows] == list(enumerate(window, 1))
+    assert {r["total"] for r in rows} == {len(window)}
+    keys = [("ns", "t", "m2"), ("ns", "t", "m3")]
+    numbered = await S.conversation_turn_numbers("o", keys, ch=ch)
+    assert {r["msg_id"]: r["n"] for r in numbered} == refs
+    assert {r["namespace"] for r in numbered} == {"ns"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_session_writers_count_the_shadow_turns_the_reader_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the writer of a shadow turn the caller cannot read counts toward who may
+    delete the session: the verdict would tell the caller that turn exists."""
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl("conversation_embeddings").replace(" CODEC(Quantized('rabitq', 3072, 0))", ""),
+        ddl("memory_evidence"),
+        _THREAD,
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, embedding_model, writer, label_set_id, embedding) VALUES"
+        " ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'model', 'human:x', 9, [])",
+    )
+    _reads_sets(monkeypatch)
+    hidden = await S.session_writers("o", [("ns", "t")], ch=ch)
+    assert hidden == {("ns", "t"): {"human:w"}}
+    assert delete_verdict(hidden[("ns", "t")], ("human:w",), admin=False) == "allowed"
+    _reads_sets(monkeypatch, 7, 9)
+    read = await S.session_writers("o", [("ns", "t")], ch=ch)
+    assert read == {("ns", "t"): {"human:w", "human:x"}}
