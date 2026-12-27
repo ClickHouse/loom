@@ -1292,9 +1292,15 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
 
 @pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
+    from server.auth.single_user import acting_subject
+    from server.identity.app.registration import refuse_platform_creator
+
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
+    # Before any remote job or lookup, on both paths: an operator in another org creates
+    # nothing there (`_register` refuses a branch add the same way).
+    refuse_platform_creator(acting_subject(input.org))
     if input.indexer == "external":
         return await _add_external(input)
     if present(input.index_namespace):

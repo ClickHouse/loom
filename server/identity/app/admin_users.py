@@ -46,10 +46,14 @@ _PERSON_ROW = (
 # collections (`user:`, `group:`, `agent:`, `everyone`) and the deployment's operators
 # (`platform:`, which `org.platform_grants` lists). The form is the one evidence a
 # statement can filter on, so every other subject lists, a custom subject `loom mint-token`
-# gave a service-account token (`ci-bot`) too. The forms are Loom's constants.
-_LEFT_OUT_FORMS = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES, PLATFORM)
-_LISTED_BY_DEFAULT = f" AND subject != '{EVERYONE}'" + "".join(
-    f" AND NOT startsWith(subject, '{form}')" for form in _LEFT_OUT_FORMS
+# gave a service-account token (`ci-bot`) too. The forms are Loom's constants. `platform:`
+# is matched in any case, as `principals.is_platform` reads it: a row granted before the
+# form was reserved may spell it in another case.
+_LEFT_OUT_FORMS = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
+_LISTED_BY_DEFAULT = (
+    f" AND subject != '{EVERYONE}'"
+    + "".join(f" AND NOT startsWith(subject, '{form}')" for form in _LEFT_OUT_FORMS)
+    + f" AND NOT startsWith(lowerUTF8(subject), '{PLATFORM}')"
 )
 
 
@@ -127,8 +131,10 @@ def _pg_memberships(where: str) -> str:
 
 
 # `_LISTED_BY_DEFAULT` on the Postgres head.
-_PG_LISTED_BY_DEFAULT = f" AND subject <> '{EVERYONE}'" + "".join(
-    f" AND NOT starts_with(subject, '{form}')" for form in _LEFT_OUT_FORMS
+_PG_LISTED_BY_DEFAULT = (
+    f" AND subject <> '{EVERYONE}'"
+    + "".join(f" AND NOT starts_with(subject, '{form}')" for form in _LEFT_OUT_FORMS)
+    + f" AND NOT starts_with(lower(subject), '{PLATFORM}')"
 )
 
 

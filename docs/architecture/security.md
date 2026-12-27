@@ -672,7 +672,8 @@ gave it, audited in the org.
   (`tasks.common._caller_subject`). It creates nothing there: the creator of a namespace, a
   collection, a repository or a tracker source administers it, so `namespace.register` of a
   new name, `namespace.restore`, `collection.create`, `code.repo.add` and
-  `tracker.source.add` refuse it before any write (`registration.refuse_platform_creator`).
+  `tracker.source.add` refuse it before any write, and `code.repo.add` before it reads the
+  remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
   straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
   `getattr(auth, "subject")`.

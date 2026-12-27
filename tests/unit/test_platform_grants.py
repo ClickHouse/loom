@@ -509,10 +509,14 @@ async def test_an_operator_creates_no_collection_repository_or_tracker_source(
 ) -> None:
     """The creator of each administers it, and a platform admin row is no platform grant:
     fails when an operator of another org gets past the refusal, as itself or as the member
-    who shares its subject, or is refused in the grant store's words, after a write."""
+    who shares its subject, or is refused in the grant store's words, after a write. A
+    repository add is refused before it reads the remote or looks the entry up, on both
+    of its paths."""
+    from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.identity.api.models_collections import CollectionCreateInput
     from server.identity.app import collections
+    from server.settings import settings
     from server.tracker.api.models import TrackerSourceAddInput, TrackerSourceNamespaceSpec
     from server.tracker.app import sources
 
@@ -521,7 +525,13 @@ async def test_an_operator_creates_no_collection_repository_or_tracker_source(
 
     monkeypatch.setattr(collections, "_create_named", went_on)
     monkeypatch.setattr(repo_admin, "_branch_claimed", went_on)
+    monkeypatch.setattr(repo_admin, "_named_remote", went_on)
+    monkeypatch.setattr(repo_admin, "_require_unindexed", went_on)
     monkeypatch.setattr(sources, "_admissible", went_on)
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
+    remote = "https://git.example.com/acme/billing.git"
     with acting_as(_operator()):
         creates = [
             collections.handle_collection_create(
@@ -529,6 +539,10 @@ async def test_an_operator_creates_no_collection_repository_or_tracker_source(
             ),
             repo_admin.register_local_checkout(
                 ORG, REPO, repo="acme/billing", path="/src/billing", branch="main", head="0" * 40
+            ),
+            repo_admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote)),
+            repo_admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo=remote, branch="main", indexer="external")
             ),
             sources.handle_tracker_source_add(
                 TrackerSourceAddInput(

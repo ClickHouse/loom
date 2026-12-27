@@ -918,9 +918,7 @@ async def _repo_directory_state(
             def spelled_in(o: str) -> str:
                 return subject_in(auth, o) if own else subject
 
-            tied = await _a_few_at_a_time(
-                lambda o: subject_aliases(o, spelled_in(o), ch=ch), orgs
-            )
+            tied = await _a_few_at_a_time(lambda o: subject_aliases(o, spelled_in(o), ch=ch), orgs)
             return [
                 (o, s)
                 for o, each in zip(orgs, tied, strict=True)

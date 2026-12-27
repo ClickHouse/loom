@@ -419,7 +419,8 @@ async def test_with_no_caller_nothing_is_left_out_and_no_access_row_is_written(
 # service-account form of `sa:bot`. ivy was granted before any call, and the `process:` row
 # of ci-bot is a token's claim, not the subject's form: neither shows which it is.
 # `everyone` and `group:eng` are a collection's grant principals, no one's account, and
-# `platform:sa:operator` an operator of the deployment's platform grant.
+# `platform:sa:operator` an operator of the deployment's platform grant, as is
+# `Platform:sa:legacy`, a row granted before the form was reserved.
 _KINDS_ROWS = (
     ddl("namespaces"),
     ddl("namespace_grants"),
@@ -438,6 +439,7 @@ _KINDS_ROWS = (
     " ('o', 'ann', 'gil', 'writer', 'active', 'ann', NULL, 1),"
     " ('o', 'ann', 'ivy', 'viewer', 'active', 'ann', NULL, 1),"
     " ('o', 'ann', 'platform:sa:operator', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'Platform:sa:legacy', 'viewer', 'active', 'ann', NULL, 1),"
     " ('o', 'ann', 'sa:bot', 'writer', 'active', 'ann', NULL, 1)",
     "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) VALUES"
     " ('memory.set', 'o', 'ann', 'human:gil', '{}', 'r1'),"
@@ -471,8 +473,28 @@ async def test_an_account_is_a_person_or_a_service_account_only_by_evidence(
         "group:eng": None,
         "ivy": None,
         "pat": False,
+        "Platform:sa:legacy": None,
         "platform:sa:operator": None,
         "sa:bot": True,
     }
     assert [u.subject for u in people.users] == ["ann", "ci-bot", "gil", "ivy", "pat"]
     assert people.total == 5
+
+
+async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres listing without service accounts matches `platform:` in one
+    case only, so a row granted before the form was reserved (`Platform:sa:legacy`) lists
+    as a person, as the ClickHouse case above checks there."""
+    sent: list[str] = []
+
+    async def fetch_rows(sql: str, *_args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return []
+
+    monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
+    await admin_users._pg_page(AdminUsersInput(org="o", include_service_accounts=False), "", [])
+    page, total = sent
+    for sql in (page, total):
+        assert "NOT starts_with(lower(subject), 'platform:')" in sql

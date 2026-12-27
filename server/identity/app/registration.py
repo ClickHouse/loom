@@ -146,19 +146,16 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     return bool(verdict)
 
 
-PLATFORM_CREATES_NOTHING = (
-    "an operator of the deployment creates no namespace, collection, repository or tracker "
-    "source in another org: a platform grant opens one that exists there"
-)
-
-
 def refuse_platform_creator(subject: str) -> None:
     """Refuse a create by an operator in another org (`platform:<subject>`,
     `principals.subject_in`), before anything is written: the creator of a namespace, a
     collection, a repository or a tracker source administers it, and a platform grant gives
     viewer or writer only."""
     if is_platform(subject):
-        raise AuthInsufficientError(PLATFORM_CREATES_NOTHING)
+        raise AuthInsufficientError(
+            "an operator of the deployment creates no namespace, collection, repository or "
+            "tracker source in another org: a platform grant opens one that exists there"
+        )
 
 
 def admin_grantee(namespace: str, subject: str) -> str:
@@ -202,7 +199,6 @@ async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
 
 
 __all__ = [
-    "PLATFORM_CREATES_NOTHING",
     "admin_grantee",
     "classifications",
     "grant_self_admin",
