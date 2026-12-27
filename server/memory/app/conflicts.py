@@ -66,14 +66,12 @@ from server.memory.domain.conflicts import (
     WriteConfig,
     _as_datetime,
     canonical,
-    compatible_bounds,
+    compatible_claims,
     merge_or_run_duplicate,
     pair_exempts,
     query_max_distance,
-    restates_current,
     same_content_words,
     same_written_values,
-    separate_facts_reason,
     substitution_result,
     updates_value,
 )
@@ -934,9 +932,7 @@ async def _verdict_on(
         for p in all_peers
         if not p.undecided
         and (not same_wording(p) or covers(p))
-        and not compatible_bounds(new_value, p.value)
-        and not separate_facts_reason(new_value, p.value)
-        and not restates_current(new_value, p.value)
+        and not compatible_claims(new_value, p.value)
     ]
     foreign_pins = [p for p in foreign if p.pinned and p.similarity >= threshold]
     if not peers and not foreign_pins:

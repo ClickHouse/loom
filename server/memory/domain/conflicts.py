@@ -598,6 +598,7 @@ def multiple_targets(text: str) -> bool:
     if not applies and not _FOR_WORD.search(text, mention.end()):
         return False
     targets = {_service_name(m["scope"]) for m in _VALUE_SERVICE.finditer(text)}
+    targets.update(_service_name(m["scope"]) for m in _SERVICE_BEFORE_STATE.finditer(text))
     if applies:
         targets.add(_service_name(first_statement(applies["scope"]).rstrip(".!?")))
     return len(targets) > 1
@@ -742,8 +743,8 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
         return a, b
 
     def present(value: str) -> str:
-        value = _with_target(value).strip().removesuffix(".").replace("−", "-")
-        value = re.sub(r"\b(is|are)\s+now\s+", r"\1 ", value, flags=re.I)
+        value = _with_target(_service_last(value)).strip().removesuffix(".").replace("−", "-")
+        value = re.sub(r"\b(is|are)\s+(?:now|currently)\s+", r"\1 ", value, flags=re.I)
         # “The alarm moved from 09:00” can replace “The alarm is at 09:00”.
         value = re.sub(
             r"\b(is|are)\s+at\s+(?=(?:[01]?\d|2[0-3]):[0-5]\d\b)", r"\1 ", value, flags=re.I
@@ -809,7 +810,8 @@ def _changed_signs(before: str, after: str) -> set[str]:
 
 
 _DECISION = re.compile(
-    r"(?P<subject>(?:the|our|my)(?:\s+[\w-]+){1,6}\s+(?:was|were|is|are))\s+(?P<state>\w+)\b",
+    r"(?P<subject>(?:the|our|my)(?:\s+[\w-]+){1,6}\s+(?:was|were|is|are))\s+"
+    r"(?:(?:now|currently)\s+)?(?P<state>\w+)\b",
     re.I,
 )
 _OPPOSED = (
@@ -853,7 +855,7 @@ def opposing_decisions(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     a, b = _without_shared_target(*_after_intro(a, b, for_review=True))
     a, b = a.removesuffix("."), b.removesuffix(".")
     left, right = _DECISION.match(a), _DECISION.match(b)
-    if not left or not right or left["subject"] != right["subject"]:
+    if not left or not right or left["subject"].casefold() != right["subject"].casefold():
         return False
     one, two = left["state"].lower(), right["state"].lower()
     if not any((one in yes and two in no) or (two in yes and one in no) for yes, no in _OPPOSED):
@@ -959,24 +961,27 @@ _VALUE_SERVICE = re.compile(
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
+_SERVICE_BEFORE_STATE = re.compile(
+    rf"{_FOR_SERVICE}(?P<predicate>\s+(?:is|are|was|were)\s+(?:(?:now|currently)\s+)?{_STATE.pattern})"
+    r"(?=[.!?,;]|$)",
+    re.I,
+)
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
+
+
+def _service_last(text: str) -> str:
+    """Compare “for billing is off” with “is off for billing” in either order."""
+    return _SERVICE_BEFORE_STATE.sub(r"\g<predicate> for \g<scope>", text)
 
 
 def _inline_target(text: str) -> tuple[str, str]:
     """Keep the service after a complete amount or state, whatever the unit.
     A schedule such as “set for 6 pm” supplies the value itself."""
+    text = _service_last(text)
     claim = first_statement(text).rstrip(".!?")
     target = _FOR_TARGET.search(claim)
     if not target:
-        # A policy can name its service before the verb instead of after the state.
-        verb = _MEASURE_START.search(claim)
-        if not verb or not _STATE.fullmatch(claim[verb.end() :]):
-            return text, ""
-        prefix = claim[: verb.start()].rstrip()
-        target = _FOR_TARGET.search(prefix)
-        if not target:
-            return text, ""
-        return text[: target.start()] + text[len(prefix) :], _service_name(target["scope"])
+        return text, ""
     body = claim[: target.start()]
     value = _MEASURE_START.search(body) or _CHANGE_FROM.search(body)
     if not value:
@@ -1038,6 +1043,15 @@ def different_targets(a: str, b: str) -> bool:
     x = "for " + old if old and not new else _value_context(left)
     y = "for " + new if new and not old else _value_context(right)
     return x.startswith("for ") and y.startswith("for ") and x != y
+
+
+def compatible_claims(a: str, b: str) -> bool:
+    """The new claim and a peer can both stand, even if the peer resembles the old text."""
+    return (
+        compatible_bounds(a, b) is True
+        or bool(separate_facts_reason(a, b))
+        or restates_current(a, b)
+    )
 
 
 def separate_facts_reason(a: str, b: str) -> str:

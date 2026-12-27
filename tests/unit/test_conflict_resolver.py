@@ -2129,6 +2129,16 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The retry limit is 40 attempts per batch for billing.",
             "The retry limit was 12 attempts per batch for billing, now 40 attempts per batch.",
         ),
+        ("The retry policy is off for billing.", "The retry policy for billing was on, now off."),
+        ("The retry policy for billing is off.", "The retry policy was on, now off for billing."),
+        (
+            "The retry policy for billing is currently off.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is off. This applies to billing.",
+            "The retry policy for billing was on, now off.",
+        ),
         ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
     ],
 )
@@ -2342,6 +2352,24 @@ async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
         ("The queue was enabled. It is now disabled.", "The queue is disabled.", False),
         ("The retry policy is on for billing.", "The retry policy is off for billing.", True),
         ("The retry policy is on for billing.", "The retry policy is off for billing", True),
+        ("The retry policy is on for billing.", "The retry policy for billing is now off.", True),
+        (
+            "The retry policy for billing is on.",
+            "The Retry Policy is currently off for billing.",
+            True,
+        ),
+        ("The retry policy is on for billing.", "The Retry Policy for billing is off.", True),
+        (
+            "The retry policy for billing is now on.",
+            "The retry policy is off. This applies to billing.",
+            True,
+        ),
+        ("The retry policy is on for billing.", "The retry policy is now off for billing.", True),
+        (
+            "The retry policy is on for billing.",
+            "The Retry Policy for billing was on, now off.",
+            True,
+        ),
         ("The retry policy is on for billing.", "The retry policy for billing is off", True),
         ("The retry policy is on for billing.", "The retry policy for shipping is off", False),
         ("The request was approved.", "The request was denied", True),
@@ -2434,6 +2462,30 @@ async def test_matching_decisions_survive_a_missed_subject_or_a_second_read(
         assert not row_env.acted
     else:
         assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prefix", ["", "The timeout is 1ms. "])
+@pytest.mark.parametrize(
+    "billing",
+    [
+        "The retry policy for billing is on.",
+        "The retry policy for billing is currently on.",
+        "The retry policy is on for billing.",
+    ],
+)
+async def test_a_shared_environment_keeps_both_services(
+    row_env: NS, reverse: bool, prefix: str, billing: str
+) -> None:
+    scope = " This applies to production."
+    left = prefix + billing + scope
+    right = prefix + "The retry policy for shipping is off." + scope
+    _pair_values(row_env, *((right, left) if reverse else (left, right)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert all(action != cr.RETIRE for action, *_ in row_env.acted)
+    assert row_env.audits[0][0]["reason"] == "different_targets"
 
 
 @pytest.mark.parametrize("reverse", [False, True])

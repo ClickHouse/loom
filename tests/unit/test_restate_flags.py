@@ -539,6 +539,39 @@ async def test_a_mark_that_fails_after_the_response_is_logged_and_recorded_as_a_
 # ---- the probe
 
 
+@pytest.mark.parametrize(
+    ("successor", "other", "disputed"),
+    [
+        ("The retry limit changed from 12 to 40.", "The retry limit is 40.", False),
+        ("The timeout is 1.0 ms.", "The timeout is 1 ms.", False),
+        ("The retry count is 40 attempts.", "The retry delay is 3 seconds.", False),
+        ("The minimum delay is 4 ms.", "The maximum delay is 12 ms.", False),
+        (
+            "The retry policy for billing was on, now off.",
+            "The retry policy is off for billing.",
+            False,
+        ),
+        ("The minimum delay is 40 ms.", "The maximum delay is 12 ms.", True),
+        ("The retry limit changed from 12 to 40.", "The retry limit is 12.", True),
+        ("The timeout is 1.2 ms.", "The timeout is 12 ms.", True),
+        ("The upload limit is 12 MB.", "The upload limit is 12 Mb.", True),
+    ],
+)
+async def test_a_revision_only_flags_a_peer_that_can_dispute_its_current_value(
+    table: _Table, successor: str, other: str, disputed: bool
+) -> None:
+    table.rows[S] = _row(S, "policy", successor)
+    table.rows[R] = _row(R, "reference", other)
+    table.peers = [_peer(table.rows[R], dist=0.07)]
+    marking = await restates.after_revision(
+        _probe(table), ConflictResult(verdict="clear", peers=[])
+    )
+    flagged = [] if marking is None else await marking
+    assert flagged == ([R] if disputed else [])
+    assert table.rows[R].status == ("conflicted" if disputed else "active")
+    assert table.rows[S].status == "active"
+
+
 async def test_flag_restaters_flags_a_restater_and_records_it(table: _Table) -> None:
     assert await _flag(_probe(table)) == [R]
     assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])

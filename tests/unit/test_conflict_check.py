@@ -380,6 +380,16 @@ def test_a_change_is_not_a_restatement_of_its_previous_value(old: str, new: str)
             "The queue uses 8 retries.",
             "The queue uses 8 retries. It changed from 5 retries to 8 retries.",
         ),
+        ("The retry policy is off for billing.", "The retry policy for billing was on, now off."),
+        ("The retry policy for billing is off.", "The retry policy was on, now off for billing."),
+        (
+            "The retry policy for billing is currently off.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is off. This applies to billing.",
+            "The retry policy for billing was on, now off.",
+        ),
         ("The gate is open.", "The gate was closed, now open."),
         (
             "The meeting is at 10:00 on 2025-04-12.",
@@ -744,6 +754,16 @@ async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: 
 @pytest.mark.parametrize(
     ("a", "b"),
     [
+        ("The retry policy is off for billing.", "The retry policy for billing was on, now off."),
+        ("The retry policy for billing is off.", "The retry policy was on, now off for billing."),
+        (
+            "The retry policy for billing is currently off.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is off. This applies to billing.",
+            "The retry policy for billing was on, now off.",
+        ),
         ("The gate is open.", "The gate was closed, now open."),
         (
             "The meeting is at 10:00 on 2025-04-12.",
@@ -1911,6 +1931,15 @@ async def test_a_write_that_quotes_the_limit_it_replaces_stays_in_review(env: NS
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        ("The retry policy is on for billing.", "The retry policy for billing is now off."),
+        ("The retry policy for billing is on.", "The Retry Policy is currently off for billing."),
+        ("The retry policy is on for billing.", "The Retry Policy for billing is off."),
+        (
+            "The retry policy for billing is now on.",
+            "The retry policy is off. This applies to billing.",
+        ),
+        ("The retry policy is on for billing.", "The retry policy is now off for billing."),
+        ("The retry policy is on for billing.", "The Retry Policy for billing was on, now off."),
         ("The retry policy is on for billing.", "The retry policy for billing is off."),
         ("The retry policy for billing is on.", "The retry policy is off for billing"),
         (
