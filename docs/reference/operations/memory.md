@@ -1502,7 +1502,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
 | `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
 | `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
-| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
+| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, admin_required, not_participant, no_participant_emails, person_required, or proposed_revision_stale (an accept of a revision proposed before the decision changed again). |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
 | `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
@@ -1635,7 +1635,7 @@ Fetch a memory by its UUID (not memory_key).
 | `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
 | `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
 | `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
-| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
+| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, admin_required, not_participant, no_participant_emails, person_required, or proposed_revision_stale (an accept of a revision proposed before the decision changed again). |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
 | `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |

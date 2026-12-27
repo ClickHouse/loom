@@ -39,6 +39,7 @@ from server.memory.api.models_decision import (
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
 from server.memory.domain.lineage import EXTRACTOR_AGENT, CheckFlag, LineageEdge, MemoryKey, Quote
+from server.memory.domain.person_identity import PersonIdentity
 from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
@@ -186,6 +187,8 @@ class _Queue:
         self.writer: bool | None = False
         self.admin: bool | None = False
         self.aliases: list[str] = [ANA]
+        self.person_keys: tuple[str, ...] = ()  # the person keys of the caller's spellings
+        self.people_tags: list[Any] = []  # the people tags each page statement was sent
         self.fail: dict[str, Exception] = {}  # read name -> what it raises
         self.fail_facts: set[str] = set()  # namespaces whose item facts read raises
         self.calls: list[str] = []
@@ -218,6 +221,7 @@ class _Queue:
         ):
             raising("queue_keys")
             q.queue_calls.append((f, after, limit))
+            q.people_tags.append(kw.get("people_tags"))
             rows = [
                 k
                 for k in q.keys
@@ -314,6 +318,10 @@ class _Queue:
             raising("aliases")
             return list(q.aliases)
 
+        async def identify_principal(org: str, subject: str, **kw: Any) -> PersonIdentity:
+            raising("people")
+            return PersonIdentity(q.person_keys if subject == ANA else ())
+
         async def pending_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
             return {k: list(q.proposals[k]) for k in keys if k in q.proposals}
 
@@ -331,6 +339,7 @@ class _Queue:
         monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
         monkeypatch.setattr(rq, "caller_aliases", caller_aliases)
+        monkeypatch.setattr(rq.person_identity, "identify_principal", identify_principal)
         monkeypatch.setattr(rq.decision_proposals, "pending_of", pending_of)
         monkeypatch.setattr(rq, "utc_now", lambda: NOW)
 
@@ -848,6 +857,38 @@ async def test_a_waiting_row_is_kept_as_mine_by_the_attendees_of_the_edge_that_s
     queue.facts[(NS, "zoom://later")] = _facts("zoom://later", ANA)
     (served,) = (await _list(participant_mine=True)).rows
     assert (served.caller_participant, served.review_actions) == (True, ["confirm"])
+
+
+async def test_a_waiting_row_is_kept_as_mine_by_its_owner_whatever_edge_speaks(
+    queue: _Queue,
+) -> None:
+    """Fails when the caller's own list drops a decision she owns or decided because a
+    later meeting she did not attend speaks for it, or when the page is asked for her
+    decisions without the people tags of her verified spellings."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later")
+    queue.person_keys = ("k-ana",)
+    assert (await _list(participant_mine=True)).rows == []
+    assert queue.people_tags[-1] == ("decision:owner:k-ana", "decision:maker:k-ana")
+    for tag in ("decision:owner:k-ana", "decision:maker:k-ana"):
+        queue.heads[str(row.memory_id)] = row.model_copy(update={"tags": [tag]})
+        (served,) = (await _list(participant_mine=True)).rows
+        assert served.memory_id == str(row.memory_id), tag
+
+
+async def test_a_directory_that_fails_names_the_caller_in_no_people_tag(queue: _Queue) -> None:
+    """Fails when a failed read of the caller's spellings fails the page, or matches them
+    to any decision's owner or decision maker without saying so."""
+    queue.add(1)
+    queue.person_keys = ("k-ana",)
+    queue.fail["people"] = RuntimeError("directory unreachable")
+    out = await _list()
+    assert queue.people_tags[-1] == () and len(out.rows) == 1
+    assert [d for d in out.degraded if d.startswith("decision_people: person_unread")]
 
 
 async def test_a_waiting_row_is_kept_by_the_check_flags_it_serves(queue: _Queue) -> None:

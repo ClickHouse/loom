@@ -1,6 +1,8 @@
 """A decision's people under review on the real schema: a correction sets the owner and due
 date as the reviewer's, records them on the review record and takes the former owner's tag
-off the row; a person's confirm turns an owner and decision maker no person confirmed
+off the row, and an owner it sends as an email an account holds verified is linked, so the
+`owner` filter finds the decision for the new owner alone and its proposed revision is the
+new owner's under `participant_mine`; a person's confirm turns an owner and decision maker no person confirmed
 `reviewed` with no decision version and the same content hash, which takes the decision out
 of the default view and the badge, and a withdraw leaves them so; a correction of the text
 alone confirms the unconfirmed people too and freezes the decision, so a later mined change
@@ -10,8 +12,8 @@ list confirms it with read access; and the decisions a person confirmed are thei
 
 A defect these fail on: a people field stored with another basis than `reviewed` after a
 review, a confirm that writes a decision version or leaves a lead, a former owner's tag kept,
-a participant matched only by a verified email, or a confirmed decision's revision missing
-from the confirmer's queue.
+a corrected owner stored as a name alone, a participant matched only by a verified email, or
+a confirmed or owned decision's revision missing from the person's queue.
 
 Decisions, meetings, edges, reviews and proposals are written and read in-process with
 every fleet mark open and the fake model. Skips without LOOM_CH_HOST.
@@ -239,3 +241,48 @@ async def test_the_decisions_a_person_confirmed_are_theirs_with_their_revisions(
     assert all_counts["participant_items"] == counts["total"] == 1
     badge, _entries = await rv.worklist(org, NS, "discussion_decision")
     assert badge.total == len(everyone)
+
+
+async def test_a_corrected_owner_is_linked_and_owns_the_decision(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction stores an owner sent as an email an account holds verified
+    as a name alone, keeps the former owner's tag, leaves the `owner` filter finding the
+    decision for the former owner, or leaves its proposed revision out of the new owner's
+    `participant_mine` list and count."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import handle_memory_list
+    from tests.integration._entity_person import open_entity_writes
+
+    open_entity_writes(monkeypatch)
+    domain = f"{uuid.uuid4().hex[:8]}.example.com"
+    ann, ben = f"ann@{domain}", f"ben@{domain}"
+    await _account(org, "ann", ann)
+    await _account(org, "ben", ben)
+    key, mid = await rv.mined(org, NS, "chat", said=_days_ago(2), owner=ann)
+    former = {t for t in (await rv.head(org, NS, mid)).tags if t.startswith(OWNER_TAG)}
+    assert former, "the extractor links an owner an account holds verified"
+
+    out = await rv.review(org, NS, mid, "correct", fields=CorrectFields(owner=ben))
+    assert out.people is not None and out.people.owner == ben and out.people.unlinked == []
+    owners = {t for t in (await rv.head(org, NS, mid)).tags if t.startswith(OWNER_TAG)}
+    assert owners and owners.isdisjoint(former), owners
+
+    async def owned_by(person: str) -> set[str]:
+        with rv.person(org, NS):
+            listed = await handle_memory_list(
+                MemoryListInput(org=org, namespace=NS, agent="*", owner=person)
+            )
+        return {e.memory_key for e in listed.entries}
+
+    assert (await owned_by(ben), await owned_by(ann)) == ({key}, set())
+
+    await rv.propose(org, NS, key, "Ship the export on Monday", said=_days_ago(1))
+    _other, theirs = await rv.mined(org, NS, "email", said=_days_ago(1))
+    mine, counts = await rv.queue(org, NS, subject="ben", participant_mine=True)
+    assert rv.ids(mine) == [mid] and mine[0].kinds == ["proposed_revision"]
+    assert counts["total"] == counts["participant_items"] == 1
+    everyone, _ = await rv.queue(org, NS, subject="ann")
+    assert {mid, theirs} <= set(rv.ids(everyone))
+    gone, _ = await rv.queue(org, NS, subject="ann", participant_mine=True)
+    assert mid not in rv.ids(gone)

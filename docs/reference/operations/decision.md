@@ -234,7 +234,7 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
 | `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
 | `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |
-| `participant_mine` | `bool` | `False` | Only decisions mined from an item whose recorded emails of the people in it include one of your verified emails or verified aliases, and those you confirmed or corrected and did not withdraw. |
+| `participant_mine` | `bool` | `False` | Only decisions mined from an item whose recorded emails of the people in it include one of your verified emails or verified aliases, those whose owner or decision maker is linked to you, and those you confirmed or corrected and did not… |
 | `window_days` | `int` | `30` | Days back from now by when each decision was said: an unconfirmed decision's item time, a proposed revision's statement, a people lead's version (0 lists every one; default 30). |
 | `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's, a conversation's, a thread's or a document's source_uri); '' lists every one. |
 | `memory_key` | `str` | `''` | Only the decision under this memory_key (its one row; send window_days 0 to find it at any date); '' lists every one. |
@@ -249,7 +249,7 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[QueueRow]` | Newest said first; with marked_wrong, newest mark first. |
 | `total` | `int` | About how many decisions the filters select, all pages: an upper bound, since a page drops the rows it finds confirmed or changed since the count was read. |
-| `participant_items` | `int` | Of `total`, those mined from items you took part in (matched by your verified emails and verified aliases); 0 with marked_wrong. |
+| `participant_items` | `int` | Of `total`, those participant_mine keeps: mined from items you took part in (matched by your verified emails and verified aliases), owned or decided by you, or confirmed by you; 0 with marked_wrong. |
 | `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
 | `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes. |

@@ -22771,6 +22771,7 @@ in ClickHouse as before.
      nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
      `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
      N's side; the mixed-version gate does not check this rule.
+
 933. **A label settings change's audit row names the label namespaces its reader reads**
      (no migration, no stored form): N's `audit.list`, `erasure.export` and
      `namespace.snapshot` audit tail answer a `namespace.label_settings` row with each
@@ -23001,7 +23002,9 @@ in ClickHouse as before.
      refuses an N-1 cursor with 422 `CURSOR_FILTERS_CHANGED`, as N-1 refuses N's, and the
      client starts again from the first page. N's `discussion_decision` worklist entry
      names the decision's writer in `agent` and its first kind in `state`, where N-1 names
-     the extractor and the origin. Both single reads (`memory.get`, `memory.get_by_id`)
+     the extractor and the origin. N's `participant_mine` also keeps the decisions whose
+     owner or decision maker tag holds one of the caller's person keys, which N-1 leaves
+     out. Both single reads (`memory.get`, `memory.get_by_id`)
      serve a decision's `review_kinds` and `proposed_revision`, which N-1 leaves out.
      **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
      current version and lists only the meeting, chat, email and issue decisions no

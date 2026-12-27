@@ -28,8 +28,11 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
+from server.memory.app import person_identity
 from server.memory.app.decision import WrittenDecision
+from server.memory.domain.decision_people import people_tags, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
+from server.memory.domain.person_identity import PersonIdentity
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
 from tests.unit.test_decision_review import MID, SHA, T0
@@ -186,6 +189,34 @@ async def test_a_correction_sets_the_people_fields_as_reviewed(people: _People) 
     assert (record.action, record.fields) == ("correct", ("owner", "due"))
     assert out.people is not None and out.people.owner == "Dana"
     assert out.people.unlinked == ["owner"]
+
+
+async def test_a_correction_links_a_person_named_verifiably(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction stores an owner sent as an email an account holds verified
+    as a name alone, which no owner filter, owner-left count or `participant_mine` would
+    find, or links a decision maker sent as a name."""
+
+    async def identify_principal(org: str, subject: str, **kw: Any) -> PersonIdentity:
+        return PersonIdentity(("k-dana",) if subject == "dana@example.com" else ())
+
+    async def addresses(org: str, identities: Any, **kw: Any) -> list[str | None]:
+        return [f"entity:person/{i.keys[0]}" for i in identities]
+
+    monkeypatch.setattr(person_identity, "identify_principal", identify_principal)
+    monkeypatch.setattr(person_identity, "addresses", addresses)
+    fields = CorrectFields(owner="dana@example.com", decision_maker="Ben Ito")
+    out = await _review(BEN, "correct", if_match_sha256=SHA, fields=fields)
+    payload = people.rewrites[0]["payload"]
+    assert json.loads(payload["owner_ref"])["keys"] == ["k-dana"]
+    assert json.loads(payload["decision_maker_ref"])["keys"] == []
+    assert people_tags(read_people(payload, writer_agent="")) == ["decision:owner:k-dana"]
+    assert out.people is not None
+    assert (out.people.owner_address, out.people.unlinked) == (
+        "entity:person/k-dana",
+        ["decision_maker"],
+    )
 
 
 async def test_a_blank_person_clears_the_field(people: _People) -> None:
@@ -386,6 +417,29 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     again = await _decide(BEN, "accept", sha=served_content_sha256(people.m.op.head.value))
     assert not again.changed and again.review_id == record.review_id
     assert len(people.rewrites) == 1
+
+
+async def test_an_accept_sends_the_decisions_lineage_links(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept, which writes the decision a new version, leaves the version's
+    `supersedes` link to the decision's next lineage event, sends the set before it
+    releases the review lease the send takes, or sends one for a review that wrote no
+    version: a repeated accept or a decline."""
+    sent: list[tuple[str, str, str, str]] = []
+
+    async def assert_set(org: str, ns: str, key: str, **kw: Any) -> bool:
+        sent.append((org, ns, key, people.m.op.world.leases[-1]))
+        return True
+
+    monkeypatch.setattr(dr.decision_lineage_links, "assert_set", assert_set)
+    people.propose()
+    await _decide(BEN, "accept")
+    assert sent == [("o", "ns", "decision:redis", f"release decision_review:o:{MID}")]
+    await _decide(BEN, "accept", sha=served_content_sha256(people.m.op.head.value))
+    people.propose(proposal_id="p2", base="rec-2")
+    await _decide(BEN, "decline", "p2")
+    assert people.states == ["accepted", "declined"] and len(sent) == 1
 
 
 async def test_a_revision_of_an_earlier_version_is_only_declined(people: _People) -> None:

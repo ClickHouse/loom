@@ -247,7 +247,9 @@ class DecisionClient:
 
         `correct` writes the `outcome`, `reasoning`, `alternatives`, `owner`, `due` or
         `decision_maker` you give as a new version under the same key and confirms it
-        ('' clears a person or the due date); the category and scenario stay. `reject`
+        ('' clears a person or the due date); the category and scenario stay. An `owner`
+        or `decision_maker` that is an email of someone with a Loom account, or a
+        person's address, links the person; other text is kept as a name. `reject`
         marks the decision wrong: it leaves search and is not mined again from its quote;
         `reason` (up to 500 characters) is kept on the record, never on the memory.
         Marking wrong a decision another person confirmed or edited, or a pinned one,
@@ -319,7 +321,8 @@ class DecisionClient:
         kind of source; `source` one source's items; `source_uri` one item; `memory_key`
         one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
         without (False) words to check or a request for evidence; `participant_mine`
-        keeps the items you took part in and the decisions you confirmed. `window_days`
+        keeps the items you took part in, the decisions whose owner or decision maker is
+        linked to you and the decisions you confirmed. `window_days`
         (0: every date) bounds when each decision was said. `marked_wrong` lists the
         decisions whose mark stands instead, newest mark first, filtered by `origin` or
         `memory_key` only. `include_quotes` serves each row's other supporting quotes.

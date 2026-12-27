@@ -74,7 +74,7 @@ from server.memory.api.models_decision import (
     DecisionReviewOutput,
 )
 from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOut
-from server.memory.app import decision_gates, decision_lineage_links
+from server.memory.app import decision_gates, decision_lineage_links, decision_people_resolve
 from server.memory.app import decisions as svc
 from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
 from server.memory.app.decision_people_resolve import served_addresses
@@ -192,6 +192,8 @@ _NOT_FOUND: Final = "no decision with that id"
 _NO_RECORD: Final = "the decision has no live record to correct; read it again"
 # The tags the server works out again on every write.
 _SERVER_LABELS: Final = (SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
+# The people fields that name a person, which a correction keys as the person sent.
+_PERSONS: Final = ("decision_maker", "owner")
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 # The confirmation states under which a decision's check flags read as checked.
 _CHECKED: Final = ("confirmed", "corrected")
@@ -753,8 +755,8 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         )
     async with review_lease(row.org, str(row.memory_id)):
         out = await _review(input, row, actor)
-    if input.action == "correct":
-        # Once the lease is released: the set is sent under it.
+    if out.changed and input.action in ("correct", "accept"):
+        # A version written, sent once the lease is released: the set is sent under it.
         identity = (row.agent, row.user_id, row.session_id)
         await decision_lineage_links.after_rewrite(row.org, row.namespace, row.memory_key, identity)
     return out
@@ -1112,7 +1114,7 @@ def _review_record(
 
 
 def corrected_fields(
-    fields: CorrectFields | None, current: Mapping[str, Any], *, writer_agent: str = ""
+    fields: CorrectFields | None, current: Mapping[str, Any], *, writer_agent: str
 ) -> dict[str, Any]:
     """The fields a correction changes in the decision's record `current`: the outcome,
     reasoning and alternatives given that differ once stripped (a blank one changes
@@ -1135,7 +1137,7 @@ def corrected_fields(
         if alternatives != svc.clean_alternatives(current.get("alternatives") or []):
             changed["alternatives"] = alternatives
     people = read_people(current, writer_agent=writer_agent)
-    for name in ("decision_maker", "owner"):
+    for name in _PERSONS:
         value = getattr(given, name)
         if value is None:
             continue
@@ -1152,18 +1154,24 @@ def corrected_fields(
     return changed
 
 
-def reviewed_people(people: People, changed: Mapping[str, Any]) -> People:
+def reviewed_people(
+    people: People, changed: Mapping[str, Any], refs: Mapping[str, PersonRef]
+) -> People:
     """`people` as a person's review leaves them: each people field of `changed` set (None
     clears one) as `reviewed`, and each other one no person confirmed
     (`decision_people.unconfirmed`: `field` or `asserted`) turned `reviewed`; a `stated`
-    or `self` one keeps its basis. A name sent is a name alone, linked to no person."""
+    or `self` one keeps its basis. A person set is the one `refs` keys the value sent as
+    (`decision_people_resolve.identify_sent`), else a name alone, linked to no person."""
     restamped = {*changed, *unconfirmed(people)}
-    maker, owner = (
-        (PersonRef(changed[name]) if changed[name] else None)
-        if name in changed
-        else getattr(people, name)
-        for name in ("decision_maker", "owner")
-    )
+
+    def person(name: str, held: PersonRef | None) -> PersonRef | None:
+        if name not in changed:
+            return held
+        value = changed[name]
+        return (refs.get(value) or PersonRef(value)) if value else None
+
+    maker = person("decision_maker", people.decision_maker)
+    owner = person("owner", people.owner)
     due = changed["due"] if "due" in changed else people.due
 
     def basis(name: str, value: object, held: Basis | None) -> Basis | None:
@@ -1195,7 +1203,9 @@ async def _correct(
     """A reviewer's correction: the decision's record and row written again with the
     fields changed, under the same key, by the reviewer (which freezes the row against the
     extractor), only over the content they read; then their `correct` record, which
-    confirms the new content. The version comes first: its hash is what the record
+    confirms the new content. An owner or decision maker set is stored with the person
+    keys of the person it names verifiably (`decision_people_resolve.identify_sent`), and
+    the row's people tags follow them. The version comes first: its hash is what the record
     confirms. Under Postgres a 'high' row's version may be committed and its publication
     pending (`WrittenDecision.pending`): the record is written all the same, and the pending
     returned for the caller to raise once the head converged."""
@@ -1209,9 +1219,10 @@ async def _correct(
         )
     payload = current | {k: v for k, v in changed.items() if k in TEXT_FIELDS}
     if people_ready:
-        payload |= to_record(
-            reviewed_people(read_people(current, writer_agent=writer.agent), changed)
-        )
+        sent = [changed.get(name) or "" for name in _PERSONS]
+        refs = await decision_people_resolve.identify_sent(head.org, sent)
+        held = read_people(current, writer_agent=writer.agent)
+        payload |= to_record(reviewed_people(held, changed, refs))
     payload["alternatives"] = svc.clean_alternatives(payload.get("alternatives") or [])
     payload["made_at"] = writer.created_at.isoformat()
     fields = tuple(f for f in CORRECTABLE_FIELDS if f in changed)
@@ -1478,7 +1489,7 @@ async def _accept(
         raise await _correction_refused(head, no_record=True)
     proposed = svc.parse_record_json(p.record_json)
     payload = proposed | to_record(
-        reviewed_people(read_people(proposed, writer_agent=writer.agent), {})
+        reviewed_people(read_people(proposed, writer_agent=writer.agent), {}, {})
     )
     with own_write_reads():
         edges = await decision_sources.edges_of_decisions(head.org, [_key_of(head)])

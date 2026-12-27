@@ -477,8 +477,10 @@ class MemoryGetOutput(
     # value is: an answer that leaves the value out names the changed fields with no text.
     # Left out when the decision holds none.
     proposed_revision: ProposedRevisionOut | None = None
-    # Each review action shown closed to you -> why: writer_required, not_participant,
-    # no_participant_emails or person_required. Left out for a row that is no decision.
+    # Each review action shown closed to you -> why: writer_required, admin_required,
+    # not_participant, no_participant_emails, person_required, or proposed_revision_stale
+    # (an accept of a revision proposed before the decision changed again). Left out for a
+    # row that is no decision.
     review_refusals: dict[str, str] | None = None
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal
@@ -1941,8 +1943,10 @@ class MemoryGetByIdOutput(
     # value is: an answer that leaves the value out names the changed fields with no text.
     # Left out when the decision holds none.
     proposed_revision: ProposedRevisionOut | None = None
-    # Each review action shown closed to you -> why: writer_required, not_participant,
-    # no_participant_emails or person_required. Left out for a row that is no decision.
+    # Each review action shown closed to you -> why: writer_required, admin_required,
+    # not_participant, no_participant_emails, person_required, or proposed_revision_stale
+    # (an accept of a revision proposed before the decision changed again). Left out for a
+    # row that is no decision.
     review_refusals: dict[str, str] | None = None
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal

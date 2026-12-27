@@ -377,8 +377,9 @@ class CorrectFields(BaseModel):
     category: str | None = Field(default=None, max_length=120)
     # Must equal the current scenario, as `category` (refused: key_change).
     scenario: str | None = Field(default=None, max_length=2000)
-    # Who carries the decision out, a name stored as confirmed by you; '' clears it, unset
-    # keeps it.
+    # Who carries the decision out, stored as confirmed by you. An email of someone with a
+    # Loom account, or a person's address, links the person; other text is kept as a name
+    # and is not linked. '' clears it, unset keeps it.
     owner: str | None = Field(default=None, max_length=200)
     # The date the owner committed to, stored as confirmed by you; '' clears it, unset
     # keeps it.
@@ -483,8 +484,8 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     # true: only decisions a steward asked evidence for; false: only those without.
     needs_evidence: bool | None = None
     # Only decisions mined from an item whose recorded emails of the people in it include
-    # one of your verified emails or verified aliases, and those you confirmed or
-    # corrected and did not withdraw.
+    # one of your verified emails or verified aliases, those whose owner or decision maker
+    # is linked to you, and those you confirmed or corrected and did not withdraw.
     participant_mine: bool = False
     # Days back from now by when each decision was said: an unconfirmed decision's item
     # time, a proposed revision's statement, a people lead's version (0 lists every one;
@@ -611,8 +612,9 @@ class DecisionReviewQueueOutput(AudienceEcho):
     # About how many decisions the filters select, all pages: an upper bound, since a
     # page drops the rows it finds confirmed or changed since the count was read.
     total: int
-    # Of `total`, those mined from items you took part in (matched by your verified
-    # emails and verified aliases); 0 with marked_wrong.
+    # Of `total`, those participant_mine keeps: mined from items you took part in (matched
+    # by your verified emails and verified aliases), owned or decided by you, or confirmed
+    # by you; 0 with marked_wrong.
     participant_items: int
     # When a window is set and the first page holds nothing: about how many decisions the
     # same filters select outside the window (window_days 0 lists them); 0 otherwise.

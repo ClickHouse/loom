@@ -11,8 +11,9 @@ applies its own window: an unconfirmed decision by its item's time, a proposed r
 when it was said, a people lead by its record's time, and an owner who left at every date.
 A mined decision with no live edge of a listed origin is left out; any other decision with
 none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
-origin and time from its first kind, and whether the caller took part in its item or
-confirmed it.
+origin and time from its first kind, and whether it is the caller's: they took part in its
+item, own or decided it (its row's people tags name one of their person keys), or confirmed
+it.
 
 S-Q1 names `decision_sources` three times for the unconfirmed kind: twice in the narrow CTE
 `n` (three key columns, no FINAL), which only restricts the reads of `loom.memory` and
@@ -45,6 +46,7 @@ from typing import Any, Final, NamedTuple
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_people import UNCONFIRMED_BASES
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import REVIEW_KINDS
@@ -78,6 +80,8 @@ _EVIDENCE: Final = (
     " AND mid IN (SELECT toString(memory_id) FROM loom.decision_reviews"
     " WHERE org = {org:String} AND namespace = {ns:String} AND action = 'needs_evidence')"
 )
+# A decision row whose people tags name the caller as its owner or decision maker.
+_TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
 # as a confirmation of an earlier text still counts here.
 _CONFIRMED: Final = """mid IN (
@@ -102,10 +106,8 @@ _MARKED_AFTER: Final = (
     " AND (marked_at < {ct:DateTime64(3, 'UTC')}"
     " OR (marked_at = {ct:DateTime64(3, 'UTC')} AND mid > {ck:String}))"
 )
-# The people fields whose basis makes a lead (`review_state.LEAD_FIELDS`), and the bases
-# no person confirmed (`decision_people.unconfirmed`).
+# The people fields whose basis makes a lead (`review_state.LEAD_FIELDS`).
 _LEAD_BASES: Final = ("decision_maker_basis", "owner_basis")
-_UNCONFIRMED_BASES: Final = ("field", "asserted")
 # The time each kind of `x` is ordered and windowed by, as `at`.
 _ROW_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
 
@@ -138,7 +140,7 @@ _X_ARMS: Final = {
           SELECT record_id FROM loom.memory_record_fields FINAL
           WHERE org = {{org:String}} AND namespace = {{ns:String}}
             AND schema_name = '{SCHEMA_NAME}' AND field_name IN {_strings(_LEAD_BASES)}
-            AND value_string IN {_strings(_UNCONFIRMED_BASES)} AND tombstoned_at IS NULL
+            AND value_string IN {_strings(UNCONFIRMED_BASES)} AND tombstoned_at IS NULL
       )""",
     "owner_inactive": f"""SELECT agent, user_id, session_id, memory_key,
            'owner_inactive' AS kind, {_ROW_AT} AS at
@@ -178,7 +180,8 @@ class QueueKey(NamedTuple):
     origin: str
     item_time: datetime
     has_flags: bool
-    # The item's recorded emails include one of the caller's, or the caller confirmed it.
+    # The item's recorded emails include one of the caller's, its people tags name the
+    # caller, or the caller confirmed it.
     caller_item: bool
     kinds: tuple[str, ...]
     agent: str  # the decision's writer
@@ -220,7 +223,7 @@ def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
 )""",
         f"""m AS (
     SELECT memory_key, toString(memory_id) AS mid,
-           toDateTime64(ifNull(valid_at, created_at), 3, 'UTC') AS row_time
+           toDateTime64(ifNull(valid_at, created_at), 3, 'UTC') AS row_time, {_TAGGED}
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/ AND {_EXTRACTOR}
       AND memory_key IN (SELECT memory_key FROM n){key}
@@ -257,7 +260,7 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     LIMIT 1 BY memory_key
 )""",
         f"""xm AS (
-    SELECT memory_key, agent, user_id, session_id, toString(memory_id) AS mid
+    SELECT memory_key, agent, user_id, session_id, toString(memory_id) AS mid, {_TAGGED}
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/
       AND (agent, user_id, session_id, memory_key)
@@ -287,8 +290,8 @@ _K: Final = f"""k AS (
            e.doc_namespace AS doc_namespace,
            e.source_uri AS source_uri, e.source_name AS source_name, e.origin AS origin,
            ifNull(e.item_time, m.row_time) AS item_time, e.has_flags AS has_flags,
-           (e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
-               AS caller_item,
+           ((e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
+               OR m.tagged) AS caller_item,
            'unconfirmed' AS kind
     FROM e INNER JOIN m ON m.memory_key = e.memory_key
     WHERE ({{all:UInt8}} OR ifNull(e.item_time, m.row_time) >= {{since:DateTime64(3, 'UTC')}})
@@ -303,8 +306,8 @@ _XK: Final = f"""xk AS (
            if({_MINED_XM}, xe.source_name, '') AS source_name,
            if({_MINED_XM}, xe.origin, 'recorded') AS origin,
            x.at AS item_time, {_MINED_XM} AND xe.has_flags AS has_flags,
-           {_MINED_XM} AND (xe.doc_namespace, xe.source_uri)
-               IN (SELECT namespace, source_uri FROM mine) AS caller_item,
+           ({_MINED_XM} AND (xe.doc_namespace, xe.source_uri)
+               IN (SELECT namespace, source_uri FROM mine) OR xm.tagged) AS caller_item,
            x.kind AS kind
     FROM x
     INNER JOIN xm ON xm.memory_key = x.memory_key AND xm.agent = x.agent
@@ -401,10 +404,12 @@ def queue_keys_params(
     caller: str,
     after: tuple[datetime, str, str] | None,
     limit: int,
+    people_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
     """S-Q1's parameters but the departed owners' tags, which `queue_keys_sql` binds. With
-    no aliases `[""]`, which no recorded email equals; the caller, whose confirmations
-    make a decision theirs, only when one is given."""
+    no aliases `[""]`, which no recorded email equals, and with no people tags `[""]`,
+    which no row carries; the caller, whose confirmations make a decision theirs, only
+    when one is given."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -413,6 +418,7 @@ def queue_keys_params(
         "all": 1 if f.since is None else 0,
         "since": f.since or datetime(1970, 1, 1),
         "aliases": list(aliases) or [""],
+        "people_tags": list(people_tags) or [""],
         "limit_plus_one": limit + 1,
     }
     if caller:
@@ -438,15 +444,24 @@ async def queue_keys(
     after: tuple[datetime, str, str] | None,
     limit: int,
     owner_tags: tuple[str, ...] = (),
+    people_tags: tuple[str, ...] = (),
     ch: _CHClient | None = None,
 ) -> KeyPage:
     """One page of S-Q1, newest first, after the `(item_time, memory_key, memory_id)`
     position `after`; the counts cover every page. A page with no row counts nothing:
-    rerun with no cursor and `limit` 0 for the counts alone. `aliases` and `caller` are
-    whose items and confirmations `participant_mine` keeps ('' for no caller);
-    `owner_tags` the departed owners' tags the `owner_inactive` kind matches."""
+    rerun with no cursor and `limit` 0 for the counts alone. `aliases`, `people_tags` and
+    `caller` are whose items, owned or decided decisions and confirmations
+    `participant_mine` keeps ('' for no caller); `owner_tags` the departed owners' tags
+    the `owner_inactive` kind matches."""
     params = queue_keys_params(
-        org, namespace, f, aliases=aliases, caller=caller, after=after, limit=limit
+        org,
+        namespace,
+        f,
+        aliases=aliases,
+        caller=caller,
+        after=after,
+        limit=limit,
+        people_tags=people_tags,
     )
     names = await label_scope.where(params, org=org, targets=[namespace])
     sql = queue_keys_sql(f, names, after=after is not None, params=params, owner_tags=owner_tags)

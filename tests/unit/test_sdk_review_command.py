@@ -904,11 +904,12 @@ def test_list_says_why_a_page_is_empty(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        ((), "Nothing you took part in or confirmed."),
-        (("--origin", "meeting"), "Nothing from meetings you attended or confirmed."),
-        (("--origin", "chat"), "Nothing from conversations you took part in or confirmed."),
-        (("--origin", "email"), "Nothing from email threads you took part in or confirmed."),
-        (("--origin", "document"), "Nothing from documents you confirmed."),
+        ((), "Nothing you took part in, own or confirmed."),
+        (("--origin", "meeting"), "Nothing from meetings you attended, own or confirmed."),
+        (("--origin", "chat"), "Nothing from conversations you took part in, own or confirmed."),
+        (("--origin", "email"), "Nothing from email threads you took part in, own or confirmed."),
+        (("--origin", "issue"), "Nothing from issues you took part in, own or confirmed."),
+        (("--origin", "document"), "Nothing from documents you own or confirmed."),
     ],
 )
 def test_list_mine_counts_the_others_that_wait(

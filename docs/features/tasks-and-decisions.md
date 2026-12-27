@@ -946,8 +946,11 @@ serves the decision's `confirmation`
   marks wrong, accepts, declines or withdraws.
 
 **People.** A correction's `fields` take `owner`, `due` and `decision_maker`; `""` clears one, and a field left unset
-stays. Each one sent is stored with the basis `reviewed`, and the statement and its `content_sha256` change only when
-the outcome, reasoning or alternatives do. A correction confirms the decision as written, so a people field it leaves
+stays. Each one sent is stored with the basis `reviewed`. An owner or decision maker sent as an email of someone with a
+Loom account, or as a person's address, is stored with that person's keys, as `decision.record` stores it, and the
+row's people tags follow, so the `owner` and `decision_maker` decision filters and the owner-left count find the new
+person; other text is stored as a name. The statement and its `content_sha256` change only when the outcome, reasoning
+or alternatives do. A correction confirms the decision as written, so a people field it leaves
 unchanged whose basis is `field` or `asserted` turns `reviewed` too, and a `stated` or `self` one keeps its basis. A
 confirm names the owner, decision maker or due date whose basis is `field` or `asserted` in its record's `fields`, then
 restamps their bases as `reviewed` over the record version it read; the names, links, tags and `content_sha256` stay.
@@ -955,7 +958,8 @@ A record another write changed meanwhile, such as an erasure's scrub, stays as t
 before every live server keeps the people fields names none. The same person's confirm sent again, where a new
 confirm would be offered to them, restamps the fields its record names that are still `field` or `asserted` and answers
 `changed: true`. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed`. The
-answer's `people` holds the fields as stored, and `unlinked` names those stored as a name alone, linked to no person.
+answer's `people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names those
+stored as a name alone, linked to no person.
 Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
 `OVERLOADED`, reason `rollout_incomplete`.
 
@@ -1023,8 +1027,10 @@ people, an owner or decision maker sent with no support (`people_lead`) or an ow
 and no item or quote; proposed revisions belong to mined decisions. A mined row holds
 the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
 actions the caller may take. A viewer reads it. `total` counts every page and `participant_items` the decisions from
-items the caller took part in, matched by their verified emails and verified aliases as for a confirm, and those the
-caller confirmed or corrected and did not withdraw. `participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or
+items the caller took part in, matched by their verified emails and verified aliases as for a confirm, those whose
+owner or decision maker is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key
+of one of their verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
+`participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or
 `document`, which leaves out the recorded decisions), `source`, `source_uri` (each of which also leaves out the recorded
 decisions), `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of
 each decision.

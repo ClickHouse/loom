@@ -438,9 +438,12 @@ its new owner, or once it is no longer open. A decision of the same key another 
 records is a row of its own and leaves the row it restates counted. Only a linked owner
 counts: an owner stored as a name alone carries no people tag
 ([linked people](../features/tasks-and-decisions.md#who-decided-who-owns-it)), so no
-departure counts its decision. `participant_mine` matches a caller by the items they took
-part in and the decisions they confirmed, never by a `decision:owner:` or
-`decision:maker:` tag.
+departure counts its decision. A correction keys the owner it sets as `decision.record`
+keys a sent owner (`decision_people_resolve.identify_sent`), so a linked new owner's tag
+replaces the former one's. `participant_mine` matches a caller by the items they took
+part in, the decisions they confirmed, and the decisions whose `decision:owner:` or
+`decision:maker:` tag holds a key of their verified spellings
+(`person_identity.identify_principal`).
 
 ## The cascade
 
@@ -1295,7 +1298,7 @@ cannot be checked, leaves the evidence unread, so a reference the caller can rea
 never dropped unsaid.
 
 The row writer of every decision write (`_write_decision`, behind `decision.record`,
-`decision.outcome` and a `decision.review` correction) drops every tag under the two
+`decision.outcome` and a `decision.review` correction or accept) drops every tag under the two
 people prefixes that its caller passes, in any case, adds the people tags of the record
 it writes, and writes them as the row's owner of those prefixes
 (`record_kinds.state_writer`), so they replace the stored row's. Once every live server
@@ -1376,8 +1379,9 @@ turns the proposal `accepted`. A `decline` writes no version and no review recor
 stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
 mined text, and the reviewer's act lives in the review record and the audit row, which
 name the proposal and which an erasure of the reviewer reaches. A correction stores each
-people field it sends as `reviewed`, and turns those it leaves that are stored `field` or
-`asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
+people field it sends as `reviewed`, an owner or decision maker keyed as the person it
+names verifiably (`decision_people_resolve.identify_sent`), and turns those it leaves that
+are stored `field` or `asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
 `asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
 under the review lease (`RecordChange.read_version`), and names those fields in its review
 record's `fields`; a record another rewrite changed since the read is left as it stands.
@@ -1707,8 +1711,8 @@ the decision's next lineage event, which sends the whole set again.
   the write failed) for its next call. It then sends, with `erase`, the set of each
   decision whose `restates` or `revises` link names a purged one, without that link; a
   holder's set that is not sent is logged, and its link names a key no read resolves.
-- **`decision.outcome` and a reviewer's correction** send the set of a mined decision
-  once they wrote its new version, after the review lease the correction held is
+- **`decision.outcome` and a reviewer's correction or accept** send the set of a mined
+  decision once they wrote its new version, after the review lease the review held is
   released, so the version's `supersedes` link is in place. A set not sent is logged and
   waits for the decision's next lineage event.
 

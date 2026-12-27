@@ -42,7 +42,8 @@ without it, and after its rows one line per person who left owning open decision
 namespace, with the command that lists them. `--origin` keeps the decisions mined from
 one kind of source: meeting, chat, email, issue or document; without it, and without
 `--source` or `--source-uri`, the list also holds recorded decisions. `--mine` keeps the
-decisions from items you took part in and those you confirmed; `--window-days D`
+decisions from items you took part in, those whose owner or decision maker is linked to
+you, and those you confirmed; `--window-days D`
 (default 30) bounds when each decision was said and `--all-dates` lists every date;
 `--source-uri` keeps one item, `--key` one decision. `--marked-wrong` lists the decisions
 whose mark stands instead, newest mark first, at every date. The content_sha256 a review
@@ -77,8 +78,10 @@ the decision was mined from confirms with read access.
 alternative), owner, due date or decision maker you give as the decision's new version
 and confirms it as written; --clear owner, due or decision-maker clears one, and its
 category and scenario stay. Loom then stops changing it from its sources: a later change
-waits as a proposed revision. An owner or decision maker you give is stored as a name,
-not linked to a person, and the command prints each one it sent as stored. `reject`
+waits as a proposed revision. An owner or decision maker given as an email of someone
+with a Loom account, or as a person's address, links the person; other text is kept as a
+name and is not linked. The command prints each people field it sent as stored, with
+whether it is linked to a person. `reject`
 marks it wrong: it leaves search and is not mined again from its quote; the reason is
 kept on the review record only. `accept` makes the proposed revision --revision the
 current version, confirmed as written; `decline` drops it and leaves the decision as it
@@ -236,12 +239,12 @@ EMPTY: Mapping[str, str] = {
     "document": "No document decisions wait for review.",
 }
 EMPTY_MINE: Mapping[str, str] = {
-    "": "Nothing you took part in or confirmed.",
-    "meeting": "Nothing from meetings you attended or confirmed.",
-    "chat": "Nothing from conversations you took part in or confirmed.",
-    "email": "Nothing from email threads you took part in or confirmed.",
-    "issue": "Nothing from issue threads you took part in or confirmed.",
-    "document": "Nothing from documents you confirmed.",
+    "": "Nothing you took part in, own or confirmed.",
+    "meeting": "Nothing from meetings you attended, own or confirmed.",
+    "chat": "Nothing from conversations you took part in, own or confirmed.",
+    "email": "Nothing from email threads you took part in, own or confirmed.",
+    "issue": "Nothing from issues you took part in, own or confirmed.",
+    "document": "Nothing from documents you own or confirmed.",
 }
 # What `list --kind K` prints for an empty page, where the origin's words do not say it.
 EMPTY_KIND: Mapping[str, str] = {
@@ -318,7 +321,8 @@ def add_parser(sub: Any) -> None:
         "--owner",
         type=_named,
         metavar="PERSON",
-        help="who carries it out, stored as a name and not linked to a person",
+        help="who carries it out: an email of someone with a Loom account, or a person's "
+        "address, links the person; other text is kept as a name and is not linked",
     )
     correct.add_argument("--due", type=_due, metavar="YYYY-MM-DD", help="the date it is due")
     correct.add_argument(
@@ -326,7 +330,7 @@ def add_parser(sub: Any) -> None:
         dest="decision_maker",
         type=_named,
         metavar="PERSON",
-        help="who decided, stored as a name and not linked to a person",
+        help="who decided, linked as --owner is",
     )
     correct.add_argument(
         "--clear",
@@ -412,7 +416,7 @@ def _add_list(actions: Any) -> None:
         "--key", default="", metavar="KEY", help="only the decision with this memory_key"
     )
     ls.add_argument(
-        "--mine", action="store_true", help="only decisions you took part in or confirmed"
+        "--mine", action="store_true", help="only decisions you took part in, own or confirmed"
     )
     ls.add_argument(
         "--with-check-flags", action="store_true", help="only decisions with words to check"
@@ -1125,8 +1129,9 @@ def review_text(
 
 def people_sent_lines(fields: Mapping[str, Any], answer: Mapping[str, Any]) -> list[str]:
     """One line per people field a correction sent, as the answer's `people` stores it:
-    `Owner: Ana Diaz (not linked to a person)`, `(linked to a person)` for a person the
-    server linked, the due date as stored, and `(none)` for one cleared."""
+    `Owner: Ana Diaz (not linked to a person)`, `(linked to entity:person/ana)` for a
+    person the server linked whose address you can read, `(linked to a person)` for one
+    whose address you cannot, the due date as stored, and `(none)` for one cleared."""
     people = answer.get("people")
     if not isinstance(people, Mapping):
         return []
@@ -1139,9 +1144,11 @@ def people_sent_lines(fields: Mapping[str, Any], answer: Mapping[str, Any]) -> l
         value = _one_line(str(people.get(name) or ""))
         if not value or name == "due":
             out.append(f"{label}: {value or '(none)'}")
+        elif name in unlinked:
+            out.append(f"{label}: {value} (not linked to a person)")
         else:
-            linked = "not linked" if name in unlinked else "linked"
-            out.append(f"{label}: {value} ({linked} to a person)")
+            address = _one_line(str(people.get(f"{name}_address") or ""))
+            out.append(f"{label}: {value} (linked to {address or 'a person'})")
     return out
 
 

@@ -268,6 +268,25 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
     assert "decision_reviews" not in sql
 
 
+def test_mine_holds_the_decisions_the_caller_owns_or_decided() -> None:
+    """Fails when `participant_mine` leaves out a decision whose people tags name the
+    caller, mined or of another kind's arm, or binds no value for a caller with none."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
+    tags = ("decision:owner:k1", "decision:maker:k1")
+    params = store.queue_keys_params(
+        "o", NS, f, aliases=(), caller="", after=None, limit=20, people_tags=tags
+    )
+    assert params["people_tags"] == list(tags)
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params=params)
+    tagged = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
+    assert tagged in sql[sql.index("m AS (") : sql.index("x AS (")]
+    assert tagged in sql[sql.index("xm AS (") : sql.index("mine AS (")]
+    assert "OR m.tagged) AS caller_item" in sql[sql.index("k AS (") : sql.index("xk AS (")]
+    assert "OR xm.tagged) AS caller_item" in sql[sql.index("xk AS (") : sql.index("u AS (")]
+    nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
+    assert nobody["people_tags"] == [""]
+
+
 def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     """Fails when an arm of `x` carries keys of every date into the joins, when an owner
     who left is windowed, or when the decision rows are read by a key that is no prefix of

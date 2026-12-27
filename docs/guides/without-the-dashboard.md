@@ -1209,8 +1209,8 @@ Next page: loom review list --namespace eng --cursor eyJ0Ijo
 The list prints no hash: a review names the hash `loom review show --save` writes, or the
 `content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `unconfirmed`
 and `people_lead`, or lists the open decisions whose owner left (`owner_inactive`, at
-every date). `--mine` keeps the decisions from items you took part in and those you
-confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
+every date). `--mine` keeps the decisions from items you took part in, those whose owner
+or decision maker is linked to you, and those you confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
 `--with-check-flags` and `--needs-evidence` narrow the list, and `--quotes` adds each
 decision's other quotes to `--json`. Without `--origin`, `--source` or `--source-uri`
 the list also holds recorded decisions whose owner or decision maker no person confirmed;
@@ -1293,8 +1293,10 @@ decision maker (`--decision-maker`) you give as the decision's new version and c
 it as written; `--clear owner`, `--clear due` or `--clear decision-maker` clears one (a
 field both set and cleared exits 2), and the category and scenario stay. Loom then stops
 changing the decision from its sources: a later change waits as a proposed revision. An
-owner or decision maker you give is stored as a name, and the command prints each people
-field it sent as stored, with whether it is linked to a person. `loom review reject`
+owner or decision maker given as an email of someone with a Loom account, or as a
+person's address, links the person; other text is kept as a name. The command prints
+each people field it sent as stored, with the address of a linked person you can read.
+`loom review reject`
 marks the decision wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
 review record only. Both take the hash as `confirm` does; at a terminal without one, a
 correction also prints each changed field as `outcome: <old> -> <new>` before it asks.
@@ -1302,9 +1304,10 @@ correction also prints each changed field as `outcome: <old> -> <new>` before it
 namespace admin's withdraw reopens a decision another person marked wrong.
 
 ```console
-$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --owner "Ana Diaz" --from d.json --apply
+$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --owner ana@acme.com --decision-maker "Ben Ito" --from d.json --apply
 Edited and confirmed by ana@acme.com. content_sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d
-Owner: Ana Diaz (not linked to a person)
+Decision maker: Ben Ito (not linked to a person)
+Owner: ana@acme.com (linked to entity:person/ana-diaz)
 $ loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --reason "Not decided in this meeting" --sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d --apply
 Marked as wrong. Withdraw the mark with: loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
 $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply

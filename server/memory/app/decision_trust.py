@@ -1060,14 +1060,26 @@ async def trust_fields(
     if actions and reviews is not None and reviews.records is not None:
         await _set_kinds(org, out, decisions, reviews)
     if "check_flags" in wanted:
-        files = recording_files(quoted.facts, quoted.readable | page)
-        for mid, edge in own.items():
-            if edge is not None and mid in out:
-                key = _key(mined[mid])
-                stating = versions.edge(mid, key, edges.get(key, []), stated=True)
-                t = out[mid]
-                t.check_flags = check_flags_out(edge, stating, t.confirmation, files=files)
+        _set_check_flags(out, own, mined, edges, versions, recording_files(quoted.facts, readable))
     return out
+
+
+def _set_check_flags(
+    out: Mapping[str, TrustFields],
+    own: Mapping[str, LineageEdge | None],
+    mined: Mapping[str, Row],
+    edges: Mapping[MemoryKey, list[LineageEdge]],
+    versions: Versions,
+    files: Mapping[DocAddress, int],
+) -> None:
+    """Each mined decision's check flags in `out`: those its speaking edge (`own`) serves,
+    judged by the edge that stated its text, with the recording `files` of its meeting."""
+    for mid, edge in own.items():
+        if edge is not None and mid in out:
+            key = _key(mined[mid])
+            stating = versions.edge(mid, key, edges.get(key, []), stated=True)
+            t = out[mid]
+            t.check_flags = check_flags_out(edge, stating, t.confirmation, files=files)
 
 
 def _left(deadline: float | None) -> float | None:

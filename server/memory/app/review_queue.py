@@ -57,7 +57,7 @@ from server.memory.api.models_decision import (
     QueueRow,
 )
 from server.memory.api.models_trust import Origin, QuoteOut
-from server.memory.app import decision_owners
+from server.memory.app import decision_owners, person_identity
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
@@ -91,7 +91,7 @@ from server.memory.app.decision_trust import (
 )
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
-from server.memory.domain.decision_people import People, PeopleAddresses
+from server.memory.domain.decision_people import People, PeopleAddresses, key_tags
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     LineageEdge,
@@ -230,13 +230,21 @@ class _Context(NamedTuple):
     revisions: Mapping[tuple[str, str], RevisionDoc]  # a proposal's document, by address
 
 
+class _Position(NamedTuple):
+    """Where a page ends, in the order S-Q1 pages by: the row's time, then its decision's
+    key ('' in the marked view, which pages by time and id alone) and id."""
+
+    at: datetime
+    memory_key: str
+    memory_id: str
+
+
 class _Page(NamedTuple):
     rows: list[QueueRow]
     total: int
     participant_items: int = 0
     older_total: int = 0
-    # The next page's position, its time and id, then its key; None on the last.
-    last: tuple[datetime, str, str] | None = None
+    last: _Position | None = None  # the next page's position; None on the last
 
 
 async def handle_decision_review_queue(
@@ -255,9 +263,10 @@ async def handle_decision_review_queue(
     aliases = await _aliases(input.org, caller)
     view = _marked if input.marked_wrong else _waiting
     page = await view(input, caller, aliases, after)
+    last = page.last
     cursor = (
-        encode_bound_cursor(scope, page.last[0], f"{digest}|{page.last[1]}|{page.last[2]}")
-        if page.last
+        encode_bound_cursor(scope, last.at, f"{digest}|{last.memory_id}|{last.memory_key}")
+        if last
         else ""
     )
     return DecisionReviewQueueOutput(
@@ -277,9 +286,9 @@ def _check_mark_filters(input: DecisionReviewQueueInput) -> None:
         raise ValidationError(_FILTERS, reason="filters", fields=sent)
 
 
-def _position(cursor: str, scope: Sequence[str], digest: str) -> tuple[datetime, str, str] | None:
-    """The `(time, id, key)` position a cursor names; None for the first page. A cursor
-    of other filters is refused: its position is in another list."""
+def _position(cursor: str, scope: Sequence[str], digest: str) -> _Position | None:
+    """The position a cursor names; None for the first page. A cursor of other filters is
+    refused: its position is in another list."""
     if not cursor:
         return None
     at, extra = decode_bound_cursor(cursor, scope)
@@ -289,7 +298,7 @@ def _position(cursor: str, scope: Sequence[str], digest: str) -> tuple[datetime,
         raise CursorFiltersChangedError(
             "Send the filters the cursor was made with, or start again without it."
         )
-    return as_aware_utc(at), mid, key
+    return _Position(as_aware_utc(at), key, mid)
 
 
 async def _aliases(org: str, caller: str) -> tuple[str, ...] | None:
@@ -348,27 +357,50 @@ async def departed_owner_tags(org: str, namespace: str, kinds: Sequence[str]) ->
     return tuple((await decision_owners.inactive_keys(org)).owner_tags)
 
 
+async def _people_tags(org: str, caller: str) -> tuple[str, ...]:
+    """The people tags that name the caller as a decision's owner or decision maker: those
+    of the person keys of their verified spellings (`person_identity.identify_principal`);
+    none for a caller who is no person. A directory read that fails names them in no tag
+    and notes `decision_people: person_unread`: the page is served without their owned
+    decisions."""
+    if not caller.startswith(trust.HUMAN_PREFIX):
+        return ()
+    try:
+        identity = await person_identity.identify_principal(org, trust.subject_of(caller))
+    except Exception as e:  # noqa: BLE001 — a page degrades, never fails, on the directory
+        degradations.partial("decision_people", "person_unread", e)
+        return ()
+    return tuple(key_tags(identity.keys))
+
+
 async def _waiting(
     input: DecisionReviewQueueInput,
     caller: str,
     aliases: tuple[str, ...] | None,
-    after: tuple[datetime, str, str] | None,
+    after: _Position | None,
 ) -> _Page:
     org, ns, limit = input.org, input.namespace, input.limit
     days = input.window_days
     f = queue_filters(input, since=utc_now() - timedelta(days=days) if days else None)
-    tags = await departed_owner_tags(org, ns, f.kinds)
+    owner_tags, people_tags = await asyncio.gather(
+        departed_owner_tags(org, ns, f.kinds), _people_tags(org, caller)
+    )
     spellings = aliases or ()
-    at = (after[0], after[2], after[1]) if after is not None else None
 
-    async def keyed(
-        f: store.QueueFilters, at: tuple[datetime, str, str] | None, limit: int
-    ) -> store.KeyPage:
+    async def keyed(f: store.QueueFilters, at: _Position | None, limit: int) -> store.KeyPage:
         return await store.queue_keys(
-            org, ns, f, aliases=spellings, caller=caller, after=at, limit=limit, owner_tags=tags
+            org,
+            ns,
+            f,
+            aliases=spellings,
+            caller=caller,
+            after=at,
+            limit=limit,
+            owner_tags=owner_tags,
+            people_tags=people_tags,
         )
 
-    page = await keyed(f, at, limit)
+    page = await keyed(f, after, limit)
     keys = page.rows[:limit]
     total, mine, older = page.total, page.participant_items, 0
     if not keys and after is not None:
@@ -376,12 +408,9 @@ async def _waiting(
         total, mine = counts.total, counts.participant_items
     elif not keys and f.since is not None:
         older = (await keyed(replace(f, since=None), None, 0)).total
-    last = (
-        (keys[-1].item_time, keys[-1].memory_id, keys[-1].memory_key)
-        if len(page.rows) > limit
-        else None
-    )
-    rows = await _waiting_rows(input, caller, aliases, keys) if keys else []
+    end = keys[-1] if len(page.rows) > limit else None
+    last = _Position(end.item_time, end.memory_key, end.memory_id) if end else None
+    rows = await _waiting_rows(input, caller, aliases, frozenset(people_tags), keys) if keys else []
     return _Page(rows, total, mine, older, last)
 
 
@@ -389,6 +418,7 @@ async def _waiting_rows(
     input: DecisionReviewQueueInput,
     caller: str,
     aliases: tuple[str, ...] | None,
+    people_tags: frozenset[str],
     keys: Sequence[store.QueueKey],
 ) -> list[QueueRow]:
     """The served rows of a waiting page: one round of keyed reads, the rows whose reads
@@ -474,7 +504,7 @@ async def _waiting_rows(
         revision_docs(org, proposals, edges, {ns}),
     )
     if input.participant_mine:
-        kept = [r for r in kept if _mine(r, caller, aliases or (), quoted)]
+        kept = [r for r in kept if _mine(r, caller, aliases or (), people_tags, quoted)]
     return await _served(input, caller, aliases, kept, quoted, parts, grants, revisions)
 
 
@@ -498,12 +528,15 @@ def _row_kinds(
     )
 
 
-def _mine(r: _Kept, caller: str, aliases: Sequence[str], docs: CitedDocs) -> bool:
+def _mine(
+    r: _Kept, caller: str, aliases: Sequence[str], people_tags: frozenset[str], docs: CitedDocs
+) -> bool:
     """Whether a waiting row is the caller's: a decision they confirmed or corrected and
-    did not withdraw, or one from the item it is judged on that they took part in. The
-    page found so for the item it lists the row by, so only a row whose speaking edge
-    quotes another is judged again, on that item's facts, as its review actions are."""
-    if own_standing(r.records, caller) is not None:
+    did not withdraw, one they own or decided (its row carries one of their `people_tags`),
+    or one from the item it is judged on that they took part in. The page found so for the
+    item it lists the row by, so only a row whose speaking edge quotes another is judged
+    again, on that item's facts, as its review actions are."""
+    if own_standing(r.records, caller) is not None or not people_tags.isdisjoint(r.head.tags):
         return True
     edge = r.edge
     if edge is None or edge.address == r.page_item:
@@ -521,16 +554,17 @@ async def _marked(
     input: DecisionReviewQueueInput,
     caller: str,
     aliases: tuple[str, ...] | None,
-    after: tuple[datetime, str, str] | None,
+    after: _Position | None,
 ) -> _Page:
     org, ns, limit, key = input.org, input.namespace, input.limit, input.memory_key
-    at = (after[0], after[1]) if after is not None else None
+    at = (after.at, after.memory_id) if after is not None else None
     page = await store.marked_keys(org, ns, memory_key=key, after=at, limit=limit)
     marks = page.rows[:limit]
     total = page.total
     if not marks and after is not None:
         total = (await store.marked_keys(org, ns, memory_key=key, after=None, limit=0)).total
-    last = (marks[-1].marked_at, marks[-1].memory_id, "") if len(page.rows) > limit else None
+    end = marks[-1] if len(page.rows) > limit else None
+    last = _Position(end.marked_at, "", end.memory_id) if end else None
     rows = await _marked_rows(input, caller, aliases, marks) if marks else []
     return _Page(rows, total, last=last)
 

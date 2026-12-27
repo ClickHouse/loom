@@ -197,6 +197,16 @@ def test_correct_sends_the_people_fields_its_flags_give(
         "Owner: Ana Diaz (not linked to a person)",
         "Due: 2026-12-01",
     ]
+    linked = DecisionPeopleOut(
+        owner="ana@acme.com", owner_address="entity:person/ana", decision_maker="ben@acme.com"
+    )
+    server.reviewed = _reviewed(content_sha256="d" * 64, people=linked)
+    flags = ("--owner", "ana@acme.com", "--decision-maker", "ben@acme.com")
+    assert _act("correct", "--sha256", SHA, *flags, "--apply") == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Decision maker: ben@acme.com (linked to a person)",
+        "Owner: ana@acme.com (linked to entity:person/ana)",
+    ]
     server.reviewed = _reviewed(people=DecisionPeopleOut())
     assert _act("correct", "--sha256", SHA, "--clear", "due", "--clear", "owner", "--apply") == 0
     assert server.reviews[-1]["fields"] == {"due": "", "owner": ""}
