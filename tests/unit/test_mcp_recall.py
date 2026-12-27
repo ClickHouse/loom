@@ -47,7 +47,7 @@ def test_reader_lists_two_reads_even_with_code_tools(monkeypatch, profile):
     assert "namespace" not in search["properties"]
     get = by_name["loom_memory_get"]["inputSchema"]
     assert get["required"] == ["memory_key"]
-    assert {"fields", "namespace", "agent", "user_id", "session_id"} <= get["properties"].keys()
+    assert set(get["properties"]) == {"memory_key", "namespace", "agent", "user_id", "session_id"}
     if profile != "full":
         assert len(json.dumps(tools, separators=(",", ":")).encode()) < 1800
 

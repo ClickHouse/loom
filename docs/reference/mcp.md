@@ -1024,7 +1024,9 @@ The server advertises tools alone. Startup instructions contain no profile, hint
 memories. With automatic loading, only `loom_memory_get` asks to load up front.
 A `plugin` connection requesting on-demand loading marks neither tool.
 
-- `loom_memory_get` reads an exact key. The caller can request specific `fields`.
+- `loom_memory_get` lists the key and its namespace, agent, user and session.
+  Supply the key alone when the connection already scopes the finding.
+  The listing omits `fields` and `follow`. Explicit calls can still use them.
 - `loom_search` defaults to three memory excerpts in the connection's namespace
   (`top_k=3`, `bodies="excerpt"`, `sections=["memory"]`, `namespace_scope="this"`).
   On an authenticated connection, a `namespace` argument on a search appears
@@ -1324,7 +1326,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
-| `recall`, `standard` | 2 | 1,330 | 1.3 | 332 |
+| `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |

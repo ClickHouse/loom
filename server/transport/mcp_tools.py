@@ -712,17 +712,7 @@ def without_private(tool: dict[str, Any]) -> dict[str, Any]:
 
 # A search hit names the writer, user and session to pass on an exact follow-up.
 RECALL_FIELDS = {
-    "memory.get": frozenset(
-        {
-            "memory_key",
-            "namespace",
-            "agent",
-            "user_id",
-            "session_id",
-            "fields",
-            "follow",
-        }
-    ),
+    "memory.get": frozenset({"memory_key", "namespace", "agent", "user_id", "session_id"}),
     "search.query": frozenset({"query", "top_k", "tags", "page", "bodies"}),
 }
 
