@@ -18,10 +18,10 @@ not reached every replica (503 `rollout_incomplete`), a call that is not a perso
 dashboard session (403 `disclosure_not_allowed`), a caller without the declassify role on
 each item's collection, a place on every item's list or sources that allow disclosure
 (403), and one without writer on the target (403). The preview runs the checks too, so
-it counts readers only for a caller who could confirm. The confirm then refuses a list of
-items that omits one of the server's (422 `disclosure_incomplete`) and a hash that moved
-(409 `preview_changed`): the target's readers, the items or the row changed since the
-preview. No refusal names an item.
+it counts readers only for a caller who could confirm. The confirm then refuses a hash
+that moved (409 `preview_changed`): the target's readers, the items or the row changed
+since the preview; and then a list of items that omits one of the preview's (422
+`disclosure_incomplete`). No refusal names an item.
 
 A write's disclosure is decided once, before the write runs, over the items of its own
 label and of the version of its key it is served; the write then stores its label without
@@ -31,30 +31,29 @@ the items or a kept entry once that label is settled over the version it revises
 `field: proposed`): no reader is served a proposal until an admin accepts it.
 
 A confirm stores a copy of its items under a random id before its write
-(`with_item_set`). Once the row is published, it writes one `memory.disclosed` audit row
-and a widening record in the governance journal, and counts `disclosed` among the writes
-drawn from per-item reads. Neither names an item nor holds anything derived from one: they
-hold the item count and the copy's id, which an erasure of an item's document or mirror
-reaches as it reaches every item set (`record`). A record that is not stored leaves the
-row published and the answer says so (`degraded`). A write that merged into a row the
-target already states stores nothing and is refused (409 `already_stated`), with nothing
-recorded.
+(`with_item_set`). Once the row is published, it writes one `memory.disclosed` audit row,
+which carries the label of the published row alone, and a widening record in the
+governance journal, and counts `disclosed` among the writes drawn from per-item reads.
+Neither names an item nor holds anything derived from one: they hold the item count and
+the copy's id, which an erasure of an item's document or mirror reaches as it reaches
+every item set (`record`). A record that is not stored leaves the row published and the
+answer says so (`degraded`). A write that merged into a row the target already states
+stores nothing and is refused (409 `already_stated`), with nothing recorded.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.auth import authz, machines, namespace_labels, sharing
 from server.auth.context import current_auth
-from server.auth.default_namespace import auth_off_subject
 from server.auth.sign_in_client import is_dashboard_session
-from server.core import governance_journal, label_scope, naming
+from server.core import audit_label, governance_journal, label_scope, naming
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
     DISCLOSURE_NO_TARGET_TEXT,
@@ -128,31 +127,16 @@ def item_id(item: ItemRef) -> str:
     return labels.EvidenceRef("knowledge", item.mirror, item.source_uri).text
 
 
-def audience_entry(entries: Iterable[str]) -> bool:
-    """Whether a label's entries hold a person entry that is not a kept entry: one an
-    audience read put there (`user:<P>` or `user:<P>/<bot>`)."""
-    return any(label_scope.is_person_entry(e) and not label_scope.is_kept_entry(e) for e in entries)
-
-
-def caller_person() -> str:
-    """The person the current request reads as, lower-cased ('' for none): the one whose
-    kept rows it reads."""
-    auth = current_auth()
-    if auth is None:
-        return auth_off_subject().lower()
-    return run_reads.person_read_as(auth).lower()
-
-
 def own_target(namespace: str, entries: Sequence[str]) -> str:
     """The target a row stored in `namespace` with the label `entries` is published to for
     the current caller: a labelled row's own target, and a kept row's own target for its
     person when the row lies in a target's shadow. '' for a kept row of a personal
     collection, which has no target of its own, and for a row kept for anyone else."""
     target = naming.target_of(namespace)
-    if not any(label_scope.is_kept_entry(e) for e in entries):
+    if not label_scope.holds_kept(entries):
         return target
     person = label_rules.kept_person(entries)
-    if not person or person != caller_person() or sharing.is_personal(target):
+    if not person or person != labels.request_person() or sharing.is_personal(target):
         return ""
     return target
 
@@ -213,10 +197,10 @@ async def may_disclose(org: str, items: Sequence[ItemRef], *, decision: bool = F
     if not wanted:
         return False
     try:
-        collections = await item_check.item_collections(org, wanted, decision=decision)
-        if len(collections) != len(wanted):
+        owners = await item_check.collections_of(org, {i.mirror for i in wanted}, decision=decision)
+        if any(i.mirror not in owners for i in wanted):
             return False
-        for collection in sorted(set(collections.values())):
+        for collection in sorted(set(owners.values())):
             if not await _declassifies(org, collection):
                 return False
         if len(await namespace_labels.items_admitted(org, wanted)) != len(wanted):
@@ -299,10 +283,14 @@ async def decide(
     digest = preview_hash(subject, people)
     if dry_run or preview_sha256 is None:
         return await _preview(subject, people, digest)
+    # The hash first: once it holds, the server's items are the preview's, so a list short
+    # of them omits what the preview named.
+    if preview_sha256 != digest:
+        raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
     served = {item_id(i) for i in subject.items}
     if omitted := served - set(sent.disclose_items):
         raise DisclosureIncompleteError(len(omitted))
-    if preview_sha256 != digest or set(sent.disclose_items) != served:
+    if set(sent.disclose_items) != served:
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
     return None
 
@@ -350,7 +338,7 @@ def settled(items: Iterable[ItemRef], label: label_rules.LabelSet) -> label_rule
     audience person entry (422)."""
     if not set(label.items) <= set(items):
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
-    if audience_entry(label.entries):
+    if label_scope.holds_audience_entry(label.entries):
         raise AudiencePersonEntryError()
     return disclosed_label(label)
 
@@ -393,7 +381,11 @@ def _offered_target(namespace: str, entries: Sequence[str], label_set_id: int) -
     outside a shadow, without a label set, with an audience person entry, or without a
     target for the caller (`own_target`), and off a person's dashboard session for every
     row but a kept one, since only its person's Share may be offered there."""
-    if not naming.is_shadow(namespace) or not label_set_id or audience_entry(entries):
+    if (
+        not naming.is_shadow(namespace)
+        or not label_set_id
+        or label_scope.holds_audience_entry(entries)
+    ):
         return ""
     if not person_session() and not label_rules.kept_person(entries):
         return ""
@@ -403,9 +395,9 @@ def _offered_target(namespace: str, entries: Sequence[str], label_set_id: int) -
 async def prime_row_facts(org: str, rows: Iterable[Any]) -> None:
     """Read together, for a page of rows, what `row_facts` reads of each: the item sets
     their label sets carry and, on a person's dashboard session, what a disclosure reads of
-    all their items (`item_check.sources_of`), so each row's facts come from the request's
-    memos and the page costs no statement per row. A read that fails is left to each row's
-    own, which then offers nothing."""
+    the items of the rows it may be offered for (`_declassified`, `item_check.sources_of`),
+    so each row's facts come from the request's memos and the page costs no statement per
+    row. A read that fails is left to each row's own, which then offers nothing."""
     pairs = set()
     for row in rows:
         namespace = str(label_rules.column(row, "namespace") or "")
@@ -417,11 +409,26 @@ async def prime_row_facts(org: str, rows: Iterable[Any]) -> None:
     try:
         found = await labels.items_of_sets(org, pairs)
         if person_session():
-            await item_check.sources_of(
-                org, sorted({i for _, items in found.values() for i in items})
-            )
+            sets = [items for _, items in found.values()]
+            await item_check.sources_of(org, await _declassified(org, sets))
     except Exception as e:  # noqa: BLE001 — each row's own read decides, and offers nothing then
         log.info("disclosure facts of a page unread: %s", type(e).__name__)
+
+
+async def _declassified(org: str, sets: Sequence[tuple[ItemRef, ...]]) -> list[ItemRef]:
+    """The items of each of `sets`, a row's items, whose every item lies in a collection
+    whose declassify role the caller holds, sorted: no other row may be offered Publish,
+    so a page reads no source for it. Each mirror's collection and each role is read once
+    per request, plainly."""
+    owners = await item_check.collections_of(
+        org, {i.mirror for items in sets for i in items}, decision=False
+    )
+    held = {c for c in sorted(set(owners.values())) if await _declassifies(org, c)}
+    wanted: set[ItemRef] = set()
+    for items in sets:
+        if all(owners.get(i.mirror) in held for i in items):
+            wanted.update(items)
+    return sorted(wanted)
 
 
 async def row_facts(
@@ -459,19 +466,23 @@ async def row_facts(
 # --- The record of a confirm ------------------------------------------------------------
 
 
-async def record(subject: Subject, *, written_id: str) -> None:
+async def record(subject: Subject, published: Mapping[str, Any]) -> None:
     """A confirmed disclosure's audit row, its widening record and its count, once the row
-    is published. `written_id` is the row now read by the target's readers (a kept row's
-    copy, a labelled row rewritten in place, the new write). Every viewer of the target
-    reads the audit row (`audit.list`), and an item's list may not admit them, so neither
-    row names an item or holds anything derived from one that a guessed item could be
-    checked against (the item ids, their set's id, the preview hash): both hold the item
-    count and the random id of the copy of the items (`item_set`, decimal text,
-    `with_item_set`), which Labelled outputs → Disclosures reads the items through for a
-    viewer every item's list admits. A record that is not stored cannot take the
-    publication back, so neither raises: a dropped audit row is counted with every
-    dropped audit row, a refused journal record as `governance_journal.record_widening`
-    counts one (`widening_after_write`), and the answer names each in `degraded`."""
+    is published. `published` is the row now read by the target's readers as it is stored
+    (a kept row's copy, a labelled row rewritten in place, the new write): its id and its
+    label columns. The audit row carries that row's label alone
+    (`audit_label.subject_field`, none for a row stored in the target), never the label of
+    the row it came from, which the request noted under the ids the audit row names: every
+    reader of the published row reads the audit row (`audit.list`). An item's list may not
+    admit them, so neither row names an item or holds anything derived from one that a
+    guessed item could be checked against (the item ids, their set's id, the preview
+    hash): both hold the item count and the random id of the copy of the items
+    (`item_set`, decimal text, `with_item_set`), which Labelled outputs → Disclosures
+    reads the items through for a viewer every item's list admits. A record that is not
+    stored cannot take the publication back, so neither raises: a dropped audit row is
+    counted with every dropped audit row, a refused journal record as
+    `governance_journal.record_widening` counts one (`widening_after_write`), and the
+    answer names each in `degraded`."""
     auth = current_auth()
     session_at = (
         iso_utc_ms(datetime.fromtimestamp(auth.issued_at, UTC))
@@ -482,7 +493,7 @@ async def record(subject: Subject, *, written_id: str) -> None:
     body: dict[str, Any] = {
         "op": subject.op,
         "target": subject.target,
-        "memory_id": written_id,
+        "memory_id": str(published["memory_id"]),
         "from_memory_id": subject.memory_id,
         "item_count": len(subject.items),
         "item_set": str(subject.item_set_id),
@@ -492,7 +503,12 @@ async def record(subject: Subject, *, written_id: str) -> None:
         org=subject.org,
         namespace=subject.target,
         actor=actor,
-        subject={**body, "person": caller_person(), "session_at": session_at},
+        subject={
+            **body,
+            "person": labels.request_person(),
+            "session_at": session_at,
+            **audit_label.subject_field(published),
+        },
     )
     if not audited:
         degradations.partial("disclosure", "audit_row_unwritten")
@@ -523,9 +539,7 @@ __all__ = [
     "RowFacts",
     "Subject",
     "already_stated",
-    "audience_entry",
     "bind",
-    "caller_person",
     "decide",
     "disclosed_label",
     "item_id",

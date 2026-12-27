@@ -289,6 +289,13 @@ def holds_kept(entries: Iterable[str]) -> bool:
     return any(is_kept_entry(e) for e in entries)
 
 
+def holds_audience_entry(entries: Iterable[str]) -> bool:
+    """Whether a label of `entries` holds a person entry that is not a kept one: one an
+    audience read put there (`user:<P>` or `user:<P>/<bot>`), which neither a share nor a
+    disclosure removes."""
+    return any(is_person_entry(e) and not is_kept_entry(e) for e in entries)
+
+
 # The writer identities a kept entry names in place of a person, for a write whose writer
 # has none: a bot's family (`bot:<family>`), a token alone (`tok:<jti>`), or a sign-in
 # session that reads as nobody (`ses:<sid>`).

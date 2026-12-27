@@ -185,9 +185,9 @@ _PERSON_VALUES: dict[str, dict[str, object]] = {
         "name": "wiki",
         "profile_digest": "a" * 64,
     },
+    "knowledge.source.exclude": {"mode": "privacy"},
     "memory.set": _DISCLOSURE,
     "memory.update_by_id": _DISCLOSURE,
-    "knowledge.source.exclude": {"mode": "privacy"},
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }
 

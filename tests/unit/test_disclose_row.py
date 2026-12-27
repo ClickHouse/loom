@@ -68,7 +68,7 @@ def read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", gate)
-    monkeypatch.setattr(disclosure, "caller_person", lambda: PERSON)
+    monkeypatch.setattr(disclosure.labels, "request_person", lambda: PERSON)
     return reads
 
 
@@ -137,7 +137,9 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         valid_to=None,
         sensitivity="",
     )
-    copied = SimpleNamespace(noop=False, merged_into_key="", memory_id="m2")
+    copied = SimpleNamespace(
+        noop=False, merged_into_key="", memory_id="m2", _row={"memory_id": "m2", "namespace": "t"}
+    )
 
     async def read_row(input: MemoryUpdateByIdInput) -> Any:
         return row
@@ -159,15 +161,15 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["written"].append(copy.namespace)
         return copied
 
-    async def record(subject: Any, *, written_id: str) -> None:
-        seen["recorded"].append((written_id, subject.item_set_id))
+    async def record(subject: Any, published: Any) -> None:
+        seen["recorded"].append((published["memory_id"], subject.item_set_id))
 
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", gate)
     monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
     monkeypatch.setattr(disclose_row, "set_input_from_row", lambda r, **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
-    monkeypatch.setattr(disclosure, "caller_person", lambda: PERSON)
+    monkeypatch.setattr(disclosure.labels, "request_person", lambda: PERSON)
     monkeypatch.setattr(disclosure, "decide", decide)
     monkeypatch.setattr(disclosure, "with_item_set", stored)
     monkeypatch.setattr(disclosure, "record", record)

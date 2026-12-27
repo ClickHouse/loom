@@ -189,7 +189,8 @@ default label to every reader.
 `label_sets`, `label_removals` and `label_item_sets` have Postgres twins with the same
 keys; the first boot under the Postgres memory authority copies the label sets and removal
 entries ClickHouse holds into them (`label_state_boot`), a label set with the rows of the
-item set it carries in the same transaction. `namespace_incarnations` and
+item set it carries in the same transaction, and on the last page the copy of its items
+each [disclosure](#disclosure) names, which no label set carries. `namespace_incarnations` and
 `namespace_label_settings` hold no content. `label_item_sets` is
 `ReplacingMergeTree(first_at)` and the others `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
@@ -3242,8 +3243,8 @@ row. Both steps then refuse, in this order, each with nothing stored:
 | Not a person's own dashboard session (a CLI login, a personal agent, a bot, a delegated call)                           | 403 `AUTH_INSUFFICIENT`, `disclosure_not_allowed` |
 | Without the declassify role on each item's collection, a place on every item's list, or a source that allows disclosure | 403, the same reason                              |
 | Without writer on the target                                                                                            | 403, the same reason                              |
-| The confirm omits an item the server fills (confirm only)                                                               | 422 `disclosure_incomplete`, with how many        |
 | The hash moved since the preview (confirm only)                                                                         | 409 `PRECONDITION_FAILED`, `preview_changed`      |
+| The confirm omits an item the preview named (confirm only)                                                              | 422 `disclosure_incomplete`, with how many        |
 
 The declassify role is the one of the collection the item's mirror mirrors, never the
 target's (`disclosure.may_disclose`, the one rights check). A source's `disclosure`
@@ -3276,7 +3277,8 @@ the write takes a lock, over the items of the write's own label and of the versi
 key it is served. The write then settles its label over the version it revises as any
 write does and stores it without the items or a kept entry (`disclosure.settled`); a
 version that brought another item since refuses the confirm 409 `preview_changed`. Such a
-write retires no kept row of its key (`disclosure.retired`).
+write retires no kept row of its key: a keyed write leaves every kept-side version as it was
+(`Pair.others`).
 
 A confirm first stores a copy of its items under a random id that no item key derives
 (`labels.record_opaque_item_set`), then publishes the row. It then writes one
@@ -3284,8 +3286,10 @@ A confirm first stores a copy of its items under a random id that no item key de
 began, the target, the row written and the row it came from, the item count and the
 copy's id, as decimal text in `item_set`) and one widening record in the governance
 journal (`memory.disclose`, the same without the person), and counts `disclosed` in
-`loom.write.derived_from_mirror`. Every viewer of the target reads the audit row
-(`audit.list`), so neither row names an item or holds anything derived from one that a
+`loom.write.derived_from_mirror`. The audit row carries the label of the published row
+alone, none for a row stored in the target, never that of the row it came from: every
+reader of the published row reads it (`audit.list`), a viewer of the target whom an item's
+list leaves out too. So neither row names an item or holds anything derived from one that a
 guessed document could be checked against: not the item ids, not the id of the items' own
 set (a digest of their keys), not the preview hash. An erasure of an item's document or
 mirror reaches the copy as it reaches every item set. A record that is not stored cannot

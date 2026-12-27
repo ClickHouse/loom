@@ -21,7 +21,8 @@ a title the caller's own label scope does not admit (`label_scope.admits`), and 
 the rest. The writes' declarations and cited items are read from their audit rows, always by
 the namespace and a time bound: the audit log's sort key is `(org, namespace, event_type,
 ts)`. A write's audit row names its target, never the shadow its row is stored in, so every
-audit read takes the target alone.
+audit read takes the target alone. The one read past a namespace is the first boot's under
+the Postgres memory authority, of the item sets every disclosure names (`disclosed_sets`).
 """
 
 from __future__ import annotations
@@ -663,6 +664,22 @@ async def disclosures(
     ]
 
 
+# The copy of its items each disclosure's audit row names, in every org: a one-time read.
+_DISCLOSED_SETS_SQL: Final = """
+SELECT DISTINCT org, toUInt64OrZero(JSONExtractString(subject, 'item_set')) AS item_set
+FROM loom.audit_log
+WHERE event_type = 'memory.disclosed'
+"""
+
+
+async def disclosed_sets(client: Any) -> set[tuple[str, int]]:
+    """The (org, item set id) of the copy of its items each disclosure's audit row names,
+    read by `client`: sets no label set carries (`labels.record_opaque_item_set`), which the
+    first boot under the Postgres memory authority copies beside the label sets."""
+    rows = await client.query_all(_DISCLOSED_SETS_SQL, params={})
+    return {(str(r["org"]), int(r["item_set"])) for r in rows if int(r["item_set"])}
+
+
 _EXTERNAL_SQL: Final = f"""
 SELECT actor AS writer, toDate(ts) AS day, count() AS writes
 FROM loom.audit_log
@@ -1255,6 +1272,7 @@ __all__ = [
     "cited",
     "declared",
     "declared_runs",
+    "disclosed_sets",
     "disclosures",
     "external_counts",
     "heads",

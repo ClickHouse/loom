@@ -16,7 +16,7 @@ the disclosure is refused, and `dry_run` previews a disclosure only.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 
 import server.memory.store as memory_repo
 from server.core import label_scope, request_work
@@ -83,7 +83,7 @@ async def handle_disclosure_by_id(
         items=revised.items,
         memory_id=str(row.memory_id),
         version=int(row.version),
-        has_audience_entry=disclosure.audience_entry(entries),
+        has_audience_entry=label_scope.holds_audience_entry(entries),
     )
     preview = await disclosure.decide(
         subject, sent, dry_run=input.dry_run, preview_sha256=input.preview_sha256
@@ -97,13 +97,17 @@ async def handle_disclosure_by_id(
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, disclosure_preview=preview)
     subject = await disclosure.with_item_set(subject)
     if revised.kept:
-        written = await _publish_copy(row, target, subject.items)
-    elif await declassify.drop_items(input.org, target, row):
-        written = str(row.memory_id)
+        published = await _publish_copy(row, target, subject.items)
+    elif (label := await declassify.drop_items(input.org, target, row)) is not None:
+        published = {
+            "memory_id": str(row.memory_id),
+            "namespace": target,
+            **labels.label_columns(label),
+        }
     else:
         # The row moved between the confirm's read and its rewrite: nothing was stored.
         raise PreconditionFailedError(disclosure.CHANGED_TEXT, reason="preview_changed")
-    await disclosure.record(subject, written_id=written)
+    await disclosure.record(subject, published)
     return MemoryUpdateByIdOutput(updated=True)
 
 
@@ -125,17 +129,17 @@ async def _read_row(input: MemoryUpdateByIdInput) -> MemoryRow | None:
     if row is None:
         return None
     entries = list(row.input_namespaces)
-    kept = any(label_scope.is_kept_entry(e) for e in entries)
-    if kept and label_rules.kept_person(entries) != disclosure.caller_person():
+    person = labels.request_person()
+    if label_scope.holds_kept(entries) and label_rules.kept_person(entries) != person:
         return None
     return row
 
 
-async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...]) -> str:
+async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...]) -> dict[str, Any]:
     """A kept row's disclosure of `items`: a write of its key into `target`, its content
     as it is, over memory.set's path. The write settles its label over the version it is
     served, the kept row or a newer one, then stores it without the items or the kept entry
-    (`disclosure.settled`), and retires no kept row. The copy's memory id; 409
+    (`disclosure.settled`), and retires no kept row. The copy as stored; 409
     `already_stated` when the write merged into a row of `target` that states the value
     already, which stores nothing, so there is nothing to record.
 
@@ -159,4 +163,4 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
     out = await handle_memory_set(copy, op=OP, retry_what="the publication")
     if out.noop:
         raise disclosure.already_stated(target, out.merged_into_key)
-    return out.memory_id
+    return out._row

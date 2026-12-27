@@ -102,7 +102,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     monkeypatch.setattr(disclosure, "person_session", lambda: w.session)
-    monkeypatch.setattr(disclosure, "caller_person", lambda: w.person)
+    monkeypatch.setattr(disclosure.labels, "request_person", lambda: w.person)
     monkeypatch.setattr(disclosure.labels, "items_of_sets", items_of_sets)
     monkeypatch.setattr(disclosure.authz, "row_reach", row_reach)
     monkeypatch.setattr(disclosure.declassify, "declassifies", declassifies)
@@ -235,6 +235,29 @@ def test_a_page_of_rows_on_different_items_reads_their_documents_once(world: Wor
     assert all(f.can_disclose for f in facts)
     assert world.document_reads == [sorted([(P.mirror, P.source_uri), (Q.mirror, Q.source_uri)])]
     assert len(world.owner_reads) == 1
+
+
+# Fails when a page reads the documents or sources of a row with an item in a collection
+# whose declassify role the caller does not hold: no such row may be offered Publish.
+def test_a_page_reads_no_source_of_a_row_the_caller_cannot_declassify(world: World) -> None:
+    world.sets = {1: (P,), 2: (Q,)}
+    rows = [
+        {"namespace": "eng~derived", "input_namespaces": LABELLED, "label_set_id": n}
+        for n in (1, 2)
+    ]
+
+    async def page() -> list[bool]:
+        with request_work.bind(request_work.RequestWork()):
+            await disclosure.prime_row_facts("acme", rows)
+            facts = [await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in (1, 2)]
+            return [f.can_disclose for f in facts]
+
+    world.declassifies = set()
+    assert asyncio.run(page()) == [False, False]
+    assert world.document_reads == [] and world.controls_reads == []
+    world.declassifies = {"kb"}
+    assert asyncio.run(page()) == [True, False]
+    assert world.document_reads == [[(P.mirror, P.source_uri)]]
 
 
 # Fails when a fact that cannot be read offers an action: the row's item set, or its

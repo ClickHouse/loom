@@ -1,10 +1,10 @@
 """A disclosure's preview and confirm (`disclosure.decide`): the target bound before any
 check, the checks in their order with the refusal each answers, the preview the server
-fills from the row's items, and a confirm accepted only with every item and the preview
-hash of the same readers, items and row. Also the session check, the declassify answer
-kept per principal, the label a disclosure's write stores once settled, the rows it
-retires, a new write's preview, which stores nothing, a new write that merges into a
-stated row, and its record, which names no item nor anything derived from one, and which
+fills from the row's items, and a confirm accepted only with the preview hash of the same
+readers, items and row and every item. Also the session check, the declassify answer kept
+per principal, the label a disclosure's write stores once settled, a new write's preview,
+which stores nothing, a new write that merges into a stated row, and its record, which
+names no item nor anything derived from one, carries the published row's label alone, and
 leaves the published row in place when it is not stored."""
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import pytest
 
 from server.auth import context, sign_in_client
 from server.auth.jwt import AuthInfo
-from server.core import label_scope
+from server.core import audit_label, label_scope, request_work
 from server.core.errors import (
     AudiencePersonEntryError,
     AuthInsufficientError,
@@ -154,6 +154,16 @@ def test_a_confirm_that_omits_an_item_is_refused_with_its_count(world: World) ->
         _decide(_subject(), items=IDS[:1], preview_sha256=digest)
     assert refused.value.extra["omitted"] == 1
     assert refused.value.extra["reason"] == "disclosure_incomplete"
+
+
+# Fails when a confirm whose row brought an item since its preview is told it omits one:
+# it names every item the preview did, and the preview moved.
+def test_a_confirm_of_items_that_grew_is_told_the_preview_moved(world: World) -> None:
+    digest = _preview(world).preview_sha256
+    z = ItemRef("kb-docs", "https://wiki.acme.example/z")
+    with pytest.raises(PreconditionFailedError) as refused:
+        _decide(_subject(items=(P, Q, z)), items=IDS, preview_sha256=digest)
+    assert refused.value.extra["reason"] == "preview_changed"
 
 
 # Fails when a confirm is stored after the readers, the items or the row moved, or with
@@ -370,7 +380,7 @@ def _recorded(subject: disclosure.Subject) -> list[str]:
     """The degraded notes of `subject`'s record, run as a person's dashboard session."""
 
     async def run() -> list[str]:
-        await disclosure.record(subject, written_id="m2")
+        await disclosure.record(subject, {"memory_id": "m2", "namespace": "eng"})
         return degradations.current()
 
     return _as(_auth(), lambda: asyncio.run(run()))
@@ -406,6 +416,76 @@ def test_the_record_names_no_item(
         assert (body["item_count"], body["item_set"]) == (2, str(subject.item_set_id))
     assert stored_sets[int(audit_row["item_set"])] == (P, Q)
     assert audit_row["person"] == "ana@acme.example" and "person" not in journal_body
+
+
+# The row a disclosure was read from, as the read noted it for the request's audit rows: a
+# kept row in `eng`'s shadow, whose label no viewer of `eng` but its person holds.
+SOURCE = {
+    "org": "acme",
+    "namespace": "eng~derived",
+    "memory_id": "m1",
+    "memory_key": "deploy",
+    "input_namespaces": ["kb#0", "user:ana@acme.example#kept"],
+    "label_set_id": 77,
+    "reach_removed": [],
+}
+NAMED = ["kb#0"]
+NAMED_SET = label_scope.label_identity(NAMED, 0)
+
+
+# Fails when a disclosure's audit row takes the label of the row it was read from, which
+# the request noted under the ids the audit row names: a viewer of the target whom an
+# item's list leaves out, for a kept row every one but its person, would never list it. It
+# carries the published row's label alone: none for a copy stored in the target, the
+# namespace entries of a row rewritten in place that still names one.
+@pytest.mark.parametrize(
+    ("published", "carried"),
+    [
+        ({"memory_id": "m2", "namespace": "eng"}, None),
+        (
+            {
+                "memory_id": "m1",
+                "namespace": "eng",
+                "input_namespaces": NAMED,
+                "label_set_id": NAMED_SET,
+            },
+            [
+                {
+                    "namespace": "eng~derived",
+                    "input_namespaces": NAMED,
+                    "label_set_id": NAMED_SET,
+                    "reach_removed": [],
+                }
+            ],
+        ),
+    ],
+)
+def test_the_audit_row_carries_the_published_rows_label_alone(
+    monkeypatch: pytest.MonkeyPatch, published: dict[str, Any], carried: Any
+) -> None:
+    stored: list[dict[str, Any]] = []
+
+    class Client:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+            stored.extend(rows)
+
+    async def journal(change: Any) -> None:
+        return None
+
+    monkeypatch.setattr(disclosure.audit, "get_client", Client)
+    monkeypatch.setattr(disclosure.governance_journal, "record", journal)
+    monkeypatch.setattr(type(disclosure.settings), "auth_actually_required", lambda _: True)
+
+    async def run() -> None:
+        with request_work.bind(request_work.RequestWork()):
+            audit_label.note(SOURCE)
+            await disclosure.record(_subject(item_set_id=41), published)
+
+    _as(_auth(), lambda: asyncio.run(run()))
+    (row,) = stored
+    subject = json.loads(row["subject"])
+    assert (subject["memory_id"], subject["from_memory_id"]) == (published["memory_id"], "m1")
+    assert subject.get(audit_label.FIELD) == carried
 
 
 # Fails when a record that is not stored fails the confirm of a row already published, or
@@ -487,7 +567,7 @@ def new_write(monkeypatch: pytest.MonkeyPatch) -> NewWrite:
         w.steps.append("dry run" if input.dry_run else "written")
         return w.out
 
-    async def record(subject: Any, *, written_id: str) -> None:
+    async def record(subject: Any, published: Any) -> None:
         w.steps.append("recorded")
 
     monkeypatch.setattr(write, "_write_label", label)

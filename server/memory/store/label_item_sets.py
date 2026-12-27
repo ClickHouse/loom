@@ -9,8 +9,8 @@ stored under a random id instead (`labels.record_opaque_item_set`), which no lab
 names. A whole purge of a document retires each set that held it with a row of
 `label_scope.RETIRED_ITEM` (empty mirror and source URI), which `retired` finds.
 `label_item_sets_pg` keeps the sets under the Postgres memory authority, and the first boot
-under it copies the sets its label sets carry (`rows_of`); the read a request takes is
-`namespace_labels.item_sets`.
+under it copies the sets its label sets carry and the copies the disclosures name
+(`rows_of`); the read a request takes is `namespace_labels.item_sets`.
 """
 
 from __future__ import annotations

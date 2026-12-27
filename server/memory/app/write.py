@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, org_quota, pg
+from server.core import audit_label, label_scope, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -366,7 +366,7 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
         org=input.org,
         target=input.namespace,
         items=tuple(sorted({*label.items, *(revising.items if revising else ())})),
-        has_audience_entry=disclosure.audience_entry(entries),
+        has_audience_entry=label_scope.holds_audience_entry(entries),
     )
     preview = await disclosure.decide(
         subject, sent, dry_run=input.dry_run, preview_sha256=input.preview_sha256
@@ -380,7 +380,7 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
         return out.model_copy(update={"disclosure_preview": preview})
     if out.noop:
         raise disclosure.already_stated(input.namespace, out.merged_into_key)
-    await disclosure.record(subject, written_id=out.memory_id)
+    await disclosure.record(subject, out._row)
     return out
 
 

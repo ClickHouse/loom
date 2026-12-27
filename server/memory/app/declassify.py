@@ -685,13 +685,13 @@ async def _rewrite(
         )
 
 
-async def drop_items(org: str, target: str, row: MemoryRow) -> bool:
+async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:
     """A labelled memory row of `target`'s shadow disclosed in place: rewritten through
     this op's writer (`declassify_places.place`) with its label's namespace entries and
     removals as they are, and neither its item set nor a kept entry, its new label set
     stored first. Once the label names nothing, the row moves to the target, read by every
-    reader of it. True once the new version is stored; False when the row moved since it
-    was read, which leaves it as it was."""
+    reader of it. The label the new version is stored with; None when the row moved since
+    it was read, which leaves it as it was."""
     selected = store.Selected(
         table="loom.memory",
         key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
@@ -719,7 +719,7 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> bool:
     await labels.record_write(org, target, label, actor=writer_actor() or "")
     landed: list[bool] = []
     await declassify_places.place(org, target, selected, label, lambda: landed.append(True))
-    return bool(landed)
+    return label if landed else None
 
 
 async def _lower_summary(

@@ -22,14 +22,14 @@ admits (`check_for_readers`): the evidence that does not depend on the reader is
 and each reader's own identity is judged against it, so the statements do not grow with
 the readers checked.
 
-A disclosure reads more of each item (`item_collections`, `sources_of`, `disclosable`): the
+A disclosure reads more of each item (`collections_of`, `sources_of`, `disclosable`): the
 collection its mirror mirrors, whose declassify role it needs, its document's title and
 its source, and whether that source allows disclosure. Each is read once per request, and
 a page of rows asks for all its items in one call, so it reads their documents together
 and the controls of each distinct source once. A disclosure's preview and confirm read
-them as decision statements with sequential consistency (`decision`); a row's facts and
-a list read them plainly, since the decision reads them again, and a plain read never
-answers a decision's.
+them as decision statements with sequential consistency (`decision`), as the check reads
+a mirror's collection; a row's facts and a list read them plainly, since the decision
+reads them again, and a plain read never answers a decision's.
 """
 
 from __future__ import annotations
@@ -111,16 +111,39 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     return ItemsChecked(frozenset(admitted) - clamped, clamped)
 
 
-async def collections_of(org: str, mirrors: Iterable[str]) -> dict[str, str]:
+async def collections_of(
+    org: str, mirrors: Iterable[str], *, decision: bool = True
+) -> dict[str, str]:
     """The namespace each live mirror of `mirrors` copies: the one an item of it is checked
-    against, and whose per-item limits bound a read of it. A mirror no live registration
-    names is left out."""
-    # Which namespace's reach an item is checked against decides access: a decision read.
+    against, whose per-item limits bound a read of it, and whose declassify role a
+    disclosure of it needs. A mirror no live registration names is left out. Each mirror
+    is read once per request: as a decision statement with sequential consistency, since
+    which namespace's reach an item is checked against decides access, or plainly without
+    `decision` (a row's facts and a list, which a disclosure's decision reads again)."""
+    wanted = set(mirrors)
+    memo: dict[tuple[str, str], str] = _memo("knowledge.collections_of", decision)
+    if missing := sorted(m for m in wanted if (org, m) not in memo):
+        with _reads(decision):
+            named = await mirrors_repo.owners_of([(org, m) for m in missing], live_only=True)
+        memo.update(((org, m), named.get((org, m), "")) for m in missing)
+    return {m: memo[(org, m)] for m in wanted if memo[(org, m)]}
+
+
+@contextmanager
+def _reads(decision: bool) -> Iterator[None]:
+    """The scope of a read whose answer a `decision` stands on: decision statements with
+    sequential consistency, plain reads otherwise."""
+    if not decision:
+        yield
+        return
     with ch.decision_reads(), ch.sequential_reads():
-        named = await mirrors_repo.owners_of(
-            [(org, m) for m in sorted(set(mirrors))], live_only=True
-        )
-    return {mirror: namespace for (_, mirror), namespace in named.items()}
+        yield
+
+
+def _memo(name: str, decision: bool) -> dict[Any, Any]:
+    """The request's memo `name` of reads of one kind: a decision's never holds a plain
+    read's answer."""
+    return request_work.memo(f"{name}.decision" if decision else name)
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.
@@ -351,39 +374,6 @@ def _admits_all(
 # --- What a disclosure reads of its items -------------------------------------------
 
 
-@contextmanager
-def _reads(decision: bool) -> Iterator[None]:
-    """The scope of a disclosure's reads: decision statements with sequential consistency
-    for a `decision`, plain reads otherwise."""
-    if not decision:
-        yield
-        return
-    with ch.decision_reads(), ch.sequential_reads():
-        yield
-
-
-def _memo(name: str, decision: bool) -> dict[Any, Any]:
-    """The request's memo `name` of reads of one kind: a decision's never holds a plain
-    read's answer."""
-    return request_work.memo(f"{name}.decision" if decision else name)
-
-
-async def item_collections(
-    org: str, items: Sequence[ItemRef], *, decision: bool = False
-) -> dict[ItemRef, str]:
-    """The collection each item's mirror mirrors, as the item's check reads it (its live
-    mirror's namespace); an item whose mirror is no longer live is left out. Each mirror is
-    read once per request, as a decision statement with `decision`. Raises what the read
-    raises."""
-    memo: dict[tuple[str, str], str] = _memo("knowledge.item_collections", decision)
-    wanted = {i.mirror for i in items}
-    if missing := sorted(m for m in wanted if (org, m) not in memo):
-        with _reads(decision):
-            named = await mirrors_repo.owners_of([(org, m) for m in missing], live_only=True)
-        memo.update(((org, m), named.get((org, m), "")) for m in missing)
-    return {i: memo[(org, i.mirror)] for i in items if memo[(org, i.mirror)]}
-
-
 @dataclass(frozen=True, slots=True)
 class ItemSource:
     """What a disclosure reads of one item: its document's title, its source's name (''
@@ -405,7 +395,8 @@ async def sources_of(
     memo: dict[tuple[str, ItemRef], ItemSource | None] = _memo("knowledge.item_sources", decision)
     wanted = list(dict.fromkeys(items))
     if missing := [i for i in wanted if (org, i) not in memo]:
-        collections = await item_collections(org, missing, decision=decision)
+        owners = await collections_of(org, {i.mirror for i in missing}, decision=decision)
+        collections = {i: owners[i.mirror] for i in missing if i.mirror in owners}
         with _reads(decision):
             docs = await _documents(org, sorted({(i.mirror, i.source_uri) for i in collections}))
         found: dict[ItemRef, tuple[str, str, str]] = {}

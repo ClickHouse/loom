@@ -2673,8 +2673,10 @@ async def record_opaque_item_set(org: str, items: Collection[label_scope.ItemRef
     """Store `items` as an item set under a new random id, which no item key derives, and
     answer that id: what a record read by people the items' lists may not admit names, since
     a set's own id is a digest of its item keys that a guessed item can be checked against.
-    No label set names it, and an erasure of an item's document or mirror reaches it as it
-    reaches every item set. Raises `DerivationPendingError` when the insert fails."""
+    No label set names it, so the first boot under the Postgres memory authority copies it
+    as the record names it (`label_state_boot`), and an erasure of an item's document or
+    mirror reaches it as it reaches every item set. Raises `DerivationPendingError` when
+    the insert fails."""
     set_id = secrets.randbits(64) or 1
     await _insert_items(org, set_id, items)
     return set_id

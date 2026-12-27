@@ -10,7 +10,10 @@ removal entry the summary lacks would reach the readers the removal keeps it fro
 copies its table a page at a time in its key order (`boot_copies.walk`), every row as it is,
 a removed set and a cleared entry too, so an entry stored again keeps its estimate. A page of
 label sets brings the rows of the item sets its sets carry (`loom.label_item_sets`) in the
-same transaction: a set copied without them would load short and be read by no one.
+same transaction: a set copied without them would load short and be read by no one. The last
+page also brings the copy of its items each disclosure's audit row names, which no label set
+carries (`labels.record_opaque_item_set`): the Disclosures list reads a disclosure's items
+through it, and would count them as erased without it.
 
 A row of a namespace an unfinished erasure will erase is left out: a namespace erasure
 names each target's shadow too, so a label set goes by its shadow's target. So is a label
@@ -34,6 +37,7 @@ from typing import Any
 
 from server.core import boot_copies, label_scope, mode_steps, naming, pg
 from server.erasure.domain.scopes import Unfinished
+from server.memory.store import declassify as declassify_store
 from server.memory.store import label_item_sets, label_item_sets_pg, label_sets_pg
 
 log = logging.getLogger("loom.memory.label_state_boot")
@@ -108,9 +112,16 @@ def _step(
 async def _carried_items(
     ch: Any, unfinished: Unfinished, sets: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The rows of the item sets `sets` carry that no unfinished erasure reaches and whose
-    texts Postgres can store."""
+    """The rows of the item sets `sets` carry (`_item_rows`)."""
     wanted = {(str(r["org"]), int(r["item_set_id"])) for r in sets if int(r["item_set_id"])}
+    return await _item_rows(ch, unfinished, wanted)
+
+
+async def _item_rows(
+    ch: Any, unfinished: Unfinished, wanted: set[tuple[str, int]]
+) -> list[dict[str, Any]]:
+    """The rows of the item sets `wanted` names by (org, set id) that no unfinished erasure
+    reaches and whose texts Postgres can store."""
     if not wanted:
         return []
     rows = await label_item_sets.rows_of(ch, wanted)
@@ -125,8 +136,9 @@ async def _carried_items(
 
 
 def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """`heads_copied:label_sets`, with the item sets the copied sets carry."""
-    return _step(
+    """`heads_copied:label_sets`, with the item sets the copied sets carry, and on its last
+    page the copies of items the disclosures name (`declassify_store.disclosed_sets`)."""
+    step = _step(
         ch,
         unfinished,
         "loom.label_sets",
@@ -137,6 +149,20 @@ def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         label_sets_pg.copy_sets,
         lambda sets: _carried_items(ch, unfinished, sets),
     )
+
+    async def page(after: Any) -> mode_steps.Page:
+        sets = await step.page(after)
+        if sets.last is not None:
+            return sets
+        disclosed = await _item_rows(ch, unfinished, await declassify_store.disclosed_sets(ch))
+
+        async def insert(conn: Any) -> int:
+            await label_item_sets_pg.copy_rows(conn, disclosed)
+            return await sets.insert(conn) if sets.insert is not None else 0
+
+        return mode_steps.Page(insert, None)
+
+    return mode_steps.Step(page)
 
 
 def removals_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
