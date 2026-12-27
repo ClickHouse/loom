@@ -98,8 +98,10 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
     """The op a line calls and the body it sends, with the org and namespace filled; a
     trailing `# comment` is the shell's, not an argument. The command's parser reads the
     words after `loom`, so an option is one where `loom call` reads one, and the words it
-    leaves over are field tokens, as `loom call` takes them. A field read from a file with
-    no stand-in in FIELD_FILES is refused by name, before `loom call` fails to open it."""
+    leaves over follow the fields it took, in the order `loom call` sends them. A leftover
+    word that starts with `-`, which `loom call` refuses as an unrecognized argument, fails
+    here as a field of that name. A field read from a file with no stand-in in FIELD_FILES
+    is refused by name, before `loom call` fails to open it."""
     args, left = _parser().parse_known_args(shlex.split(line, comments=True)[1:])
     tokens = [*args.fields, *left]
     data = _data(args.data) if args.data else None
@@ -244,6 +246,8 @@ def test_an_option_reads_as_loom_call_parses_it() -> None:
     assert body("loom call knowledge.search query=x --namespace=docs")[1]["namespace"] == "docs"
     assert body("loom call knowledge.search query=x --name docs")[1]["namespace"] == "docs"
     assert body("loom call knowledge.search --audience ops query=x --show-request-id") == plain
+    split = body("loom call knowledge.search fields=title --audience ops fields=content query=x")
+    assert split[1]["fields"] == ["title", "content"]
 
 
 def test_a_word_loom_call_reads_as_no_option_is_not_read_as_a_field_file() -> None:
