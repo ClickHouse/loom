@@ -16,7 +16,7 @@ from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
-    _DEFINITION_QUESTION,
+    _DEFINITION_REQUEST,
     _complete,
     _is_package_reference,
     _locations,
@@ -39,6 +39,7 @@ from loom.pointers import implementation_path
 _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
+_DEFINITION_INTENT = re.compile(_DEFINITION_REQUEST.format(name=r".+?"), re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,11 +232,11 @@ class FileCatalog:
                 return ()
             owners: list[str] = []
             for part in parts:
-                action = part.action
+                action = re.sub(r"^show\s+me\s+", "show ", part.action, flags=re.I)
                 target, needs_implementation = definition_reference(action)
                 if target == action:
-                    # A name alone cannot settle a condition on the definition.
-                    if _DEFINITION_QUESTION.match(action):
+                    # Never answer an unsupported definition request with just its names.
+                    if _DEFINITION_INTENT.match(action):
                         return ()
                     continue
                 owner = self._definition(target, needs_implementation)

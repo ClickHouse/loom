@@ -265,7 +265,9 @@ def test_independent_definitions_disambiguate_only_the_qualified_name() -> None:
     assert not catalog.shortlist(query.replace("img.axes::", ""), expected_commit=_HEAD)
 
 
-@pytest.mark.parametrize(("opening", "end"), [("Please show", "."), ("Can you show", "?")])
+@pytest.mark.parametrize(
+    ("opening", "end"), [("Please show", "."), ("Can you show", "?"), ("Can you show me", "?")]
+)
 @pytest.mark.parametrize(
     ("requests", "expected"),
     [
@@ -313,16 +315,37 @@ def test_independent_definitions_keep_each_prefaced_request(
         "Where is resize_image defined for overlays? Where is PixelFilter implemented for overlays?",
         "Where is resize_image defined, assuming overlays? Where is PixelFilter implemented, assuming overlays?",
         "Which file defines resize_image(data)? Which file implements PixelFilter(image)?",
+        "Where is resize_image(data) defined? Where is PixelFilter(image) implemented?",
+        "Where is `resize_image(data)` defined? Where is `PixelFilter(image)` implemented?",
+        "Which file defines `resize_image(data)`? Which file implements `PixelFilter(image)`?",
+        "Which file defines `resize_image(data)`? Which file defines `flip_axis(data)`? "
+        "Which file defines `Missing(x)`?",
     ],
 )
 def test_definition_requests_with_extra_conditions_cannot_use_names_alone(query: str) -> None:
     catalog = _catalog(
         _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
         _file(
             "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
         ),
     )
     assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I saw resize_image and flip_axis defined together. Where are they implemented?",
+        "Where does resize_image run? Where does flip_axis run?",
+    ],
+)
+def test_a_report_or_prose_question_can_still_name_both_endpoints(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/axes.py")
 
 
 @pytest.mark.parametrize(
