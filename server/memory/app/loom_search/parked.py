@@ -122,6 +122,7 @@ from server.memory.app.search.output import (
     parked_type_check,
     serve_parked_rows,
 )
+from server.memory.app.search_pages import PAGE_VERSION_REFS
 from server.memory.app.served_superseded import after_successors, supports_history
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.memory.domain.fact_scope import rank_reasons
@@ -140,7 +141,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-PAGE_VERSION_REFS: Final = 3
 # A listing of a search ordered by date: parked refs and the cursor of the next documents.
 PAGE_VERSION_RECENT: Final = 4
 # Ends the query tag of each statement a page runs (`query_step_tag`).
@@ -565,8 +565,9 @@ async def park(
     them can be read again by key, or the answer is at another time, whose rows a page read
     today cannot serve. A list that cannot be stored raises: the fit cuts the reply with no
     `next`, saying so in `degraded` (`reply_budget.CUT_NEXT_DROPPED`). A page continues in
-    its own list, writing nothing: at the first item the cut left out, or with none left
-    out at the first ref the page did not read (None when it read the list to its end)."""
+    its own list at the first item the cut left out, or the first ref it did not read.
+    If a decision was skipped, a reference records which positions cannot explain
+    a later predecessor."""
     if any(getattr(input, name, None) for name in _AT_ANOTHER_TIME):
         return None
     page: tuple[str, list[int], int | None] | None = getattr(result, "_parked_page", None)
@@ -575,6 +576,21 @@ async def park(
         start = at[kept] if dropped else end
         if start is None:
             return None
+        if isinstance(result, SearchOutput) and result._skipped_memory:
+            base, skipped = result._skipped_memory
+            if omitted := sorted(i for i in skipped if i < start):
+                blob_key = await search_pages.store_page(
+                    get_client(),
+                    **search_pages.page_owner(input),
+                    content=json.dumps(
+                        {
+                            "v": PAGE_VERSION_REFS,
+                            "op": op,
+                            "history_base": base,
+                            "history_omitted": omitted,
+                        }
+                    ),
+                )
         return _next(op, input, search_pages.make_handle(blob_key, start))
     refs = _dropped_refs(op, input, result, kept, dropped)
     if not refs:
@@ -890,6 +906,7 @@ class PageAnswer:
     unread: dict[str, LegCoverage] = field(default_factory=dict)
     applied: list[Applied] = field(default_factory=list)
     type_check: TypeCheck | None = None
+    skipped_memory: set[int] = field(default_factory=set)
 
     def hits(self, section: str) -> list[Any]:
         return [hit for _, hit in self.served.get(section, [])]
@@ -956,6 +973,18 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
                 break
             end = min(len(refs), start + (REFILL_PER_MISSING_HIT * missing if refill else first))
             await _serve_window(op, asked, blob, [(i, refs[i]) for i in range(start, end)], answer)
+            if "history" in blob:
+                shown = set(answer.at())
+                skipped = {
+                    i
+                    for i in range(start, end)
+                    if refs[i].get("section") == "memory" and i not in shown
+                }
+                if skipped:
+                    # Refill checks the same earlier decisions as the next reply.
+                    answer.skipped_memory.update(blob.get("history_omitted") or ())
+                    answer.skipped_memory.update(skipped)
+                    blob = {**blob, "history_omitted": answer.skipped_memory}
             start = end
         # Read as its rows were: over the names a named set's reader still reads.
         answer.type_check = await parked_type_check(
@@ -1152,7 +1181,12 @@ async def _serve_memory(
 async def _earlier_memory(asked: SearchInput, blob: Mapping[str, Any], offset: int) -> list[Any]:
     """Earlier decisions in the ranked results and in this reply's own list."""
     prior = list(blob.get("history") or [])
-    prior.extend(ref["row"] for ref in blob["refs"][:offset] if ref.get("section") == "memory")
+    skipped = set(blob.get("history_omitted") or ())
+    prior.extend(
+        ref["row"]
+        for i, ref in enumerate(blob["refs"][:offset])
+        if ref.get("section") == "memory" and i not in skipped
+    )
     if not prior:
         return []
     checked, _ = await serve_parked_rows(
@@ -1253,6 +1287,9 @@ async def search_query_page(
     out = SearchOutput.model_validate({**sections, "coverage": coverage, "applied": answer.applied})
     out._memory_hits = answer.hits("memory")
     out._parked_page = answer.parked_page()
+    if answer.skipped_memory:
+        base = found[2].get("history_base", answer.blob_key)
+        out._skipped_memory = (base, answer.skipped_memory)
     return out
 
 

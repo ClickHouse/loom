@@ -271,40 +271,52 @@ async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [False, True])
 @pytest.mark.parametrize(
-    "lost", ["none", "gone", "wrong_operation", "other_reference", "old_scope", "wrong_position"]
+    "lost",
+    ["none", "gone", "wrong_operation", "other_reference", "old_scope", "wrong_position", "later"],
 )
 async def test_a_history_reference_requires_the_original_ranking(
-    monkeypatch: pytest.MonkeyPatch, lost: str
+    monkeypatch: pytest.MonkeyPatch, lost: str, reply: bool
 ) -> None:
     ch = PageStore()
     monkeypatch.setattr(sp, "_PAGE_RETRY_DELAYS", ())
     root = json.loads(_encode(1, 2, [search_hit("old", 0.1)], first_page=[search_hit("now", 0.9)]))
-    root["answer_positions"] = [0]
+    if reply:
+        root = {
+            "v": sp.PAGE_VERSION_REFS,
+            "op": "search.query",
+            "history": [],
+            "refs": [{"section": "memory"}, {"section": "memory"}],
+        }
+    else:
+        root["answer_positions"] = [0]
     if lost == "wrong_operation":
         root["op"] = "memory.ask"
     elif lost == "other_reference":
         root["history_base"] = sp.page_blob_key("another page")
     elif lost == "old_scope":
-        del root["first_page_scope"]
+        del root["history" if reply else "first_page_scope"]
     base = sp.page_blob_key(json.dumps(root))
     if lost != "gone":
         ch.by_key[base] = json.dumps(root)
     ref = json.dumps(
         {
-            "v": sp.PAGE_VERSION,
+            "v": root["v"],
+            **({"op": "search.query"} if reply else {}),
             "history_base": base,
-            "history_omitted": [False] if lost == "wrong_position" else [0],
+            "history_omitted": [False] if lost == "wrong_position" else [int(lost == "later")],
         }
     )
     key = sp.page_blob_key(ref)
     ch.by_key[key] = ref
     found = await sp.read_page(
-        ch, "o", "n", sp.make_handle(key, 0), version=None, op="search.query"
+        ch, "o", "n", sp.make_handle(key, int(reply)), version=None, op="search.query"
     )
     if lost == "none":
         assert found and found[2]["history_omitted"] == [0]
-        assert found[2]["hits"] == root["hits"]
+        field = "refs" if reply else "hits"
+        assert found[2][field] == root[field]
         assert [p for _, p in ch.queries] == [
             {"org": "o", "ns": "n", "key": ref_key} for ref_key in (key, base)
         ]

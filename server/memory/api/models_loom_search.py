@@ -754,6 +754,8 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
     # Earlier decisions that a reply cut must check before serving their predecessors.
     _memory_history: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+    # Original reply and the positions a continuation did not show.
+    _skipped_memory: tuple[str, set[int]] | None = PrivateAttr(default=None)
     # The query and filters that earned a ranked page, for a further cut by reply size.
     _memory_page: tuple[str, PageFilters] | None = PrivateAttr(default=None)
     # The same for `memory.private_results`.

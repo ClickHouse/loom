@@ -217,6 +217,14 @@ def _history_tail(
         return tail, {}
     # A first-page decision can itself point to the answer that qualified it.
     rows = (*first_page, *tail)
+    # The combined answer keeps weak evidence if every row was flagged.
+    # Record that before saving which decisions can explain earlier ones.
+    if all(
+        h.below_threshold and not supports_history(h, input._answer_candidate, explain=False)
+        for h in rows
+    ):
+        for hit in rows:
+            hit._kept_warning = True
     needed = {(h.namespace, h.superseded_by) for h in rows if h.superseded_by}
     answers = _history_answers(input, rows, needed)
     previous = [h for h in first_page if id(h) in answers]

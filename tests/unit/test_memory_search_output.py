@@ -1038,6 +1038,135 @@ async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("skipped", [False, True])
+@pytest.mark.parametrize("cut_again", [False, True])
+async def test_a_skipped_decision_cannot_qualify_a_later_reply(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    skipped: bool,
+    cut_again: bool,
+) -> None:
+    """A decision can come back into scope without the reader having seen it."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", 4)
+    first, new, spare, old = world.hits_by_ns["ns"]
+    others = []
+    for i in range(10):
+        name = f"spare{i}"
+        world.heads[name] = {}
+        others.append(
+            replace(
+                spare,
+                memory_key=name,
+                distance=0.15 + i / 1000,
+                rank_score=0.85 - i / 1000,
+                content_sha256=name,
+                content_excerpt=f"An independent decision {i}",
+            )
+        )
+    world.hits_by_ns["ns"] = [first, new, *others, old]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=13,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert len(out._memory_hits) == 13
+    monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=2000))
+    more = await parked.park(
+        op="search.query", auth=None, input=asked, result=out, kept=1, dropped=12
+    )
+    assert more
+    if skipped:
+        world.heads["new"].update(version=2, tags=[HERE, SESSION])
+    request = SearchInput.model_validate(more.arguments)
+    page = await handle_search(request)
+    shown = [h.memory_key for h in page._memory_hits]
+    assert ("new" in shown) is not skipped
+    assert len(shown) > 3 and "old" not in shown
+    kept = 3 if cut_again else len(shown)
+    more = await parked.park(
+        op="search.query",
+        auth=None,
+        input=request,
+        result=page,
+        kept=kept,
+        dropped=len(shown) - kept,
+    )
+    assert more
+    if skipped:
+        world.heads["new"].update(version=3, tags=[HERE])
+    monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=None))
+    last = await handle_search(SearchInput.model_validate(more.arguments))
+    seen = shown[:kept] + [h.memory_key for h in last._memory_hits]
+    expected = [h.memory_key for h in others]
+    assert seen == (expected if skipped else ["new", *expected, "old"])
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("older", [0.4, 0.32])
+@pytest.mark.parametrize("explain", [False, True])
+@pytest.mark.parametrize("removed", [False, True])
+async def test_ranked_pages_keep_history_and_its_warning(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    older: float,
+    explain: bool,
+    removed: bool,
+) -> None:
+    """A weak decision can pass the precision floor and explain an even weaker one."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "live", 2)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.34)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    _, new, _, old = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(new, distance=0.59, rank_score=0.41),
+        replace(old, distance=1 - older, rank_score=older),
+    ]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=2,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+        explain=explain,
+    )
+
+    def rows(section: dict[str, Any]) -> list[tuple[str, bool]]:
+        return [(h["memory_key"], bool(h.get("below_threshold"))) for h in section["results"]]
+
+    complete = await handle_search(asked)
+    expected = rows(complete.model_dump()["memory"])
+    assert expected == [("new", True), ("old", True)]
+    first = await handle_search(asked.model_copy(update={"top_k": 1}))
+    memory = first.model_dump()["memory"]
+    if removed:
+        world.heads.setdefault("new", {}).update(status="deleted")
+        if not explain and older < 0.34:
+            expected.pop()
+    next_args = memory["cut"]["next"]["arguments"]
+    second = await handle_search(SearchInput.model_validate({"org": "o", **next_args}))
+    assert rows(memory) + rows(second.model_dump()["memory"]) == expected
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("kept", [0, 1])
 @pytest.mark.parametrize("explain, warned", [(True, False), (True, True), (False, True)])
 @pytest.mark.parametrize("removed", ["", "old", "new"])

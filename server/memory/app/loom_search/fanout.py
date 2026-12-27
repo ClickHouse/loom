@@ -1538,7 +1538,10 @@ def _served_memory(plan: SearchPlan, result: SectionResult | None) -> _ServedMem
         )
         named = named_facts(section, matches, moved, query.strip(), memory_home(plan))
     earlier = found._page_successors
-    section = drop_flagged_hits(section, named=named, beside=earlier)
+    # A page of an entirely flagged ranking keeps the warnings the
+    # reader would have seen with both decisions on the same page.
+    if not all(model._kept_warning for _, model in models.values()):
+        section = drop_flagged_hits(section, named=named, beside=earlier)
     for row in section.get("results") or ():
         if row.get("below_threshold") and id(row) not in named:
             models[id(row)][1]._kept_warning = True

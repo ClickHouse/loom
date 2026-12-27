@@ -80,6 +80,7 @@ _PAGE_DIGITS = 20
 # another version (`loom_search.parked`); a reader of one version answers another as an
 # unknown handle.
 PAGE_VERSION = 2
+PAGE_VERSION_REFS = 3
 # A parked page as `read_page` reads it: (blob key, offset, page).
 ParkedPage = tuple[str, int, dict[str, Any]]
 # Why a page answers empty with `abstain_code` `page_expired`, and the reason of the
@@ -823,14 +824,24 @@ async def read_page(
             op=op,
             reply_namespace=reply_namespace,
         )
-        if payload and payload.get("v") == PAGE_VERSION and "history_base" in payload:
+        if payload and "history_base" in payload:
             # Follow one reference in the same namespace. Never refresh the
             # ranking or extend its lifetime when the reader skips a result.
+            kind = payload["v"]
+            ranked = kind == PAGE_VERSION
+            if ranked:
+                if payload.get("op"):
+                    return None
+            elif (
+                kind != PAGE_VERSION_REFS
+                or payload.get("op") != "search.query"
+                or op != "search.query"
+            ):
+                return None
             base = payload["history_base"]
             omitted = payload.get("history_omitted")
             if not (
-                not payload.get("op")
-                and isinstance(base, str)
+                isinstance(base, str)
                 and base.startswith(PAGE_PREFIX)
                 and len(base) == len(PAGE_PREFIX) + _PAGE_DIGITS
                 and all(c in "0123456789abcdef" for c in base[len(PAGE_PREFIX) :])
@@ -840,15 +851,24 @@ async def read_page(
             ):
                 return None
             original = await load_page(
-                ch, org=org, namespace=namespace, blob_key=base, version=PAGE_VERSION, op=op
+                ch,
+                org=org,
+                namespace=namespace if ranked else (reply_namespace or namespace),
+                blob_key=base,
+                version=kind,
+                op=op,
             )
-            if (
-                not original
-                or original.get("op")
-                or "history_base" in original
-                or not original.get("answer_positions")
-                or max(omitted) >= len(original.get("first_page_scope") or []) + offset
-            ):
+            if not original or "history_base" in original:
+                return None
+            if ranked:
+                if original.get("op") or not original.get("answer_positions"):
+                    return None
+                prior = len(original.get("first_page_scope") or []) + offset
+            else:
+                if original.get("op") != op or "history" not in original:
+                    return None
+                prior = min(offset, len(original.get("refs") or []))
+            if max(omitted) >= prior:
                 return None
             payload = {**original, "history_base": base, "history_omitted": omitted}
     if payload is None:
