@@ -2130,6 +2130,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `secret_allow_pattern_count` | `int` | How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. |
 | `exclude_authors` | `list[str] \| None` | Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. |
 | `bot_threads` | `KnowledgeSourceBotThreads \| None` | Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null for others. |
+| `disclosure` | `str` | Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role on the collection and is on every item's list) or off. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `missing_scopes` | `list[KnowledgeSourceMissingScope]` | Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. |
@@ -2588,6 +2589,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `tier` | `Literal['', 'production', 'staging', 'development'] \| None` | `None` | Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
 | `unfurl` | `UnfurlInput \| None` | `None` | Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the source's items point to, from the listed hosts only, after each item's text, as… |
+| `disclosure` | `Literal['declassify_role', 'off'] \| None` | `None` | Namespace admins only, on a mirrored source, sent with no other change: whether a person who holds the declassify role on this collection and is on an item's list may publish a row drawn from the source's items to readers the list leaves… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

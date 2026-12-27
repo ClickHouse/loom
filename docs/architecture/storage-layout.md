@@ -2699,7 +2699,10 @@ store, since neither decides a read.
 `heads_copied:label_sets` and `heads_copied:label_removals` leave `loom.label_sets` and
 `loom.label_removals` frozen, whose rows the sagas' ClickHouse steps and an org's deletion
 still delete. They copy every row, a removed set and a cleared entry too, so an entry stored
-again keeps its estimate; they leave out an unfinished saga's row by its target namespace,
+again keeps its estimate, and `heads_copied:label_sets` the item sets its sets carry and,
+once its sets are copied, the copy of its items each disclosure's audit row names, which no
+label set carries, as many a page as a page of sets carries; they leave out an unfinished
+saga's row by its target namespace,
 and a label set also by the person entry of the saga's user. Both leave out, counted in the
 log, a row whose key Postgres cannot store, and `heads_copied:label_sets` a set whose entries
 it cannot store. Both copy an actor Postgres cannot store with U+FFFD. Both refuse to run

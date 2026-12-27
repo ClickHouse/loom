@@ -3984,6 +3984,34 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.pass_order(ch=ch)
 
 
+async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Disclosures list's page of a target's disclosure audit rows, first and past its
+    cursor, the first boot's read of the item sets every disclosure names under the
+    Postgres memory authority, and the rollback doctor's read of the registered sources
+    that turned disclosure off: counted against ClickHouse's registry, and under the
+    Postgres memory authority the controls rows alone, since the registry is there."""
+    from unittest.mock import patch
+
+    from server.cli import doctor_rollback
+    from server.core import pg
+    from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
+    from server.memory.store import declassify
+
+    await declassify.disclosures(ORG, NS, since=_DT, cap=50)
+    await declassify.disclosures(ORG, NS, since=_DT, cap=50, before=(_DT, "h1"))
+    await declassify.disclosed_sets(ch)
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        ch.calls.append(("query_all", sql, dict(params), None))
+        return [{"n": 0}] if "count()" in sql else []
+
+    doctor_rollback.rollback_checks(DISCLOSURE_MIGRATION - 1, query=query)
+    with patch.object(pg, "enabled", return_value=True):
+        doctor_rollback.rollback_checks(
+            DISCLOSURE_MIGRATION - 1, query=query, pg_query=lambda sql, params: []
+        )
+
+
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's exclusion rules: the active rows of some sources
     (without and with their profile rows), the rules version, the deployment's ruled
@@ -5453,6 +5481,7 @@ def cases() -> list[Case]:
             rows=versioned,
         )
     )
+    out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
     out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(

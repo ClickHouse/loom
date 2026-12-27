@@ -3834,6 +3834,20 @@ the copies as the copies themselves do: a channel only some readers may read sho
 to them, by name alone to an admin it does not admit, and to nobody else
 ([channels per viewer](#channels-per-viewer)).
 
+A mirrored source's `disclosure` control says who may publish a memory drawn from its
+items to readers the items' lists do not admit
+([disclosure](../architecture/labels.md#disclosure)): `declassify_role`, the default, lets
+a person who holds the declassify role on the collection and is on every item's list
+publish it from the dashboard after a preview, and `off` lets nobody. A namespace admin
+sets it with `knowledge.source.update` and `disclosure`, sent with no other change, over
+HTTP only, and in the dashboard from the source's Access section; a namespace source,
+whose items carry no list, refuses it 422. Turning it off is journalled as a restrictive
+change before it is stored, and a refused record refuses the change. Turning it back on is
+journalled as a widening one after, and a refused record leaves it on and is named in
+`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
+not read it.
+`knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
+
 ### Org-wide and link-shared copies in search
 
 A mirrored copy shared with a whole domain or with anyone who holds its link is read by
@@ -9693,22 +9707,24 @@ embedding model is not counted, as a search does not find it. A field whose
 namespace that stores an item, counts that item's values under the one value `masked`.
 
 A mirrored copy is counted only for a reader whose access plan admits its access list,
-as a search admits its passages. A count checks at most
-`LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` (1,000) distinct access lists, the largest
-first. The items of the lists past it are left out, and `coverage` names leg
-`facet_counts` `partial` with reason `access_lists`. A check whose source states could
+as a search admits its passages. The lists are checked as they are read, the largest
+first, and a count holds the copies of at most
+`LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` (1,000) distinct access lists that admit
+the reader. The items of the lists that admit the reader past it are left out, and
+`coverage` names leg `facet_counts` `partial` with reason `access_lists`; a list that
+does not admit the reader takes no place in the bound. A check whose source states could
 not be read leaves the copies out with reason `sources_unread`, and the hits' copies
 with them. An answer whose mirrored hits lose their access proof serves its other hits,
 and counts that held mirrored copies are withdrawn with leg `facet_counts` `unavailable`
 and reason `sources_unread`. Counts that cannot be read answer leg `facet_counts`
 `unavailable` with the error's code, and the hits are served as without `facet_counts`.
 Under `search.query`, counts still running as the call's latency budget runs out are
-stopped with leg `facet_counts` `cut_off` (`deadline`), and the hits are served; access
-lists not yet checked as it nears are left out with leg `facet_counts` `partial`
-(`deadline`). Under
-the Postgres authority the counts read the copies ClickHouse holds and check one copy of
-each access list against its committed head, so a copy deleted or given another list at
-its head can count until the change reaches ClickHouse; it is always a copy in a
+stopped with leg `facet_counts` `cut_off` (`deadline`), and the hits are served. Access
+lists not yet checked as it nears, or as the read of the lists nears the read timeout
+(`LOOM_CH_TIMEOUT_READ_S`), are left out with leg `facet_counts` `partial` (`deadline`).
+Under the Postgres authority the counts read the copies ClickHouse holds and check one
+copy of each access list against its committed head, so a copy deleted or given another
+list at its head can count until the change reaches ClickHouse; it is always a copy in a
 namespace the reader may search.
 
 **Refusals.** Each is refused before the search runs. A 422 `VALIDATION_FAILED` carries
@@ -9812,10 +9828,11 @@ matched.
 The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
 is empty. `complete` is false when the count set left readable items out, and `incomplete`
-says why: more access lists than `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check,
-source states that could not be read, or a call that came near its deadline before every
-access list was checked. A plan that needs more rows, time or memory than one request may
-use fails with `422`, never part of an aggregate.
+says why: more access lists that admit the reader than
+`LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX`, source states that could not be read, or a
+read of the access lists that came near its timeout or the call's deadline before every
+list was checked. A plan that needs more rows, time or memory than one request may use
+fails with `422`, never part of an aggregate.
 
 **Refusals.** Each is refused before the read. A 422 `VALIDATION_FAILED` carries its
 `reason`: `facet_dataset_alone` for a facets dataset beside another dataset, a join or

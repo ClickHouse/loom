@@ -23848,6 +23848,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_memory_set_after_answer.py`, which runs under Postgres too,
      check N's side; the mixed-version gate does not check this rule.
 
+969. **A person's disclosure, and a source's disclosure option, apply only once every live
+     build serves them** (`483_source_disclosure.sql`;
+     `source_controls.DISCLOSURE_MIGRATION`, `labels.per_item_ready`). The migration adds
+     `disclosure`, default '' (the declassify role), to `loom.knowledge_source_controls`.
+     N-1 rewrites a controls row without the column, which would turn `off` back into the
+     default, so `knowledge.source.update` stores the option only once
+     `machines.fleet_at` says every live process runs migration 483, and answers 503
+     `OVERLOADED`, reason `rollout_incomplete`, before. A disclosure's preview and confirm
+     on `memory.set` and `memory.update_by_id` wait for the gate of a write that stores
+     items (rules 928 and 956) and answer the same 503 before it, storing nothing. N-1
+     has no `disclosure`, `preview_sha256` or `disclosure_preview`, and no `dry_run` on
+     `memory.update_by_id`: it refuses `preview_sha256` on both ops, and
+     `dry_run` on `memory.update_by_id`, with 422 `UNKNOWN_ARGUMENT`
+     (`arg_check.DRY_RUN_KEYS`), and serves `memory.set`'s dry run with `disclosure`
+     named in `ignored_args`, so neither step stores anything there when the preview
+     carries `dry_run: true`, as the dashboard sends it, and the dashboard reports the
+     call as not applied. A disclosure with neither `dry_run` nor `preview_sha256`, which
+     N answers as a preview, is a write on N-1: `memory.set` stores it under its own
+     label and `memory.update_by_id` writes the row again unchanged, each naming
+     `disclosure` in `ignored_args`, so a client sends `dry_run: true`; neither widens
+     who reads the row. N-1 reads a disclosed row as any labelled row: its
+     label set holds namespace entries and no item. Its `governance.labelled_list`
+     refuses the `disclosures` view with 422, and its `audit.list` lists a
+     `memory.disclosed` row as any event. A rollback keeps the column, which N-1 never
+     reads, but N-1 writes a source's controls without it on any change to them, and that
+     row reads back as the default once N returns, turning disclosure back on:
+     `loom doctor --rollback-to` refuses a target below migration 483 while a registered
+     source stores `off` (`rollback_disclosure_off`). `tests/unit/test_source_controls.py`,
+     `tests/unit/test_source_disclosure_option.py` (the 503 before the fleet mark, with
+     nothing written, and the journal order), `tests/unit/test_disclosure_checks.py`,
+     `tests/unit/test_doctor_rollback.py` and `tests/integration/test_disclosure_rollout.py`
+     check N's side, and
+     `tests/integration/test_disclosure_mixed_version.py` checks N-1's refusals against a
+     server of the base build; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

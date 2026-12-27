@@ -13,6 +13,7 @@ apart, or a masking parameter bound when nothing is masked."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
@@ -188,9 +189,9 @@ async def test_an_admitted_mirror_keeps_the_scope_terms_beside_its_admission(
 
     async def mirror_groups(
         where: list[str], params: dict[str, Any], **_: Any
-    ) -> list[MirrorGroup]:
+    ) -> AsyncGenerator[MirrorGroup, None]:
         read.append((list(where), dict(params)))
-        return [_group("s1", 1)]
+        yield _group("s1", 1)
 
     monkeypatch.setattr(document_facets, "mirror_groups", mirror_groups)
     plan = _Plan(admitted={'{"emails":["1"]}'})
