@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -177,9 +178,22 @@ async def test_recall_reads_another_agents_case_without_startup_context(
         assert value not in json.dumps(miss)
         assert "hint" not in miss["structuredContent"]
         assert "memory.list" not in json.dumps(miss)
-        lookup = {"name": "loom_search", "arguments": {"query": "recovery", "namespace": ns}}
-        matches = await _rpc(c, viewer, "tools/call", lookup, "recall")
-        assert not matches["isError"], matches
-        assert "namespace" in matches["structuredContent"]["ignored_args"]
+        log_key = {**key, "memory_key": "case/queue/attempt"}
+        log = {**body, **log_key, "memory_type": "episodic", "pinned": False}
+        recorded = await _post(c, writer, "memory.set", log)
+        assert recorded.status_code == 200, recorded.text[:400]
+        entry = await _rpc(c, viewer, "tools/call", {**params, "arguments": log_key}, "recall")
+        assert entry["structuredContent"]["value"] == value
+
+        async def matching_keys() -> set[str]:
+            lookup = {"name": "loom_search", "arguments": {"query": value, "namespace": ns}}
+            matches = await _rpc(c, viewer, "tools/call", lookup, "recall")
+            assert not matches["isError"], matches
+            content = matches["structuredContent"]
+            assert "namespace" in content["ignored_args"]
+            return {hit["memory_key"] for hit in content["memory"]["results"]}
+
+        keys = await eventually(matching_keys, description="searchable case finding")
+        assert keys == {key["memory_key"]}
         refused = await _op(c, writer, "memory.set", body, toolset="recall")
         assert refused["isError"] and refused["structuredContent"]["code"] == "UNKNOWN_OP"

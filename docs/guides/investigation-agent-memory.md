@@ -12,6 +12,10 @@ call unlisted operations by name through `loom_op`.
 
 1. Save a short finding with `loom_memory_set` in a team namespace. Use a stable
    key unique to that case and finding, such as `support/case/42/finding`.
+   Keep the default `memory_type: semantic` for findings other tickets should
+   match. An [episodic entry](../features/memory/writing.md) can be read
+   by key but never appears in memory search. Keep sensitive material out of
+   the finding. High-sensitivity rows are also excluded from search.
    Give independent investigations distinct keys. Lead with the confirmed result. Include
    the affected component and version, evidence references, completed checks,
    and what the next engineer must verify. Label open hypotheses separately.
