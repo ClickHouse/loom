@@ -4341,12 +4341,12 @@ only while mirror readiness is green as well (`server/knowledge/app/mirror_readi
 They are the paths that read under a person's or a registrant's authority, and the adds
 and assignments that need a namespace's mirror: a connected or crawl source's reads and
 sync turns, a live read, a worker's protected reads and its setup, a connected or crawl
-add, a member-access add, an observed add, a recording add for its attendees and a
-worker's mirrored assignment (`sources.mirror_refusal`), what `access.explain` answers of
-a connected or crawl source's copies, and the `mirrored_sources` answer of
-`ops.capabilities`. A shared-credential mirror's copies are read through their lists, and
-its sync turns run, whatever readiness says. Readiness is green while every prerequisite
-holds:
+add, a member-access add, a recording add for its attendees and a worker's mirrored
+assignment (`sources.mirror_refusal`), an observed add (`sources._require_observed_mirror`),
+what `access.explain` answers of a connected or crawl source's copies, and the
+`mirrored_sources` answer of `ops.capabilities`. A shared-credential mirror's copies are
+read through their lists, and its sync turns run, whatever readiness says. Readiness is
+green while every prerequisite holds:
 
 | Prerequisite        | Holds while                                                                                                                                                                                                                                      |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

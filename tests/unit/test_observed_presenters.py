@@ -10,8 +10,8 @@ the kind; a present past the cap; a failed grant read taken as no access, or as 
 present through a new account keeping the old account's listing; a stop refused for an
 old tab or a lost collection, or written after the source's removal; a present or stop
 that reads the source outside the lease or from a lagging replica; a list that shows a
-source on a collection the caller does not read, or another person's state; and a
-present the op does not route to the person.
+source on a collection the caller does not read or another person's state, or drops a
+sent `unresolved` without naming it; and a present the op does not route to the person.
 """
 
 from __future__ import annotations
@@ -352,10 +352,10 @@ def test_the_audit_row_records_the_act_and_the_spaces_by_count(world: World) -> 
     assert app.presenter_set_audit_namespace(sent, out) == "support"
 
 
-def _list() -> Any:
+def _list(**kw: Any) -> Any:
     return asyncio.run(
         app.list_presentable(
-            KnowledgeSourceListInput(org=ORG, namespace="support", presentable=True)
+            KnowledgeSourceListInput(org=ORG, namespace="support", presentable=True, **kw)
         )
     )
 
@@ -371,7 +371,18 @@ def test_the_list_shows_the_observed_sources_the_caller_reads_with_their_state(
     assert [(p.id, p.presenter_state) for p in out.presentable] == [(SID, "waiting")]
     assert out.presentable[0].notice_version == observed.NOTICE_VERSION
     assert out.presenter_notice == observed.NOTICE
-    assert out.sources == []
+    assert out.sources == [] and out.applied == []
+
+
+def test_the_list_names_the_unresolved_report_it_does_not_answer(world: World) -> None:
+    """Fails when a presentable list drops a sent `unresolved` without naming it."""
+    [applied] = _list(unresolved=True).applied
+    assert (applied.field, applied.requested, applied.served, applied.reason) == (
+        "unresolved",
+        True,
+        False,
+        "presentable",
+    )
 
 
 def test_the_list_orders_the_sources_by_namespace_then_name(world: World) -> None:

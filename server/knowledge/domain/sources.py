@@ -1638,13 +1638,13 @@ def retention_governed(src: KnowledgeSource) -> bool:
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: an observed
-    source (`observed_synced`), a mirrored folder-store source, a person's connected
+    source (`is_observed`), a mirrored folder-store source, a person's connected
     page/project source, a chat source whose private channels are read for their members,
     a tracker source whose private teams are read for their members, or a recording source
     whose meetings are read by their attendees."""
     if is_worker_source(src):
         return False
-    if observed_synced(src):
+    if is_observed(src):
         return True
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
@@ -1653,7 +1653,7 @@ def mirror_synced(src: KnowledgeSource) -> bool:
     )
 
 
-def observed_synced(src: KnowledgeSource) -> bool:
+def is_observed(src: KnowledgeSource) -> bool:
     """Whether `src` is an observed native source holding its own credential: its copies
     live in its namespace's mirror, each read by the presenters whose own complete listing
     held it. Its presenters' own listings fill it, never a turn of its kind under the
@@ -1816,7 +1816,7 @@ def access_rule(
     # mirror's copies are read through their lists with it off (`source_access.prepare`).
     if src.credential_mode in ("connected", "crawl") and not mirrors_on:
         return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
-    if observed_synced(src):
+    if is_observed(src):
         # A presenter reads a copy under their own authority: none while the switch is off.
         if not mirrors_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
@@ -2893,6 +2893,7 @@ __all__ = [
     "include_media_prefixes",
     "include_mime_types",
     "is_assigned",
+    "is_observed",
     "is_worker_source",
     "item_bounds",
     "item_data_sets",
@@ -2914,7 +2915,6 @@ __all__ = [
     "named_count",
     "names_teams",
     "normalize_name",
-    "observed_synced",
     "notion_item_rules",
     "options_in",
     "org_identity_option",

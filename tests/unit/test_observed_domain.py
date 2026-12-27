@@ -67,7 +67,7 @@ def test_an_observed_source_is_read_by_its_listing_presenters() -> None:
     rule = _rule()
     assert (rule.reader_policy, rule.stores_copy) == (domain.POLICY_PRESENTERS_LISTED, True)
     src = _observed()
-    assert domain.observed_synced(src) and domain.mirror_synced(src)
+    assert domain.is_observed(src) and domain.mirror_synced(src)
     # Its copies live in the namespace's mirror, once the source names it.
     assert not domain.has_home(src)
     homed = dataclasses.replace(src, mirror="support.mirror")

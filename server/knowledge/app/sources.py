@@ -309,7 +309,9 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 # Unreadable links a BAD_LINK message names, at most; the rest are counted.
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
-_MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
+_MIRRORED_REPO = (
+    "repo: a source whose copies live in the namespace's mirror takes no repository tag"
+)
 # A connected or crawl source's mode keeps its copies in the mirror, read per item.
 _ACCESS_BY_MODE = (
     "access: a connected or crawl source is always mirrored, each copy read by the readers "

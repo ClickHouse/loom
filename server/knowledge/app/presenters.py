@@ -29,6 +29,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.read_envelope import Applied
 from server.knowledge.api.models_presenters import (
     KnowledgeSourcePresentable,
     KnowledgeSourcePresenterSetInput,
@@ -40,7 +41,7 @@ from server.knowledge.app import connected_accounts
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain import observed
 from server.knowledge.domain.connected_accounts import KINDS as CONNECTION_KINDS
-from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, observed_synced
+from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, is_observed
 from server.knowledge.store import connected_accounts as connection_store
 from server.knowledge.store import presenters as store
 from server.knowledge.store import sources as source_store
@@ -78,7 +79,7 @@ def _person_session() -> None:
 async def _observed_source(org: str, source_id: str) -> KnowledgeSource:
     """The active observed source of `source_id`, else the missing-row answer."""
     for src in await source_store.latest_by_id(org, [source_id]):
-        if src.source_id == source_id and src.active and observed_synced(src):
+        if src.source_id == source_id and src.active and is_observed(src):
             return src
     raise _missing()
 
@@ -265,10 +266,10 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
     """`knowledge.source.list` with `presentable`: the org's active observed sources on
     the collections the caller reads, each with the caller's presenter state, by namespace
     and name. Only a person's own session holds presenter rows: any other caller reads
-    every state as ''."""
+    every state as ''. A sent `unresolved` is named in `applied`."""
     org = input.org
     found = await source_store.active_with_access(org, OBSERVED_ACCESS)
-    sources = [s for s in found if observed_synced(s)]
+    sources = [s for s in found if is_observed(s)]
     readable = set(
         await authz.readable_among(
             org, {s.namespace for s in sources}, unverified="presentable sources"
@@ -283,6 +284,12 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
         person = await reach.login_handle(org, auth.subject)
         rows = await store.own_rows(org, [s.source_id for s in shown], [person])
         states = {sid: row.state for sid, row in rows.items()}
+    # No source entry is listed, so none carries an unresolved report.
+    applied = (
+        [Applied(field="unresolved", requested=True, served=False, reason="presentable")]
+        if input.unresolved
+        else []
+    )
     return KnowledgeSourceListOutput(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
@@ -298,6 +305,7 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
             for s in shown
         ],
         presenter_notice=observed.NOTICE,
+        applied=applied,
         # The namespace list's own fields; a presentable answer lists no source of it.
         extractor_defaults=None,
         facet_count_fields_max=None,

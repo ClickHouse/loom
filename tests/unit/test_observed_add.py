@@ -6,8 +6,8 @@ stored as observed, in the namespace's mirror.
 A defect these fail on: an observed source stored for a kind whose listing is not proven
 per person, stored while an older build would serve a source whose `access` it does not
 know, stored with mirrored sources off, without sign-in or with readiness red, a dry run
-that waits on the fleet, the refusals in another order, or an add stored as another
-access.
+that waits on the fleet, the refusals in another order, an add stored as another
+access, or a repository tag refused in a mirrored source's words.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ def test_an_observed_add_is_stored_observed_and_read_by_its_presenters(
 ) -> None:
     out = asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
     src = fake.rows[KEY]
-    assert src.access == domain.OBSERVED_ACCESS and domain.observed_synced(src)
+    assert src.access == domain.OBSERVED_ACCESS and domain.is_observed(src)
     assert out.access_rule is not None
     assert out.access_rule.reader_policy == domain.POLICY_PRESENTERS_LISTED
     # The handler's own fleet check, then readiness, then the add's gate on its shapes.
@@ -172,6 +172,18 @@ def test_a_connected_add_takes_no_observed_access(fake: _Store, world: dict[str,
     )
     assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "access")
     assert world["asked"] == []
+
+
+def test_an_observed_add_takes_no_repository_tag(fake: _Store, world: dict[str, Any]) -> None:
+    """Fails when the refusal calls an observed source a mirrored one, or comes after a
+    check or a store request."""
+    add = _add(access="observed", repo="acme/handbook")
+    refused = _refusal(app.handle_knowledge_source_add(add))
+    assert (refused["code"], refused["message"]) == (
+        "BAD_CONFIG",
+        "repo: a source whose copies live in the namespace's mirror takes no repository tag",
+    )
+    assert world["asked"] == [] and fake.rows == {}
 
 
 def test_removing_an_observed_source_deletes_who_presented_to_it(

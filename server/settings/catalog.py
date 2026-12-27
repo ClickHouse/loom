@@ -10981,9 +10981,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # admitted copies, and one access check per 64 of its rows. Not measured.
     "knowledge.source.locate": 2000,
     # The source by id, the person's standing and grants, their connection and its fence,
-    # then under the namespace's sources lease (waited up to 5 s) the source again, their
-    # own row and the source's count, and one insert; a stop reads only their own row and
-    # inserts. Not measured.
+    # then under the namespace's sources lease (waited up to 5 s) the source again
+    # (sequential), their own row and the source's count, and one insert. A stop reads the
+    # person's standing and their own row, then under the lease the source again
+    # (sequential), their row again, and one insert. Not measured.
     "knowledge.source.presenter_set": 6000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
