@@ -65,10 +65,13 @@ _NUMBER_RE = re.compile(
     r"(?<![\w/#&$])(?:(?P<word>PR|pull request|issue|Issue|Fixes|Closes|Resolves|Refs?|"
     r"Related to|Follow-?up to|Backport of|Part of)\s+#?|#)(?P<number>\d{1,8})\b"
 )
-# Ns::Name, Class::method, DB::Foo::~Foo, a::b::operator[] — two or more parts.
+# A graph name can have dots on either side of :: (lib.Job::Job.run).
+# Keep :: mandatory and take each part whole so a malformed name cannot cite its prefix.
+_NAME_PART = r"[A-Za-z_]\w*+(?:\.[A-Za-z_]\w*+)*+"
+_OPERATOR = r"operator\s*(?:\[\]|\(\)|[^\s\w(]{1,3})"
 # Not from a destructor part's name (`::~Foo`): a start there rescans the chain.
 _NAME_RE = re.compile(
-    r"(?<![\w:>.])(?<!::~)(?P<name>[A-Za-z_]\w*(?:::(?:operator\s*(?:\[\]|\(\)|[^\s\w(]{1,3})|~?[A-Za-z_]\w*))+)"
+    rf"(?<![\w:>./\\])(?<!::~)(?P<name>{_NAME_PART}(?:::(?:{_OPERATOR}|~?{_NAME_PART}))+)"
     r"(?![\w:])"
 )
 _FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)

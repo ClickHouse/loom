@@ -92,6 +92,32 @@ def test_extract_edge_shapes() -> None:
     )
 
 
+def test_dotted_citations_keep_the_scope_and_member() -> None:
+    ex = cit.extract(
+        "See pkg::Job.run. `lib.Job::Job.run()` reads mod::reports.daily, "
+        "then pkg::Job.run() calls A::run().then() in src/Job.java:7. "
+        "Job.run and reports.daily also appear in docs/intro.md."
+    )
+    assert [c.text for c in ex.citations] == [
+        "pkg::Job.run",
+        "lib.Job::Job.run",
+        "mod::reports.daily",
+        "A::run",
+        "src/Job.java:7",
+        "docs/intro.md",
+    ]
+    assert ex.citations[0].occurrences == 2
+
+
+def test_dotted_citations_do_not_retry_a_fragment_of_a_name_or_path() -> None:
+    ex = cit.extract(
+        "pkg::Job.run:: and org/lib.Job::Job.run, tests/test_job.py::TestJob::test_run, "
+        "std::vector.size() and lib.Job::Job::run."
+    )
+    assert [c.text for c in ex.citations] == ["tests/test_job.py", "lib.Job::Job::run"]
+    assert ex.skipped == [{"kind": "name", "text": "std::vector.size", "reason": "external_scope"}]
+
+
 def test_extract_limit_and_counts() -> None:
     ex = cit.extract(" ".join(f"#{i}" for i in range(100, 130)), limit=10)
     assert len(ex.citations) == 10 and ex.truncated
@@ -679,6 +705,24 @@ def test_partial_paths_resolve_by_suffix_or_are_ambiguous() -> None:
     assert out.verdict == "all_resolved" and out.counts["ambiguous"] == 1
     suffix_call = next(c for c in repo.calls if c[0] == "suffix")
     assert set(suffix_call[2]) == {"Parsers/ASTFunction.cpp", "IO/WriteHelpers.cpp", "Common/Foo.h"}
+
+
+def test_dotted_citations_retry_only_the_qualified_member() -> None:
+    run = {"qualified_name": "lib.Job::Job.run", "path": "lib/Job.java", "kind": "function"}
+    other = {**run, "qualified_name": "app.Job::Job.run", "path": "app/Job.java"}
+    repo = _Repo(names={"lib.Job::Job.run": [run], "Job.run": [run, other]})
+    out = _run(repo, "See lib.Job::Job.run and missing::Job.run.")
+    exact, ambiguous = out.citations
+    assert exact["verdict"] == "resolved"
+    assert exact["target"]["qualified_name"] == run["qualified_name"]
+    assert ambiguous["verdict"] == "ambiguous" and ambiguous["reason"] == "qualifier_mismatch"
+    assert ambiguous["target"]["matched_as"] == "Job.run"
+    assert len(ambiguous["candidates"]) == 2
+    assert {name for kind, _, name in repo.calls if kind == "name"} == {
+        "lib.Job::Job.run",
+        "missing::Job.run",
+        "Job.run",
+    }
 
 
 def test_qualifier_mismatch_and_error_codes() -> None:
