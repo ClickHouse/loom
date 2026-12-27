@@ -1410,6 +1410,47 @@ async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration
             True,
         ),
         (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay is 12 seconds.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 seconds.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry rate is 12 ms per MB.",
+            "The timeout is 1.0ms. The retry rate is 12 ms per Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry interval is 1.2 ms.",
+            "The timeout is 1.0ms. The retry interval is 12 ms.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms for billing.",
+            "The timeout is 1.0ms. The retry delay is 12 seconds for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms for billing.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 seconds for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry interval is 12 seconds.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay is 12.0ms.",
+            False,
+        ),
+        ("The retry interval is 1.2 ms.", "The retry interval is 12 ms.", True),
+        (
             "The timeout is 1 ms. The retry delay is 1.2 ms for billing.",
             "The timeout is 1.0ms. The retry delay is 12 ms for shipping.",
             False,
@@ -1511,6 +1552,24 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
 @pytest.mark.parametrize(
     "first,second",
     [
+        (
+            "The retry delay changed from 12 ms to 40 ms.",
+            "The retry delay changed from 12 ms to 41 seconds.",
+        ),
+        ("The retry delay is 40 ms.", "The retry delay changed from 12 ms to 41 seconds."),
+        (
+            "The retry delay changed from 12 ms to 40 seconds.",
+            "The retry delay changed from 12 ms to 41 minutes.",
+        ),
+        ("The retry delay was 12 ms, now 40 ms.", "The retry delay was 12 ms, now 41 seconds."),
+        (
+            "The retry delay is 40 ms, up from 12 ms.",
+            "The retry delay is 41 seconds, up from 12 ms.",
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 ms for billing.",
+            "The retry delay changed from 12 ms to 41 seconds for billing.",
+        ),
         ("The transfer limit changed from 10 MB to 100 MB.", "The transfer limit is 100 GB."),
         (
             "The retry limit changed from 5 attempts/day to 12 attempts/day.",

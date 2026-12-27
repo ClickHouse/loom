@@ -346,7 +346,7 @@ _REVERSAL = re.compile(
 )
 _QUANTITY = re.compile(
     r"\b(?:altitude|amount|balance|budget|cap|capacity|cost|count|delay|distance|duration|fee|"
-    r"height|latency|length|limit|population|price|quota|rate|rent|revenue|sales|score|size|speed|"
+    r"height|interval|latency|length|limit|population|price|quota|rate|rent|revenue|sales|score|size|speed|"
     r"temperature|threshold|timeout|total|weight|width)\s*$",
     re.I,
 )
@@ -1170,9 +1170,9 @@ def values_differ(a: str, b: str) -> bool:
     return (bool(va and vb) and not (va <= vb or vb <= va)) or opposite_signs(a, b)
 
 
-def _mixed_units(text: str) -> tuple[str, str, str] | None:
-    """Keep the subject and both amounts when a change names two different units."""
-    if not re.search(r"\d", text):
+def _change_amounts(text: str) -> tuple[str, str, str] | None:
+    """Keep both measurements even when their units differ."""
+    if not _CHANGE_WORD.search(text) or not re.search(r"\d", text):
         return None
     # A service after either amount is not part of the unit.
     body = _VALUE_SERVICE.sub(r"\g<value>", _change_statement(text))
@@ -1182,6 +1182,8 @@ def _mixed_units(text: str) -> tuple[str, str, str] | None:
         if not current or not _MEASURED_VALUE.fullmatch(old):
             return None
         subject, new = body[: change.start()], current[0]
+        if change.re is _CHANGE_FROM and change["subject"]:
+            subject += change["subject"]
     else:
         tail = _HISTORY_END.search(body)
         if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
@@ -1190,25 +1192,48 @@ def _mixed_units(text: str) -> tuple[str, str, str] | None:
         if not measure:
             return None
         subject, old, new = body[: measure.start()], tail["previous"], measure["value"]
-    return (subject, old, new) if _unit(old) != _unit(new) else None
+    return subject, old, new
+
+
+def _mixed_units(text: str) -> bool:
+    if not (amounts := _change_amounts(text)):
+        return False
+    _, old, new = amounts
+    return _unit(old) != _unit(new)
+
+
+_CHANGE_WORD = re.compile(r"\b(?:from|now|previously|formerly|instead|was)\b", re.I)
 
 
 def compares_mixed_units(a: str, b: str) -> bool:
-    """The other claim states one end of a change, on the same subject."""
-    a, b = _after_intro(a, b)
-    for change, other in ((a, b), (b, a)):
-        if not (amounts := _mixed_units(change)):
+    """A conversion can need review against either endpoint, a third
+    reading or a second change. Only compare the same property and service."""
+    if not (_CHANGE_WORD.search(a) or _CHANGE_WORD.search(b)):
+        return False
+    a, b = _after_intro(a, b, for_review=True)
+    if different_targets(a, b):
+        return False
+    left, right = _change_amounts(a), _change_amounts(b)
+    for change, other, history in ((left, b, right), (right, a, left)):
+        if not change:
             continue
-        subject, old, new = amounts
+        subject, old, new = change
         # A bare number can share a unit with the other amount.
-        if not subject or not _unit(old) or not _unit(new):
+        # A clock time can belong to a schedule or a separate predicate.
+        # A day after it is not a change of unit.
+        if _TIME.search(old) or _TIME.search(new):
             continue
-        peer = _VALUE_SERVICE.sub(r"\g<value>", first_statement(other)).rstrip(".!?")
-        if (
-            (value := _MEASURE.search(peer))
-            and peer[: value.start()].casefold() == subject.casefold()
-            and value["value"] in (old, new)
-        ):
+        before, after = _unit(old), _unit(new)
+        if not subject or not before or not after or before == after:
+            continue
+        if history:
+            peer = history[0]
+        else:
+            claim = _scoped_statement(other)
+            if not (amount := _QUALIFIED_MEASURE.search(claim)):
+                continue
+            peer = claim[: amount.start()]
+        if subject.casefold() == peer.casefold():
             return True
     return False
 
@@ -1240,10 +1265,7 @@ def same_content_words(a: str, b: str) -> bool:
         a != b
         and not changed
         and any(
-            _ambiguous_change(t)
-            or _USED_TO.search(t)
-            or _WAS_NOW.search(t)
-            or _mixed_units(t) is not None
+            _ambiguous_change(t) or _USED_TO.search(t) or _WAS_NOW.search(t) or _mixed_units(t)
             for t in (a, b)
         )
     ):
@@ -1539,7 +1561,10 @@ def different_measured_amounts(a: str, b: str, *, old_key: str, new_key: str) ->
     """Compare the quantities even when the words on either side are identical."""
     a, b = _after_intro(a, b, for_review=True)
     a, b = _scoped_statement(a), _scoped_statement(b)
-    return _different_amounts(a, b) and not _keys_name_their_values(a, b, old_key, new_key)
+    reading = _compare_amounts(a, b, allow_history=True)
+    return reading in ("update", "different_values") and not _keys_name_their_values(
+        a, b, old_key, new_key
+    )
 
 
 _ATTACHED_UNIT = re.compile(r"\d°?[^\W\d_]")
@@ -1602,6 +1627,8 @@ def reading_change(a: str, b: str) -> _Reading | None:
     """
     if a == b or not re.search(r"\d", a) or not re.search(r"\d", b):
         return None
+    if compares_mixed_units(a, b):
+        return "different_values"
     compact = bool(_ATTACHED_UNIT.search(a) or _ATTACHED_UNIT.search(b)) and _compact_values(
         a
     ) != _compact_values(b)

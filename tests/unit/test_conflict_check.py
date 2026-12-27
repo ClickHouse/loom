@@ -1321,6 +1321,42 @@ async def test_a_number_or_symbol_survives_word_matching(
     assert result.review and [peer.memory_id for peer in result.peers] == [_P1]
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry delay changed from 12 ms to 40 ms.",
+            "The retry delay changed from 12 ms to 41 seconds.",
+        ),
+        ("The retry delay is 40 ms.", "The retry delay changed from 12 ms to 41 seconds."),
+        (
+            "The retry delay changed from 12 ms to 40 seconds.",
+            "The retry delay changed from 12 ms to 41 minutes.",
+        ),
+        ("The retry delay was 12 ms, now 40 ms.", "The retry delay was 12 ms, now 41 seconds."),
+        (
+            "The retry delay is 40 ms, up from 12 ms.",
+            "The retry delay is 41 seconds, up from 12 ms.",
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 ms for billing.",
+            "The retry delay changed from 12 ms to 41 seconds for billing.",
+        ),
+    ],
+)
+async def test_a_change_of_unit_cannot_retire_a_different_reading(
+    env: NS, reverse: bool, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, 0.001)]
+    result = await _check(new, memory_key="records/next", resolved_policy="newest_wins")
+    assert result.verdict == "conflict"
+    assert not intra_batch_supersessions([old, new], ["first", "second"])
+
+
 @pytest.mark.parametrize(
     ("first", "second", "duplicate"),
     [

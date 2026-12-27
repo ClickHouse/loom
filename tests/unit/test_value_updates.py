@@ -248,6 +248,26 @@ def test_matching_values_across_days_keeps_each_services_history(
         ("The billing cutover is 8am.", "The billing cutover is 8pm.", True),
         ("The timeout is 12ms.", "The timeout is 14ms.", True),
         (
+            "The retry delay changed from 12 ms to 40 ms.",
+            "The retry delay changed from 12 ms to 41 seconds.",
+            False,
+        ),
+        (
+            "The retry delay is 40 ms.",
+            "The retry delay changed from 12 ms to 41 seconds.",
+            False,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 ms for billing.",
+            "The retry delay is 41 seconds for billing.",
+            False,
+        ),
+        (
+            "Policy. The retry delay was 12 ms, now 40 ms.",
+            "Policy. The retry delay is 41 seconds.",
+            False,
+        ),
+        (
             "The billing service request timeout is 12 ms.",
             "The billing service request timeout is 14ms.",
             True,
