@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from server.assistant.api.models import (
     CHART_COLUMN_MAX,
@@ -30,6 +30,7 @@ from server.assistant.api.models import (
 from server.assistant.domain import receipts
 from server.assistant.domain.receipts import QUERY_OPS, REF_MIN, QueryReceipt
 from server.core.hashing import canonical_json
+from server.core.input_bounds import ClosedModel
 from server.settings import settings
 
 CHART_TOOL: Final = "loom_chart"
@@ -38,11 +39,11 @@ VEGA_LITE_V5: Final = "https://vega.github.io/schema/vega-lite/v5.json"
 NUMBER: Final = re.compile(r"[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?")
 
 
-class ChartDeclaration(BaseModel):
+class ChartDeclaration(ClosedModel):
     """What a `loom_chart` call declares: the receipt of the rows, the mark, the columns on
-    x and y and the one that splits the rows into series, and the title."""
-
-    model_config = ConfigDict(extra="forbid")
+    x and y and the one that splits the rows into series, and the title. It takes no
+    unknown key, and refuses many with one error (`ClosedModel`): text a tool returned can
+    steer the arguments the model writes."""
 
     receipt: str = Field(min_length=REF_MIN, max_length=CHART_RECEIPT_MAX)
     mark: ChartMark
@@ -108,9 +109,6 @@ class Charting:
         # Two results with one digest: the later is the one the model read last.
         for receipt in found:
             self.receipts[receipts.bare(receipt.digest)] = receipt
-
-    def held(self) -> list[QueryReceipt]:
-        return list(self.receipts.values())
 
     def refuse(self, drop: ChartDropped) -> None:
         """Keep `drop` as its title's latest refusal, unless a chart of that title is
@@ -248,7 +246,7 @@ def declare(raw: Mapping[str, Any], charting: Charting) -> dict[str, Any]:
         if reason and isinstance(title, str) and 0 < len(title) <= CHART_TITLE_MAX:
             charting.refuse(ChartDropped(title=title, reason=reason))
         return _refusal(reason)
-    receipt = receipts.find_receipt(charting.held(), decl.receipt)
+    receipt = receipts.find_receipt(charting.receipts, decl.receipt)
     key = _declaration_key(decl, receipt)
     if (chart := charting.accepted.get(key)) is not None:
         return _accepted(chart)

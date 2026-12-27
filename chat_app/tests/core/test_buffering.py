@@ -73,7 +73,7 @@ async def test_the_app_asks_for_the_correction_turn_and_posts_only_the_corrected
     assert fake_loom.options[-1]["citation_retry"] is True
     assert (await turn(store, tid)).state == "posted"
     [post] = platform.posts
-    assert post.payload.vars["answer"] == "Deploys freeze from Friday noon [1]."
+    assert post.text.startswith("Deploys freeze from Friday noon [1].\n")
     assert "Sunday" not in json.dumps(post.payload.body)
     # No platform call between the stream's first event and its end.
     first, done = fake_loom.trace.index("loom:first"), fake_loom.trace.index("loom:[DONE]")

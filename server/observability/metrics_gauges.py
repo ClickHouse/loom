@@ -101,6 +101,10 @@ _quota_near: list[tuple[str, int, float]] = []
 _lineage_lags: dict[str, tuple[float, float]] = {}
 CASCADE_LAG = "loom.decision.cascade.lag_s"
 DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
+# The open decisions whose owner left longer than memory_decision_owner_inactive_alert_days
+# ago, and when the decision cascade's pass counted them (Unix seconds), set and reported as
+# the pending tags.
+_decision_owners_inactive: list[tuple[int, float]] = []
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
@@ -1708,7 +1712,8 @@ def _register_source_governance_gauges(meter: Any) -> None:
 
 
 def _register_decision_cascade_gauges(meter: Any) -> None:
-    """The `decision_cascade` pass's lags as it last read them, aged since."""
+    """The `decision_cascade` pass's lags as it last read them, aged since, and the open
+    decisions with an owner who left as it last counted them."""
 
     meter.create_observable_gauge(
         name=CASCADE_LAG,
@@ -1727,6 +1732,18 @@ def _register_decision_cascade_gauges(meter: Any) -> None:
         "purge since it left every read, as the decision_cascade pass last read it, aged "
         "since. 0 with none.",
         unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.decision.owners_inactive",
+        callbacks=[_decision_owners_inactive_count],
+        description="Open decisions whose owner's account was deactivated or removed longer "
+        "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
+        "counted them over every org of the namespace directory; a floor for an org whose "
+        "directory holds more people who left than one read takes (owners_capped_orgs on the "
+        "pass) and for a pass out of time before every org is read (owners_unread_orgs). "
+        "Reported for an hour after that pass, by its process.",
+        unit="{decision}",
     )
 
 
@@ -2718,6 +2735,16 @@ def set_cards_probe_failing(sources: int) -> None:
         pass
 
 
+def set_decision_owners_inactive(decisions: int) -> None:
+    """Publish how many open decisions with an owner who left the decision cascade's pass
+    counted. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _decision_owners_inactive[:] = [(int(decisions), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_rolling_overdue(sources: int) -> None:
     """Publish how many active rolling sources the governance pass counted overdue. Never
     raises."""
@@ -2878,6 +2905,15 @@ def _cards_probe_failing_sources(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_cards_probe_failing)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
+
+
+def _decision_owners_inactive_count(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_decision_owners_inactive)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 

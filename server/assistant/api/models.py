@@ -380,9 +380,10 @@ class AssistantCitation(BaseModel):
     reason: str = ""
     # The quote it ends with (`| "<quote>"`), as written, which the parse bounds
     # (`citations.QUOTE_PARSE_CHARS`); '' for none. A verified citation's quote is in the
-    # text of the item it matched; one a provider citation span verified carries the read
-    # text the span cites. It sets no length bound: an MCP answer fences it, and a fenced
-    # string runs longer than the text it holds.
+    # text of the item it matched, in the form that text holds: as written, or the text it
+    # encodes as a JSON string's body (`quotes.held_form`); one a provider citation span
+    # verified carries the read text the span cites. It sets no length bound: an MCP
+    # answer fences it, and a fenced string runs longer than the text it holds.
     quote: str = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).

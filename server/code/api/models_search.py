@@ -149,6 +149,9 @@ class CodeSearchInput(
     # With builtin:pick, allow a clear location question to use matching source
     # definitions in one file before calling the pick model. Off by default.
     allow_source_pick: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # With builtin:pick, request the ranking and confidence without the separate
+    # call that explains the cause. Off by default.
+    omit_pick_cause: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Vocabulary bridge: one LLM hop proposes codebase identifiers for the
     # lexical leg (natural-language wording often misses the implementing
     # subsystem's vocabulary). Opt-in — adds ~500ms + one mini call.

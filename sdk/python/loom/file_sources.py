@@ -11,13 +11,14 @@ from hashlib import sha256
 from itertools import pairwise
 from math import log
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
     _QUESTION_START,
     _checked_files,
+    _locations,
     _ordered_anchors,
     _root,
     repository_path,
@@ -39,6 +40,10 @@ _TOTAL_BYTES = 4 * 1024 * 1024
 _FILE_TERMS = 65_536
 _TOTAL_TERMS = 524_288
 _VOCABULARY = 65_536
+_MEMO_WORDS = 2048
+_MEMO_CHARACTERS = 32
+_MEMO_TERMS = 4
+_Spelling = tuple[tuple[bytes, ...], bytes | None]
 _WINDOW = 48
 _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
@@ -207,6 +212,50 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     return parts, modifiers
 
 
+class _SourceQuery(NamedTuple):
+    parts: list[tuple[bytes, ...]]
+    modifiers: set[bytes]
+    terms: list[bytes]
+    anchor: str
+    prose: str
+
+
+def _source_query(query: str) -> _SourceQuery | None:
+    """Check the single-file question before reading any source."""
+    if len(query) > 256 or not query.isprintable() or not _question(query):
+        return None
+    parts, modifiers = _parts(query)
+    terms = sorted({term for part in parts for term in part})
+    anchors = set(_ordered_anchors(query))
+    # Exempt only the grammatical occurrence. A later "when I is set" still counts.
+    prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+    anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
+    if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        return None
+    anchor = next(iter(anchors), "")
+    if anchor and len(set(terms).difference(_terms(anchor))) < 2:
+        return None
+    return _SourceQuery(parts, modifiers, terms, anchor, prose)
+
+
+def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
+    stages = _stages(query)
+    if not stages:
+        return None
+    left, right = (set(_terms(stage)) for stage in stages)
+    # Each file must support two terms and add something to the other stage.
+    if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
+        return None
+    return left, right
+
+
+def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
+    # A live pair can use source even when a single-file hint cannot.
+    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+        return True
+    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
+
+
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
     """Check metadata before the caller supplies any file content."""
     total = 0
@@ -233,7 +282,13 @@ class _Document:
     names: frozenset[bytes]
 
 
-def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Document | None:
+def _literal(word: str) -> bytes | None:
+    return _digest("@" + word) if _SPELLED.search(word) else None
+
+
+def _document(
+    module: Topic, text: str, names: set[str], remaining: int, memo: dict[str, _Spelling]
+) -> _Document | None:
     if type(text) is not str or len(text) > _FILE_BYTES or "\x00" in text:
         return None
     try:
@@ -245,14 +300,24 @@ def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Doc
     length = 0
     for token in _IDENTIFIER.finditer(text):
         start = length
-        for term in _terms(token[0]):
+        word = token[0]
+        entry = memo.get(word)
+        # Stream large identifiers and new spellings once the table fills.
+        if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
+            terms = tuple(_terms(word))
+            entry = terms, _literal(word) if terms else None
+            if len(terms) <= _MEMO_TERMS:
+                memo[word] = entry
+        for term in entry[0] if entry is not None else _terms(word):
             if length >= remaining or length >= _FILE_TERMS:
                 return None
             positions[term].append(length)
             length += 1
         # Keep exact spellings out of the word counts. They can veto a match.
-        if start < length and _SPELLED.search(token[0]):
-            positions[_digest("@" + token[0])].append(start)
+        if start < length:
+            literal = entry[1] if entry is not None else _literal(word)
+            if literal is not None:
+                positions[literal].append(start)
     return _Document(
         module.path,
         length,
@@ -282,8 +347,12 @@ def source_catalog(
     total = 0
     documents = []
     frequency: Counter[bytes] = Counter()
+    # Reuse hashes across files in this checkout. Never retain source words in the catalog.
+    memo: dict[str, _Spelling] = {}
     for module in catalog._modules:
-        doc = _document(module, sources[module.path], names[module.path], _TOTAL_TERMS - total)
+        doc = _document(
+            module, sources[module.path], names[module.path], _TOTAL_TERMS - total, memo
+        )
         if doc is None:
             return None
         total += doc.length
@@ -291,6 +360,7 @@ def source_catalog(
         if len(frequency) > _VOCABULARY:
             return None
         documents.append(doc)
+    del memo
     count = len(documents)
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)
@@ -473,9 +543,11 @@ class SourceCatalog:
         support = score(best.doc)
         return all(support > _LEAD * score(r.doc) for r in rivals)
 
-    def _corroborated(self, pair: tuple[_Document, _Document], stages: tuple[str, str]) -> bool:
+    def _corroborated(
+        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]]
+    ) -> bool:
         """Both operations need support. An unrelated edge cannot establish a handoff."""
-        left, right = (set(_terms(stage)) for stage in stages)
+        left, right = stages
 
         def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
             hits = part & doc.positions.keys()
@@ -511,12 +583,18 @@ class SourceCatalog:
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
         catalog = self.catalog
-        if org != catalog.org or namespace != catalog.namespace or not (stages := _stages(query)):
+        if (
+            org != catalog.org
+            or namespace != catalog.namespace
+            or not (stages := _stage_terms(query))
+        ):
             return ()
         files = _checked_files(namespace, preview)
         if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
             return ()
-        paths = tuple(files)[:2]
+        paths = _locations(query, tuple(files)[:2])
+        if not paths:
+            return ()
         if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
             return ()
         if files.keys() - {doc.path for doc in self._documents}:
@@ -555,17 +633,12 @@ class SourceCatalog:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or len(query) > 256 or not query.isprintable() or not _question(query):
+        if paths:
             return paths
-        parts, modifiers = _parts(query)
-        terms = sorted({term for part in parts for term in part})
-        anchors = set(_ordered_anchors(query))
-        # Exempt only the grammatical occurrence. A later "when I is set" still counts.
-        prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
-        anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
-        if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        request = _source_query(query)
+        if request is None:
             return ()
-        anchor = next(iter(anchors), "")
+        parts, modifiers, terms, anchor, prose = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}
@@ -588,5 +661,5 @@ class SourceCatalog:
         if all(
             best.passage >= r.passage and best.score > best.lead * r.score for r in rivals
         ) or self._owner(best, rivals, parts, terms):
-            return (best.doc.path,)
+            return _locations(query, (best.doc.path,))
         return ()

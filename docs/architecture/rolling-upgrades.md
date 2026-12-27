@@ -17857,7 +17857,7 @@ in ClickHouse as before.
      `user_id`, `subject` or `audience` that names the person, which it rewrites, so no
      later step selects the row by one of them, a second request for the same user or
      person included: a row keeps the form of the build whose step rewrote it, apart
-     from the entries rule 932 names, for as long as the ledger keeps the row (the
+     from the entries rule 933 names, for as long as the ledger keeps the row (the
      retention rule 662 states). Where N's form is wanted for an erasure, request it
      once every replica runs N. N-1's `knowledge.reads` counts a read N rewrote under
      the address `<erased>`; N counts it under none. Rolled back, nothing is rewritten
@@ -22754,7 +22754,20 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_untrusted_fence.py` check
      N's side; the mixed-version gate does not check this rule.
 
-932. **A user erasure rewrites the `subject` and `read_user_id` entries that name the
+932. **`namespace.worklist` lists the open decisions whose owner left, and takes up to 64
+     kinds** (no migration). N lists the kind `decision_owner_inactive` after
+     `discussion_decision`, to a writer, with each entry's count in `open_count`, the field
+     an `entity_suggestion` entry already sends. N-1 names the kind in `unknown_kinds` when
+     asked for it, which a client reads as nothing counted. N takes a `kinds` list of up to
+     64 names, where N-1 refuses one of more than 20 with 422 for the whole call: a client
+     that names more than 20 kinds, such as a count read of every Review queue kind past
+     20, ships only in a release after this one, once no replica runs N-1. The gauge
+     `loom.decision.owners_inactive` and `memory_decision_owner_inactive_alert_days` store
+     nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
+     `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+933. **A user erasure rewrites the `subject` and `read_user_id` entries that name the
      user on every ledger row of the org, by the statement of the build that runs its
      step** (no migration; the stored form is the `args` map of a `loom.agent_events` or
      `loom.agent_events_private` row): N's step selects a row by the `user_id`,

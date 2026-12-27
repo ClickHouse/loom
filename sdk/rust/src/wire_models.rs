@@ -35666,6 +35666,12 @@ pub struct CodeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub omit_pick_cause: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub expand: Option<bool>,
     #[serde(
         default,
@@ -35835,6 +35841,7 @@ impl CodeSearchInput {
             exclude_unit_ids: None,
             rerank: None,
             allow_source_pick: None,
+            omit_pick_cause: None,
             expand: None,
             annotate: None,
             bodies: None,
@@ -35954,6 +35961,10 @@ impl CodeSearchInput {
     }
     pub fn allow_source_pick(mut self, allow_source_pick: bool) -> Self {
         self.allow_source_pick = Some(allow_source_pick);
+        self
+    }
+    pub fn omit_pick_cause(mut self, omit_pick_cause: bool) -> Self {
+        self.omit_pick_cause = Some(omit_pick_cause);
         self
     }
     pub fn expand(mut self, expand: bool) -> Self {

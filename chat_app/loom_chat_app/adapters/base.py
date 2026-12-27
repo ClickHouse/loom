@@ -295,9 +295,10 @@ class Adapter(Protocol):
         it returns."""
 
     async def plain_mentions(self, text: str) -> str:
-        """`text` with the platform's mention syntax as plain names: a person as `@` and
-        their name, a broadcast or group as `@` and its handle, a conversation as `#` and
-        its name. The renderer escapes what is left, so no mention survives."""
+        """`text` with the platform's mention syntax in the plain text a thread message
+        reads as (`threads`): a person as their name, a broadcast or group as `@` and its
+        handle, a conversation as `#name (id C1)`. The renderer escapes what is left, so
+        no mention survives."""
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]

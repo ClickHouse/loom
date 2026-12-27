@@ -905,11 +905,11 @@ function startSession(
   url,
   cwd,
   home,
-  { client, env = {}, source, processCwd = home, shown = true, payload = {} } = {},
+  { client, env = {}, source, processCwd = home, shown = true, payload = {}, hook = HOOK } = {},
 ) {
   if (shown) switchesShown(home);
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
+    const child = spawn(process.execPath, [hook, "SessionStart", ...(client ? [client] : [])], {
       cwd: processCwd,
       env: hostEnv({
         PATH: process.env.PATH,
@@ -1031,6 +1031,47 @@ function checkout(t, slug = "x/y", offer = { off: true }) {
   });
   return { home, dir };
 }
+
+for (const client of ["claude-code", "codex"]) {
+  test(client + " shares one checkout root across the session primer and its requests", async (t) => {
+    const { home, dir } = checkout(t);
+    const loom = await fakeLoom();
+    t.after(loom.close);
+    const hook =
+      client === "codex"
+        ? fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-start.mjs", import.meta.url))
+        : HOOK;
+    const trace = path.join(home, "git-events");
+    const env = {
+      GIT_TRACE2_EVENT: trace,
+      ...(client === "claude-code" ? { ...PLUGIN, CLAUDE_ENV_FILE: path.join(home, "shell") } : {}),
+    };
+    const out = await startSession(loom.url, dir, home, { client, hook, env });
+    assert.match(out, /x\/y @ main/);
+    assert.ok(loom.ops.includes("context.pack"));
+    const events = fs
+      .readFileSync(trace, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const roots = events.filter(
+      (e) => e.event === "start" && e.argv.slice(1).join(" ") === "rev-parse --show-toplevel",
+    );
+    assert.equal(roots.length, 1);
+  });
+}
+
+test("the checkout may trim the directory without changing the memory scope", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const text = await startSession(loom.url, " " + dir + " ", home);
+  assert.match(text, /x\/y @ main/);
+  assert.equal(loom.headers["context.pack"]["x-loom-repo"], undefined);
+  const fallback = await startSession(loom.url, "  ", home, { processCwd: dir });
+  assert.match(fallback, /x\/y @ main/);
+  assert.ok(loom.headers["context.pack"]["x-loom-repo"]);
+});
 
 test("the Claude Code plugin's session in an indexed checkout hears one checkout line and the switches; another wiring keeps the routing", async (t) => {
   const { home, dir } = checkout(t);
