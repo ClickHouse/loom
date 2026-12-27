@@ -394,9 +394,20 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     return _Limit(name, path, bound, argument, context)
 
 
+def _order_keys(operands: tuple[str, ...] | set[str]) -> Iterator[bytes]:
+    """Directions need exact keys. An unqualified operand can name a word in a field."""
+    for name in operands:
+        if ":" in name:
+            yield _digest(name)
+        else:
+            yield from _terms(name, keep_common=True)
+
+
 def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
     if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
-        return request if _question(query) else None
+        # The verified comparison is the method being requested.
+        prose = re.sub(r"\b(which|what) (?:method|function)\b", r"\1", query, flags=re.I)
+        return request if _question(prose.replace("? ", ". ")) else None
     return None
 
 
@@ -631,7 +642,7 @@ def source_catalog(
         interfaces.update(read_interfaces(catalog, module.path, source, names[module.path]))
         if module.path in sites:
             for site, operands in order_operands(source, sites[module.path]):
-                orders[site] = frozenset(_terms(operands))
+                orders[site] = frozenset(_order_keys(operands))
         verified[module.path] = source
         if module.path.endswith(".go"):
             scripts[module.path] = source
@@ -1221,9 +1232,7 @@ class SourceCatalog:
             return paths
         if order := _ordering(query, self.catalog):
             site, operands = order
-            if site in self._orders and all(
-                self._orders[site].intersection(_terms(operand)) for operand in operands
-            ):
+            if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
                 return _locations(query, (site.path,))
         if self._validators:
             return validation_paths(self.catalog, query, self._validators)
