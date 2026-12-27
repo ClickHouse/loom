@@ -884,25 +884,41 @@ async def test_a_stale_name_leaves_room_for_a_result_the_unified_answer_can_serv
     assert not out.next_page
 
 
+def _support_for_guide(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import evidence_support
+
+    async def support(sql: str, params: dict[str, Any]) -> list[dict[str, int]]:
+        return [{"n": 4 if ("ns", "guide") in params["keys"] else 0}]
+
+    monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
+
+
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2])
 @pytest.mark.parametrize("paging", [False, True])
 @pytest.mark.parametrize("refusal", ["floor", "tag", "digest", "body"])
 async def test_a_stale_name_under_postgres_still_needs_an_eligible_replacement(
-    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, paging: bool, refusal: str
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, paging: bool, refusal: str, size: int
 ) -> None:
+    _support_for_guide(monkeypatch)
     key = "accounts/review"
-    _hold(world, **{"weak": (HERE,), "guide": (HERE,), key: (HERE,)})
-    weak, guide, named = world.hits_by_ns["ns"]
+    _hold(world, **{"prior": (HERE,), "weak": (HERE,), "guide": (HERE,), key: (HERE,)})
+    prior, weak, guide, named = world.hits_by_ns["ns"]
     world.hits_by_ns["ns"] = [
         replace(
             weak,
-            distance=0.72 if refusal == "floor" else 0.1,
+            distance=0.89 if refusal == "floor" else 0.1,
             status="active",
             content_excerpt="Too short" if refusal == "body" else "Read the invoice details.",
         ),
         replace(guide, distance=0.16, status="active", content_excerpt="Review the vendor list."),
         replace(named, distance=0.32, status="active", content_excerpt="Check the payment terms."),
     ]
+    if size == 2:
+        world.hits_by_ns["ns"].insert(
+            0, replace(prior, distance=0.74, rank_score=0.94, status="active")
+        )
+        world.heads["prior"] = {"tags": [HERE, "old"]}
     if refusal == "tag":
         world.heads["weak"] = {"tags": [HERE, "noise"]}
     if refusal == "digest":
@@ -910,20 +926,23 @@ async def test_a_stale_name_under_postgres_still_needs_an_eligible_replacement(
     seen = _stale_key(monkeypatch, key)
     asked = _asked(
         query=key,
-        top_k=1,
+        top_k=size,
         paging=paging,
-        min_similarity=0.5,
+        min_similarity=0.2,
         floor_mode="drop",
         min_body_chars=15,
         exclude_tags=["noise"],
+        demote_tags=["old"],
         key_match_mode="always",
         retrieval_budget="deep",
     )
     out = await handler.handle_memory_search_op(asked)
-    assert seen == [key]
-    assert _keys(out) == ["guide"]
+    assert seen == [key, "prior"][:size]
+    assert _keys(out) == ["guide", "prior"][:size]
     assert not out.next_page
     assert not out.abstain
+    assert "top_similarity=0.84" in out.calibration_explanation
+    assert "evidence_support=4" in out.calibration_explanation
 
 
 @pytest.mark.usefixtures("pages")
@@ -1827,12 +1846,7 @@ async def test_a_refill_after_losing_a_name_supplies_confidence_and_evidence(
     rejected: str,
     size: int,
 ) -> None:
-    from server.memory.app.search import evidence_support
-
-    async def support(sql: str, params: dict[str, Any]) -> list[dict[str, int]]:
-        return [{"n": 4 if ("ns", "guide") in params["keys"] else 0}]
-
-    monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
+    _support_for_guide(monkeypatch)
     monkeypatch.setattr(settings, "memory_search_min_similarity", 0.20)
     key = "accounts/review"
     _hold(world, **{key: (HERE,), "second": (HERE,), "guide": (HERE,)})

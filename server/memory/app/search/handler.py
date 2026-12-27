@@ -581,12 +581,13 @@ async def _verdict(
     if type_check.asked(ctx.input):
         final_hits = type_check.keep_stamped(ctx, final_hits)
     guidance_dropped = guidance_dropped or len(final_hits) < served
-    if guidance_dropped or ctx.demoted_names:
-        # A settled replacement alone does not change relevance. Losing
-        # a named result admits new evidence, even if its score was zero.
+    # Postgres can reject the name before calibration sees the ranked hits.
+    # Its substitute may lose its place when the current heads arrive.
+    name_changed = ctx.name_rejected or bool(ctx.demoted_names)
+    if guidance_dropped or name_changed:
         checked = [*final_hits, *cut]
         kept = {id(hit) for hit in checked}
-        name_changed = bool(ctx.demoted_names) or any(
+        name_changed = name_changed or any(
             id(hit) not in kept and hit.score_components.get("named_match") for hit in verdict_hits
         )
         calibration, abstain_verdict = await _verdict_after_guidance(
