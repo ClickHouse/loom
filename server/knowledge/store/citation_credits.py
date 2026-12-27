@@ -17,7 +17,7 @@ TABLE = "loom.citation_credits"
 # The migration that creates TABLE (tests/unit/test_citation_credits.py ties it to the
 # file). Every credit write waits until each live replica is at it: an older replica's
 # erasure has no step for the table.
-MIGRATION = 474
+MIGRATION = 476
 # The receipts a run's uncited items are read from. A literal: a store does not import
 # another plane's store (tests/unit/test_citation_credits.py ties it to the receipts
 # store's TABLE).
