@@ -6297,7 +6297,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool, and the raw conversation turns stored or queued as external out of synthesis. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -7956,7 +7956,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read under a plain label scope is made once for the deployment and stored, and the old one serves meanwhile, up to twice that age; one under another scope is cached per process. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read is made once for the deployment and stored per label scope, and the old one serves meanwhile, up to twice that age; one whose scope did not resolve, or in an org past `label_removals_max`, is each process's own and kept as briefly as a failed read. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -9251,7 +9251,7 @@
           "maximum": 3650,
           "minimum": 90,
           "type": "integer",
-          "description": "Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
+          "description": "Days both receipt tables, and the citation credits read against them, keep a row, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
         },
         "retention_reconcile_enabled": {
           "default": true,
@@ -10855,7 +10855,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf` read's probes are cut to it."
         },
         "vector_method_threshold_other": {
           "default": 1070000,

@@ -20243,6 +20243,7 @@ class DecisionPeopleOut(TypedDict, total=False):
 
 
 class DecisionReviewInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
@@ -20252,6 +20253,7 @@ class DecisionReviewInput(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CorrectFields(TypedDict, total=False):
@@ -20266,6 +20268,7 @@ class CorrectFields(TypedDict, total=False):
 
 
 class DecisionReviewBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
@@ -20275,12 +20278,15 @@ class DecisionReviewBody(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionReviewOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     changed: Required[bool]
     memory_id: Required[str]
     namespace: Required[str]
+    source_class: NotRequired[str]
     version: Required[int]
     content_sha256: Required[str]
     status: Required[str]
@@ -20292,7 +20298,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
-    people: NotRequired[Optional["DecisionPeopleOut"]]
+    stored_people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
@@ -31776,7 +31782,7 @@ class ReadsAsTarget(TypedDict, total=False):
 
 
 class ProfilePreview(TypedDict, total=False):
-    "What a profile change would do to the source's stored items: a stable sample of"
+    "What a profile change would do to the source's stored items: a sample of them,"
 
     sampled: Required[int]
     items: NotRequired[list["PreviewItem"]]
@@ -36443,6 +36449,8 @@ class ChainNode(TypedDict, total=False):
     hop: Required[int]
     direction: Required[Literal["seed", "why", "impact"]]
     rows: Required[list["ChainRow"]]
+    namespace: NotRequired[str]
+    version_id: NotRequired[str]
 
 
 class ChainRow(TypedDict, total=False):
@@ -36475,6 +36483,10 @@ class ChainEdge(TypedDict, total=False):
     from_key: Required[str]
     to_key: Required[str]
     relation: Required[str]
+    from_namespace: NotRequired[str]
+    to_namespace: NotRequired[str]
+    from_version: NotRequired[str]
+    to_version: NotRequired[str]
     author: NotRequired[str]
     at: Required[str]  # date-time as ISO-8601 text
     sentence: Required[str]

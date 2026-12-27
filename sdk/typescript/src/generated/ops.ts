@@ -110,7 +110,7 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
-  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. */
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace on */
   namespaces?: string[] | null;
   /** Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its s */
   live?: boolean | null;
@@ -7008,6 +7008,8 @@ export interface CorrectFields {
 }
 
 export interface DecisionReviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   memory_id: string;
@@ -7017,12 +7019,15 @@ export interface DecisionReviewInput {
   reason?: string;
   note?: string;
   proposed_revision_id?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DecisionReviewOutput {
+  audience?: string | null;
   changed: boolean;
   memory_id: string;
   namespace: string;
+  source_class?: string;
   version: number;
   content_sha256: string;
   status: string;
@@ -7034,7 +7039,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
-  people?: DecisionPeopleOut | null;
+  stored_people?: DecisionPeopleOut | null;
 }
 
 export interface DecisionReviewQueueInput {
@@ -8768,7 +8773,7 @@ export interface LabelledRow {
   id: string;
   /** The target the row belongs to. */
   target: string;
-  /** The row's title; null unless your label scope of its target admits the row, its removals included, and a read serves a document's address. */
+  /** The row's title; null unless your label scope of its target admits the row, its removals included, and, for a document, a read serves its address. */
   title?: string | null;
   /** The label namespaces you read. */
   label_namespaces?: string[];
@@ -20347,6 +20352,8 @@ export interface ChainNode {
   hop: number;
   direction: "seed" | "why" | "impact";
   rows: ChainRow[];
+  namespace?: string;
+  version_id?: string;
 }
 
 export interface ChainRow {
@@ -20379,6 +20386,10 @@ export interface ChainEdge {
   from_key: string;
   to_key: string;
   relation: string;
+  from_namespace?: string;
+  to_namespace?: string;
+  from_version?: string;
+  to_version?: string;
   author?: string;
   at: string; // date-time
   sentence: string;
@@ -27313,6 +27324,7 @@ export interface OrgListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   names?: string[];
   files_source?: string | null;
+  /** Also count, on each listed term the org layer holds a row of, the namespaces that copy, hide or shadow it; reads the whole org's vocabulary. */
   with_reach?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27453,6 +27465,7 @@ export interface OrgRegisterOntologyInput {
   name: string;
   description?: string;
   usage_notes?: string | null;
+  /** Refused (422 org_field_not_allowed) when it holds a ref: code refs resolve per namespace, so add them in each namespace that follows the term. */
   code_refs?: string[] | null;
   transitive?: boolean | null;
   status?: "accepted" | "pending" | "tombstoned";
@@ -27465,10 +27478,13 @@ export interface OrgRegisterOntologyInput {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  /** Refused (422 org_field_not_allowed) when set: an entity spec ties records stored per namespace, so set it in each namespace that follows the term. */
   entity?: EntitySpec | null;
   parent_type?: string | null;
   derived?: DerivedIn | null;
+  /** The sha256 org.list_ontology served for the term, or 'absent' for a term the org sets nothing of: refused (409) when it changed since; null checks nothing. */
   if_match_sha256?: string | null;
+  /** Check the term as a save would and answer where it reaches (reach), without saving it. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27549,6 +27565,7 @@ export interface OrgSetInheritedOntologyInput {
   org: string;
   kind: "entity_type" | "relation_verb" | "attribute";
   name: string;
+  /** follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. */
   action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts";
   if_match_sha256?: string | null;
   dry_run?: boolean;

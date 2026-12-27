@@ -573,20 +573,21 @@ lists them; a person the app does not answer reads why instead, as a question of
 would, and a replica that is not ready, or a catalogue Loom did not answer, says so. A
 bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `published`,
 `refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A Home
-whose person Loom could not confirm logs `grant_check_failed` with the reason, an error
-line when Loom refused the app's own setup, as a question does. A person starting a
-conversation with the app in the agent view gets `ui.suggested_prompts`, at most four,
-each a title of at most 40 characters and a message of at most 300, and the welcome
-text, once per conversation. The prompts and the welcome ask Loom nothing.
+whose person Loom could not confirm logs a `grant_check_failed` warning with the reason,
+since it is not tried again as a question is, and an error line when Loom refused the
+app's own setup, as a question does. A person starting a conversation with the app in the
+agent view gets `ui.suggested_prompts`, at most four, each a title of at most 40
+characters and a message of at most 300, and the welcome text, once per conversation.
+The prompts and the welcome ask Loom nothing.
 
 The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
 most 3,000 characters, its links kept. Without it the app says "Ask me about your
 organisation's sources. I answer with dated citations." The help command posts the text
 in one message with one line more, so it holds one block fewer than a message of the
 platform takes, 49 paragraphs, headings, lists, quotes and the like on the first
-platform, each within the platform's characters a block and all of them within its
-characters a message (3,000 and 12,000 there), and at most one table, of at most 20 rows
-and 20 columns there. A file that cannot be read is refused with
+platform, each within the platform's characters a block and all of them, with that
+line, within its characters a message (3,000 and 12,000 there), and at most one table, of
+at most 20 rows and 20 columns there. A file that cannot be read is refused with
 `home_markdown_unreadable`, a longer one, or one that does not fit one message, with
 `home_markdown_too_long`.
 

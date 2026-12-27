@@ -19,9 +19,10 @@ reply names an item by reference and only when the reader's own read admits it: 
 of the namespace when the reader's label condition admits its document, a per-item item
 when the reader's access list admits its copy now, the exact-address check a get of a
 mirrored copy runs, whose proof the reply's publication checks again, and a decision
-also when the reader's read returns its record. The rest are counted in
-`hidden_items`. A per-item item reads as the namespace with `access:
-per_item`, never as its mirror.
+also while the reader's read serves its sampled row by id: the miner's live row at the
+key holds the sampled id, the reader's label admits that row, and it is not a `high` row
+past its retention. The rest are counted in `hidden_items`. A per-item item reads as the
+namespace with `access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
@@ -47,6 +48,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.auth.context import current_auth
 from server.core import ch_params, leases
+from server.core.background import bounded_gather
 from server.core.ch import get_client
 from server.core.datetimes import (
     as_aware_utc,
@@ -109,8 +111,9 @@ LINKS_READ: Final = 32
 # claim, whose TTL is sized for it (`leases.claim_ttl_s`); each statement is bound to
 # `leases.statement_bound` of that TTL
 DRAW_WORK_S: Final = 48.0
-# not a setting: the documents a report holds in memory at once while it cuts names
+# not a setting: the documents one name read holds in memory while a report cuts names
 NAME_TEXTS_HELD: Final = 32
+NAME_READS_AT_ONCE: Final = 4  # not a setting: the name reads a report runs at once
 
 
 async def require_fleet() -> None:
@@ -164,8 +167,8 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
     # A lease has no fencing: `settle_writes` keeps the claim until an insert whose reply
-    # was lost can no longer land, so the next draw never reads no open task while an
-    # older draw's task row is still on its way.
+    # was lost can no longer land, so a later draw cannot miss a task row an earlier
+    # draw's insert may still land.
     ttl_s = leases.claim_ttl_s(DRAW_WORK_S)
     async with leases.holding(claim, ttl_s=ttl_s, settle_writes=True) as held:
         if not held:
@@ -309,8 +312,8 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     item, of the namespace or a mirror of it, the caller's read serves, by that item, with
     the people fields its mined version states. A decision whose active record the
     caller's read does not return is left out, and its origin reads short: a draw records
-    what a record states only for a record its caller reads. Its reply reads the record
-    in the namespace (`admitted`), where every mined decision is."""
+    what a record states only for a record its caller reads. Its reply reads the sampled
+    row by id in the namespace (`admitted`), where every mined decision is."""
     rule = out.rule
     found = await decision_sample.mined_candidates(
         out.org,
@@ -527,12 +530,21 @@ async def _linked(out: _Draw, sampled: list[tuple[str, str]], mining: Sequence[s
     holds yet. A document's links are read at every key a link names it by, as every link
     read keys it (`item_links_read.with_keys`: its address, its stored forms and the
     addresses its aliases name), under the authority rule every link read takes
-    (`item_links_read.authority_terms`, every row a read serves); they and the documents
+    (`item_links_read.every_row_terms`, every row a read serves); they and the documents
     they name are read under the caller's label condition (`store.linked_addresses`,
     `store.documents_at`)."""
     refs = await item_links_read.with_keys(
         out.org,
-        [item_links_read.SeedRef(out.namespace, uri, uri, out.namespace, ()) for _, uri in sampled],
+        [
+            item_links_read.SeedRef(
+                namespace=out.namespace,
+                source_uri=uri,
+                address=uri,
+                shown_namespace=out.namespace,
+                keys=(),
+            )
+            for _, uri in sampled
+        ],
     )
     keys: dict[int, list[str]] = defaultdict(list)  # address key -> sampled item ids
     for (item_id, _), ref in zip(sampled, refs, strict=True):
@@ -540,14 +552,13 @@ async def _linked(out: _Draw, sampled: list[tuple[str, str]], mining: Sequence[s
             keys[k].append(item_id)
     if not keys:
         return
-    scope = await item_links_read.scope_over(out.org, [out.namespace])
     links = await store.linked_addresses(
         out.org,
         out.namespace,
         list(keys),
         seed=out.rule.seed,
         per=LINKS_READ,
-        terms=item_links_read.authority_terms(scope, "all"),
+        terms=item_links_read.every_row_terms(),
     )
     if not links:
         return
@@ -766,19 +777,27 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     (`copy_freshness.kept_at`). A per-item item: when the reader's access list admits
     its copy now, the exact-address check a get of a mirrored copy runs
     (`known_documents`), whose proof is retained, so the reply is sent only once it holds
-    again. A decision, also only when the reader's read returns its active record: its
-    lineage, the key and the document it names, is served only with it, and its record's
-    label is not its first document's alone. No token writes a mirror, so a mined
-    decision is the namespace's."""
-    decisions = sorted({str(r["memory_key"]) for r in items if r["item_kind"] == "precision"})
-    read = await decision_sample.records_read(org, namespace, decisions)
+    again. A decision, also only while the reader's read serves its sampled row, as
+    `memory.get_by_id` serves it: the extractor's live row at the key holds the sampled
+    id, the reader's label scope admits that row, and it is not a `high` row past its
+    retention (`decision_sample.served_decisions`). Its lineage, the key, the id and the
+    document it names, is served only with the row, whose label is the decision's, not
+    its first document's alone, so not once it is purged, whichever writer's record holds
+    the key, nor once the extractor holds the key under a new id. No token writes a
+    mirror, so a mined decision is the namespace's."""
+
+    def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
+        return str(r["memory_key"]), str(r["memory_id"])
+
+    decisions = {sampled(r) for r in items if r["item_kind"] == "precision"}
+    read = await decision_sample.served_decisions(org, namespace, decisions)
     # Item ids by their document's (namespace, address), and by their copy as
     # `known_documents` names it: (the item address, its `copy_name`).
     own: dict[tuple[str, str], list[str]] = defaultdict(list)
     copies: dict[tuple[str, str], list[str]] = defaultdict(list)
     for r in items:
         item_id = str(r["item_id"])
-        if r["item_kind"] == "precision" and r["memory_key"] not in read:
+        if r["item_kind"] == "precision" and sampled(r) not in read:
             continue
         if r["per_item"]:
             copy = copy_name(str(r["item_namespace"]), str(r["source_uri"]))
@@ -897,9 +916,9 @@ class _Names:
     """Who a gold span names in its item at the pinned revision: a whole turn's speaker,
     from the item's turn map (`maps`), or a span's characters, cut from its text as the
     span counts it (`ds.ItemText`), read only for the spans asked. Texts are read
-    `NAME_TEXTS_HELD` at a time and dropped once their names are cut, so a report holds
-    names, not documents. Only the items of `rows` are read; a span of another, or one
-    never asked, names no one."""
+    `NAME_TEXTS_HELD` a read, `NAME_READS_AT_ONCE` reads at a time, and dropped once their
+    names are cut, so a report holds names, not documents. Only the items of `rows` are
+    read; a span of another, or one never asked, names no one."""
 
     def __init__(
         self, org: str, rows: Mapping[str, Mapping[str, Any]], maps: Mapping[str, TurnMap]
@@ -909,19 +928,25 @@ class _Names:
 
     async def read(self, asked: Iterable[tuple[str, ds.Span]]) -> None:
         """Cut the name each span of characters among `asked` names, once, reading the
-        texts its items need `NAME_TEXTS_HELD` at a time."""
+        texts its items need `NAME_TEXTS_HELD` a read, `NAME_READS_AT_ONCE` reads at a
+        time."""
         wanted: dict[str, set[ds.Span]] = defaultdict(set)
         for i, span in asked:
             if not span.whole_turn and i in self.rows and (i, span) not in self.named:
                 wanted[i].add(span)
-        held = sorted(wanted)
-        for at in range(0, len(held), NAME_TEXTS_HELD):
-            part = held[at : at + NAME_TEXTS_HELD]
+
+        async def cut(part: list[str]) -> None:
             found = await item_texts(self.org, (self.rows[i] for i in part))
             for i in part:
                 text = found.get(ds.item_address(self.rows[i]), ds.NO_TEXT)
                 for span in wanted[i]:
                     self.named[(i, span)] = ds.person_named(span, text.of(span), self.turns(i))
+
+        held = sorted(wanted)
+        await bounded_gather(
+            NAME_READS_AT_ONCE,
+            (cut(held[at : at + NAME_TEXTS_HELD]) for at in range(0, len(held), NAME_TEXTS_HELD)),
+        )
 
     def turns(self, item_id: str) -> Sequence[Turn] | None:
         return ds.turns_of(self.maps.get(item_id))

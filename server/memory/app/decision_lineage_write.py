@@ -71,7 +71,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
 )
-from server.memory.domain.quote_turns import said_time, speaker_keys
+from server.memory.domain.quote_turns import said_time, speaker_person_keys
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
@@ -908,7 +908,7 @@ async def _add_edge(
         doc_user_id=ctx.doc_user_id,
         said_at=said,
         speaker=tagged[0].speaker if tagged else "",
-        speaker_keys=speaker_keys(tagged, ctx.turn_map),
+        speaker_keys=speaker_person_keys(tagged, ctx.turn_map),
         record_ids=(record_id,),
         scope=ctx.scope.value,
         stance=stance,

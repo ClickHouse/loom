@@ -1691,12 +1691,16 @@ type CategoryHit struct {
 
 // ChainEdge is a model used by Loom operations.
 type ChainEdge struct {
-	FromKey  string  `json:"from_key"`
-	ToKey    string  `json:"to_key"`
-	Relation string  `json:"relation"`
-	Author   *string `json:"author,omitempty"`
-	At       string  `json:"at"`
-	Sentence string  `json:"sentence"`
+	FromKey       string  `json:"from_key"`
+	ToKey         string  `json:"to_key"`
+	Relation      string  `json:"relation"`
+	FromNamespace *string `json:"from_namespace,omitempty"`
+	ToNamespace   *string `json:"to_namespace,omitempty"`
+	FromVersion   *string `json:"from_version,omitempty"`
+	ToVersion     *string `json:"to_version,omitempty"`
+	Author        *string `json:"author,omitempty"`
+	At            string  `json:"at"`
+	Sentence      string  `json:"sentence"`
 }
 
 // ChainNode is a model used by Loom operations.
@@ -1705,6 +1709,8 @@ type ChainNode struct {
 	Hop       int64      `json:"hop"`
 	Direction string     `json:"direction"`
 	Rows      []ChainRow `json:"rows"`
+	Namespace *string    `json:"namespace,omitempty"`
+	VersionID *string    `json:"version_id,omitempty"`
 }
 
 // ChainRow is a model used by Loom operations.
@@ -8479,6 +8485,7 @@ type DecisionRecordOutput struct {
 
 // DecisionReviewInput is the request to decision.review.
 type DecisionReviewInput struct {
+	Audience           Optional[string]        `json:"audience,omitempty"`
 	Org                string                  `json:"org"`
 	Namespace          string                  `json:"namespace"`
 	MemoryID           string                  `json:"memory_id"`
@@ -8488,6 +8495,7 @@ type DecisionReviewInput struct {
 	Reason             *string                 `json:"reason,omitempty"`
 	Note               *string                 `json:"note,omitempty"`
 	ProposedRevisionID *string                 `json:"proposed_revision_id,omitempty"`
+	IncludePerItem     json.RawMessage         `json:"include_per_item,omitempty"`
 }
 
 // DecisionReviewOutput is the response from decision.review.
@@ -8496,9 +8504,11 @@ type DecisionReviewOutput struct {
 	DidYouMean         *map[string]string          `json:"did_you_mean,omitempty"`
 	Mirrored           *bool                       `json:"mirrored,omitempty"`
 	Degraded           *[]string                   `json:"degraded,omitempty"`
+	Audience           Optional[string]            `json:"audience,omitempty"`
 	Changed            bool                        `json:"changed"`
 	MemoryID           string                      `json:"memory_id"`
 	Namespace          string                      `json:"namespace"`
+	SourceClass        *string                     `json:"source_class,omitempty"`
 	Version            int64                       `json:"version"`
 	ContentSHA256      string                      `json:"content_sha256"`
 	Status             string                      `json:"status"`
@@ -8510,7 +8520,7 @@ type DecisionReviewOutput struct {
 	Participant        *bool                       `json:"participant,omitempty"`
 	Reopened           *bool                       `json:"reopened,omitempty"`
 	AsAdmin            *bool                       `json:"as_admin,omitempty"`
-	People             Optional[DecisionPeopleOut] `json:"people,omitempty"`
+	StoredPeople       Optional[DecisionPeopleOut] `json:"stored_people,omitempty"`
 }
 
 // DecisionReviewQueueInput is the request to decision.review_queue.

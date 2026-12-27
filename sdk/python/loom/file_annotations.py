@@ -10,30 +10,60 @@ from hashlib import sha256
 from itertools import accumulate
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import location_request
+
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 
 _NUMBER = r"(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,8})?"
-_BOUND = r"[Ww]here is the (exclusive|inclusive) (upper|lower) (?:bound|limit)"
-_MARK = r"(?:annotated with|marked with|with) @([A-Z][a-zA-Z0-9]*)"
-_REPORT = re.compile(
-    rf"(?:[Aa]|[Tt]he|[Mm]y) field {_MARK}\(({_NUMBER})\) is "
-    r"(missing|omitted|excluded|present|included) when (?:the )?(?:configured )?"
-    rf"([a-z][a-zA-Z]*) is (?:exactly )?({_NUMBER})[.] {_BOUND} (?:checked|enforced)[?.]?"
+_MARK = re.compile(rf"@([A-Z][a-zA-Z0-9]*)(?:\(({_NUMBER})\))?")
+_FIELD = r"(?:(?i:an?|the|my) )?(?:fields? (?:annotated with|marked(?: with)?|with) @|@ fields?)"
+_PRESENT = {"included", "present", "visible", "appears"}
+_EFFECT = re.compile(
+    rf"{_FIELD} (?:(?:is|gets) )?"
+    r"(missing|omitted|excluded|skipped|hidden|disappears|included|present|visible|appears)"
 )
-_DIRECT = re.compile(
-    rf"{_BOUND} (?:on|for) ([a-z][a-zA-Z]*) (?:checked|enforced) for (?:a )?fields? {_MARK}"
-    rf"(?:\(({_NUMBER})\))?[?.]?"
+_SETTING = re.compile(
+    rf"(?i:at|when|with|if) (?:the )?(?:configured )?([a-z][a-zA-Z]*) "
+    rf"(?:(?:is|set to|is set to) )?(?:exactly )?({_NUMBER})"
 )
+_ASK = re.compile(
+    r"(?i:where is|where does (?:the code|it) (?:make|check|enforce)|"
+    r"(?:which|what) (?:check|rule|function|method|code|line) (?:makes|checks|enforces)) "
+    r"(?:the |an? )?"
+)
+_BOUND = re.compile(
+    r"(?:(exclusive|inclusive) )?(upper|lower) (?:bound|limit)"
+    r"(?: (?:on|for) ([a-z][a-zA-Z]*))?(?: (?:checked|enforced))?"
+    r"(?: (?:as )?(exclusive|inclusive))?"
+)
+_TARGET = re.compile(rf"(?i:for|on) {_FIELD}$")
+
+
+_DECLARATION = re.compile(
+    r"(?:where is (?:the )?(?:(?:inclusive|exclusive) (?:upper|lower) (?:bound|limit) )?"
+    r"(?:annotation )?@\w+(?: annotation)? (?:declared|defined)"
+    r"|(?:which|what) (?:java )?(?:file|class) (?:declares|defines) "
+    r"(?:the )?(?:annotation )?@\w+(?: annotation)?)"
+    r"(?:(?:, | (?:for|as|with) )[\w ]+)?",
+    re.I,
+)
+
+
+def _asks_for_declaration(query: str) -> bool:
+    request = location_request(query)
+    return bool(request and not request.report and _DECLARATION.fullmatch(request.action))
 
 
 def names_annotation(query: str, paths: tuple[str, ...]) -> bool:
-    """An annotation name alone cannot establish where its field bound is checked."""
+    """An annotation declaration alone cannot establish its boundary predicate."""
     if not paths or "@" not in query or len(query) > 256:
         return False
-    if not re.search(r"\bfields?\b", query, re.I) or not re.search(
-        rf"\b{_BOUND}(?: (?:on|for) \w+)? (?:checked|enforced)\b", query
+    if (
+        not re.search(r"\b(?:upper|lower) (?:bound|limit)\b", query, re.I)
+        or not re.search(r"\b(?:inclusive|exclusive)\b", query, re.I)
+        or _asks_for_declaration(query)
     ):
         return False
     markers = {name + ".java" for name in re.findall(r"@([A-Z]\w*)", query)}
@@ -44,22 +74,56 @@ def _key(name: str, prop: str, operator: str, decimal: bool) -> bytes:
     return sha256(f"{name}:{prop}:{operator}:{decimal}".encode()).digest()
 
 
-def bound_request(query: str, catalog: FileCatalog) -> bytes | None:
-    if len(query) > 256 or "@" not in query:
-        return None
-    decimal = False
-    if match := _REPORT.fullmatch(query):
-        name, value, result, prop, setting, mode, side = match.groups()
-        decimal = "." in value
-        if Decimal(value) != Decimal(setting) or (result in ("present", "included")) != (
-            mode == "inclusive"
-        ):
-            return None
-    elif match := _DIRECT.fullmatch(query):
-        mode, side, prop, name, value = match.groups("")
-        decimal = "." in value
+def _observation(report: str, mode: str, value: str) -> str:
+    """Bind the configured value to the measured effect, in either order."""
+    if setting := _SETTING.match(report):
+        if not report.startswith(", ", setting.end()):
+            return ""
+        effect = _EFFECT.fullmatch(report, setting.end() + 2)
+    elif effect := _EFFECT.match(report):
+        if not report.startswith(" ", effect.end()):
+            return ""
+        setting = _SETTING.fullmatch(report, effect.end() + 1)
     else:
+        return ""
+    if (
+        setting is None
+        or effect is None
+        or not value
+        or Decimal(value) != Decimal(setting[2])
+        or (effect[1] in _PRESENT) != (mode == "inclusive")
+    ):
+        return ""
+    return setting[1]
+
+
+def _constraint(report: str, action: str, name: str, value: str) -> bytes | None:
+    if not (ask := _ASK.match(action)):
         return None
+    check = action[ask.end() :]
+    if target := _TARGET.search(check):
+        if report or not check[: target.start()].endswith(" "):
+            return None
+        report, check = target[0], check[: target.start() - 1]
+    if not (match := _BOUND.fullmatch(check)):
+        return None
+    first, side, prop, last = match.groups("")
+    if bool(first) == bool(last):
+        return None
+    mode = first or last
+    if _TARGET.fullmatch(report):
+        if not prop:
+            return None
+    elif prop or not (prop := _observation(report, mode, value)):
+        return None
+    operator = "<" if side == "upper" else ">"
+    return _key(name, prop, operator + ("=" if mode == "inclusive" else ""), "." in value)
+
+
+def bound_request(query: str, catalog: FileCatalog) -> bytes | None:
+    if len(query) > 256 or query.count("@") != 1 or not (marker := _MARK.search(query)):
+        return None
+    name, value = marker.groups("")
     rows = catalog._owners.get(name, ())
     if (
         len(rows) != 1
@@ -68,8 +132,10 @@ def bound_request(query: str, catalog: FileCatalog) -> bytes | None:
         or rows[0].tier != "treesitter"
     ):
         return None
-    operator = "<" if side == "upper" else ">"
-    return _key(name, prop, operator + ("=" if mode == "inclusive" else ""), decimal)
+    # Keep the marker's position while checking its role in the question.
+    text = query[: marker.start()] + "@" + query[marker.end() :]
+    request = location_request(text)
+    return _constraint(*request, name, value) if request else None
 
 
 class _Unit(NamedTuple):

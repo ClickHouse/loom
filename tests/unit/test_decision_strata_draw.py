@@ -17,6 +17,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import machines
+from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     NotFoundError,
@@ -28,7 +29,7 @@ from server.core.paths import MIGRATIONS_DIR
 from server.erasure.store import census, mutations, predicates
 from server.knowledge.api.models_decision_strata import DecisionSampleInput, SampleRuleIn
 from server.knowledge.app import decision_strata as app
-from server.knowledge.app import document_reads, item_links_read
+from server.knowledge.app import document_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain.sources import KnowledgeSource
@@ -36,6 +37,7 @@ from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
+from server.memory.store import reads
 from server.memory.store.records import DecisionRecord
 
 TABLE = "loom.decision_strata"
@@ -537,14 +539,10 @@ def drawn(held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch) -> dict
             for r in refs
         ]
 
-    async def scope_over(org: str, namespaces: list[str]) -> Any:
-        return SimpleNamespace(downgraded=item_links_read.EVERY_EXTRACTOR)
-
     async def linked_addresses(
         org: str, namespace: str, keys: list[int], *, seed: int, per: int, terms: Any
     ) -> list[dict[str, Any]]:
         seen["linked_reads"].append((namespace, len(keys), per))
-        seen["link_terms"] = terms
         m1 = app.addresses.key(org, "doc://m1")
         others = ["doc://c0", "doc://gone", "doc://l1", "doc://l2", "doc://l3", "doc://l4"]
         return [_link(org, m1, u) for u in others]
@@ -573,7 +571,6 @@ def drawn(held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch) -> dict
     monkeypatch.setattr(app.store, "document_candidates", document_candidates)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
-    monkeypatch.setattr(app.item_links_read, "scope_over", scope_over)
     monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
     monkeypatch.setattr(app.store, "documents_at", documents_at)
     monkeypatch.setattr(app.store, "insert_rows", insert_rows)
@@ -657,10 +654,6 @@ async def test_a_sampled_document_takes_its_linked_documents_into_its_set(
     p1 = next(r for r in labelling if r["source_uri"] == "doc://p1#src")
     assert p1["set_id"] == p1["item_id"]
     assert drawn["named"][:2] == ("policies", ["wiki"])
-    # The links are read under the authority rule every link read takes, every row a read
-    # serves: a row under a decision relation's name only as decision lineage stated it.
-    scope = SimpleNamespace(downgraded=item_links_read.EVERY_EXTRACTOR)
-    assert drawn["link_terms"] == item_links_read.authority_terms(scope, "all")  # type: ignore[arg-type]
 
 
 async def test_a_sampled_document_is_followed_at_every_key_a_link_names_it_by(
@@ -859,12 +852,34 @@ def _item(item_id: str, uri: str, per_item: int = 0, kind: str = "labelling") ->
     }
 
 
+MINED = (EXTRACTOR_AGENT, "-", "-")
+
+
+def _decision(item_id: str, key: str, uri: str = "doc://a", per_item: int = 0) -> dict[str, Any]:
+    """A precision item that sampled the extractor's decision of `key`, `id-<key>`."""
+    item = _item(item_id, uri, per_item, kind="precision")
+    return {**item, "memory_key": key, "memory_id": f"id-{key}"}
+
+
 @pytest.fixture
 def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A task of three items: one of the namespace and two per-item ones, of which the
     reader's label condition admits the first's document and its access list the copy at
-    `doc://p1`. The reader's read returns every decision record but those of `unread`."""
-    seen: dict[str, Any] = {"labelled": [], "known": [], "hidden": set(), "unread": set()}
+    `doc://p1`. The extractor's live row at each key holds `id-<key>` unless `live` names
+    another id (None: no live row), carries the removals `removed` names and is a `high`
+    row expiring at the time `high` names; the reader holds every removal but those of
+    `unheld`. Each key's active decision record is the extractor's unless `writer` names
+    another."""
+    seen: dict[str, Any] = {
+        "labelled": [],
+        "known": [],
+        "hidden": set(),
+        "writer": {},
+        "live": {},
+        "removed": {},
+        "high": {},
+        "unheld": (),
+    }
     page = [
         _item("a1", "doc://a"),
         _item("b2", "doc://p1#src", per_item=1),
@@ -929,10 +944,33 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
         seen.setdefault("records", []).append((namespace, keys))
         at = datetime(2027, 1, 5)
-        mined = (EXTRACTOR_AGENT, "-", "-")
-        return [
-            DecisionRecord(k, "{}", at, False, k, mined) for k in keys if k not in seen["unread"]
-        ]
+        return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
+
+    async def heads_by_ids_for_write(org: str, namespace: str, ids: Sequence[str], **_: Any):
+        seen.setdefault("heads", []).append((namespace, list(ids)))
+        out: dict[str, SimpleNamespace] = {}
+        for mid in ids:
+            key = mid.removeprefix("id-")
+            if seen["live"].get(key, mid) == mid:
+                out[mid] = SimpleNamespace(
+                    org=org,
+                    namespace=namespace,
+                    memory_id=mid,
+                    memory_key=key,
+                    agent=EXTRACTOR_AGENT,
+                    user_id="-",
+                    session_id="-",
+                    reach_removed=seen["removed"].get(key, ()),
+                    label_set_id=0,
+                    input_namespaces=(),
+                    sensitivity="high" if key in seen["high"] else "",
+                    expires_at=seen["high"].get(key),
+                )
+        return out
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        unheld = {t: tuple(seen["unheld"]) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, unheld=unheld)
 
     async def reviews(org: str, refs: list[tuple[str, str]]) -> dict:
         seen["reviewed"] = refs
@@ -949,6 +987,8 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     return seen
 
@@ -997,25 +1037,23 @@ async def test_an_item_whose_document_the_label_condition_leaves_out_is_hidden(
     """Fails when an item of the namespace is listed to a reader whose label condition
     leaves its document out: the reply would name a document that reader's list hides."""
     task_store["hidden"].add(("policies", "doc://a"))
-    decision = {**_item("d4", "doc://a", kind="precision"), "memory_key": "decision:adopt"}
+    decision = _decision("d4", "decision:adopt")
     shown = await app.admitted("acme", "policies", [_item("a1", "doc://a"), decision])
     assert shown == set() and task_store["known"] == []
 
 
-async def test_a_decision_whose_record_the_reader_cannot_read_is_hidden(
+async def test_a_decision_whose_row_the_readers_label_leaves_out_is_hidden(
     task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a precision item is listed to a reader whose read admits its first
-    document but not its decision record: the reply would name the key of a decision that
-    reader's read hides."""
-
-    def decision(item_id: str, key: str, uri: str, per_item: int = 0) -> dict[str, Any]:
-        return {**_item(item_id, uri, per_item, kind="precision"), "memory_key": key}
-
+    document but whose label leaves out the sampled row, as a removal the row took from
+    another document it was restated in does: the reply would name the id, key and
+    lineage of a row `memory.get_by_id` answers as missing to that reader. Another
+    writer's record of the key, unlabelled and readable, changes nothing."""
     page = [
-        decision("d1", "decision:adopt", "doc://a"),
-        decision("d2", "decision:held", "doc://b"),
-        decision("d3", "decision:held-copy", "doc://p1#src", per_item=1),
+        _decision("d1", "decision:adopt", "doc://a"),
+        _decision("d2", "decision:held", "doc://b"),
+        _decision("d3", "decision:held-copy", "doc://p1#src", per_item=1),
         _item("l4", "doc://c"),
     ]
 
@@ -1023,17 +1061,81 @@ async def test_a_decision_whose_record_the_reader_cannot_read_is_hidden(
         return page
 
     monkeypatch.setattr(app.store, "items_page", items_page)
-    task_store["unread"] |= {"decision:held", "decision:held-copy"}
+    task_store["writer"] |= {"decision:held": ("ada", "-", "-")}
+    task_store["removed"] |= {"decision:held": ("doc-b2",), "decision:held-copy": ("doc-b2",)}
+    task_store["unheld"] = ("doc-b2",)
     out = await app.get(_input(include_items=True), _task_row())
     assert [i.item_id for i in out.items] == ["d1", "l4"]
     assert out.hidden_items == 2
-    # One read of the page's decisions, in the task's namespace; no document read for the
-    # decisions the reader's read hides.
-    assert task_store["records"] == [
-        ("policies", ["decision:adopt", "decision:held", "decision:held-copy"])
-    ]
+    # One read of the page's sampled rows, in the task's namespace, and none of a record;
+    # no document read for the decisions the reader's read hides.
+    ids = ["id-decision:adopt", "id-decision:held", "id-decision:held-copy"]
+    assert task_store["heads"] == [("policies", ids)]
+    assert "records" not in task_store
     assert task_store["labelled"] == [[("policies", "doc://a"), ("policies", "doc://c")]]
     assert task_store["known"] == []
+
+
+async def test_a_decision_is_listed_only_while_its_sampled_row_is_live(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a precision item is listed while the extractor's live row at its key is
+    not the sampled decision: after a purge of the sampled decision, under another
+    writer's record of the key, the reply would name the purged decision's id; after the
+    extractor held the key under a new id, it would name an id no live row holds, whose
+    review never counts for the item. Fails too when an item is hidden while its sampled
+    decision is live and the key's active record is another writer's, as a later record
+    of the key makes it."""
+    ada = ("ada", "-", "-")
+    page = [
+        _decision("d1", "decision:adopt"),
+        _decision("d2", "decision:purged"),
+        _decision("d3", "decision:renewed"),
+        _decision("d4", "decision:restated"),
+        _item("l5", "doc://c"),
+    ]
+
+    async def items_page(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return page
+
+    monkeypatch.setattr(app.store, "items_page", items_page)
+    task_store["writer"] |= {"decision:purged": ada, "decision:restated": ada}
+    task_store["live"] |= {"decision:purged": None, "decision:renewed": "id-new"}
+    out = await app.get(_input(include_items=True), _task_row())
+    assert [i.item_id for i in out.items] == ["d1", "d4", "l5"]
+    assert out.hidden_items == 2
+    # One read of the page's sampled rows by id.
+    keys = ["decision:adopt", "decision:purged", "decision:renewed", "decision:restated"]
+    assert task_store["heads"] == [("policies", [f"id-{k}" for k in keys])]
+    assert task_store["labelled"] == [[("policies", "doc://a"), ("policies", "doc://c")]]
+
+
+async def test_a_decision_whose_high_row_is_past_its_retention_is_hidden(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a precision item is listed while its sampled decision is a `high` row
+    past its expiry, which `memory.get_by_id` does not serve: the reply would name a
+    decision no read by id returns. Fails too when a `high` row not yet expired is
+    hidden."""
+    page = [
+        _decision("d1", "decision:lapsed"),
+        _decision("d2", "decision:held"),
+        _item("l3", "doc://c"),
+    ]
+
+    async def items_page(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return page
+
+    monkeypatch.setattr(app.store, "items_page", items_page)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    task_store["high"] |= {
+        "decision:lapsed": now - timedelta(minutes=1),
+        "decision:held": now + timedelta(days=1),
+    }
+    out = await app.get(_input(include_items=True), _task_row())
+    assert [i.item_id for i in out.items] == ["d2", "l3"]
+    assert out.hidden_items == 1
+    assert task_store["heads"] == [("policies", ["id-decision:held", "id-decision:lapsed"])]
 
 
 # A copy address of an assigned source whose connection nobody verified within the bound.

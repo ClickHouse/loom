@@ -118,7 +118,8 @@ Grant `loom.audit_log` like the data it describes.
 
 `namespace.register` creates a namespace or writes the settings of a registered one, and
 its row says which. Its `audit_subject` keeps the input as above, each attribution opt-out
-list as how many people it names, and adds two values of the answer. `registered` is false
+list as how many people it names and each list of namespaces the call sends as how many it
+names, with no length of either, and adds two values of the answer. `registered` is false
 when the call wrote nothing: a dry run, or a previewed change sent without
 `preview_sha256`, whose input holds `dry_run` false. `created` is true when the call
 created the namespace, and false when it wrote nothing or wrote a registered namespace's
@@ -134,6 +135,13 @@ creation. A namespace a first write registered has no creation in the log either
 write leaves no `namespace.register` row, and the call that completes its registration
 writes a registered namespace's settings. A call that registers a deleted namespace again
 reads as a change too.
+
+The lists of namespaces are `default_label`, `preferred_namespaces` and
+`assistant_default_namespaces`: one the call sends is kept as how many namespaces it names,
+0 for an empty list, and one it leaves out as null. The row of `collection.settings_set`
+keeps its lists the same way. The ledger row of either call and that row's digest are
+built without those lists and the opt-out lists
+([ledger arguments](../../architecture/security.md#secrets)).
 
 The ops that change how an org's people and services sign in, its org admins, its identity
 source and its default retention, and a live source's removal, declare an `audit_subject`
@@ -319,6 +327,13 @@ kind, and every subject without the labels of the rows it names (`row_labels`), 
 recomputed from those rows can differ from the stored one. So does one
 from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
 `loom compliance verify-chain` checks the stored rows.
+
+`audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
+subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
+source, a label change's namespaces, a repository group's members, a trunk access
+change's branches) answers `row_hash` as `''`. A row returned as stored, or without its
+labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
+an evidence pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 

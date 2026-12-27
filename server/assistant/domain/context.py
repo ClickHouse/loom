@@ -254,16 +254,17 @@ _LIVE_CALLS: Final = (
     "operations, each `op` named <namespace>/<live source>/<operation> with its typed "
     "`params`"
 )
-# Each call counts as one tool call (`tools._counted`): a request of many calls spends the
-# answer's tool calls as that many requests would.
-_LIVE_CITED: Final = (
+# What holds for each call: it counts as one tool call (`tools._counted`), so a request of
+# many calls spends the answer's tool calls as that many requests would, and one that
+# answers carries its `cite` marker.
+_LIVE_PER_CALL: Final = (
     "; each call counts as one tool call, and each that answers carries the `cite` marker a "
     "live citation writes."
 )
-LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_CITED}"
+LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_PER_CALL}"
 LIVE_SQL_DESCRIPTION: Final = (
     f"{_LIVE_CALLS}, or one read-only SQL statement, `sql`, on a live source, `source` "
-    f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_CITED}"
+    f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_PER_CALL}"
 )
 # What `live.query`'s description adds when the answer's catalogue holds approved
 # composite reads: how one is called and how its parts are cited

@@ -168,18 +168,30 @@ class ToolCall(_Model):
 Call = ToolCall | HttpCall
 
 
+# How an HTTP request reads the answer of a call with each result: a `text` one's body as
+# text in the character set it declares, a `structured` one's as JSON. A `json_text`
+# call reads its one text either way. A request that names another is refused.
+_HTTP_RESULTS: Final[abc.Mapping[str, str]] = MappingProxyType(
+    {"structured": "json", "text": "text"}
+)
+
+
 def _read_as_call[M: BaseModel](owner: M, key: str, result: str) -> M:
     """`owner`, a call whose result is `result`, with its HTTP request at `key` reading the
     answer as text when that result is `text` and the request names no `result` of its
-    own."""
+    own. A request whose `result` contradicts the call's (`_HTTP_RESULTS`) is refused by
+    each owner, so a live operation loaded alone refuses it as a mapping's does."""
     request = getattr(owner, key)
-    if (
-        result != "text"
-        or not isinstance(request, HttpCall)
-        or "result" in request.model_fields_set
-    ):
+    if not isinstance(request, HttpCall):
         return owner
-    return owner.model_copy(update={key: request.model_copy(update={"result": "text"})})
+    if result == "text" and "result" not in request.model_fields_set:
+        request = request.model_copy(update={"result": "text"})
+        owner = owner.model_copy(update={key: request})
+    if _HTTP_RESULTS.get(result, request.result) != request.result:
+        raise ValueError(
+            "an HTTP request's result is text for a text call, json for a structured one"
+        )
+    return owner
 
 
 def named(call: Call) -> set[str]:
@@ -293,7 +305,7 @@ class Level(_Model):
             self.pagination,
             tool=isinstance(self.call, ToolCall),
         )
-        return self
+        return _read_as_call(self, "call", self.result)
 
 
 class FollowUp(_Model):
@@ -621,7 +633,7 @@ class Listing(_Bound):
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:
             raise ValueError("a listing by time reads each item's modified time")
-        return self
+        return _read_as_call(self, "http", self.result)
 
 
 class Removed(_Model):
@@ -683,14 +695,6 @@ class Mailboxes(_Model):
         return self
 
 
-# How an HTTP request reads the answer of a call with each result: a `text` one's body as
-# text in the character set it declares, a `structured` one's as JSON. A `json_text`
-# call reads its one text either way. A request that names another is refused.
-_HTTP_RESULTS: Final[abc.Mapping[str, str]] = MappingProxyType(
-    {"structured": "json", "text": "text"}
-)
-
-
 class Mapping(_Model):
     version: Literal[1, 2]
     link_origins: Annotated[tuple[str, ...], Field(max_length=32)]
@@ -739,13 +743,6 @@ class Mapping(_Model):
                 raise ValueError("a JSON result without a field profile names its text path")
         else:
             _profiled(self.fetch, self.fields)
-        if any(
-            isinstance(call, HttpCall) and _HTTP_RESULTS.get(result, call.result) != call.result
-            for result, call in self._read_as()
-        ):
-            raise ValueError(
-                "an HTTP request's result is text for a text call, json for a structured one"
-            )
         if self.api_version is not None:
             self._version_reported()
         return self
@@ -790,18 +787,14 @@ class Mapping(_Model):
     def calls(self) -> Iterator[Call]:
         """Every call the mapping makes: the fetch and its follow-ups, the listing and
         its levels, the live operations, and the mailboxes' evidence call."""
-        return (call for _, call in self._read_as())
-
-    def _read_as(self) -> Iterator[tuple[str, Call]]:
-        """Every call the mapping makes (`calls`), with the result its answer is read as."""
-        yield self.fetch.result, self.fetch.call()
-        yield from ((follow_up.result, follow_up.call) for follow_up in self.fetch.follow_ups)
+        yield self.fetch.call()
+        yield from (follow_up.call for follow_up in self.fetch.follow_ups)
         if self.listing is not None:
-            yield self.listing.result, self.listing.call()
-            yield from ((level.result, level.call) for level in self.listing.levels)
-        yield from ((op.result, op.call) for op in self.live_ops)
+            yield self.listing.call()
+            yield from (level.call for level in self.listing.levels)
+        yield from (op.call for op in self.live_ops)
         if self.mailboxes is not None:
-            yield self.mailboxes.result, self.mailboxes.call
+            yield self.mailboxes.call
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:

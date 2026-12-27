@@ -535,7 +535,9 @@ async def test_pending_evidence_reads_the_identity_s_open_jobs(
             "enqueued_at": "2026-09-12 10:00:00",
         }
     ]
-    turns = pending_evidence.rank_pending_turns("Which week was Lisbon", got, max_turns=1)
+    turns = pending_evidence.rank_pending_turns(
+        "Which week was Lisbon", got, held_out=True, max_turns=1
+    )
     assert turns and "Lisbon" in turns[0].content
 
 

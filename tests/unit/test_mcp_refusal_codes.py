@@ -28,7 +28,7 @@ from server.core.errors import (
 from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
 from server.transport.mcp_config import TOOL_EXEC_FAILED
-from server.transport.mcp_refusals import classify_tool_errors
+from server.transport.mcp_refusals import CONSENT_STEP, classify_tool_errors
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
 CONSENT_LINK = "https://loom.example/consent/abc"
@@ -340,12 +340,16 @@ def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
 def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The step names no `consent_link` either: the row's step shows a link the answer
+    leaves out."""
     row = REFUSALS_BY_REASON["delegation_required"]
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert "result" not in out
     assert f"({row.reason})" in out["error"]["message"]
     assert CONSENT_LINK not in json.dumps(out["error"])
-    assert out["error"]["data"]["next_step"] == row.next_step
+    assert "consent_link" not in out["error"]["data"]
+    assert out["error"]["data"]["next_step"] == CONSENT_STEP
+    assert "consent_link" not in CONSENT_STEP
 
 
 def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(

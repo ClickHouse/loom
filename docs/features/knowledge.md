@@ -8214,10 +8214,10 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
-with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), a
+labelled document's `label`, and with `links` the `graph`, `applied`, `ignored_args` and
+`namespaces_unread_count`. An answer whose `fields` leave out `content` covers the whole
+span in one page, and a `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -9819,12 +9819,12 @@ document's record is parsed again
 
 `knowledge.citations.check` takes up to 50 citations, each a reference to a document and
 the words quoted from it, and answers for each one whether those words are in the
-revision it cites. It calls no model and no embedder, stores nothing and returns no
-document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
-over MCP through `loom_op`. In the dashboard, a document's preview on the Documents page has
-**Check a quote**, which sends one quote for the document shown and shows the sentence
-of the extracted text a found quote stands in. Citations of code go to
-`code.verify_citations`.
+revision it cites. It calls no model and no embedder and returns no document text; a
+`found` citation records a credit of its document, with no text. It is called by name:
+over HTTP, through the SDKs and `loom call`, and over MCP through `loom_op`. In the
+dashboard, a document's preview on the Documents page has **Check a quote**, which sends
+one quote for the document shown and shows the sentence of the extracted text a found
+quote stands in. Citations of code go to `code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -9935,10 +9935,14 @@ is counted as an ingested file. From a checkout,
 `pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
 `-s` it prints them by format and write path.
 
-**What a verdict does.** The op stores nothing and changes nothing, and a record that
-acts on a verdict says so where it is described: the curator's
-[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`, and its
+**What a verdict does.** The op changes nothing. Each `found` citation records one
+citation credit of its document against the caller's run (the run bound to the request:
+the `X-Loom-Run-Id` header, or an MCP session's run; else `req:<request id>`): the
+document, the cited revision and the caller, never the quote
+([citation credits](../architecture/read-receipts.md#citation-credits)). No answer
+carries a credit. A record that acts on a verdict says so where it is described: the
+curator's [draft step](../architecture/curator.md#the-draft-step) writes a drafted
+answer only when each quote it rests on reads `found`, and its
 [correction step](../architecture/curator.md#prepared-corrections) submits a plan only
 when each quote of the plan does.
 
@@ -10018,7 +10022,10 @@ stand in the draft:
 
 A marker stays on one line. An address, a section, a memory key and a path hold no
 square bracket, so a marker left open is not a citation and the next marker is found on
-its own. A bare link ends at the first space, quote, square or angle bracket,
+its own. An address or a section never runs on into a `| "` that opens a quote, so a
+marker whose quote holds a double quote or runs past 2,000 characters is not a citation,
+nor is a `[help:...]` marker with a quote; a link inside such a marker reads as a bare
+link. A bare link ends at the first space, quote, square or angle bracket,
 parenthesis or backtick, at a character no URL holds (`{`, `}`, `|`, `\`, `^`), and at a
 typographic quote or a full-width punctuation mark or bracket, such as `”` or `。`. So a
 link in a code span, in emphasis or before a full-width full stop reads as the bare
@@ -10140,7 +10147,9 @@ the namespace's document heads. The text read is the one `knowledge.get` uses: u
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
 confirms that with one more read and leaves the document out of its answer, as it does
 for every caller; it writes nothing to Postgres. For its documents a call leaves only
-its ledger row and the audit rows above, and no
+its ledger row, the audit rows above and one
+[citation credit](../architecture/read-receipts.md#citation-credits) per document a
+`found` citation cites (no text), and no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document. Each `memory.get` read a draft's memory citations ask for leaves
 the decision row of a history policy rule that judges it and, once admitted, the read

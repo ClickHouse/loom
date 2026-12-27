@@ -1304,6 +1304,23 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
     assert not {f for _, f in journal_widening._NAMED} & {"namespaces", "ns_roles"}
 
 
+def _settings_tab_of(field: str) -> str:
+    """The name of the settings tab that shows `field`'s row, as the dashboard's source
+    gives both: the row's tab in `fields.ts`, the tab's name in `tabs.ts`."""
+    src = ROOT / "frontend/src/flows/namespaceSettings"
+    row = re.search(
+        rf'name: "{field}",\s*tab: "(\w+)"', (src / "fields.ts").read_text(encoding="utf-8")
+    )
+    assert row, f"fields.ts has no row {field!r}"
+    names = re.search(
+        r"SETTINGS_TAB_TITLE\b[^=]*= \{(.*?)\};",
+        (src / "tabs.ts").read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    assert names, "tabs.ts names no settings tab"
+    return dict(re.findall(r'(\w+): "([^"]+)"', names[1]))[row[1]]
+
+
 def test_the_label_settings_report_names_the_changes_an_admin_can_redo(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1328,10 +1345,8 @@ def test_the_label_settings_report_names_the_changes_an_admin_can_redo(
     [change] = run.report.widening
     assert change.members == {"default_label": ["vault"], "working_for": ["triage"]}
     assert "`namespace.register`" in change.redo and "`collection.settings_set`" in change.redo
-    # Both places it sends the admin to are the tab the settings show under that name.
-    tabs = (ROOT / "frontend/src/flows/namespaceSettings/tabs.ts").read_text()
-    [title] = re.findall(r'^  governance: "([^"]+)",$', tabs, re.MULTILINE)
-    assert change.redo.count(f"on the {title} tab of the") == 2
+    # The redo sends the admin to the tab that shows the label settings, by its name.
+    assert f"the {_settings_tab_of('label_settings')} tab" in change.redo
 
 
 def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> None:

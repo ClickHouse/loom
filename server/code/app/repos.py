@@ -899,18 +899,23 @@ async def _repo_directory_state(
             """(org, spelling) for each org the token may act in (`authz.may_act_in_org`:
             its own, every org for `*` or a platform admin), as the gate reads a grant in
             the entry's org: the login handle and the verified email are one person there,
-            so a grant under either is the caller's. Lowered, as the gate's own grant read
-            matches any case. With auth off, the subject alone in every org."""
+            so a grant under either is the caller's, and one under the reserved subject
+            `public` is not (`aliases.grant_spellings`). Lowered, as the gate's own grant
+            read matches any case. With auth off, the subject alone in every org."""
             if not subject:
                 return []
-            from server.auth.aliases import lowered, subject_aliases
+            from server.auth.aliases import grant_spellings, lowered, subject_aliases
             from server.auth.authz import may_act_in_org
 
             orgs = sorted({k[0] for k in keys if auth is None or may_act_in_org(auth, k[0])})
             if auth is None:
                 return [(o, subject.lower()) for o in orgs]
-            spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
-            return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
+            tied = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
+            return [
+                (o, s)
+                for o, each in zip(orgs, tied, strict=True)
+                for s in lowered(grant_spellings(subject, each))
+            ]
 
         # The three independent reads leave together (policies, maintainers, the
         # caller's aliases); a delegated token's own aliases follow, and the grants

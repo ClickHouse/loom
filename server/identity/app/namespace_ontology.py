@@ -2576,7 +2576,8 @@ def served_entry(
     inherited = term.inherited
     if inherited is not None:
         own, row = term.row, term.fields or row
-    fields = _kind_fields(row)
+    rel = _stored_relation(row)
+    fields = _kind_fields(row, None if rel is None else relations.inherited(rel))
     refs = list(row.get("code_refs") or ())
     shown, declared = shown_refs(refs, view)
     stale = stale_rows(row, live)
@@ -2626,7 +2627,7 @@ def served_entry(
         delivered=(str(row["kind"]), str(row["name"])) in delivery.delivered,
         sha256=entry_sha256(own, declared) if own is not None else ontology_hash.ABSENT,
         reserved=row["kind"] == "relation_verb" and relations.is_reserved(str(row["name"])),
-        shadowed=_shadowed(row),
+        shadowed=_shadowed(row, rel),
         source=str((own or {}).get("source") or ""),
         **org_fields,
         **fields,
@@ -2689,11 +2690,11 @@ def ref_states(
     return out
 
 
-def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields an entry serves by its kind: a relation verb's relation fields, the
-    seed's where the entry follows it, an entity type's spec and parent type, and the
-    aliases of any kind (`_served_aliases`)."""
-    rel = _served_relation(row)
+def _kind_fields(row: Mapping[str, Any], rel: RelationDef | None) -> dict[str, Any]:
+    """The fields an entry serves by its kind, given `rel`, its relation as the registry
+    serves it (`_served_relation`): a relation verb's relation fields, the seed's where the
+    entry follows it, an entity type's spec and parent type, and the aliases of any kind
+    (`_served_aliases`)."""
     fields = _relation_wire(rel) if rel is not None else {}
     if row["kind"] == "entity_type":
         fields["entity"] = stored_spec(str(row.get("entity_spec") or ""))
@@ -2701,13 +2702,18 @@ def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     return {**fields, "aliases": list(_served_aliases(row.get("aliases"), rel))}
 
 
+def _stored_relation(row: Mapping[str, Any]) -> RelationDef | None:
+    """A relation verb row as stored (`relations.from_row`); None for another kind and for
+    a row this build cannot parse."""
+    return relations.from_row(row) if row["kind"] == "relation_verb" else None
+
+
 def _served_relation(row: Mapping[str, Any]) -> RelationDef | None:
     """A relation verb row as the registry serves it, the seed's fields where it follows
     the seed (`relations.inherited`); None for another kind and for a row this build
-    cannot parse (`relations.from_row`)."""
-    if row["kind"] != "relation_verb" or (rel := relations.from_row(row)) is None:
-        return None
-    return relations.inherited(rel)
+    cannot parse (`_stored_relation`)."""
+    rel = _stored_relation(row)
+    return None if rel is None else relations.inherited(rel)
 
 
 def _served_aliases(aliases: Iterable[str] | None, rel: RelationDef | None) -> tuple[str, ...]:
@@ -2758,16 +2764,15 @@ def _listed(entry: _OntologyEntry) -> _OntologyEntry:
     return entry.model_copy(update=_relation_wire(SEED_BY_NAME[entry.name]))
 
 
-def _shadowed(row: Mapping[str, Any]) -> bool:
-    """Whether a namespace row is a live relation that loses spellings to a decision
-    relation (`relations.shadowed`): named as one, which links no longer read at all, or
-    listing one as its inverse or an alias. Structure lists a decision relation's row with
-    the seed's relation fields (`_listed`), so the flag is how the admin sees the row's
-    own."""
-    if row["kind"] != "relation_verb" or is_hidden(str(row["status"])):
+def _shadowed(row: Mapping[str, Any], rel: RelationDef | None) -> bool:
+    """Whether a namespace row, whose relation as stored is `rel` (`_stored_relation`), is
+    a live relation that loses spellings to a decision relation (`relations.shadowed`):
+    named as one, which links no longer read at all, or listing one as its inverse or an
+    alias. Structure lists a decision relation's row with the seed's relation fields
+    (`_listed`), so the flag is how the admin sees the row's own."""
+    if rel is None or is_hidden(str(row["status"])):
         return False
-    rel = relations.from_row(row)
-    return rel is not None and relations.shadowed(rel)
+    return relations.shadowed(rel)
 
 
 async def _listed_rows(
@@ -2800,8 +2805,8 @@ async def handle_namespace_list_ontology(
 async def list_ontology(
     input: NamespaceListOntologyInput,
 ) -> tuple[NamespaceListOntologyOutput, list[dict[str, Any]]]:
-    """The list's answer and the scope's own rows it read, which `org.list_ontology`
-    keys its reach cache by."""
+    """The list's answer and the scope's own rows it read, from which `org.list_ontology`
+    picks the listed terms the org layer holds a row of."""
     org, ns = input.org, input.namespace
     read, files = await asyncio.gather(
         store.read_entries(org, ns, kind=input.kind, status=input.status, with_org=ns != ORG_LAYER),

@@ -226,8 +226,9 @@ export async function getMemory(
   if (opts.include_reviews) body["include_reviews"] = true;
   if (opts.include_shared) body["include_shared"] = true;
   if (opts.with_entity_types) body["with_entity_types"] = true;
-  // A read at another time: the answer carries `verdict` and `coverage`, and is today's
-  // row from a server that does not read the fields, which answers without `coverage`.
+  // A read at another time: the answer carries `verdict` and a `coverage` block with
+  // `clock`. One with no block, or a block without `clock`, is today's row from a server
+  // that does not read the fields (`pastCoverage`).
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
   // That exact revision, by its version as a decimal string: the number is past 2^53.
@@ -438,7 +439,7 @@ export async function pinMemory(
 /** Make a memory kept for one session, branch or person apply everywhere, as a new version,
  *  or with `undo` give it back the scope that removed. `ifMatchSha256` is the hash of the
  *  content the page shows: a memory changed since answers 409. A server a release behind
- *  answers 404. */
+ *  answers `UNKNOWN_OP`, or a 404 with no code. */
 export async function applyEverywhere(
   org: string,
   memoryId: string,

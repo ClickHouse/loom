@@ -444,9 +444,11 @@ def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
     assert "FROM n" in _cte(sql, "m", "mine") and "FROM n" in _cte(sql, "mine", "k")
     mine = _cte(sql, "mine", "k")
     assert "source_uri IN (SELECT source_uri FROM n" in mine
-    # The unconfirmed kind alone reads none of the other kinds' tables.
-    for table in ("decision_proposals", "memory_records", "xe AS ("):
+    # The unconfirmed kind alone reads none of the other kinds' tables: of the proposals,
+    # only the key columns that tell a proposal's edge from the decision's own.
+    for table in ("decision_proposals FINAL", "memory_records", "xe AS ("):
         assert table not in sql, table
+    assert "proposal_id FROM loom.decision_proposals WHERE" in _cte(sql, "e", "m")
     outer = sql[sql.rindex("SELECT memory_key, mid") :]
     for wide in ("value", "quotes", "check_flags"):
         assert wide not in outer, wide

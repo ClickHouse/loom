@@ -99,11 +99,11 @@ and its state, never an item.
   answers it unchanged.
 
 Each origin's progress reads the decisions drawn and those a person's review stands on
-(`precision_reviewed`), the documents drawn, the linked documents joined to sets, `short`,
-and `left`: the items whose address holds no live document the caller's own read serves
-now, so a document the caller's label leaves out, or a copy the reads withhold, counts as
-left. Every answer, `none` included, names in `public_default_origins` the origins whose public stratum passed the
-gate, the ones Loom ships decision mining on for.
+(`precision_reviewed`), the documents drawn, the linked documents joined to sets,
+`short`, and `left`: the items whose address holds no live document the caller's own read
+serves now, so a document the caller's label leaves out, or a copy the reads withhold,
+counts as left. Every answer, `none` included, names in `public_default_origins` the
+origins whose public stratum passed the gate, the ones Loom ships decision mining on for.
 
 ## What the measurement owner sees
 
@@ -114,8 +114,14 @@ namespace keeps it, and do not withhold its copy. A document the namespace reads
 its own access list (a mirrored source's per-item copy) is listed only when the caller's
 access list admits that copy now, by the check a get of the copy runs at its exact
 address. It reads as the namespace with `access: per_item`, never as the mirror. A
-decision is listed only when the caller's reads also return its record. The page's items
-the caller's read does not admit are counted in `hidden_items`.
+decision is listed only while the caller's reads also serve the decision it sampled, as a
+read of it by memory id does: the miner's live row at its key still holds the sampled
+memory id, the caller's label admits that row, and it is not a `high` row past its
+retention. Its item is hidden once that decision is purged or deleted, whichever writer's
+record holds the key, once the miner holds the key under a new memory id, whose review
+never counts for the item, while the row carries a removal the caller does not hold, and
+once a `high` row's retention has passed. The page's items the caller's read does not
+admit are counted in `hidden_items`.
 
 ## Labelling
 
@@ -202,17 +208,19 @@ it was mined from. A label or adjudication of an item, or with a pointer to one,
 pinned at another revision than its `revisions` names answers 409 `item_changed` too,
 whoever's read pinned it again, with each pinned revision by item in `revisions`, since
 its spans were read in other text: read the item again and label it at that revision.
-Every row an action writes names its item's address, and pinning an item again or marking
-it drifted copies its row, with the person who drew it. So an action that would write a
-row answers 409 `ERASURE_RUNNING` while an erasure of the namespace or of the item's
-namespace, or for a copy of the person who drew it, runs or has finished since the action
-began. A claim writes its copies and its claims in one insert, so a claim refused this
-way claims nothing. A label holds spans, pointers and dates, never an item's words. The
-labeller is the person the credential stands for; a credential with no person behind it
-is refused with 403 `person_required`. Every other suite operation that reads a suite
-back keeps the admin role. Each origin's progress also counts the items a labeller holds,
-those both labellers labelled, and those the set's adjudicator wrote an adjudication of,
-which still count if the two labels later agree.
+Every row an action writes names its item's address. A claim, label or adjudication row
+also names its labeller and the writer the call reads as, and pinning an item again or
+marking it drifted copies the item's row, with the person who drew it. So an action that
+would write a row answers 409 `ERASURE_RUNNING` while an erasure of the namespace or of
+the item's namespace, of the labeller or of that writer, or for a copy of the person who
+drew it, runs or has finished since the action began. A claim writes its copies and its
+claims in one insert, so a claim refused this way claims nothing. A label holds spans,
+pointers and dates, never an item's words. The labeller is the person the credential
+stands for; a credential with no person behind it is refused with 403 `person_required`.
+Every other suite operation that reads a suite back keeps the admin role. Each origin's
+progress also counts the items a labeller holds, those both labellers labelled, and those
+the set's adjudicator wrote an adjudication of, which still count if the two labels later
+agree.
 
 ## The report
 
@@ -262,9 +270,9 @@ pinned revision, are first made relative to the turn that holds their start. Gol
 documents within one set only, so a mined decision that quotes documents of several sets
 is matched in each set apart. A mined decision whose record the caller's reads do not
 return pairs with no gold and counts in no figure, as the draw leaves it out of the
-precision sample. A person a gold span marks, such as the owner
-`owner_recall` compares, is read from the item's text as two labels' names are, so none
-is read from a hidden passage.
+precision sample. A person a gold span marks, such as the owner `owner_recall` compares,
+is read from the item's text as two labels' names are, so none is read from a hidden
+passage.
 
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
@@ -318,8 +326,7 @@ In order:
 2. `--item` alone prints the item by reference, never its text: its address and
    revision, its set, its turn count, your label with its `label_version` and, for an
    item you adjudicate whose two labels disagree, both labels, also once you adjudicated
-   it. `--out` writes the file `--submit` takes,
-   readable by its owner alone:
+   it. `--out` writes the file `--submit` takes, readable by its owner alone:
    `{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
    with the revision each item of the set was read at, in whose text the decisions' spans
    count, and the decisions in the shape `label` takes.
