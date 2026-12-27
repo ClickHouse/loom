@@ -91,7 +91,7 @@ The namespace-wide scope of a class keeps the bare names the builds write (`meth
 `build`, `reset`, `purge`, `purge_due`, `size`). Memory keeps bare `method`, `reset`,
 `purge` and `purge_due` rows, which each scope reads as [memory scopes](#memory-scopes)
 says; a bare memory `build` row is the `ivf` build's, of the one copy both scopes'
-`ivf` reads, or one a build below migration 489 wrote. Every
+`ivf` reads, or one a build below migration 490 wrote. Every
 other scope is `<kind>/<class>/<scope>`, and a kind a class holds once is
 `<kind>/<class>`, such as the org's `upgrade/documents` and `discovery/documents` rows
 under the namespace `''` ([the upgrade](#the-upgrade),
@@ -196,14 +196,14 @@ namespace-wide row while it is the `ivf` build's (`detail.method`): those fills 
 none of the scope's partitions (`state.unit_fill_wait_sql`). An erasure's drop waits
 for every fill start of its namespaces, the `ivf` build's included.
 
-A build below migration 489 builds a namespace's graph whole, under the namespace-wide
-`build` row, which a scope's build does not read. So 489 is the memory index's migration
+A build below migration 490 builds a namespace's graph whole, under the namespace-wide
+`build` row, which a scope's build does not read. So 490 is the memory index's migration
 and its staging gate (`SCOPE_BUILD_MIGRATION`): while a process below it is live, no
 scope's build begins or moves on, and no scope is turned off or swept, since a scope's
 build would take the older build's partitions for leftovers of its own and drop them;
 every memory set waits for it too, a scan as a graph, since the older build would keep
 serving the graph of a scope set to a scan ([rolling upgrades rule
-974](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
+978](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
 scope with no `build` row of its own into the graph the older build serves for it, by
 the namespace-wide `build` row, and the budget counts that graph and that build, as
 does each pass's count of the builds in flight (`state.budget_extras`). Once

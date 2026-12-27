@@ -602,7 +602,7 @@ def test_the_journal_files() -> None:
         "487_email_thread_shape_gate.sql",
         "488_decision_mining.sql",
         "489_capture_inbox.sql",
-        "489_memory_scope_builds.sql",
+        "490_memory_scope_builds.sql",
     ]
 
 

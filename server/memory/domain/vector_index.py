@@ -46,7 +46,7 @@ KEY_LEG_MIGRATION: Final = 450
 # is live, a write also copies its rows into the graph that process serves, and the
 # budget counts that graph (`IndexSpec.scopes_migration`).
 # tests/unit/test_schema_baseline.py ties it to the file.
-SCOPE_BUILD_MIGRATION: Final = 489
+SCOPE_BUILD_MIGRATION: Final = 490
 
 MEMORY_INDEX: Final = IndexSpec(
     index_table="loom.memory_vectors",
