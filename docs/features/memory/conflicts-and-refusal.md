@@ -329,9 +329,10 @@ it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by de
 until then `memory.get` reads it and `memory.search` does not find it. A write over a key's
 live value holds its stub from the worker for as long, so the worker does not embed the row
 beside its step; after a step that fails or is cancelled the worker fills the stub once the
-hold ends, and until then `memory.search` serves neither of the key's values. After a hard
-stop, or while ClickHouse stays down through the step, one whose stub was not stored is the
-exception: the worker takes it only when it was written less than
+hold ends, and until then `memory.search` serves neither of the key's values and neither is
+a peer in another write's conflict check, whose pair `memory.consolidate` finds later. After
+a hard stop, or while ClickHouse stays down through the step, one whose stub was not stored
+is the exception: the worker takes it only when it was written less than
 `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` minus that grace (300 s by default) after its
 key's first write; otherwise its replaced value serves until the key is written again or
 `memory.reindex` runs with `force`. A failed step records a `set.verdict` drop

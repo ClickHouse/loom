@@ -1386,7 +1386,7 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_leaves_its_
 ) -> None:
     """Fails when a step that ends before its document writes over its held stub, or leaves
     the row out of the queue. The worker fills the stub once its hold ends; the queue writes
-    nothing over it, and embeds a row that has no stub."""
+    nothing over it, and writes a stub for a row that has none."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
@@ -1438,8 +1438,11 @@ async def test_the_queue_a_failed_step_sends_finds_its_held_stub_and_writes_noth
     async def heads(keys: list[Any], **_: Any) -> list[dict[str, Any]]:
         return [mirror(row) for row in ch.heads.values() if identity_key(row) in keys]
 
+    read: list[list[dict[str, Any]]] = []
+
     async def stored(_ch: Any, keys: list[Any], **_: Any) -> list[dict[str, Any]]:
-        return [row for row in _documents(ch) if identity_key(row) in keys]
+        read.append([row for row in _documents(ch) if identity_key(row) in keys])
+        return read[-1]
 
     async def no_documents(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return []
@@ -1455,7 +1458,7 @@ async def test_the_queue_a_failed_step_sends_finds_its_held_stub_and_writes_noth
     await _steps_ran()
     [held] = _documents(ch)
     assert held["version"] == out.version and held["embed_retry_at"] > utc_now()
-    assert drops == [("test", "personal", "set.verdict", "step_failed")]
+    assert read == [[held]] and drops == [("test", "personal", "set.verdict", "step_failed")]
     [row] = ch.heads.values()
     monkeypatch.setattr(embeddings, "_live_rows_for_keys", no_documents)
     await embed_queue.queue_written([row], ch=ch)
@@ -1494,13 +1497,15 @@ async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("last", ["conflicted", "superseded"])
 async def test_a_keys_next_value_whose_every_document_is_dropped_queues_the_row(
-    monkeypatch,
+    monkeypatch, last: str
 ) -> None:
     """Another op keeps changing the row, so the insert drops each document the step sends,
     and each change copies the held stub, hold and all, above the row's version, as a lock
-    or a label does. Fails when the step writes over the newest copy, leaves the row out of
-    the queue or records no drop: the worker fills the copy once its hold ends."""
+    or a label does; the last change leaves the row served or retires it. Fails when the
+    step writes over the newest copy, leaves the row out of the queue or records no drop:
+    the worker fills the copy once its hold ends."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
@@ -1515,7 +1520,7 @@ async def test_a_keys_next_value_whose_every_document_is_dropped_queues_the_row(
 
         return change_and_copy
 
-    statuses = ["conflicted", "active", "conflicted"]
+    statuses = ["conflicted", "active", last]
     _before_insert(monkeypatch, lambda: None, *(changed(s) for s in statuses))
     _live_head(monkeypatch)
     out = await write_mod.handle_memory_set(_new())
@@ -1524,7 +1529,7 @@ async def test_a_keys_next_value_whose_every_document_is_dropped_queues_the_row(
     [row] = ch.heads.values()
     assert queued == [[out.memory_id]] and out.version < copy["version"] == row["version"]
     assert drops == [("test", "personal", "set.verdict", "document_dropped")]
-    assert copy["embed_retry_at"] > utc_now() and copy["status"] == "conflicted"
+    assert copy["embed_retry_at"] > utc_now() and copy["status"] == last
     assert [d["embedding_dim"] for d in _documents(ch)] == [0] * 4
 
 

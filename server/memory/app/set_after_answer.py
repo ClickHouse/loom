@@ -279,13 +279,13 @@ async def judge_after_answer(
         await _set_embed(w, embedder)
         cfg = await cfg_task
         head, marked, owed = await _write_search_document(w, ch, cfg)
-        if head is None or head["status"] not in SERVED_STATUSES:
-            return
         if owed:
             log.warning("memory.set %s: every insert of its document was dropped", w.memory_id)
             record_drop(
                 input.org, input.namespace, "set.verdict", "document_dropped", item=input.memory_key
             )
+        if head is None or head["status"] not in SERVED_STATUSES:
+            return
         # Its `updated_at` second, as its peers are dated (`written_before`): a key's next
         # value keeps the `created_at` of its first.
         written_s = calendar.timegm(w.memory_row["updated_at"].utctimetuple())
