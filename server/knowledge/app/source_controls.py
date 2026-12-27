@@ -555,6 +555,7 @@ class GovernanceView:
     backfill_days: int | None = None
     unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
     disclosure: str = "declassify_role"  # `off` when unreadable: no disclosure is offered
+    mining_json: str = ""  # the mining options as stored, raw; '' when unreadable
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set; `backfill_days` only when a window is
@@ -754,6 +755,7 @@ def _view(
         backfill_days=controls.backfill_days,
         unfurl_json=controls.unfurl_json,
         disclosure="off" if controls_unreadable else controls.disclosure,
+        mining_json=controls.mining_json,
     )
 
 

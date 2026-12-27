@@ -311,8 +311,15 @@ def branches(catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) ->
         return result
 
     result: list[Branch] = []
+    eligible = {path for path, *_ in targets}
     for path, text in sources.items():
+        # The branch, default and snapshot checks each require an if statement.
+        # This filter can only rule out a match. The syntax tree still decides.
+        if path not in eligible or "if" not in text:
+            continue
         for fn in _methods(parser.parse(text.encode()).root_node):
+            if b"if" not in (fn.text or b""):
+                continue
             name = fn.child_by_field_name("name")
             if not name or not name.text:
                 continue

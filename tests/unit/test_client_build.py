@@ -3,30 +3,18 @@ first-party client that serves the per-item read defaults."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
+from scripts.release import prepare, previous_release
 from server.core import client_build
 from server.core.client_build import PER_ITEM_RELEASE, ClientBuild, at_least, parse
 
 ROOT = Path(__file__).resolve().parents[2]
-PREVIOUS = json.loads((ROOT / "tests/fixtures/previous_release.json").read_text())["clients"]
-
-
-def _script(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/release/{name}.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-prepare = _script("prepare")
-previous_release = _script("previous_release")
+FIXTURE = json.loads((ROOT / "tests/fixtures/previous_release.json").read_text())
+PREVIOUS = FIXTURE["clients"]
 
 
 def _version(version: str) -> tuple[int, int, int]:
@@ -94,6 +82,11 @@ def test_this_tree_gives_every_other_client_its_entry() -> None:
         match = pattern.search((ROOT / path).read_text())
         assert match is not None, path
         assert _version(match["v"]) >= _version(PER_ITEM_RELEASE[client]), (client, match["v"])
+
+
+def test_the_fixtures_tag_is_a_final_release_that_published() -> None:
+    """The fixture's `tag`, whose plugins an integration case runs as earlier clients."""
+    assert prepare.released_final(FIXTURE["tag"]), FIXTURE["tag"]
 
 
 def test_the_release_check_holds_the_clients_that_carry_the_servers_version() -> None:

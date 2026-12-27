@@ -80,7 +80,7 @@ async def test_a_key_row_whose_wrap_is_gone_raises_and_is_never_left_out() -> No
     """The statements read only rows that hold a key, so a NULL unwrap is a missing wrap:
     an internal error, not a key erased or an address that takes no writes."""
     unwrapped = {"namespace": "team", "source_id": SOURCE, "key_no": 2, "key": None}
-    with pytest.raises(RuntimeError, match="wrap is gone"):
+    with pytest.raises(RuntimeError, match="the org 'acme' has a content shard key whose wrap"):
         await source_keys.read_keys(_Conn([unwrapped]), "acme", [("team", SOURCE, 2)])
     with pytest.raises(RuntimeError, match="wrap is gone"):
         await source_keys.writer_keys(_Conn([unwrapped]), "acme", [("team", SOURCE)])

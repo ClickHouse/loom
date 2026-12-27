@@ -102,6 +102,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
+    "server.knowledge.store.decision_mining:forget": "knowledge.decision_mining",
     "server.knowledge.store.document_drafts:delete": "knowledge.retired_purge",
     "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
