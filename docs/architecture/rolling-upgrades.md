@@ -23061,6 +23061,7 @@ in ClickHouse as before.
      sites it had, and N-1 answers callers and impact over it as complete, until a roll
      forward goes on with the lap from where it was.
      `tests/unit/test_code_ingest_dependents.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 943. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
      verdict** (no migration; no wire change). N stores such a write's row, then a stub of
