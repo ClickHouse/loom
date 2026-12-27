@@ -350,7 +350,7 @@ async def test_two_starts_share_a_round_and_removal_waits_for_it(served) -> None
     # The next round makes the principal and its namespaces again.
     results, _ = await _round(org)
     assert results["canary_reach"][0] == "pass"
-    # B's seed names its round, so the erasure that removed the last one refuses nothing.
+    # B's seed names its round, so the erasure that removed the last one does not refuse it.
     assert results["cross_namespace_id"][0] == "pass"
     for ns in (A, B):
         row = await registration.namespace_row(org, ns)
