@@ -14,8 +14,8 @@ one, after its kind and class, which hold none.
 `method_for` reads every value a newer build may store and serves what this build can:
 
 - a method this build does not serve for the class (`SERVED`: `ivf` is served for
-  documents alone) reads as the class's scan method and names `method_not_served`; any
-  other string reads as the scan and names `unknown_method`;
+  documents and memory) reads as the class's scan method and names
+  `method_not_served`; any other string reads as the scan and names `unknown_method`;
 - a stored `brute_force`, the word `knowledge.vector_search_set` writes for a scan,
   reads as the class's scan method;
 - a stored `default` is a cleared override: the class default, with no fallback to the
@@ -40,15 +40,20 @@ one, after its kind and class, which hold none.
   its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
   budget (`state.SlotValues.over_budget`). A mirror, a code store and a derived shadow
   get no such graph, and read `default_not_built` as any other scope does. A graph of a
-  class whose copy is clustered (documents), set or the class default's, whose copy
-  holds the class's scan threshold's rows and is not clustered and verified waits for
-  those clusters (`clustered_enough`), so a search its graph cannot serve reads the
-  probed clusters, never every row, unless it served when its namespace's first clusters
-  build was queued: that graph keeps serving through every later reset and rebuild. A
-  waiting graph's scope serves the scan, in its clusters build's phase
-  (`clusters_phase`), with the reason `copy_not_clustered`;
+  class whose copy holds every namespace's rows (documents, `WHOLE_COPY_CLASSES`), set
+  or the class default's, whose copy holds the class's scan threshold's rows and is not
+  clustered and verified waits for those clusters (`clustered_enough`), so a search its
+  graph cannot serve reads the probed clusters, never every row, unless it served when
+  its namespace's first clusters build was queued: that graph keeps serving through
+  every later reset and rebuild. A waiting graph's scope serves the scan, in its
+  clusters build's phase (`clusters_phase`), with the reason `copy_not_clustered`;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
-  cluster, a scan of the whole coded copy. Its phase is its `build` row's;
+  cluster, a scan of the whole coded copy. Its phase is its `build` row's. The memory
+  copies hold the rows of `ivf` scopes alone, filled by the scope's build, so a memory
+  scope serves `ivf` only once its `build` row is the `ivf` build's own and `ready`
+  (`state.SlotValues.clustered`), and the scan until then. Its `generation` row is that
+  of its `build` row's scope (`build_scope`): the memory scopes `private` and `shared`
+  read the namespace-wide one, one generation clustering both;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what
@@ -104,6 +109,7 @@ from server.core.vectors.index import ivf, state, thresholds
 from server.core.vectors.index.classes import (
     CLASS_TABLES,
     VECTOR_CLASSES,
+    WHOLE_COPY_CLASSES,
     Method,
     VectorClass,
     scanned_columns,
@@ -151,6 +157,7 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
     {
         **{c: frozenset({"exact", "codes_first", "hnsw"}) for c in VECTOR_CLASSES},
         "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
+        "memory": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
     }
 )
 # The memory scopes whose rows one graph table holds, a partition each: one build of the
@@ -335,14 +342,15 @@ def fallback_of(cls: VectorClass, value: str) -> Fallback:
 
 def clustered_enough(values: state.SlotValues, ns: str, cls: VectorClass, scope: str = "") -> bool:
     """Whether a graph of (class, namespace, scope) may serve as far as its coded copy
-    goes: always where the class's copy is never clustered (`SERVED`), else while the
-    copy's live rows, as its `copy` row last counted them, are below the class's scan
-    threshold (`ivf.wants_clusters`), once its `generation` row names a generation, which
-    the clusters' build writes only once their recall check passed, and until then while
-    no clusters build was queued yet or its `clusters` row keeps the graph serving
-    (`state.SlotValues.serving_graphs`): the first one was queued while the graph served,
-    and the mark outlives every later reset and rebuild."""
-    if "ivf" not in SERVED[cls]:
+    goes: always where the class's copy does not hold every namespace's rows
+    (`WHOLE_COPY_CLASSES`), else while the copy's live rows, as its `copy` row last
+    counted them, are below the class's scan threshold (`ivf.wants_clusters`), once its
+    `generation` row names a generation, which the clusters' build writes only once
+    their recall check passed, and until then while no clusters build was queued yet or
+    its `clusters` row keeps the graph serving (`state.SlotValues.serving_graphs`): the
+    first one was queued while the graph served, and the mark outlives every later reset
+    and rebuild."""
+    if cls not in WHOLE_COPY_CLASSES:
         return True
     # The count of whatever model the row names: it measures the namespace's size, which
     # a change of the embedding model leaves as it was until the copy is counted again.
@@ -367,11 +375,11 @@ def clusters_phase(value: str) -> MethodPhase:
     return "queued" if phase == "ready" else phase
 
 
-def _build_scope(cls: VectorClass, scope: str) -> str:
-    """The scope whose `build` row says whether a scope's graph is ready: the
-    namespace-wide one for a memory scope and for a conversation's agent scope, since
-    one build of the namespace fills every such scope's partition; the scope's own for
-    any other."""
+def build_scope(cls: VectorClass, scope: str) -> str:
+    """The scope whose `build` row says whether a scope's graph or clusters are ready,
+    and whose `generation` row an `ivf` scope reads: the namespace-wide one for a memory
+    scope and for a conversation's agent scope, since one build of the namespace fills
+    every such scope's partition or rows; the scope's own for any other."""
     if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES:
         return ""
     if cls == "conversations" and scope.startswith(AGENT_SCOPE):
@@ -418,14 +426,16 @@ class MethodState:
         return self.configured == "hnsw" and self.reason not in UNASKED
 
     def graph_skip(self) -> str | None:
-        """Why a search names the scan for a scope whose method is `hnsw` and whose graph
-        does not serve: `below_min_size` for a document namespace that follows the class
-        default below the graph minimum, `building` for a graph that is asked for; None
-        for one past the minimum that the discovery did not queue, and for any other
-        scope whose class default no build reads."""
+        """Why a search names the scan for a scope whose method is `hnsw` or `ivf` and
+        whose graph or clusters do not serve: `below_min_size` for a document namespace
+        that follows the class default below the graph minimum, `building` for a graph or
+        clusters asked for; None for one past the minimum that the discovery did not
+        queue, for any other scope whose class default no build reads, and for an `ivf`
+        of the class default, since an `ivf` build begins only for a namespace whose
+        `method` row names it."""
         if self.reason == "below_min_size":
             return vi.SKIP_BELOW_MIN
-        if self.reason in UNASKED:
+        if self.reason in UNASKED or (self.configured == "ivf" and self.source == "default"):
             return None
         return vi.SKIP_BUILDING
 
@@ -469,9 +479,9 @@ def method_from(
     method, reason = _configured(raw, cls)
     serving: Method = method
     phase: MethodPhase = "ready"
-    # The `build` row that says whether the scope's method is ready (`_build_scope`): a
-    # move and `ivf` are of documents scopes alone, whose own row it is.
-    build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
+    # The `build` row that says whether the scope's method is ready (`build_scope`): a
+    # move is of the documents namespace-wide scope alone, whose own row it is.
+    build_slot = (ns, slot("build", cls, build_scope(cls, scope)))
     build = values.get(build_slot, "")
     move = values.moves.get(build_slot) if moves_checked(cls, scope) else None
     if method not in SERVED[cls]:
@@ -501,11 +511,26 @@ def method_from(
             serving, reason = scan, COPY_NOT_CLUSTERED
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
+        if cls not in WHOLE_COPY_CLASSES and (
+            build != vi.READY or build_slot not in values.clustered
+        ):
+            # The scope's copy holds its rows only once its build filled it; a `ready`
+            # row of no `ivf` build is a graph's.
+            serving = scan
+            if phase == "ready":
+                phase = "queued"
+            reason = (
+                "failed"
+                if build == vi.FAILED
+                else "building"
+                if build in (vi.CLUSTERING, vi.VERIFYING)
+                else "not_built"
+            )
     # The generation a graph scope's fallback reads through: none for a scope of the class
     # default whose graph is not asked for.
-    graph = method == "hnsw" and reason not in UNASKED and "ivf" in SERVED[cls]
+    graph = method == "hnsw" and reason not in UNASKED and cls in WHOLE_COPY_CLASSES
     generation = (
-        generation_of(values.get((ns, slot("generation", cls, scope)), ""))
+        generation_of(values.get((ns, slot("generation", cls, build_scope(cls, scope))), ""))
         if serving == "ivf" or graph
         else 0
     )
@@ -582,11 +607,11 @@ def _default_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope: s
 
 
 def _namespace_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope: str) -> bool:
-    """Whether a scope whose partition one build of the namespace fills (`_build_scope`)
+    """Whether a scope whose partition one build of the namespace fills (`build_scope`)
     has that build asked for: the namespace-wide `method` row says `hnsw`."""
     return (
         bool(scope)
-        and not _build_scope(cls, scope)
+        and not build_scope(cls, scope)
         and values.get((ns, slot("method", cls)), "") == vi.HNSW
     )
 

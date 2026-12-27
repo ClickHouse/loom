@@ -19,6 +19,8 @@ from server.core.naming import target_of
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
 
+    from server.memory.domain.decision_filters import DecisionFilter
+
 # The agent of a promoted row's embedding: shared rows are not agent-scoped.
 SHARED_AGENT = "_shared"
 
@@ -169,6 +171,11 @@ class SearchQuery:
     # names one of these entities: a superset of the rows the search's type check serves
     # (`type_check`). None reads unfiltered; no name reads no row.
     entity_names: TypeNames | None = None
+    # Internal, never on the wire: the people and origin a decision read keeps
+    # (`server/memory/domain/decision_filters.py`), which every leg built on `_build_where`
+    # applies with the request's other filters; its window rides as `since` and `until`.
+    # None = no such filter.
+    decision_filter: DecisionFilter | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1
@@ -290,8 +297,9 @@ class SearchQuery:
     # Whether the fact leg records how it ranked the namespace in the request's report and
     # its notes (`memory_vector_leg.record`). A supplemental leg over a namespace the main
     # leg searched (a sub-query, a set-expansion phrase) does not, nor does a pass merged
-    # into its parent's answer (the quality recipe's retry), so coverage and `degraded`
-    # say how the answer's own fact statement was ranked.
+    # into its parent's answer (the quality recipe's retry) or the count of a namespace
+    # the request's audience cut (`audience_count`), which serves none of its rows, so
+    # coverage and `degraded` say how the answer's own fact statement was ranked.
     reports_vector_leg: bool = True
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",

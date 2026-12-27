@@ -63,14 +63,19 @@ def settled_changes(
     retire: Collection[str],
     *,
     ordinal: int,
+    purging: Collection[str] = (),
 ) -> tuple[str | None, dict[str, RecordChange]]:
     """The current record id and the changes that settle a key's `held` versions (active
-    and superseded) once `retire` is tombstoned: the version said latest (ingest time
-    breaking ties) becomes active and takes the revision `ordinal` + 1 when it was not
-    active, an active one it replaces is superseded, and each remaining version's
-    `valid_to` becomes the next one's start, None for the latest. A change is made only
-    where a value moves. None and no change when no version would remain."""
-    left = [r for r in held if r.record_id not in retire]
+    and superseded) once `retire` is tombstoned and `purging` (the versions its caller
+    purges next) is left out: the version said latest (ingest time breaking ties) becomes
+    active and takes the revision `ordinal` + 1 when it was not active, an active one it
+    replaces is superseded, and each remaining version's `valid_to` becomes the next
+    one's start, None for the latest. A version of `purging` is held until its purge with
+    an empty interval (`valid_to` at its own start), superseded when it was active, so a
+    read about any time answers the version left in its place while the version reader
+    still lists it for the purge. A change is made only where a value moves. None and no
+    change when no version would remain."""
+    left = [r for r in held if r.record_id not in retire and r.record_id not in purging]
     if not left:
         return None, {}
     ordered = decision_versions.oldest_first([stamp_of(r) for r in left])
@@ -81,6 +86,18 @@ def settled_changes(
         r = by_id[rid]
         changes[rid] = RecordChange(
             svc.parse_record_json(r.record_json), read_version=r.version, status="tombstoned"
+        )
+    for rid in sorted((set(purging) - set(retire)) & by_id.keys()):
+        gone = by_id[rid]
+        empty = to_naive_utc(decision_versions.start(stamp_of(gone)))
+        active = gone.status == "active"
+        if not active and _same_time(gone.valid_to, empty):
+            continue
+        changes[rid] = RecordChange(
+            svc.parse_record_json(gone.record_json),
+            read_version=gone.version,
+            valid_to=empty,
+            status="superseded" if active else UNSET,
         )
     for n, stamp in enumerate(ordered):
         r = by_id[stamp.record_id]
@@ -133,7 +150,13 @@ async def held_versions_by_key(
 
 
 async def retire_versions(
-    org: str, namespace: str, key: str, record_ids: Collection[str], *, move_row: bool = True
+    org: str,
+    namespace: str,
+    key: str,
+    record_ids: Collection[str],
+    *,
+    move_row: bool = True,
+    purging: Collection[str] = (),
 ) -> str | None:
     """Tombstone the versions `record_ids` of `key` (no scrub: the history keeps them),
     which no live or kept edge supports any more and no person stood behind, and settle
@@ -141,14 +164,17 @@ async def retire_versions(
     with the key's ordinal + 1 when it was not active, the intervals re-tiled by said
     time, so a version gone from the middle leaves no world-time gap, and the memory row
     states it with its people tags, or keeps its text when `move_row` is False (a person
-    or a process stands behind it). A settle that writes leaves a `decision.version`
-    audit row. Answers the current record id; None, with nothing written, when no
-    version would remain: the caller deletes the row."""
+    or a process stands behind it). `purging` names the versions the caller purges once
+    this returns: they are left out of the settle, each with an empty interval and an
+    active one superseded, and the ordinal is read while their records stand, so it never
+    falls back to a revision one of them holds. A settle that writes leaves a
+    `decision.version` audit row. Answers the current record id; None, with nothing
+    written, when no version would remain: the caller deletes the row."""
     held = await held_versions(org, namespace, key)
     with own_write_reads():
         history = await records.held_decision_record_history(org, namespace, [key])
     ordinal = history[key].ordinal if key in history else 0
-    chosen, changes = settled_changes(held, set(record_ids), ordinal=ordinal)
+    chosen, changes = settled_changes(held, set(record_ids), ordinal=ordinal, purging=set(purging))
     if chosen is None:
         return None
     if changes:
@@ -173,18 +199,41 @@ async def retire_versions(
     )
     if changes or moved:
         retired = sorted(rid for rid, c in changes.items() if c.status == "tombstoned")
-        await audit_version(
-            org,
-            namespace,
-            {
-                "memory_key": key,
-                "action": "settled",
-                "record_id": chosen,
-                "retired_record_ids": retired,
-                "row_moved": moved,
-            },
-        )
+        subject: dict[str, Any] = {
+            "memory_key": key,
+            "action": "settled",
+            "record_id": chosen,
+            "retired_record_ids": retired,
+            "row_moved": moved,
+        }
+        if purging:
+            subject["purged_record_ids"] = sorted(set(purging))
+        await audit_version(org, namespace, subject)
     return chosen
+
+
+async def unmark_source_gone(
+    org: str, namespace: str, key: str, edges: Sequence[LineageEdge]
+) -> bool:
+    """Take the `source_gone` mark off each held version of `key` one of `edges` supports:
+    edges turned live again at a document that is back. An insert alone (no scrub), so the
+    record-time history keeps the mark, each over the version read. Whether every change
+    landed: a record moved since its read leaves the caller's key for its next pass."""
+    if not edges:
+        return True
+    held = await held_versions(org, namespace, key)
+    active = next((r.record_id for r in held if r.status == "active"), None)
+    changes = {
+        r.record_id: RecordChange(
+            {k: v for k, v in record.items() if k != "source_gone"}, read_version=r.version
+        )
+        for r in held
+        if (record := svc.parse_record_json(r.record_json)).get("source_gone")
+        and any(decision_versions.supports(e, r.record_id, active_id=active) for e in edges)
+    }
+    if not changes:
+        return True
+    return await restamp_records(org, namespace, SCHEMA_NAME, key, changes) == len(changes)
 
 
 async def stamp_said(
@@ -265,8 +314,9 @@ async def _move_row(
     states it, with its people tags and its said time, over the row read, unless the row
     states it already: a row a person deleted stays deleted. The row keeps the class it is
     read by, its pin and the names the new text keeps of those the text `before` (the
-    version current before) wrote, as `decision.rewrite_decision` keeps them. Whether it
-    wrote."""
+    version current before) or the row's own text wrote, as `decision.rewrite_decision`
+    keeps them: a row an earlier settle's failed write left stating a retired version
+    still loses that version's names. Whether it wrote."""
     from server.memory.app.decision import set_decision_row
     from server.memory.app.provenance import carried_pin
     from server.memory.app.write import served_sha256
@@ -294,7 +344,9 @@ async def _move_row(
         if_match_sha256=served_sha256(row),
         carried_pin=await carried_pin(row),
         entities=svc.kept_names(
-            row.entities, svc.label_fields(dict(before)), svc.label_fields(dict(payload))
+            row.entities,
+            [*svc.label_fields(dict(before)), row.value],
+            svc.label_fields(dict(payload)),
         ),
     )
     return True
@@ -310,4 +362,5 @@ __all__ = [
     "retire_versions",
     "settled_changes",
     "stamp_said",
+    "unmark_source_gone",
 ]

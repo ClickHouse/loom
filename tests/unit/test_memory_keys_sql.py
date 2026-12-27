@@ -1,7 +1,8 @@
 """memory.keys' statement. On clickhouse-local against the real loom.memory table: the
 identity and key of every row memory.list serves `loom export`, superseded and duplicate
 rows included, deleted, rejected and proposed rows left out. And as text: the terms of
-its WHERE beside those of the listing the export checks against it."""
+its WHERE beside those of the listing the export checks against it, under the plain
+namespace filter and under a scope that reads a set on the reader's own rows alone."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from tests.unit.ch_fake import RecordingCH
@@ -66,12 +69,28 @@ def _where_terms(sql: str) -> set[str]:
     return set(where.split(" AND "))
 
 
+# A scope whose shadow set 7 a collection limit refuses: read on the rows `sa:x` wrote.
+CLAMPED = LabelScope(
+    targets=("n",), own_only={"n~derived": frozenset({7})}, own_actor="sa:x", org="o"
+)
+
+
+@pytest.mark.parametrize("label", [None, CLAMPED], ids=["plain", "own-rows-alone"])
 @pytest.mark.asyncio
-async def test_live_keys_filters_as_the_exports_listing_does() -> None:
+async def test_live_keys_filters_as_the_exports_listing_does(
+    label: LabelScope | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when memory.keys and the listing `loom export` checks against it filter
     differently. A row only memory.keys reads, such as a rejected row, is taken for one the
     pages skipped on every attempt, so no bundle is marked complete. A row only the
-    listing serves can be skipped by a shifted page in a bundle marked complete."""
+    listing serves, such as the caller's own row of a set a limit refuses, can be skipped
+    by a shifted page in a bundle marked complete."""
+    if label is not None:
+
+        async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+            return label
+
+        monkeypatch.setattr(label_scope, "_loader", load)
     ch = RecordingCH(strict=False)
     everyone = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
     # As the export's memory.list reaches the store: superseded and duplicate rows asked
@@ -83,3 +102,5 @@ async def test_live_keys_filters_as_the_exports_listing_does() -> None:
     listed, keys = (_where_terms(statement.sql) for statement in ch.calls)
     assert "status != 'rejected'" in keys
     assert keys == listed
+    if label is not None:
+        assert any("actor = {ls_o:String}" in term for term in keys)

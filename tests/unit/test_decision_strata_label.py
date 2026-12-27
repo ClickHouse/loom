@@ -593,7 +593,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         yield True
 
     async def refuse_erased(org: str, ns: str, started_s: int, people: set[str]) -> None:
-        w.fenced.append((ns, frozenset(people)))
+        # The people a user erasure can name, as the real check reads them.
+        w.fenced.append((ns, frozenset(record_writes._reaching(people))))
         if w.erasing & {ns, *people}:
             raise ErasureRunningError("an erasure reaching this record is running")
 
@@ -913,8 +914,8 @@ async def test_no_moved_item_row_is_copied_while_an_erasure_may_have_taken_it(
     owner = frozenset({"owner@example.com"})
     world.add(_item_row("i1"), _item_row("p2", "i1", per_item=1))
     await _call(ANA, "claim")
-    # The claim rows name both namespaces' addresses, and the caller's own identity.
-    assert sorted(world.fenced) == [(NS, frozenset()), ("policies-mirror", frozenset())]
+    # The claim rows name both namespaces' addresses, and the caller as their labeller.
+    assert sorted(world.fenced) == [(NS, frozenset({ANA})), ("policies-mirror", frozenset({ANA}))]
     world.fenced.clear()
     for address in ((NS, "doc://i1"), ("policies-mirror", "doc://p2#src")):
         world.live[address] = 4
@@ -946,6 +947,32 @@ async def test_no_claim_release_or_label_row_is_written_while_its_namespace_is_e
         await _call(ANA, "release", item_id="i1")
     assert world.of("label") == []
     assert {r["state"] for r in world.of("claim")} == {"held"}
+
+
+async def test_no_row_naming_a_labeller_is_written_while_their_erasure_runs(
+    world: World,
+) -> None:
+    """Fails when a claim, label or release row is written while a user erasure of its
+    labeller is unfinished: a row that lands after the erasure's step ran outlives it."""
+    world.add(_item_row("i1"))
+    world.maps[(NS, "doc://i1", 3)] = _turn_map(_turn(1, "Ana", 0, 9))
+    world.erasing = {ANA}
+    with pytest.raises(ErasureRunningError):
+        await _call(ANA, "claim")
+    assert world.of("claim") == []
+    world.erasing = set()
+    await _call(ANA, "claim")
+    world.erasing = {ANA}
+    with pytest.raises(ErasureRunningError):
+        await _call(ANA, "label", item_id="i1", decisions=[_decision()])
+    with pytest.raises(ErasureRunningError):
+        await _call(ANA, "release", item_id="i1")
+    assert world.of("label") == []
+    assert {r["state"] for r in world.of("claim")} == {"held"}
+    world.erasing = {BO}
+    assert _states(await _call(ANA, "label", item_id="i1", decisions=[_decision()])) == {
+        "i1": "labelled"
+    }, "another person's erasure refuses nothing"
 
 
 async def test_a_claim_an_erasure_refuses_claims_nothing(world: World) -> None:
@@ -1210,7 +1237,7 @@ async def test_a_sampled_decision_keeps_the_revision_it_was_mined_from(world: Wo
     assert (await _call(ANA, "get", item_id="m1")).items[0].revision == 3
     assert world.pinned("m1") == {"m1": 3}
     assert [r["revision"] for r in world.of("claim", "m1")] == [3]
-    assert world.fenced == [(NS, frozenset())], "nothing is copied: no person is asked about"
+    assert world.fenced == [(NS, frozenset({ANA}))], "nothing is copied: only its labeller"
     del world.live[(NS, "doc://m1")]
     assert (await _call(ANA, "list", item_kind="precision")).items == [], "its document is gone"
 

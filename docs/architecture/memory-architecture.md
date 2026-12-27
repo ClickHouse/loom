@@ -2015,10 +2015,13 @@ removals alone). Under filters or removals that keep more, the read asks for
 also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
 fact statement: the supplemental legs of a search (its sub-queries and set-expansion
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
-namespaces and record nothing. A scope whose `hnsw` is the
-class default, with no method row, has no graph and is ranked by the scan with no
-reason. A namespace admin sets the memory `method` row with `knowledge.vector_search_set`
-and `vector_class` `memory`, which queues the graph's build for `hnsw`
+namespaces and record nothing. Nor do the reads that count the namespaces a request's
+audience cut, which serve none of their rows: under an audience, coverage names the
+vector method only of the namespaces the audience reads. A scope whose `hnsw` or `ivf`
+is the class default, with no method row, has no graph or copy and is ranked by the scan
+with no reason. A namespace admin sets the memory `method` row with
+`knowledge.vector_search_set` and `vector_class` `memory`, which queues the graph's build
+for `hnsw` and the copy's for `ivf`
 ([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
 record time runs its own statement over the versions held then and reads no graph.
 
@@ -2048,6 +2051,22 @@ own leg alone, as the fact leg's skips are. Coverage names no entry for the chun
 `coverage.legs[].vector` holds one entry for each namespace searched, which the fact
 statement's plan fills, and a second entry of the same namespace for the chunk leg would
 need a new field on that wire model, and in both SDKs, to tell the two apart.
+
+A scope whose method row says `ivf` is ranked from the namespace's coded copy in
+[`memory_ivf`](clickhouse.md#the-memory-coded-copies) once the namespace's `ivf` build
+filled and clustered it (`ready`, under the namespace's current reset), and by the scan,
+named `building`, until then. The read takes the scope's rows of the clusters nearest the
+query (the fresh tier, the emptied clusters and the probes of the serving generation, as
+many as its check settled on and the scan threshold allows; every row of the scope for a
+copy served as one cluster), folds them into one candidate per memory key at the nearer
+leg, and hands the keys to the fact statement as a graph's are, under the same
+candidate counts, refusals and fallbacks; the counts' base is the scope's value rows of
+the copy. A revised memory's old version keeps its copy row in its old cluster until the
+build deletes it, and is never served: the fact statement ranks the key's live head. A
+read that fails names the scan `failed` for 30 seconds, and while a process below the
+copies' migration is live the scan serves, named `unverified`. The chunk leg reads the
+namespace's chunk copy in `memory_chunk_ivf` the same way when its chunk build is
+`ready`.
 
 ### Raw turns beside memories
 
@@ -4280,12 +4299,15 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with two exceptions: the
+  removal the operator or a namespace's administrator asks for, with three exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
-  and a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
-  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)).
+  a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
+  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)), and a
+  person erasure erases, or scrubs the earlier versions of, the documents, memories and
+  shadow rows any writer derived from the person's items that quote the person's words
+  from those items ([derived rows](speaker-erasure.md#derived-rows)).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's

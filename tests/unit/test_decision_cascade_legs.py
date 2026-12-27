@@ -12,9 +12,10 @@ public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py).""
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -129,11 +130,20 @@ class _Store:
         async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
             return {k: self.stored.get(k, []) for k in keys}
 
+        async def unmarked(org: str, ns: str, key: str, edges: Any) -> bool:
+            return True
+
+        @contextlib.asynccontextmanager
+        async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+            yield
+
         from server.memory.app import handlers
 
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
         monkeypatch.setattr(acts.store, "edges_of_decisions", edges_of_decisions)
+        monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmarked)
+        monkeypatch.setattr(acts, "review_lease", lease)
         monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
         monkeypatch.setattr(handlers, "_retire_derived", retire_derived)
         monkeypatch.setattr(acts.webhooks, "announce", announce)
@@ -509,7 +519,9 @@ def _frozen_head(**over: Any) -> SimpleNamespace:
 
 async def _keep_by_rule(batch: acts.Batch) -> Verdict:
     """The verdict `decide` gives the batch's key (the extractor wrote its text), run."""
-    verdict = acts.verdict_of(batch, KEY, {KEY: "worker:knowledge-source-sync"}, set(), NOW)
+    verdict, _frozen = acts.verdict_of(
+        batch, KEY, {KEY: "worker:knowledge-source-sync"}, set(), NOW
+    )
     assert verdict is not None and verdict.action == "keep", verdict
     assert await acts.act(batch, KEY, verdict)
     return verdict
@@ -736,7 +748,7 @@ async def test_a_privacy_delete_tombstones_at_once_and_purges_once_the_mutations
 def _verdict_as_stored(head: Any, edge: LineageEdge) -> Verdict | None:
     """The next pass's verdict once an erasure scrub stamped `edge` above the read."""
     scrubbed = replace(edge, cause="erasure", quotes=(), section="", version=edge.version + 1)
-    return acts.verdict_of(_batch(head, [scrubbed], gone={"a.md"}), KEY, {}, set(), NOW)
+    return acts.verdict_of(_batch(head, [scrubbed], gone={"a.md"}), KEY, {}, set(), NOW)[0]
 
 
 @pytest.mark.asyncio
@@ -1223,7 +1235,7 @@ async def test_a_retry_with_no_head_left_follows_no_derived_edge(terms: _Terms) 
     terms.edges = [_into("note:m0", at=CREATED - timedelta(days=1))]
     terms.rows = {("acme", NS, "agent-x", "-", "-", "note:m0")}
     batch = _batch(None, [_edge("a.md", cause=TERMS)], gone={"a.md"}, causes={"a.md": (TERMS, T0)})
-    verdict = acts.verdict_of(batch, KEY, {}, set(), NOW)
+    verdict, _frozen = acts.verdict_of(batch, KEY, {}, set(), NOW)
     assert verdict == Verdict("delete", TERMS)
     assert await acts.act_deletes(batch, [(KEY, verdict)], NOW) == []
     assert terms.fake.named("edges_into") == [] and terms.fake.named("purge_derived") == []

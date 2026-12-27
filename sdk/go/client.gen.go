@@ -1850,6 +1850,9 @@ type DecisionStage = wire.DecisionStage
 // DecisionTotals is a model used by Loom operations.
 type DecisionTotals = wire.DecisionTotals
 
+// DecisionVersionOut is a model used by Loom operations.
+type DecisionVersionOut = wire.DecisionVersionOut
+
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
 
@@ -3901,6 +3904,9 @@ type LineageAuditEvent = wire.LineageAuditEvent
 
 // LineageCandidate is a model used by Loom operations.
 type LineageCandidate = wire.LineageCandidate
+
+// LineageOut is a model used by Loom operations.
+type LineageOut = wire.LineageOut
 
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
@@ -7195,6 +7201,9 @@ type TermsView = wire.TermsView
 
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis = wire.TestedHypothesis
+
+// TextCitation is a model used by Loom operations.
+type TextCitation = wire.TextCitation
 
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
@@ -10877,7 +10886,9 @@ func (s KnowledgeService) Catalog(ctx context.Context, opts ...Option[KnowledgeC
 }
 
 // CitationsCheck calls knowledge.citations.check.
-func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CitationsCheck(ctx context.Context, opts ...Option[KnowledgeCitationsCheckInput]) (*KnowledgeCitationsCheckOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -17163,10 +17174,10 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
+	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
-	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
+	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}, {"client_state", ""}, {"code_challenge", ""}, {"platform_user_hint", ""}, {"return_url", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
@@ -17213,6 +17224,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.get":                             {{"include_embedding_models", ""}, {"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.get_by_id":                       {{"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].valid_to", "valid_to_written"}},
+	"memory.list":                            {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.search":                          {{"entity_type", ""}, {"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
@@ -17226,15 +17238,24 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
+	"question.ask":                           {{"per_item_outcome", ""}, {"audience", "audience"}},
+	"question.answer":                        {{"per_item_outcome", ""}, {"dry_run", "dry_run"}, {"audience", "audience"}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"run.begin":                              {{"parent_run", "parent_run"}},
+	"run.complete":                           {{"per_item_outcome", ""}},
+	"run.intent":                             {{"per_item_outcome", ""}, {"audience", "audience"}},
+	"run.progress":                           {{"per_item_outcome", ""}},
 	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"entity_type", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}, {"as_of", ""}, {"bodies", ""}, {"body_budget_tokens", ""}, {"brute_force", ""}, {"collapse_sections", ""}, {"coverage", ""}, {"dedupe", ""}, {"fields", ""}, {"format", ""}, {"include_per_item", ""}, {"include_scoped", ""}, {"include_superseded", ""}, {"kinds_first", ""}, {"known_as_of", ""}, {"lexical_weight", ""}, {"literal", ""}, {"live", ""}, {"min_similarity", ""}, {"namespace_scope", ""}, {"narrow_spans", ""}, {"page", ""}, {"prefer", ""}, {"query", ""}, {"recipe", ""}, {"rerank", ""}, {"reviewed_only", ""}, {"rewrite", ""}, {"search_mode", ""}, {"sections", ""}, {"snippet_chars", ""}, {"tags", ""}, {"top_k", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"stewardship.assign":                     {{"dry_run", "dry_run"}, {"audience", "audience"}},
+	"task.complete":                          {{"per_item_outcome", ""}, {"audience", "audience"}},
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
+	"task.fail":                              {{"per_item_outcome", ""}, {"audience", "audience"}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"task.progress":                          {{"per_item_outcome", ""}, {"audience", "audience"}},
+	"task.wont_do":                           {{"per_item_outcome", ""}, {"audience", "audience"}},
 	"tracker.source.set_mapping":             {{"allow_address_ids", "store"}, {"store", "store"}, {"store_spec", "store"}},
 	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
 	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
@@ -17409,13 +17430,12 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.extraction_status":               {{"reply_offset", ""}},
 	"memory.extraction_status_mine":          {{"reply_offset", ""}},
 	"memory.health":                          {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.history":                         {{"reply_offset", ""}, {"audience", "audience"}},
+	"memory.history":                         {{"audience", "audience"}},
 	"memory.import_curated":                  {{"audience", "audience"}},
 	"memory.inspect":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.instructions_plan":               {{"audience", "audience"}},
 	"memory.keys":                            {{"reply_offset", ""}},
 	"memory.lineage":                         {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.list":                            {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.move":                            {{"audience", "audience"}},
 	"memory.outline":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.owner_report":                    {{"reply_offset", ""}},
@@ -17479,12 +17499,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"profile.render":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"profile.structured":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"profile_schema.get":                     {{"reply_offset", ""}},
-	"question.answer":                        {{"audience", "audience"}},
-	"question.ask":                           {{"audience", "audience"}},
 	"requirement.record":                     {{"audience", "audience"}},
 	"run.compare_revisions":                  {{"reply_offset", ""}},
 	"run.get":                                {{"reply_offset", ""}, {"audience", "audience"}},
-	"run.intent":                             {{"audience", "audience"}},
 	"run.list":                               {{"reply_offset", ""}, {"audience", "audience"}},
 	"run.reliance":                           {{"reply_offset", ""}, {"audience", "audience"}},
 	"run.revision_runs":                      {{"reply_offset", ""}},
@@ -17505,13 +17522,10 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.block":                             {{"audience", "audience"}},
 	"task.cancel":                            {{"audience", "audience"}},
 	"task.claim":                             {{"audience", "audience"}},
-	"task.complete":                          {{"audience", "audience"}},
 	"task.create":                            {{"audience", "audience"}},
 	"task.defer":                             {{"audience", "audience"}},
-	"task.fail":                              {{"audience", "audience"}},
 	"task.get":                               {{"reply_offset", ""}, {"audience", "audience"}},
 	"task.heartbeat":                         {{"audience", "audience"}},
-	"task.progress":                          {{"audience", "audience"}},
 	"task.pull":                              {{"audience", "audience"}},
 	"task.reassign":                          {{"audience", "audience"}},
 	"task.reopen":                            {{"audience", "audience"}},
@@ -17519,7 +17533,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.unblock":                           {{"audience", "audience"}},
 	"task.update":                            {{"audience", "audience"}},
 	"task.updates":                           {{"reply_offset", ""}, {"audience", "audience"}},
-	"task.wont_do":                           {{"audience", "audience"}},
 	"tracker.answer":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"tracker.binding":                        {{"reply_offset", ""}},
 	"tracker.component":                      {{"reply_offset", ""}, {"audience", "audience"}},

@@ -2490,6 +2490,8 @@ Find implementations with `query`.
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
 | `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
+| `allow_source_pick` | `bool` | `False` | With builtin:pick, allow a clear location question to use matching source definitions in one file before calling the pick model. |
+| `omit_pick_cause` | `bool` | `False` | With builtin:pick, request the ranking and confidence without the separate call that explains the cause. |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
 | `bodies` | `Literal['auto', 'none', 'preview', 'paths'] \| None` | `None` | paths or preview lines. auto gives source, none cards. |

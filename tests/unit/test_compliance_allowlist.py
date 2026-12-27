@@ -276,10 +276,10 @@ async def test_a_person_receipt_is_the_same_whatever_the_person_holds_out_of_vie
     from server.operations.base import Role
     from tests.unit import speaker_world as sw
 
-    async def no_waits(org: str, erasure_ids: list[str]) -> list[Any]:
+    async def no_waits(org: str, erasure_ids: list[str], **kw: Any) -> list[Any]:
         return []
 
-    monkeypatch.setattr(speaker_derived.waits_store, "derived_waits", no_waits)
+    monkeypatch.setattr(speaker_derived.waits_store, "derived_wait_counts", no_waits)
     exporter = AuthInfo(
         subject="dana@acme.com",
         org=sw.ORG,
@@ -413,6 +413,8 @@ _REGISTRY_BOT_KEYS = (
     "label",
     "audience_groups",
     "redirect_uris",
+    "public_client",
+    "client_id_url",
     "quota",
     "updated_by",
 )

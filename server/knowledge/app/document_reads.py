@@ -2065,12 +2065,18 @@ async def document_copy(
         return None
     if publish:
         source_publication.retain_document(plan, checked)
-    mirror, uri = checked.row.namespace, checked.row.source_uri
-    return checked.row, f"{mirror}/{uri.rpartition('#')[2]}"
+    return checked.row, copy_name(checked.row.namespace, checked.row.source_uri)
+
+
+def copy_name(mirror: str, stored_uri: str) -> str:
+    """The name `document_copy` gives the mirrored copy stored at `stored_uri` in
+    `mirror`, and `known_documents` takes: `<mirror>/<source id>`, the source id being the
+    text after the stored address's last `#`."""
+    return f"{mirror}/{stored_uri.rpartition('#')[2]}"
 
 
 def _copy_pair(source_uri: str, copy: str) -> tuple[str, str]:
-    """A mirrored copy's (mirror, source URI) pair from the name `document_copy` gives it."""
+    """A mirrored copy's (mirror, source URI) pair from its name (`copy_name`)."""
     mirror, _, source = copy.partition("/")
     return mirror, f"{source_uri}#{source}"
 
@@ -2100,9 +2106,12 @@ async def known_documents(
     return known
 
 
-async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Read an ordinary document for mining without preparing a mirror leg."""
-    return _get_output(await _ordinary_get_row(input), input.source_uri)
+async def ordinary_read(input: KnowledgeGetInput) -> tuple[KnowledgeGetOutput, DocumentRow | None]:
+    """Read an ordinary document for mining without preparing a mirror leg: the answer,
+    and the row it serves (None for none), whose label columns label what is mined from
+    it."""
+    row = await _ordinary_get_row(input)
+    return _get_output(row, input.source_uri), row
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:

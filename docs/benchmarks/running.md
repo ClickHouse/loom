@@ -658,9 +658,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
 loom suites submit bench/out/claims/results.json --namespace <ns> --apply
 ```
 
-It exits 2 with nothing written when the rows name no judge or two, or when the file
-holds several arms and `--arm` names none ([release-tier
-results](../features/regression-suites.md#release-tier-results)).
+It exits 2 with nothing written when the rows name no judge or two, when they judge one
+item and trial twice, or when the file holds several arms and `--arm` names none
+([release-tier results](../features/regression-suites.md#release-tier-results)).
 
 ### Replaying a ranking-neutral change
 
@@ -847,8 +847,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
 ```
 
 Each report records `questions_sha256`, the digest of every question's query, gold keys
-and kind in dataset order. `--compare-runs` exits 2 when the two digests differ, or when
-the reports read another `--top-k`; the path the dataset was read from is not compared.
+and kind in dataset order, with the `--top-k`, `--op` and `--namespace-scope` it read.
+`--compare-runs` exits 2 when the two digests differ, when the reports read another
+`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them; the path
+the dataset was read from is not compared.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
@@ -2657,25 +2659,25 @@ PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend
   --base-url http://localhost:7777 --out /tmp/decision_strata
 ```
 
-It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
-fails `check`, and when `--out` holds a run. It registers a bench namespace, reads
-`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once per run
-origin with that `origin` named. It refuses with exit 2, before it loads any item, when the
-deployment reads no file of a run origin's format or could not read the extractor that
-says so, when the review queue refuses a run origin, or when an answer names a field the
-run sent in `ignored_args`. It then uploads the items and reads each upload's ingest every
-30 seconds. The server serves no mining state of uploads, so once they are ingested the
-review queue, read with `origin` unset, must list a decision and read the same for
-`--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
-the namespace's spend past the cap, a failed ingest, a request that failed after its
-retries, or a decision served under an origin the run did not load or other than that of
-the item it was mined from, the run is `broken`, scores nothing and exits 2. However the
-run ends, it turns upload mining off, so a namespace kept with `--keep` mines nothing more.
-The run reads the spend after each upload and at each 30-second poll and sets no cap on the
-server, so it can pass the cap by what mining spends between two reads. It writes
-`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
-registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
-defaults to `LOOM_ORG`, else `bench`.
+It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when `--settle-s`
+is not below `--timeout-s`, when the gold set fails `check`, and when `--out` holds a run.
+It registers a bench namespace, reads `knowledge.formats`, turns upload mining on and reads
+`decision.review_queue` once per run origin with that `origin` named. It refuses with exit
+2, before it loads any item, when the deployment reads no file of a run origin's format or
+could not read the extractor that says so, when the review queue refuses a run origin, or
+when an answer names a field the run sent in `ignored_args`. It then uploads the items and
+reads each upload's ingest every 30 seconds. The server serves no mining state of uploads,
+so once they are ingested the review queue, read with `origin` unset, must list a decision
+and read the same for `--settle-s` (600), longer than the mining worker's period. Past
+`--timeout-s` (3600), with the namespace's spend past the cap, a failed ingest, a request
+that failed after its retries, or a decision served under an origin the run did not load or
+other than that of the item it was mined from, the run is `broken`, scores nothing and
+exits 2. However the run ends, it turns upload mining off, so a namespace kept with
+`--keep` mines nothing more. The run reads the spend after each upload and at each
+30-second poll and sets no cap on the server, so it can pass the cap by what mining spends
+between two reads. It writes `results.json` and `report.md` to `--out` and erases the
+namespace unless `--keep`, which registers it so the idle cleanup leaves it.
+`--origins meeting` runs one origin; `--org` defaults to `LOOM_ORG`, else `bench`.
 
 To gate a run and commit its result:
 

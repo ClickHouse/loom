@@ -430,6 +430,17 @@ def test_a_run_refuses_an_origin_whose_threads_it_cannot_load(
     )
 
 
+@pytest.mark.parametrize("settle", ["300", "600"])
+def test_a_paid_run_refuses_a_settle_it_could_never_reach_before_any_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    settle: str,
+) -> None:
+    assert _paid(tmp_path, monkeypatch, Refusing(), "--settle-s", settle, "--timeout-s", "300") == 2
+    assert f"--settle-s {settle} is not below --timeout-s 300" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("extra", "token", "message"),
     [
@@ -560,7 +571,7 @@ def test_a_run_past_its_timeout_is_broken_and_scores_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     server = FakeServer(SERVED["rows"], ingest="running")
-    assert _paid(tmp_path, monkeypatch, server, "--timeout-s", "90") == 2
+    assert _paid(tmp_path, monkeypatch, server, "--settle-s", "60", "--timeout-s", "90") == 2
     results = json.loads((tmp_path / "out" / "results.json").read_text())
     assert results["state"] == "broken" and results["reason"] == "timeout"
     assert {o: e["state"] for o, e in results["origins"].items()} == {
@@ -624,7 +635,10 @@ def test_a_broken_run_names_the_upload_mining_it_could_not_turn_off(
     asyncio.run(b._stop_mining(server, ctx))
     off = {"org": "acme", "namespace": "bench-ns", "mine_uploads": False}
     assert server.calls == [("collection.settings_set", off)]
-    assert "upload mining is still on in bench-ns: connection refused" in capsys.readouterr().err
+    assert (
+        "could not turn upload mining off in bench-ns: connection refused"
+        in capsys.readouterr().err
+    )
 
 
 @pytest.mark.parametrize(
@@ -765,6 +779,17 @@ def test_a_server_that_cannot_run_what_the_run_sends_refuses_it_before_any_item_
     assert not (tmp_path / "out" / "results.json").exists()
 
 
+def test_a_kept_run_whose_setup_is_refused_turns_mining_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # The queue refuses a run origin after the setup turned upload mining on.
+    server = FakeServer([], queue_origins=("meeting", "chat"))
+    assert _paid(tmp_path, monkeypatch, server, "--origins", "meeting,document", "--keep") == 2
+    assert server.uploads == []
+    op, body = server.calls[-1]
+    assert (op, body["mine_uploads"]) == ("collection.settings_set", False)
+
+
 def test_a_deployment_with_no_markdown_extractor_still_runs_meetings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
@@ -850,6 +875,38 @@ def test_the_http_client_retries_a_5xx_and_waits_out_a_rate_limited_upload(
     assert waits == [2.0, _http.backoff_5xx_s(0)]
     assert seen[1].content == b"WEBVTT\n" and seen[1].url.params["filename"] == "meeting-1.vtt"
     assert seen[1].headers["authorization"] == "Bearer admin-token"
+
+
+def test_the_http_client_sends_a_retried_call_again_under_its_own_idempotency_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 502 after the server queued the ingest: the retry replays its answer, and the next
+    call is another call."""
+    answers = [
+        httpx.Response(502),
+        httpx.Response(200, json={"ingestion_id": "job-1"}),
+        httpx.Response(200, json={"ingestion_id": "job-2"}),
+    ]
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answers.pop(0)
+
+    async def wait(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(_http.asyncio, "sleep", wait)
+
+    async def run() -> list[Any]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = b.HttpClient(http, "http://loom.example", "admin-token")
+            body = {"upload_id": "up-1"}
+            return [await client.call("knowledge.ingest", body) for _ in range(2)]
+
+    assert asyncio.run(run()) == [{"ingestion_id": "job-1"}, {"ingestion_id": "job-2"}]
+    first, retry, second = (r.headers.get("idempotency-key") for r in seen)
+    assert first and first == retry and second and second != first
 
 
 def test_webvtt_times_each_turn_from_the_first_with_its_speaker(data: b.Dataset) -> None:

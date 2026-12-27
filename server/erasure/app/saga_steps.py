@@ -128,6 +128,7 @@ from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
+from server.settings import settings
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
@@ -317,8 +318,26 @@ async def _step_delete_change_requests_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
     """The rows of the user's runs: those filed under the user id, and those whose person
-    is one of the user's spellings (`CODE_CALLER`)."""
+    is one of the user's spellings (`CODE_CALLER`); and the lines kept for the user under
+    any of those spellings on other runs' rows, blanked."""
     return await ledger_steps.delete_run_ledger_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
+    """The task events filed under the user id and the events of the questions kept for
+    the user, and the lines kept for the user on other events, blanked, under any spelling
+    the directory ties to them."""
+    return await ledger_steps.delete_task_events_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_agent_runs_by_user(org: str, user_id: str) -> int:
+    """The runs filed under the user id, and the lines kept for the user under any
+    spelling the directory ties to them on other runs, blanked."""
+    return await ledger_steps.delete_agent_runs_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
 
@@ -670,6 +689,8 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
 
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
+# not a setting: the wait between two reads of the purge tables' mutations
+_PURGE_POLL_S: Final = 1.0
 
 
 async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
@@ -679,17 +700,20 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     (`steps_proven.proven_records`), purged with every version, copy and search row
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
     version at, in either store, stays. A key a purge leaves unconfirmed is purged again
-    once the purge's own mutations, which carry the step's tag, finish, each waited for up
-    to `erasure_mutation_wait_s` (`_own_mutations_waited`). With none of them left, a
-    mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
-    whose attempt the saga gives back); with none of those either, the step purges once
-    more, then fails, and the saga runs it again, which finds the key by its history."""
+    once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
+    which carry the step's tag, and any other writer's, behind which it sends none of its
+    own. A run waits for them up to `erasure_mutation_wait_s` in all, then fails with
+    `MutationsAhead`, whose attempt counts: a mutation that keeps failing, or other
+    writers' that never leave the tables idle, end the saga abandoned for a person to see.
+    With none of them left, the step purges once more, then fails, and the saga runs it
+    again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
         return 0
     saga, _ = current_saga()
     tag = step_tag()
+    deadline = time.monotonic() + settings.erasure_mutation_wait_s
     left, idle = every, False
     while True:
         done = await decision_purge.purge_keys(
@@ -706,28 +730,30 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         left = sorted(set(left) - set(done))
         if not left:
             return len(every)
-        if await _own_mutations_waited(tag):
-            idle = False
-            continue
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
-        if await decision_purge.mutations_running():
-            raise MutationsAhead(f"{unconfirmed}: another writer's mutation runs first")
-        if idle:
+        if time.monotonic() >= deadline:
+            raise MutationsAhead(f"{unconfirmed} within the step's wait for mutations")
+        if await _mutations_waited(tag, deadline):
+            idle = False
+        elif idle:
             raise RuntimeError(unconfirmed)
-        idle = True
+        else:
+            idle = True
 
 
-async def _own_mutations_waited(tag: str) -> bool:
-    """Whether a mutation carrying the step's `tag` was pending on a purge table; each
-    such table's is waited out (`wait_for_saga_mutations`). Outside a saga a mutation
-    carries no tag, so none is the step's."""
-    if not tag:
-        return False
+async def _mutations_waited(tag: str, deadline: float) -> bool:
+    """Whether a mutation on a purge table held the purge back, each waited for until
+    `deadline`: the step's own, which carry its `tag` (`wait_for_saga_mutations`), then
+    any other writer's, a poll every `_PURGE_POLL_S`. Outside a saga a mutation carries no
+    tag, so none is the step's."""
     waited = False
-    for table in decision_purge.MUTATION_TABLES:
+    for table in decision_purge.MUTATION_TABLES if tag else ():
         if await find_pending_mutation(table, tag) is not None:
-            await wait_for_saga_mutations(table)
+            await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
             waited = True
+    while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
+        await asyncio.sleep(min(_PURGE_POLL_S, wait))
+        waited = True
     return waited
 
 
@@ -764,8 +790,9 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
-    """The reminder tasks whose brief names the user and the questions addressed to them
-    or posted by their token, under every spelling the directory ties to them."""
+    """The reminder tasks whose brief names the user and the questions addressed to them,
+    posted by their token or kept for them, under every spelling the directory ties to
+    them, and the answers and lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -2200,6 +2227,60 @@ async def _step_drop_memory_chunk_vectors_by_ns(
     )
 
 
+# The indexes whose `ivf` builds fill the memory copies: each stamps its fills on its own
+# `build` row.
+_MEMORY_COPY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX)
+
+
+async def _step_delete_memory_copies_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory copies (`loom.memory_ivf`, `loom.memory_chunk_ivf`) and memory
+    centroids of every namespace whose copies hold a row of the user, or a row in the
+    namespace of a memory row of the user (`steps_index_vectors.memory_copy_namespaces_of_user`),
+    whole, as `_drop_index_by_user` drops an index. Every fill of the org is waited out
+    first, so a batch that read a row before the steps that removed it has committed.
+    Then a reset marks the delete as to come: it stops the namespaces' `ivf` builds, and
+    every read of their clusters (`domain.clustered_reset`) once `SEARCH_HOLD_SECONDS`
+    passed for a read of the state before it. A fill or training stamped before the
+    reset is waited out again, then the rows and centroids go, and a second reset begins
+    each build again from the rows the erasure left. A saga that stopped between the
+    resets finds its namespaces by the first one."""
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, None, sleep)
+    namespaces = sorted(
+        {
+            *await index_vector_steps.memory_copy_namespaces_of_user(org, user_id),
+            *await index_state.pending_drops(MEMORY_INDEX, org),
+        }
+    )
+    if not namespaces:
+        return 0
+    await index_state.request_reset(
+        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
+    )
+    await sleep(SEARCH_HOLD_SECONDS)
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, namespaces, sleep)
+    deleted = await memory_steps.delete_memory_copies(org, namespaces)
+    await index_state.request_reset(
+        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
+    )
+    return deleted
+
+
+async def _step_delete_memory_copies_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory copies and memory centroids, once no fill of its `ivf`
+    builds begun before the steps that removed its memories can write a row back. Its
+    state goes with `memory_vectors.drop`."""
+    names = namespaces_of(namespace)
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, names, sleep)
+    return await memory_steps.delete_memory_copies(org, namespace)
+
+
 async def _step_drop_entity_class_vectors_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -2477,7 +2558,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
-    ("tasks.delete", ledger_steps.delete_task_events_by_user),
+    ("tasks.delete", _step_delete_task_events_by_user),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
     ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
@@ -2499,7 +2580,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
-    ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    ("agent_runs.delete", _step_delete_agent_runs_by_user),
     # Under the Postgres authority, the run ids the user's begins claimed and never released.
     ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_user),
     ("run_ledger.delete", _step_delete_run_ledger_by_user),
@@ -2643,6 +2724,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The memory chunk index's partitions, after the step that removes the chunks they
     # are copies of, and before `memory.retire`, whose rows name the namespaces.
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
+    # The memory copies of `ivf` scopes, once both kinds of row they copy are gone, and
+    # before `memory.retire`, whose rows name the namespaces.
+    ("memory_copies.delete", _step_delete_memory_copies_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
@@ -2891,7 +2975,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     # Before the memory index's drop, which deletes the state both indexes keep: the
-    # chunk index's wait reads its `build` row.
+    # waits of the memory copies and the chunk index read their `build` rows.
+    ("memory_copies.delete", _step_delete_memory_copies_by_ns),
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),

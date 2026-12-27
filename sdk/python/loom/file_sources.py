@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import pairwise
 from math import log
+from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
     _QUESTION_START,
     _checked_files,
+    _locations,
     _ordered_anchors,
     _root,
     repository_path,
@@ -39,6 +44,10 @@ _TOTAL_BYTES = 4 * 1024 * 1024
 _FILE_TERMS = 65_536
 _TOTAL_TERMS = 524_288
 _VOCABULARY = 65_536
+_MEMO_WORDS = 2048
+_MEMO_CHARACTERS = 32
+_MEMO_TERMS = 4
+_Spelling = tuple[tuple[bytes, ...], bytes | None]
 _WINDOW = 48
 _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
@@ -207,6 +216,54 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     return parts, modifiers
 
 
+class _SourceQuery(NamedTuple):
+    parts: list[tuple[bytes, ...]]
+    modifiers: set[bytes]
+    terms: list[bytes]
+    anchor: str
+    prose: str
+
+
+def _source_query(query: str) -> _SourceQuery | None:
+    """Check the single-file question before reading any source."""
+    if len(query) > 256 or not query.isprintable() or not _question(query):
+        return None
+    parts, modifiers = _parts(query)
+    terms = sorted({term for part in parts for term in part})
+    anchors = set(_ordered_anchors(query))
+    # Exempt only the grammatical occurrence. A later "when I is set" still counts.
+    prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+    anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
+    if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        return None
+    anchor = next(iter(anchors), "")
+    if anchor and len(set(terms).difference(_terms(anchor))) < 2:
+        return None
+    return _SourceQuery(parts, modifiers, terms, anchor, prose)
+
+
+def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
+    stages = _stages(query)
+    if not stages:
+        return None
+    left, right = (set(_terms(stage)) for stage in stages)
+    # Each file must support two terms and add something to the other stage.
+    if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
+        return None
+    return left, right
+
+
+def _can_use_single(query: str, paths: tuple[str, ...]) -> bool:
+    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
+
+
+def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
+    # A live pair can use source even when a single-file hint cannot.
+    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+        return True
+    return _can_use_single(query, paths)
+
+
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
     """Check metadata before the caller supplies any file content."""
     total = 0
@@ -233,7 +290,13 @@ class _Document:
     names: frozenset[bytes]
 
 
-def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Document | None:
+def _literal(word: str) -> bytes | None:
+    return _digest("@" + word) if _SPELLED.search(word) else None
+
+
+def _document(
+    module: Topic, text: str, names: set[str], remaining: int, memo: dict[str, _Spelling]
+) -> _Document | None:
     if type(text) is not str or len(text) > _FILE_BYTES or "\x00" in text:
         return None
     try:
@@ -245,14 +308,24 @@ def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Doc
     length = 0
     for token in _IDENTIFIER.finditer(text):
         start = length
-        for term in _terms(token[0]):
+        word = token[0]
+        entry = memo.get(word)
+        # Stream large identifiers and new spellings once the table fills.
+        if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
+            terms = tuple(_terms(word))
+            entry = terms, _literal(word) if terms else None
+            if len(terms) <= _MEMO_TERMS:
+                memo[word] = entry
+        for term in entry[0] if entry is not None else _terms(word):
             if length >= remaining or length >= _FILE_TERMS:
                 return None
             positions[term].append(length)
             length += 1
         # Keep exact spellings out of the word counts. They can veto a match.
-        if start < length and _SPELLED.search(token[0]):
-            positions[_digest("@" + token[0])].append(start)
+        if start < length:
+            literal = entry[1] if entry is not None else _literal(word)
+            if literal is not None:
+                positions[literal].append(start)
     return _Document(
         module.path,
         length,
@@ -282,8 +355,12 @@ def source_catalog(
     total = 0
     documents = []
     frequency: Counter[bytes] = Counter()
+    # Reuse hashes across files in this checkout. Never retain source words in the catalog.
+    memo: dict[str, _Spelling] = {}
     for module in catalog._modules:
-        doc = _document(module, sources[module.path], names[module.path], _TOTAL_TERMS - total)
+        doc = _document(
+            module, sources[module.path], names[module.path], _TOTAL_TERMS - total, memo
+        )
         if doc is None:
             return None
         total += doc.length
@@ -291,6 +368,7 @@ def source_catalog(
         if len(frequency) > _VOCABULARY:
             return None
         documents.append(doc)
+    del memo
     count = len(documents)
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)
@@ -347,6 +425,130 @@ class _Match:
     score: float
     lead: float
     supported: bool
+
+
+class _Pair(NamedTuple):
+    paths: tuple[str, ...]
+    stages: tuple[set[bytes], set[bytes]]
+    anchors: set[str]
+
+
+def _pair_request(
+    catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+) -> _Pair | None:
+    """Reject a pair using only the declarations and the existing live reply."""
+    if org != catalog.org or namespace != catalog.namespace or not (stages := _stage_terms(query)):
+        return None
+    files = _checked_files(namespace, preview)
+    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+        return None
+    paths = _locations(query, tuple(files)[:2])
+    if not paths:
+        return None
+    if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
+        return None
+    if files.keys() - {module.path for module in catalog._modules}:
+        return None
+    anchors = set(_ordered_anchors(query))
+    anchors.update(name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners)
+    for name in anchors:
+        # A declaration outside the pair can own a named operation.
+        owners = catalog._matches(name)
+        if ("." in name and not owners) or any(d.path not in paths for d in owners):
+            return None
+    return _Pair(paths, stages, anchors)
+
+
+class _SourceRead(NamedTuple):
+    # Async futures cannot carry StopIteration. Deliver errors to callers directly
+    # so a cancelled waiter also leaves no unobserved exception on its loop.
+    local: SourceCatalog | None = None
+    error: BaseException | None = None
+
+    def unwrap(self) -> SourceCatalog | None:
+        if self.error is not None:
+            raise self.error
+        return self.local
+
+
+class DeferredSources:
+    """Build one complete source catalog when the first eligible lookup needs it."""
+
+    def __init__(
+        self,
+        catalog: FileCatalog,
+        paths: tuple[str, ...],
+        read: Callable[[str, tuple[str, ...]], Mapping[str, str]],
+    ) -> None:
+        self._catalog = catalog
+        self._paths = paths
+        self._read = read
+        self._lock = Lock()
+        self._local: SourceCatalog | None = None
+        self._pending: Future[_SourceRead] | None = None
+
+    def _load(self, loop: asyncio.AbstractEventLoop | None = None) -> Future[_SourceRead]:
+        # Synchronous callers and different event loops can share one read.
+        with self._lock:
+            if self._pending is not None:
+                return self._pending
+            pending: Future[_SourceRead] = Future()
+            if self._local is not None:
+                pending.set_result(_SourceRead(self._local))
+                return pending
+            self._pending = pending
+        if loop is None:
+            self._build(pending)
+        else:
+            try:
+                loop.run_in_executor(None, copy_context().run, self._build, pending)
+            except BaseException as error:  # noqa: BLE001 — release waiters if submission fails
+                self._finish(pending, _SourceRead(error=error))
+        return pending
+
+    def _build(self, pending: Future[_SourceRead]) -> None:
+        commit = self._catalog.commit
+        try:
+            texts = self._read(commit, self._paths)
+            local = self._catalog.with_sources(texts, expected_commit=commit)
+        except BaseException as error:  # noqa: BLE001 — deliver the reader failure to every waiter
+            self._finish(pending, _SourceRead(error=error))
+        else:
+            self._finish(pending, _SourceRead(local))
+
+    def _finish(self, pending: Future[_SourceRead], result: _SourceRead) -> None:
+        with self._lock:
+            self._local = result.local
+            self._pending = None
+        pending.set_result(result)
+
+    def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
+        """Read locally for a single file. A pair must first pass the live checks."""
+        if self._local is not None:
+            return self._local.shortlist(query, expected_commit=expected_commit)
+        if type(query) is not str or expected_commit != self._catalog.commit:
+            return ()
+        query = query.strip()
+        if not query or len(query) > 256:
+            return ()
+        paths = self._catalog.shortlist(query, expected_commit=expected_commit)
+        if paths or not _can_use_single(query, self._paths):
+            return paths
+        local = self._load().result().unwrap()
+        return local.shortlist(query, expected_commit=expected_commit) if local else ()
+
+    async def _preview_pair(
+        self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+    ) -> tuple[str, ...]:
+        request = _pair_request(self._catalog, query, org, namespace, preview)
+        if not request:
+            return ()
+        local = self._local
+        if local is None:
+            pending = asyncio.wrap_future(self._load(asyncio.get_running_loop()))
+            result = await asyncio.shield(pending)
+            local = result.unwrap()
+        return local._confirm_pair(query, request) if local else ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,7 +633,12 @@ class SourceCatalog:
             target = _DEFINITION_TARGET.match(query)
             if len(definition) != 1 or target is None:
                 return False
-            names.add(target[1] or target[2])
+            name = target[1] or target[2]
+            if definition[0].lower().startswith("implement") and self.catalog._contract_at(
+                winner.path, name
+            ):
+                return False
+            names.add(name)
         for name in names:
             rows = self.catalog._matches(name)
             if (definition and not rows) or any(d.path != winner.path for d in rows):
@@ -473,9 +680,11 @@ class SourceCatalog:
         support = score(best.doc)
         return all(support > _LEAD * score(r.doc) for r in rivals)
 
-    def _corroborated(self, pair: tuple[_Document, _Document], stages: tuple[str, str]) -> bool:
+    def _corroborated(
+        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]]
+    ) -> bool:
         """Both operations need support. An unrelated edge cannot establish a handoff."""
-        left, right = (set(_terms(stage)) for stage in stages)
+        left, right = stages
 
         def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
             hits = part & doc.positions.keys()
@@ -510,17 +719,11 @@ class SourceCatalog:
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
-        catalog = self.catalog
-        if org != catalog.org or namespace != catalog.namespace or not (stages := _stages(query)):
-            return ()
-        files = _checked_files(namespace, preview)
-        if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
-            return ()
-        paths = tuple(files)[:2]
-        if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
-            return ()
-        if files.keys() - {doc.path for doc in self._documents}:
-            return ()
+        request = _pair_request(self.catalog, query, org, namespace, preview)
+        return self._confirm_pair(query, request) if request else ()
+
+    def _confirm_pair(self, query: str, request: _Pair) -> tuple[str, ...]:
+        paths, stages, anchors = request
         words = tuple(_terms(query))
         terms = sorted(set(words))
         adjacent = {(a, b) for a, b in pairwise(words) if a != b}
@@ -533,15 +736,7 @@ class SourceCatalog:
         pair = ranked[0].doc, ranked[1].doc
         if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
             return ()
-        anchors = set(_ordered_anchors(query))
-        anchors.update(
-            name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners
-        )
         for name in anchors:
-            # A declaration outside the pair can own a named operation.
-            owners = catalog._matches(name)
-            if ("." in name and not owners) or any(d.path not in paths for d in owners):
-                return ()
             for part in name.split("."):
                 if _SPELLED.search(part) and all(
                     _digest("@" + part) not in d.positions for d in pair
@@ -555,17 +750,12 @@ class SourceCatalog:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or len(query) > 256 or not query.isprintable() or not _question(query):
+        if paths:
             return paths
-        parts, modifiers = _parts(query)
-        terms = sorted({term for part in parts for term in part})
-        anchors = set(_ordered_anchors(query))
-        # Exempt only the grammatical occurrence. A later "when I is set" still counts.
-        prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
-        anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
-        if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        request = _source_query(query)
+        if request is None:
             return ()
-        anchor = next(iter(anchors), "")
+        parts, modifiers, terms, anchor, prose = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}
@@ -588,5 +778,5 @@ class SourceCatalog:
         if all(
             best.passage >= r.passage and best.score > best.lead * r.score for r in rivals
         ) or self._owner(best, rivals, parts, terms):
-            return (best.doc.path,)
+            return _locations(query, (best.doc.path,))
         return ()

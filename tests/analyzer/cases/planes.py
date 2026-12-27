@@ -31,7 +31,16 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
 from server.memory.domain.clean_up import GROUPS
-from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
+from server.tasks.store.rows import NONE_LEFT_OUT, LeftOut
+from tests.analyzer.cases._common import (
+    AGENT,
+    MODEL,
+    NS,
+    ORG,
+    SMALL_VEC,
+    decision_filter,
+    rows_by_substring,
+)
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
 
@@ -1004,8 +1013,8 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     the delete of the generations below the serving one."""
     import numpy as np
 
+    from server.core.vectors.index import vector_centroids
     from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
-    from server.knowledge.store import vector_centroids
     from server.knowledge.store import vector_copy as C
 
     centres = (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32))
@@ -1034,12 +1043,74 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
 
 
+async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a memory coded copy, `loom.memory_ivf` or `loom.memory_chunk_ivf`
+    (`copy`): a search's candidates of the probed clusters, codes first and at full
+    precision, and a recall check's of every cluster; the count of a scope's or the
+    namespace's rows and of those a search's identity terms keep; the build's back-fill
+    count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
+    recall sample and exact neighbours; the count of the dead rows, their keys and their
+    delete by key, applied before it returns or after; and the sweep's reads and delete
+    of a namespace's rows."""
+    from server.memory.store import vector_copy as C
+
+    facts = c["copy"] == "facts"
+    copy = C.FACTS if facts else C.CHUNKS
+    span = {"model": MODEL, "after": "", "upto": ""}
+    for cids, exact in (([1, 2], False), ([1, 2], True), (None, True)):
+        await C.candidates(
+            copy,
+            ORG,
+            NS,
+            model=MODEL,
+            vector=[0.0] * 8,
+            cids=cids,
+            count=40,
+            multiplier=None if exact else 4.0,
+            seconds=1,
+            scope="private",
+            exact=exact,
+            ch=ch,
+        )
+    if facts:
+        await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
+        key: tuple[Any, ...] = ("private", "a", "-", "-", "k", 3, "value")
+        of: tuple[Any, ...] = ("private", "a", "-", "-", "k")
+    else:
+        await C.chunk_rows(ORG, NS, model=MODEL, ch=ch)
+        await C.chunk_kept(
+            ORG,
+            NS,
+            model=MODEL,
+            terms=["agent = {agent:String}"],
+            params={"agent": "a"},
+            ch=ch,
+        )
+        key = ("s", 1, "a" * 64, 1)
+        of = ("s", 1, "a" * 64)
+    await C.missing(copy, ORG, NS, **span)
+    await C.fill(copy, ORG, NS, **span, rows=10)
+    await C.cluster_sizes(copy, ORG, NS, model=MODEL, ch=ch)
+    await C.rewrite_rows(copy, ORG, NS, model=MODEL, dim=8, ids=(1, 4), rows=10, ch=ch)
+    await C.held_in_range(copy, ORG, NS, model=MODEL, ids=(1, 4), keys=[key], ch=ch)
+    await C.delete_moved(copy, ORG, NS, model=MODEL, moved=[(0, key)], ch=ch)
+    await C.recall_sample(copy, ORG, NS, model=MODEL, dim=8, leg="value", vectors=10, seed=1, ch=ch)
+    await C.exact_neighbours(copy, ORG, NS, model=MODEL, of=of, vector=[0.0] * 8, count=10, ch=ch)
+    await C.counts(copy, ORG, NS, model=MODEL)
+    await C.dead_keys(copy, ORG, NS, model=MODEL, scope="private")
+    dead = [key[1:6]] if facts else [key]
+    for wait in (True, False):
+        await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead, wait=wait)
+    await C.namespaces(copy, after=C.FIRST_NAMESPACE)
+    await C.delete_namespace(copy, ORG, NS)
+
+
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Two centroid generation statements of an `ivf` build (`vector_ivf_build`): whether
     the generation it trained is still stored, which an erasure may have deleted, and the
     delete of the generations below one but the serving one (`keep`). Their reads of a
     generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
-    from server.knowledge.store import vector_centroids
+    from server.core.vectors.index import vector_centroids
 
     await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
     await vector_centroids.delete_generations_below(
@@ -1536,6 +1607,14 @@ async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_documents.head_revisions = real  # type: ignore[assignment]
 
 
+async def _live_uris_by_link(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A draft citation check's lookup of documents by source link: a scan of the
+    namespace with no FINAL, then a FINAL read keyed by the addresses it matched."""
+    from server.knowledge.store import documents as D
+
+    await D.live_uris_by_link(ORG, NS, ["https://example.com/a", "https://example.com/b"], ch=ch)
+
+
 async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Stewardship's read of a document target's head, then the read that returns a
     deleted head too. Under the Postgres authority both read deleted rows and then ask
@@ -1630,6 +1709,7 @@ async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
+    from server.memory.store import ask_precedents as P
     from server.memory.store import blacklist as B
     from server.memory.store import conflicts as C
     from server.memory.store import lifecycle as L
@@ -1686,6 +1766,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
+    # The classes of a stored answer's typed records, which memory.ask reads beside the
+    # marks before retrieval: by memory key, and by id for a record that names no key.
+    await P.record_classes(ORG, [NS], ["k1", f"record:ticket:{_UUID}"], ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
@@ -1905,6 +1988,7 @@ async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
         TagFilter(("ops", "infra"), "folded_all") if w else None,
         {"include_duplicates": w, "include_superseded": w, "include_proposed": w},
         {"ref_states": None, "id_prefix": ""},
+        None,
     )
 
 
@@ -1930,6 +2014,33 @@ async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         ids,
+        None,
+    )
+
+
+async def _list_decision_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list's decision filter in the page, its count and the score order: the origin
+    semi-join on the lineage edges, for a mined origin and for `recorded` (no edge), a
+    person's tag group, and the said-time window."""
+    from server.knowledge.domain.date_range import date_range
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import _list_by_score
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    week = date_range(_DT, _DT + _dt.timedelta(days=7)) if c["window"] else None
+    found = decision_filter(c["decision"], week)
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    decisions = {"memory_type": "decision", "decision_filter": found}
+    await list_by_namespace(
+        every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **decisions
+    )
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **decisions)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score", memory_type="decision"),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
+        found,
     )
 
 
@@ -2269,8 +2380,10 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     bloom reads), the open questions of the runs `run.active` lists, a namespace's open
     questions for its caller and the counts of several namespaces (both by the question
     inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
-    wait on a person (by the whole key), `task.list` and `task.counts` with `for_me`, and
-    the decision record versions a served answer reads."""
+    wait on a person and the labelled lines of a cursor page's tasks (each by the whole
+    key), `task.list` with `for_me` and with refused labelled lines left out by set and
+    every one, `task.counts` with `for_me` and the labelled lines it subtracts per item
+    set and per group, and the decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
@@ -2283,8 +2396,12 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     task_id = "00000000-0000-4000-8000-000000000001"
     await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
     await repo.task_waits(ORG, [("work", task_id)], ch=ch)
-    await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
+    await repo.task_line_sets(ORG, [("work", task_id)], ch=ch)
+    for left in (NONE_LEFT_OUT, LeftOut((7, 9)), LeftOut(every=True)):
+        await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch, left_out=left)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.labelled_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.labelled_counts(ORG, inbox=f"questions-{NS}", me=me, per_set=False, ch=ch)
     await records.decision_record_versions(
         ORG, NS, [("decision:k", "00000000-0000-4000-8000-000000000002")], ch=ch
     )
@@ -3256,6 +3373,9 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, ch=ch)
+    # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
+    await store.keys_of_origin(ORG, NS, ["k1"], "chat", ch=ch)
+    await store.keys_of_origin(ORG, NS, ["k1"], "recorded", ch=ch)
     await store.edge_namespaces(refused=["x"], ch=ch)
     await store.extractor_namespaces(refused=["x"], ch=ch)
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
@@ -5316,6 +5436,14 @@ def cases() -> list[Case]:
             {"state": (False, True), "marker": (False, True)},
         )
     )
+    out.append(
+        Case(
+            "memory_list_decision_filters",
+            "server.memory.app.query",
+            _list_decision_filters,
+            {"decision": ("", "chat", "recorded", "person"), "window": (False, True)},
+        )
+    )
     out += [
         Case(
             "conversation_repo",
@@ -5370,8 +5498,14 @@ def cases() -> list[Case]:
         Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
         Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
         Case(
+            "memory_vector_copy",
+            "server.memory.store.vector_copy",
+            _memory_vector_copy,
+            {"copy": ("facts", "chunks")},
+        ),
+        Case(
             "vector_centroids.build_generations",
-            "server.knowledge.store.vector_centroids",
+            "server.core.vectors.index.vector_centroids",
             _ivf_build_generations,
             {},
         ),
@@ -5429,6 +5563,12 @@ def cases() -> list[Case]:
             "server.knowledge.store.documents",
             _revision_heads,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "knowledge_live_uris_by_link",
+            "server.knowledge.store.documents",
+            _live_uris_by_link,
+            {},
         ),
         Case(
             "knowledge_document_heads",

@@ -1210,7 +1210,8 @@ async def _accessible_roles(
     from server.core.naming import present
 
     namespaces = await resolve_my_namespaces(org)
-    gate = CachedGate(auth, org)
+    # An unverified refusal is heard by `noting_failures`, which answers 503.
+    gate = CachedGate(auth, org, hides_answer=False)
 
     if wildcard_role is not None and auth.write_namespaces:
         seen = set(namespaces)
@@ -1308,7 +1309,9 @@ async def _held_roles(
     as if no role were held (`fail_closed.noting_failures`): a role left out there may be
     one the token holds."""
     try:
-        held, cut = await noting_failures(_resolve_held_roles(CachedGate(auth, org), namespaces))
+        # An unverified refusal is heard by `noting_failures` and named in `degraded`.
+        gate = CachedGate(auth, org, hides_answer=False)
+        held, cut = await noting_failures(_resolve_held_roles(gate, namespaces))
     except Exception as e:  # noqa: BLE001 — the list answers without the token roles
         logging.getLogger(__name__).warning(
             "namespace.list_mine: token roles unread (%s); none served", e
@@ -1338,7 +1341,8 @@ async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:
         if auth is None:  # no sign-in: the grant rows' roles decide
             publishing = [r for r in active if r.role in ("writer", "admin")]
         else:
-            gate = CachedGate(auth, org)
+            # The rows are listed either way; this picks which carry the review counts.
+            gate = CachedGate(auth, org, hides_answer=False)
             # one registry read answers a platform admin's checks of the rows no grant covers
             with repositories_read_once([r.namespace for r in active]):
                 publishing = [r for r in active if await gate.admits(r.namespace, Role.WRITER)]

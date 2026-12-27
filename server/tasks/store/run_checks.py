@@ -30,6 +30,8 @@ RUN_CHECK_COLUMNS: tuple[str, ...] = (
     "command",
     "result",
     "summary",
+    "item_set_id",
+    "kept_person",
     "requirement",
     "source",
     "subagent",
@@ -38,10 +40,10 @@ RUN_CHECK_COLUMNS: tuple[str, ...] = (
     "recorded_at",
     "version",
 )
-# The columns `recent` answers: a check as `run.get` lists it.
+# The columns `recent` answers: a check as `run.get` lists it, with the line of its texts.
 _RECENT = (
     "check_id, name, command, result, summary, requirement, source, subagent, ran_at, "
-    "duration_ms, actor"
+    "duration_ms, actor, item_set_id, kept_person"
 )
 # The newest results of one check name the summaries read folds into its streaks.
 SUMMARY_DEPTH = 50  # not a setting: the window every reader's streaks are computed over

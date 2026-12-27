@@ -96,6 +96,7 @@ from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index import vector_centroids
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
@@ -215,7 +216,6 @@ from server.knowledge.store import (
     source_retirements,
     speaker_matches,
     transcribed_audio,
-    vector_centroids,
     vector_copy,
     vector_recentre,
 )
@@ -290,6 +290,7 @@ from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
+from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
@@ -661,7 +662,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         ),
         principals={},
         code_logins=("read-before",),
-        _person_keys=None,
+        owner_keys=None,
         code_namespaces=lambda: ["docs"],
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
@@ -704,7 +705,7 @@ def _speaker_run(*listed: str) -> speaker_saga.SpeakerRun:
     it reads holds nothing). Her code login and person keys were read before."""
     req = sw.request(selection={sw.NS: {uri: ["Ana Ruiz"] for uri in listed}})
     return dataclasses.replace(
-        sw.run_of(sw.stored(req)), code_logins=("ana",), _person_keys=frozenset({"pk-1"})
+        sw.run_of(sw.stored(req)), code_logins=("ana",), owner_keys=frozenset({"pk-1"})
     )
 
 
@@ -1000,7 +1001,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.restamp_kept("acme", key, {rid}, person_keys=("pk-1",))
         await speaker_decisions.scrub_versions("acme", key, {rid: (3,)}, redacted_by="erasure")
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
-        await speaker_decisions.clear_people("acme", key, ("pk-1",))
+        await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
@@ -2629,6 +2630,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["team"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A collection's per-item limits decide whether a clamped read serves its content.
+    "per-item limits": lambda c: namespaces_repo.per_item_limits(
+        "acme",
+        ["team"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a name or an org holds rows decides whether a new owner may claim it.
     "name in use": lambda c: namespace_census.in_use(
         "acme",
@@ -3799,6 +3806,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         cap=11,
     ),
     "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
+    # The labelled task lines a count leaves out for a reader whose check refuses them.
+    "labelled task lines of a count": lambda c: task_repo.labelled_counts(
+        "acme",
+        inbox="ops",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The labelled task lines a cursor page drops every event of for a refused reader.
+    "labelled task lines of a cursor page": lambda c: task_repo.task_line_sets(
+        "acme",
+        [("ops", "00000000-0000-4000-8000-000000000001")],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

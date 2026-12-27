@@ -187,10 +187,11 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
     name refused for sure is refused whatever else could not be read. Otherwise a
-    restricted namespace's direct grant, the restricted set or the grant behind a
-    namespace a default label names that could not be read answers a retryable 403 that
-    names no classification, as the gate's own refusal does,
-    and the repository registry or a repository's cached grant map that could not be read
+    restricted namespace's direct grant, the restricted set, the grant behind a
+    namespace a default label names or a read a repository's check needed that could not
+    be read answers a retryable 403 that names no classification, as the gate's own
+    refusal does, and marks the request the server's once every name is read; the
+    repository registry or a repository's cached grant map that could not be read answers
     the gate's 503. A user erasure reaches every namespace, and a collection is erased
     though not read."""
     names = scope_namespaces(input.scope_type, input.scope_value)
@@ -780,8 +781,9 @@ async def _as_the_caller_reads(
     labelled row only when the caller's label scope admits its label
     (`audit_label.served`), an erasure failure an older build wrote with the driver's text
     is cut, a copy's source is named only to a caller who reads it, with one check per
-    source of both sections, and a repository group edit's members, or a trunk access
-    change's branches, only to one `code.repos` lists them to."""
+    source of both sections, the namespaces of a changed default label only to one who
+    reads them, and a repository group edit's members, or a trunk access change's
+    branches, only to one `code.repos` lists them to."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
     aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
@@ -1233,8 +1235,9 @@ async def _authorize_status_read(
         named = parse_namespace_list(str(row["scope_value"]))
     except ValueError:  # a value no ledger row holds: `begin_erasure` stores the parsed list
         return False
-    # Every name is read, as the request reads them: one refused for sure refuses unmarked,
-    # and otherwise one that could not be decided marks the refusal the server's.
+    # Every name is read, as the request reads them, through verdicts the gate leaves
+    # unmarked (the label step's own mark still applies): one refused for sure refuses, and
+    # otherwise one that could not be decided marks the refusal the server's, once.
     gate = authz.CachedGate(auth, row_org)
     member = not (authz.org_wide_admin(auth, row_org) or auth_context.flat_star_claim(auth))
     unverified = False
@@ -1242,7 +1245,7 @@ async def _authorize_status_read(
         try:
             shown = await auth_context.org_wide_read_shows(gate, ns)
             if shown and member:
-                shown = await gate.admits(ns, Role.VIEWER)
+                shown = await gate.verdict(ns, Role.VIEWER)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, a grant map
             shown = None
         if shown is False:
@@ -1605,15 +1608,16 @@ def _set_speaker_counts(
 
 
 async def _derived_fields(
-    op: str, org: str, counts: Mapping[str, Mapping[str, int]]
+    op: str, org: str, counts: Mapping[str, Mapping[str, int]], *, named: bool = False
 ) -> dict[str, speaker_derived.DerivedFields]:
     """The derived rows of each person erasure (erasure id -> its saga's counts) for the
-    caller; when their held documents cannot be read, the saga's counts alone, noted in
-    `degraded`: an answer never fails on holds."""
+    caller, with `named` the held documents still waiting named too; when their held
+    documents cannot be read, the saga's counts alone, noted in `degraded`: an answer
+    never fails on holds."""
     if not counts:
         return {}
     try:
-        return await speaker_derived.status_fields(org, counts)
+        return await speaker_derived.status_fields(org, counts, named=named)
     except Exception as e:  # noqa: BLE001 — an answer never fails on holds
         log.warning("%s: held derived documents unread: %s", op, type(e).__name__)
         degradations.partial(op, "held_derived_unread", e)
@@ -1662,10 +1666,11 @@ async def _set_derived_fields(
     fixed lines: only once its saga ran `speaker.derived`."""
     out.held_sentence = HELD_SENTENCE
     out.derived_line = DERIVED_LINE
-    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts})
+    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts}, named=True)
     fields = found[out.erasure_id]
     _set_derived_counts(out, fields)
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
+    out.held_derived_total = fields.held_total
 
 
 async def _set_added_fields(

@@ -354,6 +354,12 @@ text copied from outside Loom, and only the anonymized revision names the class 
 written under. A revision whose text matches a deletion is listed with
 `withheld: "refused"` and no text.
 
+The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
+lists the decision's versions by said time, each with its sources, in `decision_versions`,
+under the same checks
+([a decision's history](../tasks-and-decisions.md#a-decisions-history)). The Python
+client returns them as `rows.decision_versions`.
+
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
 To search what was recorded at another time, send the same fields on `memory.search`,
@@ -937,7 +943,9 @@ Who may review:
   Marking wrong a decision another person confirmed or edited, or a pinned one, needs a
   namespace admin (403 `admin_required`).
 - A person whose verified email is on the meeting's attendee list, or among the people of
-  the Slack conversation, confirms that decision with read access. Loom matches the emails
+  the Slack conversation, confirms that decision with read access. The meeting or
+  conversation is the source that speaks for the decision, whose origin and quote it
+  serves, which may be a later one than the source its row cites. Loom matches the emails
   tied to the person's account (an SSO account's email, or one linked to it through an
   invitation, [Membership and grants](../namespaces-and-sharing.md#membership-and-grants))
   against the emails the item recorded, case ignored, never a display name. The record
@@ -961,7 +969,9 @@ list, and `caller_review` the action of their standing review (`confirm`, `corre
 on a rejected decision `reject`). The meeting's emails are read for this even when the
 meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
 that could not decide the actions offers none and names `decision_trust: item_facts_unread`
-or `roles_unread` in `degraded`.
+or `roles_unread` in `degraded`. The actions are decided on the source that speaks for the
+decision, so a failed read of a later document its quote names offers none and names
+`decision_trust: item_facts_unread`.
 
 A review runs under the decision's review lease and decides on the head it reads there:
 two reviews of one decision are ordered, and a review whose decision changed while it

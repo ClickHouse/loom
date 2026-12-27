@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import get_args
 
 from fake_loom import STREAMS, stream_events
 from loom_chat_app import limits, threads
@@ -41,13 +42,16 @@ def test_each_stream_file_is_the_snapshot_s_stream() -> None:
     )
 
 
-def test_the_bounds_on_what_the_app_sends_are_the_contract_s() -> None:
+def test_the_bounds_and_labels_of_what_the_app_sends_are_the_contract_s() -> None:
     asked = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["op"]["input"]
     message = asked["$defs"]["AssistantMessage"]["properties"]
     assert limits.MAX_MESSAGE_CHARS == asked["properties"]["question"]["maxLength"]
     assert limits.MAX_MESSAGE_CHARS == message["content"]["maxLength"]
     assert threads.NAME_CHARS == message["name"]["maxLength"]
     assert limits.MAX_HISTORY == asked["properties"]["history"]["maxItems"]
+    # Loom refuses a speaker it does not know, which would fail every follow-up.
+    [speakers] = [s["enum"] for s in message["speaker"]["anyOf"] if "enum" in s]
+    assert set(get_args(threads.Speaker)) == set(speakers)
 
 
 def test_a_line_separator_inside_a_string_stays_in_its_event() -> None:

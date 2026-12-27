@@ -134,7 +134,13 @@ def key_for(
     while it was half applied, is not replayed for the index after it, whose head may
     be the same commit."""
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _SHAPING_FIELDS}
-    parts["query"] = " ".join(str(parts["query"]).split())
+    # Source selection checks the raw length and rejects multiline reports.
+    if getattr(inp, "allow_source_pick", False):
+        parts["allow_source_pick"] = True
+    else:
+        parts["query"] = " ".join(str(parts["query"]).split())
+    if getattr(inp, "omit_pick_cause", False):
+        parts["omit_pick_cause"] = True
     # `llm_legs="none"` is another pool; auto / unset keep the key
     if getattr(inp, "llm_legs", None) == "none":
         parts["llm_legs"] = "none"

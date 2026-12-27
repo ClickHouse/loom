@@ -3,7 +3,7 @@ page and the cause sentence, in that order."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypedDict
 
 from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
@@ -64,6 +64,28 @@ def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> boo
     )
 
 
+class _PageOptions(TypedDict):
+    """Options for both ranked results and the page served when no units matched."""
+
+    top_k: int
+    token_budget: int
+    bodies: str
+    track_path: str
+    embedder: Any
+
+
+def _resolved_rerank(bodies: str, rerank_endpoint: str) -> str:
+    """`none` for a path search that names no reranker when the default is empty too,
+    resolved before the scans so they can omit source and ranking agrees."""
+    if (
+        bodies == "paths"
+        and not rerank_endpoint
+        and not settings.code_search_rerank_default.strip()
+    ):
+        return "none"
+    return rerank_endpoint
+
+
 async def search(
     repo: CodeRepo,
     org: str,
@@ -81,6 +103,9 @@ async def search(
     focus_paths: list[str] | None = None,
     delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
+    allow_source_pick: bool = False,
+    omit_pick_cause: bool = False,
+    page_offset: int = 0,
     embedder: Any = None,
     abstain_threshold: float = 0.30,
     noise_floor: float = 0.22,
@@ -124,10 +149,11 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
-    # Definitions and the cause read the full report. Reranking and preview
-    # delegation need the original question even when the legs search its prose.
+    # Reranking and preview delegation need the original question.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+    by_score = plain and sort_by == "score" and not min_fan_in
     st = await _route_before_legs(
         repo,
         org,
@@ -138,6 +164,7 @@ async def search(
         result=result,
         work=work,
         legs=legs,
+        probe_package=by_score and not page_offset and query == as_sent,
         extra_terms=extra_terms,
         path_prefix=path_prefix,
         pattern_max_files=pattern_max_files,
@@ -152,8 +179,8 @@ async def search(
     # ---- route 2: hybrid ----------------------------------------------------
     if _uses_preview_index(st, bodies, vector_model):
         repo = await preview_index.prepare(repo, org, ns, model)
-    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-    preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
+    preview = bodies == "preview" and by_score
+    rerank_endpoint = _resolved_rerank(bodies, rerank_endpoint)
     await _gather_legs(
         repo,
         org,
@@ -175,19 +202,15 @@ async def search(
         preview_request=(asked, report) if preview and top_k > _MAX_FILES else None,
     )
     fused, fusion_kind = _fuse(st)
+    page = _PageOptions(
+        top_k=top_k,
+        token_budget=token_budget,
+        bodies=bodies,
+        track_path=track_path,
+        embedder=embedder,
+    )
     if not fused:
-        await _serve_unfused(
-            repo,
-            org,
-            ns,
-            st,
-            top_k=top_k,
-            bodies=bodies,
-            abstain_threshold=abstain_threshold,
-            token_budget=token_budget,
-            track_path=track_path,
-            embedder=embedder,
-        )
+        await _serve_unfused(repo, org, ns, st, abstain_threshold=abstain_threshold, **page)
         return result
 
     legs_agree = _calibrate(
@@ -218,6 +241,15 @@ async def search(
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
             preview=preview and not track_path,
+            allow_source_pick=(
+                allow_source_pick
+                and plain
+                and sort_by == "score"
+                and connectivity == "off"
+                and not (
+                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
+                )
+            ),
         )
         ranked = await _order_window(
             repo,
@@ -238,20 +270,10 @@ async def search(
         )
         if preview:
             set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
-        section_tokens = await _serve_page(
-            repo,
-            org,
-            ns,
-            st,
-            ranked,
-            top_k=top_k,
-            token_budget=token_budget,
-            bodies=bodies,
-            track_path=track_path,
-            embedder=embedder,
-        )
-        # Explain only the picks the page kept.
-        await _cause_stage(as_sent, ranked, st)
+        section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
+        # A later page needs the picked order but discards the first page's explanation.
+        if not page_offset:
+            await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)
     _explain_score(
         st,
         fusion_kind=fusion_kind,

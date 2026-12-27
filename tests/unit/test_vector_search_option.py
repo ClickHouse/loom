@@ -68,6 +68,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
@@ -289,7 +290,22 @@ async def test_a_memory_graph_waits_for_every_server_to_write_key_rows(world: Wo
     assert (await _set(vi.HNSW)).changed is True
 
 
-@pytest.mark.parametrize("cls", ["memory", *CLASS_INDEXES])
+async def test_memory_clusters_wait_for_every_server_to_write_copy_rows(world: World) -> None:
+    """A set of memory's `ivf` waits for the copies' migration, past the memory index's,
+    and its dry run is answered."""
+    world.fleet_runs = MEMORY_COPY_MIGRATION - 1
+    assert MEMORY_INDEX.migration <= world.fleet_runs
+    with pytest.raises(OverloadedError) as refused:
+        await _set(vi.IVF, vector_class="memory")
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+    assert (await _set(vi.IVF, vector_class="memory", dry_run=True)).changed is False
+    assert (await _set(vi.HNSW, vector_class="memory")).changed is True
+    world.fleet_runs = MEMORY_COPY_MIGRATION
+    assert (await _set(vi.IVF, vector_class="memory")).changed is True
+
+
+@pytest.mark.parametrize("cls", list(CLASS_INDEXES))
 async def test_a_method_the_class_is_not_served_is_unavailable(world: World, cls: str) -> None:
     refused = await _refused(
         world, ValidationError, "method_unavailable", method="ivf", vector_class=cls

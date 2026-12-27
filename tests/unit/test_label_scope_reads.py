@@ -61,6 +61,10 @@ _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
     "the decision cascade read every row"
 )
+_PROPOSES = (
+    "a clustered read of a coded copy, which proposes keys and serves no row: the fact "
+    "statement ranks those keys' heads under the label condition"
+)
 _SOURCE = (
     "a source's sync, retirement, governance or status: it reads the copies the source "
     "wrote, which it keeps or deletes whatever a reader may see"
@@ -644,12 +648,24 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
             "server.memory.store.term_freq:rebuild",
+            "server.memory.store.vector_copy:_cursor",
+            "server.memory.store.vector_copy:batch_end",
+            "server.memory.store.vector_copy:candidate_key",
+            "server.memory.store.vector_copy:dead_keys",
+            "server.memory.store.vector_copy:delete_dead",
+            "server.memory.store.vector_copy:exact_neighbours",
+            "server.memory.store.vector_copy:key_of",
+            "server.memory.store.vector_copy:moved_row",
+            "server.memory.store.vector_copy:recall_sample",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
         ),
         _UPKEEP,
     ),
+    # Its statements are the memory copy's alone; the module's other statements read the
+    # base table for the build.
+    "server.memory.store.vector_copy:candidates": _PROPOSES,
     **dict.fromkeys(
         (
             "server.knowledge.store.catalog:copies_marks",
@@ -923,6 +939,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:delete_owned_keys",
             "server.knowledge.store.item_links:derivation_records",
+            # the lineage writer's read of the decisions whose lineage links a purge rewrites
+            # (`item_links_read.lineage_holders`)
+            "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
         ),
         _WRITE,
@@ -969,6 +988,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:write": (
+        "a Postgres record write's read, under the key's record lock, of the head it replaces "
+        "with its writer's label fields: it folds onto the head only when `admits` passes "
+        "(`records._served_head`), restates over another writer's labelled head "
+        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
+        "label"
+    ),
     "server.memory.store.records:key_heads": (
         "a finding's keyed head read: its record write decides on every row, and the links "
         "read and the confirmation read none of a namespace whose rows the request's label "

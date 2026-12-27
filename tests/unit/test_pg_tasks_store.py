@@ -25,15 +25,18 @@ import pytest
 from server.core import pg
 from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
+from server.erasure.store.predicates import ERASED_ANSWER
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import pg_tasks
-from server.tasks.store.rows import TASK_FIELDS
+from server.tasks.store.rows import NONE_LEFT_OUT, TASK_FIELDS
 from tests.unit import test_task_claims_model, test_task_stamp_model
 
 MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/075_tasks.sql"
 QUESTIONS = MIGRATION.with_name("089_task_questions.sql")
+LINE = MIGRATION.with_name("179_task_per_item.sql")
+READERS = MIGRATION.with_name("182_question_readers.sql")
 ORG = "acme"
 NOW = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -71,6 +74,9 @@ def _record(**over: Any) -> dict[str, Any]:
         "created_at": NOW,
         "updated_at": NOW,
         "version": 1_893_553_445_000_000,
+        "item_set_id": 0,
+        "kept_person": "",
+        "readers": [],
         "stamp_lag_us": 0,
     }
     row.update(over)
@@ -152,7 +158,14 @@ def test_the_table_holds_clickhouse_onlys_columns_and_statuses() -> None:
     sql = MIGRATION.read_text()
     table = sql.split("CREATE TABLE IF NOT EXISTS loom.tasks (", 1)[1].split("PRIMARY KEY", 1)[0]
     columns = re.findall(r"^    ([a-z_]+) ", table, re.M)
-    assert columns == [*pg_tasks.COLUMNS, "escalated_at", "ended_at"]
+    # A row's line and readers came later, added at the table's end.
+    added = [
+        c
+        for f in (LINE, READERS)
+        for c in re.findall(r"ADD COLUMN IF NOT EXISTS ([a-z_]+) ", f.read_text())
+    ]
+    assert columns == [*pg_tasks.COLUMNS[: -len(added)], "escalated_at", "ended_at"]
+    assert pg_tasks.COLUMNS[-len(added) :] == tuple(added)
     assert "is_deleted" not in columns
     statuses = re.search(r"CHECK \(status IN \(([^)]*)\)\)", table)
     assert statuses is not None
@@ -190,7 +203,16 @@ async def test_a_pull_is_one_update_over_rows_no_other_pull_holds(store: _Store)
     store.answer = lambda sql, args: [first, second]
     async with pg_tasks.writing() as w:
         got = await pg_tasks.pull(
-            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="a", kinds=["fix"]
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="a",
+            kinds=["fix"],
+            admitted=None,
+            readers=None,
         )
     [sql] = store.writes()
     _one_update(sql)
@@ -203,10 +225,75 @@ async def test_a_pull_is_one_update_over_rows_no_other_pull_holds(store: _Store)
     assert [g["task_id"] for g in got] == [second["task_id"], first["task_id"]]
 
 
+@pytest.mark.parametrize(
+    ("admitted", "bound"), [(None, None), ((), []), ((3, 2**63), [3, -(2**63)])]
+)
+async def test_a_pull_claims_only_the_labelled_lines_its_caller_admits(
+    store: _Store, admitted: tuple[int, ...] | None, bound: list[int] | None
+) -> None:
+    """An allow-list: a labelled line whose set the caller's check did not admit, one that
+    reached todo after the check included, is not claimed; None (no check) claims all."""
+    async with pg_tasks.writing() as w:
+        await pg_tasks.pull(
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="a",
+            admitted=admitted,
+            readers=None,
+        )
+    [(sql, args)] = [s for s in store.txns[0][0].sent if "lock_timeout" not in s[0]]
+    assert (
+        "AND ($9::bigint[] IS NULL OR item_set_id = 0 OR kept_person <> '' "
+        "OR item_set_id = ANY($9::bigint[])) "
+    ) in sql
+    assert len(args) == 10 and args[8] == bound
+
+
+@pytest.mark.parametrize(
+    ("readers", "bound"),
+    [(None, None), ((), []), (("pat@example.com", "bot\x00"), ["pat@example.com"])],
+)
+async def test_a_pull_claims_a_row_with_readers_only_for_a_reader_it_names(
+    store: _Store, readers: tuple[str, ...] | None, bound: list[str] | None
+) -> None:
+    """A row whose readers name none of the caller's identities is not claimed; None (no
+    check) claims every row, and an identity Postgres cannot store is no row's reader."""
+    async with pg_tasks.writing() as w:
+        await pg_tasks.pull(
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="a",
+            admitted=None,
+            readers=readers,
+        )
+    [(sql, args)] = [s for s in store.txns[0][0].sent if "lock_timeout" not in s[0]]
+    assert (
+        "AND ($10::text[] IS NULL OR cardinality(readers) = 0 OR readers && $10::text[]) "
+    ) in sql
+    assert len(args) == 10 and args[9] == bound
+
+
 async def test_a_pull_for_a_kind_no_task_can_hold_sends_nothing(store: _Store) -> None:
     async with pg_tasks.writing() as w:
         got = await pg_tasks.pull(
-            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="a", kinds=["a\x00"]
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="a",
+            kinds=["a\x00"],
+            admitted=None,
+            readers=None,
         )
     assert got == [] and store.writes() == []
 
@@ -465,7 +552,7 @@ async def _list_sql(store: _Store, monkeypatch: pytest.MonkeyPatch, **kwargs: An
         return []
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    await pg_tasks.list_tasks(ORG, **kwargs)
+    await pg_tasks.list_tasks(ORG, **kwargs, left_out=NONE_LEFT_OUT)
     [sql] = sent
     return sql
 
@@ -487,7 +574,7 @@ async def test_each_list_walks_bounded_ranges(
     sql = await _list_sql(store, monkeypatch, from_subject="Carol@example.com")
     assert "lower(from_subject) = lower($3::text) AND from_subject = $3" in sql
     with pytest.raises(ValueError):
-        await pg_tasks.list_tasks(ORG)
+        await pg_tasks.list_tasks(ORG, left_out=NONE_LEFT_OUT)
 
 
 async def test_a_list_or_count_with_unstorable_text_reads_nothing(
@@ -497,7 +584,7 @@ async def test_a_list_or_count_with_unstorable_text_reads_nothing(
         raise AssertionError(sql)
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_tasks.list_tasks(ORG, inbox="a\x00") == []
+    assert await pg_tasks.list_tasks(ORG, inbox="a\x00", left_out=NONE_LEFT_OUT) == []
     assert await pg_tasks.inbox_counts(ORG, inbox="a\x00") == []
     assert await pg_tasks.fetch_task(ORG, "not a uuid") is None
 
@@ -517,7 +604,15 @@ async def test_a_write_guard_with_unstorable_text_sends_nothing(store: _Store) -
             assert beat is None and owned is None
         for org, inbox in ((ORG, "work\x00"), ("acme\x00", "work")):
             pulled = await pg_tasks.pull(
-                w, org, inbox, limit=5, owner="bot", lease_seconds=60, actor="a"
+                w,
+                org,
+                inbox,
+                limit=5,
+                owner="bot",
+                lease_seconds=60,
+                actor="a",
+                admitted=None,
+                readers=None,
             )
             assert pulled == []
         claimed = await pg_tasks.claim(
@@ -543,11 +638,13 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ...]]]:
 async def test_a_list_drops_only_the_kinds_no_task_can_hold(
     sent: list[tuple[str, tuple[Any, ...]]],
 ) -> None:
-    await pg_tasks.list_tasks(ORG, inbox="work", kinds=["fix", "x\x00"])
+    await pg_tasks.list_tasks(ORG, inbox="work", kinds=["fix", "x\x00"], left_out=NONE_LEFT_OUT)
     [(sql, args)] = sent
     assert "kind = ANY($2::text[])" in sql and args[1] == ["fix"]
     sent.clear()
-    assert await pg_tasks.list_tasks(ORG, inbox="work", kinds=["x\x00"]) == []
+    assert (
+        await pg_tasks.list_tasks(ORG, inbox="work", kinds=["x\x00"], left_out=NONE_LEFT_OUT) == []
+    )
     assert sent == []
 
 
@@ -560,6 +657,41 @@ async def test_a_namespaces_count_finds_the_oldest_task_of_the_namespace(
     assert "t.namespace = $2" in team.split("LEFT JOIN LATERAL", 1)[1]
     assert team_args == (ORG, "team", [])
     assert "namespace" not in inbox
+
+
+async def test_only_the_per_set_read_of_the_labelled_lines_is_bounded(
+    sent: list[tuple[str, tuple[Any, ...]]],
+) -> None:
+    """The per-group read, taken past the bound, reads every group as `inbox_counts` does:
+    a group it cut would keep its refused lines in the count."""
+    await pg_tasks.labelled_counts(ORG, inbox="work")
+    await pg_tasks.labelled_counts(ORG, inbox="work", per_set=False)
+    (by_set, by_set_args), (by_group, by_group_args) = sent
+    assert by_set.endswith("GROUP BY 1, 2, 3, 4, 5, 6 LIMIT $4")
+    assert by_set_args[-1] == pg_tasks.LINE_SETS_MAX + 1
+    assert "LIMIT" not in by_group and "0::bigint AS set_id" in by_group
+    assert by_group_args == by_set_args[:-1]
+
+
+async def test_a_cursor_pages_task_lines_are_one_read_by_the_primary_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pairs bound as two arrays over `(inbox, task_id)`, labelled lines alone, each
+    set id read back unsigned; a pair whose inbox Postgres cannot store is not sent."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    tid = "00000000-0000-4000-8000-000000000001"
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [{"tid": tid, "item_set_id": -5}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await pg_tasks.task_line_sets(ORG, [("work", tid), ("x\x00", tid)]) == {tid: 2**64 - 5}
+    ((sql, args),) = sent
+    assert "(inbox, task_id) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))" in sql
+    assert "item_set_id <> 0 AND kept_person = ''" in sql
+    assert args == (ORG, ["work"], [tid])
+    assert await pg_tasks.task_line_sets(ORG, [("x\x00", tid)]) == {} and len(sent) == 1
 
 
 async def test_a_count_sums_the_counter_rows_above_zero(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -733,8 +865,11 @@ async def _nothing() -> None:
 async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a task that names the user stays, or when a question whose answer is
+    kept for her is deleted rather than its answer blanked: its asker keeps it."""
     named = [uuid.uuid4() for _ in range(3)]
     asked = [uuid.uuid4() for _ in range(3)]
+    answered = uuid.uuid4()
 
     def reminder(task_id: uuid.UUID, brief: str) -> dict[str, Any]:
         return {
@@ -744,12 +879,15 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             "brief": brief,
         }
 
-    def question(task_id: uuid.UUID, poster: str, brief: Any) -> dict[str, Any]:
+    def question(
+        task_id: uuid.UUID, poster: str, brief: Any, outcome: Any = None
+    ) -> dict[str, Any]:
         return {
             "task_id": task_id,
             "kind": QUESTION_KIND,
             "from_subject": poster,
             "brief": json.dumps(brief),
+            "outcome": json.dumps(outcome or {}),
         }
 
     tasks = sorted(
@@ -763,6 +901,10 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             question(asked[0], "bob", {"addressed_to": "human:alice"}),
             question(asked[1], "bob", {"addressed_to": "process:alice"}),
             question(asked[2], "Alice", {"addressed_to": "human:carl"}),
+            # Holding an answer kept for her, which only its outcome names: blanked, not
+            # deleted.
+            question(answered, "bob", {"addressed_to": "human:bob"}, {"kept_for": "Alice"}),
+            question(uuid.uuid4(), "bob", {"addressed_to": "human:bob"}, {"kept_for": "carl"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "alice"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "human:bob"}),
             question(uuid.uuid4(), "bob", ["human:alice"]),
@@ -773,6 +915,7 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
     )
     pages: list[Any] = []
     deleted: list[uuid.UUID] = []
+    blanked: list[tuple[Any, ...]] = []
     marked: list[str] = []
 
     class _Conn(_ErasureConn):
@@ -785,18 +928,156 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             pages.append(after)
             return [t for t in tasks if after is None or t["task_id"] > after][: args[1]]
 
+        async def execute(self, sql: str, *args: Any) -> str:
+            if sql == steps_pg._BLANK_KEPT_ANSWERS:
+                blanked.append(args)
+                return f"UPDATE {len(args[1])}"
+            return "UPDATE 0" if sql == steps_pg._SCRUB_KEPT_TASKS else "SET"
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            return 0
+
     @asynccontextmanager
     async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
         yield _Conn([], set())
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[None]:
+        yield None
 
     async def mark(conn: Any, org: str) -> None:
         marked.append(org)
 
     monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
     monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
-    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice", "a\x00"]) == 6
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice", "a\x00"]) == 7
     assert sorted(deleted) == sorted(named + asked) and marked == [ORG]
+    assert blanked == [(ORG, [answered], ERASED_ANSWER)]
     # One pass over both kinds, each page after the last one's final id.
     ids = [t["task_id"] for t in tasks]
     assert pages == [None, *ids[1::2]]
+
+
+async def test_the_user_census_counts_an_answer_kept_for_the_user_up_to_the_erasure() -> None:
+    """Fails when the census of `pg:loom.tasks` misses an answer kept for the user, which
+    the step blanks, or counts one stored after the second the erasure was recorded in, as
+    the kept lines' count leaves those out."""
+    from server.erasure.store import mutations
+
+    def answered(updated_at: datetime) -> dict[str, Any]:
+        outcome = json.dumps({"choice": "a", "kept_for": "alice"})
+        return {
+            "task_id": uuid.uuid4(),
+            "kind": QUESTION_KIND,
+            "brief": "{}",
+            "from_subject": "bob",
+            "readers": [],
+            "outcome": outcome,
+            "updated_at": updated_at,
+        }
+
+    page = [answered(NOW + timedelta(milliseconds=999)), answered(NOW + timedelta(seconds=1))]
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            assert sql == steps_pg._PERSON_PAGE
+            return page
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            return 0
+
+    with mutations.recorded_scope(NOW):
+        got = await steps_pg._scope_tasks(_Conn(), ORG, "user_id", "alice", ["alice"])
+    assert got == {"pg:loom.tasks": 1}
+
+
+@pytest.mark.parametrize("unsent", [0, 2])
+async def test_the_user_erasure_blanks_the_task_lines_kept_for_the_user(
+    monkeypatch: pytest.MonkeyPatch, unsent: int
+) -> None:
+    """Fails when a task line kept for the user keeps its text or its holder, when the
+    statements bind a spelling Postgres cannot store, or when the step marks itself before
+    an unsent event kept for the user can reach ClickHouse, whose `tasks.delete` then
+    blanks it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    order: list[str] = []
+
+    class _Conn(_ErasureConn):
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            return []
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            sent.append((sql, args))
+            return "UPDATE 3" if sql == steps_pg._SCRUB_KEPT_TASKS else "SET"
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            sent.append((sql, args))
+            return unsent
+
+    @asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
+        yield _Conn([], set())
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[None]:
+        order.append("mark")
+        yield None
+
+    async def sleep(s: float) -> None:
+        order.append(f"wait {s}")
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "insert_bound_s", lambda: 2.5)
+    monkeypatch.setattr(steps_pg, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(steps_pg, "_mark_step", lambda conn, org: _nothing())
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["erin@example.com", "e\x00"]) == 3
+    assert steps_pg._SCRUB_KEPT_TASKS == (
+        "UPDATE loom.tasks SET reason = '', outcome = '{}', item_set_id = 0, kept_person = '' "
+        "WHERE org = $1 AND item_set_id <> 0 AND kept_person = ANY($2::text[])"
+    )
+    assert [a for sql, a in sent if sql == steps_pg._SCRUB_KEPT_TASKS] == [
+        (ORG, ["erin@example.com"])
+    ]
+    assert [a for sql, a in sent if sql == steps_pg._KEPT_UNSENT] == [
+        (ORG, ['"kept_person": "erin@example.com"'])
+    ]
+    assert order == (["wait 2.5", "mark"] if unsent else ["mark"])
+
+
+async def test_the_user_census_counts_the_task_lines_kept_up_to_the_erasure() -> None:
+    """Fails when the user census of `pg:loom.tasks` counts a line kept for the user on a
+    task updated after the second the erasure was recorded in: a person who keeps closing
+    tasks stores more behind the step, and the census would fail the saga on them."""
+    from server.erasure.store import mutations
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            sent.append((sql, args))
+            return 1
+
+    with mutations.recorded_scope(datetime(2030, 1, 2, 3, 4, 5, 600000, tzinfo=UTC)):
+        assert await steps_pg._count_kept_tasks(_Conn(), ORG, ["erin@example.com", "e\x00"]) == 2
+    (tasks_sql, tasks_args), (unsent_sql, _) = sent
+    assert tasks_sql.endswith(f"{steps_pg._KEPT_TASK} AND updated_at < $3")
+    # The second the erasure was recorded in counts whole.
+    assert tasks_args == (ORG, ["erin@example.com"], datetime(2030, 1, 2, 3, 4, 6, tzinfo=UTC))
+    assert unsent_sql == steps_pg._KEPT_UNSENT
+
+
+def test_an_unsent_event_kept_for_the_user_is_matched_whatever_a_note_quotes() -> None:
+    """Fails when the outbox needle misses the encoded line, or matches a note that quotes
+    it, whose quotes the event's JSON escapes."""
+    from server.tasks.store.pg_task_outbox import encode
+
+    def row(**kw: Any) -> str:
+        return encode({"task_id": uuid.uuid4(), "ts": datetime(2026, 1, 1, tzinfo=UTC), **kw})
+
+    (needle,) = steps_pg._kept_needles(["erin@example.com"])
+    assert needle in row(note="done", item_set_id=7, kept_person="erin@example.com")
+    assert needle not in row(note=needle, item_set_id=0, kept_person="")
+    assert needle not in row(note="", item_set_id=7, kept_person="erin@example.com.au")

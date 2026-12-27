@@ -116,10 +116,10 @@ built from it is right.
   when the spec names one, verifies the claims it supports first, and a blind
   verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
   alone, each decision standing only on an excerpt of a result it read. Below
-  its threshold the verifier passes a claim to a second model family, which
-  may leave it undecided. `run` (paid) writes the judgments, `gate` compares
-  two arms, `toolset` prints the digest a judge spec pins
-  ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
+  its threshold the verifier passes a claim to a second model family when the
+  spec names one; a claim no tier decides is undecided. `run` (paid) writes
+  the judgments, `gate` compares two arms, `toolset` prints the digest a judge
+  spec pins ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,

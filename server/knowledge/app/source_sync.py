@@ -95,11 +95,15 @@ namespace. A namespace whose own spend on this leg reached
 cap that cannot be read counts as reached), an org whose model calls are switched off
 and a namespace whose calls are held are left for a later pass. A document whose
 extraction fails waits like a file: it is tried again for `failures.GIVE_UP_PASSES`
-passes on the same revision, then left until it is written again. Its model reads stop
-shortly before the pass's deadline (a try, nothing written; one that had a whole pass's
-read time is given up on at once). Each decision's writes run whole with their audit
-row, and the run stops writing before the next one once the pass is stopped or the
-source's lease is lost.
+passes on the same revision, then left until it is written again. One whose decisions'
+label can be neither stored nor read yet (a live build that does not keep its removals,
+or label state that cannot be read), or that was written again while the run read it,
+waits with no try counted, and stops the source's turn when the wait is of the label
+its namespace gives every document, as every document of the namespace waits with it
+then. Its model reads stop shortly before the pass's deadline (a try, nothing
+written; one that had a whole pass's read time is given up on at once). Each decision's
+writes run whole with their audit row, and the run stops writing before the next one
+once the pass is stopped or the source's lease is lost.
 
 `knowledge_source_sync_documents_per_turn` bounds the files one turn of a namespace
 source fetches and the documents it retires; every turn has its own. The pass's
@@ -5313,7 +5317,7 @@ class _Mined:
     # The first failed document's reason.
     error: str = ""
     # Why the turn left documents for a later pass (`over_cap`, `held:<code>`,
-    # `pass_bound`, `no_model`).
+    # `label:<reason>`, `pass_bound`, `no_model`).
     deferred: str = ""
     # What stops the whole leg: `held:<code>` for a hold on every org's calls, `no_model`
     # for LOOM_LLM_PROVIDER=none applied mid-leg, or `stopped` when the pass was stopped
@@ -5555,8 +5559,8 @@ async def _extract_one(
     mined: _Mined,
     may_write: Callable[[], bool],
 ) -> bool:
-    """Mine one document; False when a hold, a lost lease or mining turned off stops
-    the source's turn."""
+    """Mine one document; False when a hold, a label wait of its namespace, a lost lease or
+    mining turned off stops the source's turn."""
     uri, revision = doc["source_uri"], _mined_revision(doc)
     if not mines(await require_current(src)):
         return False  # turned off since the pass read the source: no later document
@@ -5575,6 +5579,13 @@ async def _extract_one(
     if report is None or (report.error and settings.llm_disabled()):
         mined.deferred = mined.stop = "no_model"  # a wait, not a try: the document is unmined
         return False
+    if report.label_wait:
+        # A wait, not a try: the label its decisions take can be neither stored nor read
+        # yet, or the document moved while it was read, so it stays unmined. The source's
+        # turn stops unless the wait is the document's own: one of the label its namespace
+        # gives every document holds for every document.
+        mined.deferred = f"label:{report.label_wait}"
+        return report.label_wait_own
     if report.held is not None or report.write_stopped:
         # A wait, not a try: the document stays unmined, what it wrote stays, and the
         # counts of the last turn that tried one stand.

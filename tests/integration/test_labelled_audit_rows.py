@@ -82,8 +82,10 @@ class _World:
         """Bot `x`'s writes of `keys`, `uris` and working-memory `blocks` into the target in
         one run that read r1, so each is stored in the target's derived shadow; the last
         key's `memory.set` answer. The run is kept in `run`."""
+        # r1's row is content from outside Loom, written by a token of its own that read
+        # nothing: `x` may have read the target already, and its `labels: []` is then refused.
         self.ok(
-            x,
+            self.token(self.r1),
             "memory.set",
             {
                 "namespace": self.r1,

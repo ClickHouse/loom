@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz
+from server.auth import authz, fail_closed
 from server.auth.single_user import acting_subject
 from server.core import instances, leases
 from server.core.background import bounded_gather
@@ -110,10 +110,10 @@ async def keep(
     reads (`_namespace_wide`) is skipped, and so is a statement in a namespace the asker
     may not write, on a source that is gone or not ClickHouse, that is not a query or
     names none of the source's tables, whose write's label names anything (`_stored`),
-    or whose record cannot be stored. A key already
-    kept (a retry of the task) counts as kept. Nothing is kept until every live replica
-    runs `PROVEN_QUERY_MIGRATION`, whose erasure step removes the records. Runs in the
-    request's context, as its asker, after the answer: it never raises."""
+    or whose record cannot be stored. A key already kept (a retry of the task) counts as
+    kept. Nothing is kept until every live replica runs `PROVEN_QUERY_MIGRATION`, whose
+    erasure step removes the records. Runs in the request's context, as its asker, after
+    the answer: it never raises."""
     set_query_tag("live.proven.keep")
     try:
         if not await instances.fleet_at_cached(PROVEN_QUERY_MIGRATION):
@@ -132,24 +132,26 @@ async def keep(
             )
             return
         seen: set[str] = set()
-        for s in statements:
-            write = await _record(org, run_id, s)
-            if write is None:
-                metrics.record_live_proven(result="skipped")
-                continue
-            if write.memory_key in seen:
-                continue
-            seen.add(write.memory_key)
-            if await _stored(write):
-                metrics.record_live_proven(result="kept")
-                log.info(
-                    "proven query kept: registration=%s/%s shape=%s",
-                    s.namespace,
-                    s.source_name,
-                    key_shape(write.memory_key),
-                )
-            else:
-                metrics.record_live_proven(result="skipped")
+        # Each statement's label reads the asker's run evidence: read once for them all.
+        with labels.one_call():
+            for s in statements:
+                write = await _record(org, run_id, s)
+                if write is None:
+                    metrics.record_live_proven(result="skipped")
+                    continue
+                if write.memory_key in seen:
+                    continue
+                seen.add(write.memory_key)
+                if await _stored(write):
+                    metrics.record_live_proven(result="kept")
+                    log.info(
+                        "proven query kept: registration=%s/%s shape=%s",
+                        s.namespace,
+                        s.source_name,
+                        key_shape(write.memory_key),
+                    )
+                else:
+                    metrics.record_live_proven(result="skipped")
     except Exception as e:  # noqa: BLE001 — a proven-query record never fails an answer
         log.warning("proven queries not kept: %s", type(e).__name__)
 
@@ -478,8 +480,12 @@ async def approve_draft(
     refused, so no older record's literals stay in it. A refusal leaves the draft pending.
     The handlers run as on the Live tab, with the caller's authority, and each writes the
     audit row its op writes: a caller who is not a namespace admin is answered as for a
-    missing draft."""
-    if await authz.row_reach(org, namespace, Role.ADMIN) is not True:
+    missing draft, and so is one whose admin check could not be read, which marks the
+    request the server's."""
+    reach = await authz.row_reach(org, namespace, Role.ADMIN)
+    if reach is None:  # an admin check that could not be read: the server's refusal
+        fail_closed.note_answered_unverified()
+    if reach is not True:
         raise NotFoundError(f"candidate not found: {row['candidate_id']}")
     value, name, op_id = _proposed(row)
     reg = await registrations.row(org, namespace, name, fresh=True)

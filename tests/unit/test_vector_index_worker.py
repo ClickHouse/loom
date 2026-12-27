@@ -3619,7 +3619,10 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
     hooks = replace(memory_build.MEMORY.hooks, drop=drop, check_stop=lambda: None)
-    plane = replace(memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+    # The plane's own turns alone: the `ivf` turns after them read the fleet and the copy.
+    plane = replace(
+        memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"), after_pass=None
+    )
 
     assert await engine.run_once(plane) == {vi.OFF: 1}
     assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]

@@ -21,7 +21,7 @@ aggregate function included):
 | Class           | Columns                                                                                                                                                                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `documents`     | `chunks.embedding`, `chunk_ivf.embedding` (its coded copy)                                                                                                                     |
-| `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
+| `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`, `memory_ivf.embedding` and `memory_chunk_ivf.embedding` (their coded copies)             |
 | `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
 | `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
 | `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
@@ -40,12 +40,12 @@ are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned
 
 ## Methods
 
-| Method        | Reads                                                                                   | Served for     |
-| ------------- | --------------------------------------------------------------------------------------- | -------------- |
-| `exact`       | every vector at full precision                                                          | every class    |
-| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class    |
-| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | every class    |
-| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only |
+| Method        | Reads                                                                                   | Served for           |
+| ------------- | --------------------------------------------------------------------------------------- | -------------------- |
+| `exact`       | every vector at full precision                                                          | every class          |
+| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class          |
+| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | every class          |
+| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents and memory |
 
 A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
 class whose tables carry no codec. A set answers the method it resolved to in `applied`
@@ -65,8 +65,8 @@ only the methods its class serves. No build begins for a scope whose row does no
 default, and `hnsw` or `ivf` there by the class's scan
 ([a search through the index](clickhouse.md#a-search-through-the-index)). A memory
 search and a write's conflict check candidate read rank a scope with no memory `method`
-row by the memory default, and `hnsw` there by the class's scan ([vector methods of memory
-scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
+row by the memory default, and `hnsw` or `ivf` there by the class's scan ([vector methods
+of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
 default also turns the codes-first read of a memory search's main fact leg off. A search
 of another class ranks a scope with no `method` row by its class's default, and `hnsw`
 there by the class's scan ([the class graph tables](clickhouse.md#the-class-graph-tables)).
@@ -121,13 +121,19 @@ discovery leaves out whatever their size, and read `default_not_built`, which no
 names. A memory or agent scope whose `hnsw` is the class default reads the namespace-wide graph
 once the namespace-wide `method` row says `hnsw`, whose one build fills its partition,
 and any other scope whose `hnsw` is the class default is scanned with reason
-`default_not_built`. `ivf` serves as one cluster until its `generation` row names a
-generation, and an unreadable state serves the scan. A move of the documents
-whole-namespace scope to `exact`, `codes_first` or `ivf` serves the method it moves from
-until the index build's check of it passes ([below](#moves-to-a-scan-or-to-clusters)). A
-writer of a slot of another class or scope, or of a method other than `hnsw` and
-`brute_force`, waits until every live process runs the migration that adds
-`vector_class` (`METHOD_SLOTS_MIGRATION`,
+`default_not_built`. A documents scope serves `ivf` as one cluster until its
+`generation` row names a generation. A memory scope serves `ivf` only once its `build`
+row (the namespace-wide one for `private` and `shared`, `build/memory/chunks` for the
+memory chunks) is the `ivf` build's own, `ready` under the namespace's current reset
+(`domain.clustered_reset`), and the scan until then: memory's coded copies hold the rows
+of `ivf` scopes alone, which that build fills
+([the memory coded copies](clickhouse.md#the-memory-coded-copies)). It then reads the
+generation of that row's scope, as one cluster with none. An unreadable state serves the
+scan. A move of the documents whole-namespace scope to `exact`, `codes_first` or `ivf`
+serves the method it moves from until the index build's check of it passes
+([below](#moves-to-a-scan-or-to-clusters)). A writer of a slot of another class or
+scope, or of a method other than `hnsw` and `brute_force`, waits until every live process
+runs the migration that adds `vector_class` (`METHOD_SLOTS_MIGRATION`,
 [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
 
 ## The status
@@ -183,15 +189,15 @@ documents scope reads while its graph cannot serve), at least one of the two, an
 none of a method's refusals (`method_unavailable`, `not_eligible` and the budget's). It
 refuses, in this order, and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                                            |
-| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `nothing_to_set`                        | the set names neither a method nor a fallback                                                                                                                                                                                                                                   |
-| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                             |
-| 422    | `fallback_not_offered`                  | the set names a fallback for any class but documents, whose scopes take the exact path                                                                                                                                                                                          |
-| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                  |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read     |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                         |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows, and for code, conversations, entities, tracker and other, the one that creates their tables (a write only) |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                        |
+| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `nothing_to_set`                        | the set names neither a method nor a fallback                                                                                                                                                                                                                                                                                               |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                         |
+| 422    | `fallback_not_offered`                  | the set names a fallback for any class but documents, whose scopes take the exact path                                                                                                                                                                                                                                                      |
+| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                              |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                                                 |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                     |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows, and for memory `ivf` the one that creates its coded copies, and for code, conversations, entities, tracker and other, the one that creates their tables (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -214,7 +220,8 @@ its expiry starts a rebuild at the next hourly audit.
 
 A memory graph's figures are those of the rows its build copies: a value row for each
 servable head of the namespace's two scopes, and a key row beside each whose key vector
-has the build's width. So are a graph's of the classes code, conversations, entities,
+has the build's width. A memory `ivf` build's dry run counts the same rows, which its
+copy holds. So are a graph's of the classes code, conversations, entities,
 tracker and other: each of the class's indexed base tables' live rows of the build's
 width in the namespace, every agent's of a conversation
 ([the class graph tables](clickhouse.md#the-class-graph-tables)).

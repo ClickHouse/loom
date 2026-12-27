@@ -340,6 +340,41 @@ CODED_READS: tuple[Read, ...] = (
         ),
     ),
     Read(
+        name="memory_copy",
+        file="server/memory/store/vector_copy.py",
+        function="candidates",
+        table="loom.memory_ivf",
+        final=False,
+        # a standard search's fact statement of 120 rows asks the ceiling's candidates,
+        # over both legs of every scope of a namespace whose memory method is `ivf`;
+        # through clusters the same statement runs at the multiplier the `ivf` build
+        # checked on the namespace's own vectors
+        limit=1000,
+        multiplier=_MEMORY,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0"
+        ),
+        # the statement `candidates` sends, through the copy's record
+        filter_from=("server/memory/store/vector_copy.py:_fact_candidates",),
+    ),
+    Read(
+        name="memory_chunk_copy",
+        file="server/memory/store/vector_copy.py",
+        function="candidates",
+        table="loom.memory_chunk_ivf",
+        final=False,
+        # the chunk leg's stage 1 of 30 rows asks a graph's or the copy's 240 candidates
+        limit=240,
+        multiplier=_MEMORY,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0"
+        ),
+        # the statement `candidates` sends, through the copy's record
+        filter_from=("server/memory/store/vector_copy.py:_chunk_candidates",),
+    ),
+    Read(
         name="conversation_search",
         file="server/knowledge/app/conversation_search.py",
         function="conversation_rows",

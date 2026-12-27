@@ -140,7 +140,9 @@ async def test_an_admin_who_reads_every_namespace_read_closes_the_report(world: 
     assert world.read == [(ORG, RUN, LABELER, RETENTION)]
     assert sorted(world.reached) == sorted([HOME, READ])
     # Every namespace whose erasure deletes the label, and its labeler, fence the copy.
-    assert world.fenced == [(ORG, HOME, {LABELER}), (ORG, READ, {LABELER})]
+    # The checks run concurrently, so their order is not the behaviour.
+    by_namespace = sorted(world.fenced, key=lambda fenced: fenced[1])
+    assert by_namespace == [(ORG, READ, {LABELER}), (ORG, HOME, {LABELER})]
     (row,) = world.inserted
     # The label as stored, with its ts, closed now at the next version.
     assert {k: v for k, v in row.items() if k not in ("closed_at", "version")} == {

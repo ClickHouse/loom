@@ -361,7 +361,7 @@ async def test_erasure_refuses_to_complete_while_a_warning_write_is_unsettled(
     delete = AsyncMock()
     monkeypatch.setattr(steps_ledgers, "delete_scoped", delete)
     with pytest.raises(BackendUnavailableError, match="not settled"):
-        await steps_ledgers.delete_task_events_by_user("o", "alice", ch=object())
+        await steps_ledgers.delete_task_events_by_user("o", "alice", ["alice"], ch=object())
     with pytest.raises(BackendUnavailableError, match="not settled"):
         await steps_ledgers.delete_tasks_by_namespace("o", "n", ch=object())
     delete.assert_not_awaited()

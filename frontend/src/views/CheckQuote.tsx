@@ -114,7 +114,7 @@ function Verdict({ answer, passage }: { answer: QuoteAnswer; passage: Passage | 
   if (answer.verdict === "not_in_cited_revision")
     return (
       <>
-        <Badge text="Not found" state="danger" size="sm" />
+        <Badge text="Quote not found" state="danger" size="sm" />
         <p className="m-0">
           {answer.reason === "partial_word"
             ? "These words appear in this document's text only as part of longer words: quote whole words."

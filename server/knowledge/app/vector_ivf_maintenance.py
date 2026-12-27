@@ -126,7 +126,7 @@ from server.core.ch import decision_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
-from server.core.vectors.index import budget, build, ivf, methods
+from server.core.vectors.index import budget, build, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
@@ -134,8 +134,8 @@ from server.embedding import get_embedder
 from server.knowledge.app import ivf_routers
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
+from server.knowledge.store import vector_recentre
 from server.settings import settings
 from server.workers import pass_context
 

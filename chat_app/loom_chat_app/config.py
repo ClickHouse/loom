@@ -36,7 +36,7 @@ from loom_chat_app import adapters, inventory
 from loom_chat_app.adapters.base import PROMPTS_MAX, Prompt
 from loom_chat_app.limits import MAX_HISTORY
 from loom_chat_app.renderer import ir, markdown
-from loom_chat_app.renderer.split import Limits, table_fits
+from loom_chat_app.renderer.split import Limits, size, table_fits
 
 ConfigCode = Literal[
     "unreadable",
@@ -379,8 +379,8 @@ class MarksConfig(_Strict):
         return self
 
 
-# The most characters of the Home's welcome text: the platform's bound on one block's. At
-# load it must also fit one message (`_welcome_fits`).
+# The most characters of the Home's welcome text on any platform. At load it must also
+# fit one message of the configured platform (`_welcome_fits`).
 HOME_MARKDOWN_MAX: Final = 3000
 
 
@@ -443,11 +443,10 @@ class UiConfig(_Strict):
     owner_line: bool = True
     # Each answer ends with how long it took and what it cost.
     cost_footer: bool = False
-    _welcome: str = PrivateAttr(default="")
+    _welcome: str = PrivateAttr(default="")  # the file's text; "" for none
 
     @model_validator(mode="after")
     def _read_welcome(self) -> UiConfig:
-        self._welcome = inventory.text("welcome_default", {})
         path = self.home_markdown_file
         if path is None:
             return self
@@ -465,13 +464,13 @@ class UiConfig(_Strict):
                 "at most {most} characters",
                 {"config_key": "home_markdown_file", "most": HOME_MARKDOWN_MAX},
             )
-        self._welcome = text or self._welcome
+        self._welcome = text
         return self
 
     @property
     def welcome_text(self) -> str:
         """The Home's welcome text: the file's Markdown, else the inventory's default."""
-        return self._welcome
+        return self._welcome or inventory.text("welcome_default", {})
 
     @field_validator("help_pointer")
     @classmethod
@@ -745,13 +744,23 @@ def load(path: Path) -> ChatAppConfig:
 
 def _welcome_fits(text: str, limits: Limits) -> None:
     """Refuse a welcome text one message cannot hold: the help command posts it with one
-    line more and nothing splits it, and a message shows one table, within the bounds an
-    answer's table keeps when the platform shows tables."""
+    line more and nothing splits it, so each block keeps to the platform's characters a
+    block and the whole to its characters a message, and a message shows one table,
+    within the bounds an answer's table keeps when the platform shows tables."""
     blocks = markdown.parse_operator(text)
     tables = [b for b in blocks if isinstance(b, ir.Table)]
     most = limits.blocks_per_message - 1
     if len(blocks) > most or len(tables) > 1:
         detail = f"at most {most} blocks and one table, which one message holds"
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
+    # A table the platform shows as a table is no block of text.
+    texts = [b for b in blocks if not (limits.tables_per_message and isinstance(b, ir.Table))]
+    longest = max(map(size, texts), default=0)
+    if longest > limits.chars_per_block or sum(map(size, blocks)) > limits.chars_per_message:
+        detail = (
+            f"at most {limits.chars_per_block} characters a block and "
+            f"{limits.chars_per_message} in all, which one message holds"
+        )
         raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
     if limits.tables_per_message and tables and not table_fits(tables[0], limits):
         detail = (

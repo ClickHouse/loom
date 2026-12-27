@@ -5,6 +5,8 @@ decision's own copy of the words and no link."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -34,6 +36,7 @@ from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import decision_reviews
 from server.observability import degradations
+from tests.unit.clock_fake import ManualClock, idle_time
 
 ORG, NS, OTHER = "acme", "team", "board"
 SAID = datetime(2026, 11, 3, 14, 12, tzinfo=UTC)
@@ -185,6 +188,9 @@ def reads(monkeypatch):
         records={},
         record_calls=[],
         head_rows={},
+        proposals={},
+        proposal_calls=[],
+        proposal_error=None,
     )
 
     async def edges_of_decisions(org, keys):
@@ -220,9 +226,26 @@ def reads(monkeypatch):
     async def guidance_heads(keys):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
+    async def no_records(org, ns, keys):
+        return []
+
+    async def ids_of(org, ns, keys):
+        state.proposal_calls.append((ns, sorted(keys)))
+        if state.proposal_error:
+            raise state.proposal_error
+        return {
+            key: frozenset(ids)
+            for key, ids in state.proposals.items()
+            if key[0] == ns and key[4] in keys
+        }
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
+    # The people read, which `records` scripts: here no decision record is found.
+    monkeypatch.setattr(decision_trust, "active_decision_records", no_records)
+    # The ids of each key's stored proposals, which `proposals` scripts by key.
+    monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
     return state
 
 
@@ -610,7 +633,9 @@ async def test_a_record_whose_row_is_gone_reads_its_origin_from_its_edges(reads)
     writer's key is absent."""
     gone, bare, recorded = _row("gone"), _row("bare"), _row("by-agent", agent="claude-code")
     _with_edge(reads, gone, _edge(gone, state="refused", memory_id="id-old"))
-    got = await unread_row_origins(ORG, [_key(gone), _key(bare), _key(recorded)])
+    got = await unread_row_origins(
+        ORG, {_key(r): f"r-{r['memory_key']}" for r in (gone, bare, recorded)}
+    )
     assert got == {
         _key(gone): TrustFields(origin="meeting"),
         _key(bare): TrustFields(origin="document"),
@@ -623,14 +648,33 @@ async def test_a_record_whose_edges_are_unread_reads_document_and_says_so(reads)
     gone = _row("gone")
     reads.edge_error = RuntimeError("down")
     with degradations.scoped() as noted:
-        got = await unread_row_origins(ORG, [_key(gone)])
+        got = await unread_row_origins(ORG, {_key(gone): "r-gone"})
     assert got == {_key(gone): TrustFields(origin="document")}
     assert any("decision_trust: edges_unread" in n for n in noted)
 
 
 @pytest.mark.asyncio
+async def test_a_record_whose_row_is_gone_never_reads_a_proposals_origin(reads):
+    """Fails when a pending change a later chat proposed names the decision's origin: its
+    edge supports the proposal, which waits for a reviewer."""
+    gone = _row("gone")
+    stating = replace(_edge(gone, memory_id="id-old"), record_ids=("r-gone",), stance="states")
+    proposed = replace(
+        _edge(gone, origin="chat", uri="slack://c", memory_id="id-old"),
+        record_ids=("p-1",),
+        stance="changes",
+        said_at=LATER.said_at,
+    )
+    _with_edge(reads, gone, stating, proposed)
+    reads.proposals[_key(gone)] = ["p-1"]
+    got = await unread_row_origins(ORG, {_key(gone): "r-gone"})
+    assert got == {_key(gone): TrustFields(origin="meeting")}
+    assert reads.proposal_calls == [(NS, ["gone"])]
+
+
+@pytest.mark.asyncio
 async def test_no_recorded_key_reads_edges(reads):
-    assert await unread_row_origins(ORG, [_key(_row("by-agent", agent="claude-code"))]) == {}
+    assert await unread_row_origins(ORG, {_key(_row("by-agent", agent="claude-code")): "r"}) == {}
     assert reads.edge_calls == 0
 
 
@@ -750,7 +794,6 @@ async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
 
 def _people_record(row: dict[str, Any], **fields: Any) -> Any:
     """The active record of `row`'s writer, holding `fields`."""
-    import json
 
     from server.memory.store.records import DecisionRecord
 
@@ -809,13 +852,12 @@ async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
 ):
     """Fails when the persons' addresses are looked up per row or per namespace, or for a
     read that serves no address field."""
-    import json
 
     from server.memory.domain.decision_people import PeopleAddresses
 
     pages: list[list[Any]] = []
 
-    async def served_addresses(org, people):
+    async def served_addresses(org, people, *, timeout_s):
         pages.append(list(people))
         return [PeopleAddresses(owner=f"entity:person/{i}") for i, _ in enumerate(people)]
 
@@ -840,10 +882,21 @@ async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
 
 
 @pytest.mark.asyncio
-async def test_a_read_of_every_trust_field_reads_no_record(reads, records):
-    """Fails when a page read that serves no people field pays a record read for them."""
-    await trust_fields(ORG, [_row("beta-date", agent="claude")])
-    assert records.calls == []
+async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
+    reads, records, monkeypatch
+):
+    """Fails when a page read of every trust field leaves the people out, or pays for the
+    persons' address lookup that only a read naming an address field serves."""
+
+    async def served_addresses(org, people, *, timeout_s):
+        raise AssertionError("no address field was asked for")
+
+    monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)
+    row = _row("beta-date", agent="claude")
+    records.by_ns = {NS: [_people_record(row, owner="Ana Ruiz")]}
+    people = (await _one(row)).people
+    assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
+    assert records.calls == [(NS, ["beta-date"])]
 
 
 @pytest.mark.asyncio
@@ -893,9 +946,8 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
     decision = MemoryGetByIdOutput.model_construct()
     found = PeopleAddresses(decision_maker="entity:person/nobody", owner="entity:person/ana")
     apply_trust(decision, TrustFields(origin="recorded", people=people, people_addresses=found))
-    # No decision maker is stored, so none has an address.
+    # No decision maker is stored, so neither it nor an address of one is served.
     assert served(decision) == {
-        "decision_maker": "",
         "owner": "Ana Ruiz",
         "owner_basis": "asserted",
         "owner_address": "entity:person/ana",
@@ -904,3 +956,426 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
     apply_trust(unread, TrustFields(origin="recorded"))
     assert served(unread) == {}
     assert served(MemoryGetByIdOutput.model_construct()) == {}
+
+
+# ------------------------------------------------------------------ the latest quote
+
+
+@pytest.mark.asyncio
+async def test_the_newest_said_edge_of_a_state_speaks(reads):
+    row = _row()
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    later = replace(
+        _edge(row, uri="zoom://n", quotes=(LATER,)), said_at=LATER.said_at, stance="restates"
+    )
+    _with_edge(reads, row, first, later)
+    t = await _one(row)
+    assert t.quote is not None and t.quote.turn_id == LATER.turn_id
+    _with_edge(reads, row, later, first)
+    assert (await _one(row)).quote.turn_id == LATER.turn_id, "whatever order the read answers"
+
+
+def _restated(reads: Any, row: dict[str, Any], *, doc_ns: str = NS) -> LineageEdge:
+    """The row's first source, the cited `zoom://m`, and a later one, `zoom://n` in
+    `doc_ns`, that restates it and so speaks: its document's facts are set."""
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    later = replace(
+        _edge(row, uri="zoom://n", doc_ns=doc_ns, quotes=(LATER,)),
+        said_at=LATER.said_at,
+        stance="restates",
+    )
+    _with_edge(reads, row, first, later)
+    reads.facts[(NS, "zoom://m")] = _facts()
+    reads.facts[(doc_ns, "zoom://n")] = replace(
+        _facts("zoom://n"), title="Weekly review", recording_link="https://zoom.us/rec/share/n"
+    )
+    return later
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("doc_ns", [NS, OTHER])
+async def test_a_speaking_edge_links_the_document_it_quotes_not_the_cited_one(reads, doc_ns):
+    row = _row()
+    later = _restated(reads, row, doc_ns=doc_ns)
+    t = await _one(row, with_links=True)
+    assert t.quote is not None and t.quote.turn_id == LATER.turn_id
+    assert t.quote.link == "https://zoom.us/rec/share/n"
+    assert (t.source_title, t.quote_source) == ("Weekly review", later.address)
+    assert reads.facts_calls == [(NS, ["zoom://m"]), (doc_ns, ["zoom://n"])], "cited, then quoted"
+
+
+@pytest.mark.asyncio
+async def test_a_quoted_document_the_citations_name_is_read_once(reads):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.facts[(NS, "zoom://m")] = _facts()
+    await _one(row, with_links=True)
+    assert reads.facts_calls == [(NS, ["zoom://m"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unread", "note"),
+    [
+        ("grant", "identity: decision_source_unverified"),
+        ("grant_read", "decision_trust: quoted_facts_unread"),
+        ("facts_read", "decision_trust: quoted_facts_unread"),
+    ],
+)
+async def test_an_unread_quoted_document_serves_the_quote_without_its_link(
+    reads, monkeypatch, unread, note
+):
+    """The quoted document's namespace grant cannot be verified, its read fails, or its
+    facts read fails. The cited documents the review actions read were read, so
+    `item_facts_unread` is not named."""
+    row = _row()
+    _restated(reads, row, doc_ns=OTHER)
+    scripted = discussion_reads.item_facts
+
+    async def row_reach(org, ns, role):
+        if unread == "grant_read":
+            raise RuntimeError("grants unreachable")
+        return None if unread == "grant" else True
+
+    async def item_facts(org, ns, uris):
+        if unread == "facts_read" and ns == OTHER:
+            raise RuntimeError("facts unreachable")
+        return await scripted(org, ns, uris)
+
+    monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+    monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
+    with degradations.scoped() as noted:
+        t = await _one(row, with_links=True)
+    assert t.quote is not None and (t.quote.turn_id, t.quote.link) == (LATER.turn_id, "")
+    assert (t.source_title, t.quote_source) == ("", None)
+    assert any(note in n for n in noted), noted
+    assert not any("item_facts_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+async def test_the_quoted_document_read_gets_only_the_time_left(reads, monkeypatch):
+    """`timeout_s` bounds the trust reads together: a cited document read that takes most
+    of it leaves too little for the quoted document's, which is cut at the bound the read
+    started with, so the quote has no link. Time moves only while every task waits."""
+    row = _row()
+    _restated(reads, row, doc_ns=OTHER)
+    scripted = discussion_reads.item_facts
+
+    async def slow(org, ns, uris):
+        await asyncio.sleep(0.7)
+        return await scripted(org, ns, uris)
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(discussion_reads, "item_facts", slow)
+    monkeypatch.setattr(decision_trust.time, "monotonic", clock.monotonic)
+    with idle_time(asyncio.get_running_loop(), clock), degradations.scoped() as noted:
+        t = await _one(row, with_links=True, timeout_s=1.0)
+    assert clock.t == pytest.approx(1001.0), "the quoted document's read got the 0.3 s left"
+    assert t.quote is not None and (t.quote.turn_id, t.quote.link) == (LATER.turn_id, "")
+    assert (t.source_title, t.quote_source) == ("", None)
+    assert any("decision_trust: quoted_facts_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+async def test_with_no_time_left_the_quoted_document_is_not_read(reads):
+    row = _row()
+    later = _restated(reads, row, doc_ns=OTHER)
+    docs = decision_trust.CitedDocs(set(), {}, set())
+    with degradations.scoped() as noted:
+        got = await decision_trust.speaking_documents(ORG, [later], {}, docs, {NS}, timeout_s=0.0)
+    assert got == decision_trust.CitedDocs(set(), {}, {OTHER}), "its namespace reads unread"
+    assert reads.facts_calls == [] and reads.scope_calls == []
+    assert any("decision_trust: quoted_facts_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+async def test_a_newer_kept_edge_does_not_speak_over_a_live_one(reads):
+    row = _row()
+    live = replace(_edge(row), said_at=QUOTE.said_at)
+    kept = replace(
+        _edge(row, state="kept", cause="deleted", uri="zoom://n", quotes=(LATER,)),
+        said_at=LATER.said_at,
+    )
+    _with_edge(reads, row, kept, live)
+    t = await _one(row)
+    assert (t.quote.turn_id, t.source_gone) == (QUOTE.turn_id, False)
+
+
+@pytest.mark.asyncio
+async def test_a_folded_edge_yields_to_an_edge_of_its_state(reads):
+    row = _row()
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    folded = replace(_edge(row, uri="zoom://n", quotes=()), said_at=LATER.said_at, stance="folded")
+    _with_edge(reads, row, folded, first)
+    assert (await _one(row)).quote.turn_id == QUOTE.turn_id
+    _with_edge(reads, row, folded)
+    t = await _one(row)
+    assert (t.origin, t.quote) == ("meeting", None)
+
+
+@pytest.mark.asyncio
+async def test_an_edge_an_erasure_emptied_yields_to_one_that_holds_a_quote(reads):
+    """An erasure stamp empties a live edge's quotes and keeps its stance: the newest said
+    then quotes nothing, and an older source of its state that holds a quote speaks."""
+    row = _row()
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    emptied = replace(
+        _edge(row, origin="chat", uri="slack://c", quotes=(), cause=lineage.ERASURE_CAUSE),
+        said_at=LATER.said_at,
+        stance="restates",
+    )
+    _with_edge(reads, row, emptied, first)
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+
+
+@pytest.mark.asyncio
+async def test_a_live_folded_edge_speaks_over_a_retired_one(reads):
+    """Fold keeps a decision's first and latest sources: when both leave the read, a live
+    source in between still speaks, so the decision's source is not gone."""
+    row = _row()
+    retired = replace(
+        _edge(row, state="retired", cause="deleted", origin="chat", uri="slack://c"),
+        said_at=LATER.said_at,
+        stance="states",
+    )
+    folded = replace(_edge(row, uri="zoom://n", quotes=()), said_at=QUOTE.said_at, stance="folded")
+    _with_edge(reads, row, retired, folded)
+    t = await _one(row)
+    assert (t.origin, t.quote, t.source_gone) == ("meeting", None, False)
+
+
+# ------------------------------------------------------------------ versions and proposals
+
+
+def _versioned(
+    row: dict[str, Any], record_id: str, stance: str, *, said: Quote = QUOTE, **kw: Any
+) -> LineageEdge:
+    """An edge of `row` that supports the version `record_id` with `stance`, said when
+    `said` was."""
+    edge = _edge(row, quotes=(said,), **kw)
+    return replace(edge, record_ids=(record_id,), stance=stance, said_at=said.said_at)
+
+
+@pytest.mark.asyncio
+async def test_an_edge_that_names_a_proposal_never_speaks(reads, records):
+    """Fails when a pending change a later chat proposed speaks for the decision: its
+    quote, origin and flags would describe text the decision does not serve."""
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    stating = _versioned(row, "r-beta-date", "states")
+    proposed = _versioned(
+        row,
+        "p-1",
+        "changes",
+        said=LATER,
+        origin="chat",
+        uri="slack://c",
+        check_flags=(_flag(),),
+    )
+    _with_edge(reads, row, proposed, stating)
+    reads.proposals[_key(row)] = ["p-1"]
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id, t.check_flags) == ("meeting", QUOTE.turn_id, [])
+    assert reads.proposal_calls == [(NS, ["beta-date"])]
+    assert records.calls == [(NS, ["beta-date"])], "the people read found the active record"
+
+
+@pytest.mark.asyncio
+async def test_an_edge_of_the_active_record_speaks_before_a_newer_one_of_an_older_version(
+    reads, records
+):
+    """A chat restated the first version after a meeting, said before it but read after,
+    changed the decision: the meeting states the text served, so its quote speaks."""
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, origin="chat", uri="slack://c")
+    _with_edge(reads, row, restated, current)
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+
+
+@pytest.mark.asyncio
+async def test_a_decision_rewritten_after_its_sources_speaks_by_its_newest(reads, records):
+    """An outcome or a correction writes an active record no edge names: its sources still
+    speak, the newest said first, so the decision keeps its origin and quote."""
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    first = _versioned(row, "r-v1", "states")
+    later = _versioned(row, "r-v2", "changes", said=LATER, uri="zoom://n")
+    _with_edge(reads, row, first, later)
+    t = await _one(row)
+    assert (t.origin, t.quote.turn_id) == ("meeting", LATER.turn_id)
+
+
+@pytest.mark.asyncio
+async def test_the_active_record_is_read_when_no_people_field_is_wanted(reads, records):
+    row = _row()
+    records.by_ns[NS] = [_people_record(row)]
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, uri="zoom://n")
+    _with_edge(reads, row, restated, current)
+    t = await _one(row, want=frozenset({"origin", "quote"}))
+    assert t.quote.turn_id == QUOTE.turn_id
+    assert records.calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_read_the_active_record_saves_its_read(reads, records):
+    row = _row()
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, uri="zoom://n")
+    _with_edge(reads, row, restated, current)
+    want = frozenset({"origin", "quote"})
+    t = await _one(row, want=want, active={_key(row): "r-beta-date"})
+    assert t.quote.turn_id == QUOTE.turn_id and records.calls == []
+
+
+@pytest.mark.asyncio
+async def test_edges_that_name_no_version_read_no_proposal(reads, records):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    await _one(row, want=frozenset({"origin", "quote"}))
+    assert reads.proposal_calls == [] and records.calls == []
+
+
+@pytest.mark.asyncio
+async def test_unread_proposals_leave_the_edges_that_name_versions_out(reads):
+    """Fails when a decision whose proposals were not read speaks by an edge that may be a
+    proposal's: its edges are left out, and the cited document gives its origin."""
+    row = _row()
+    _with_edge(reads, row, _versioned(row, "p-1", "changes", origin="chat", uri="slack://c"))
+    reads.proposal_error = RuntimeError("down")
+    reads.heads["zoom://m"] = _head({"ingested_format": "transcript"})
+    with degradations.scoped() as noted:
+        t = await _one(row, want=frozenset({"origin", "quote"}))
+    assert (t.origin, t.quote) == ("meeting", None)
+    assert any("decision_trust: edges_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_decision_restated_in_a_chat_keeps_its_text_flags(reads):
+    """The chat speaks, so its quote and origin are served; the flags on the text come
+    from the meeting that stated it, and the meeting's quote flags go with its quote."""
+    row = _row()
+    outcome, quoted = _flag(field="outcome", quote_index=None), _flag()
+    stating = replace(
+        _versioned(row, "r-v1", "states", check_flags=(outcome, quoted)), record_ids=()
+    )
+    restated = replace(
+        _versioned(row, "r-v1", "restates", said=LATER, origin="chat", uri="slack://c"),
+        record_ids=(),
+    )
+    _with_edge(reads, row, restated, stating)
+    t = await _one(row)
+    assert t.origin == "chat"
+    assert [(f.field, f.recording_file) for f in t.check_flags] == [("outcome", 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_that_restates_a_chat_serves_its_quote_flags_alone(reads):
+    row = _row()
+    outcome, quoted = _flag(field="outcome", quote_index=None), _flag()
+    stating = replace(
+        _versioned(row, "r-v1", "states", origin="chat", uri="slack://c"), record_ids=()
+    )
+    restated = replace(
+        _versioned(row, "r-v1", "restates", said=LATER, check_flags=(outcome, quoted)),
+        record_ids=(),
+    )
+    _with_edge(reads, row, stating, restated)
+    t = await _one(row)
+    assert t.origin == "meeting"
+    assert [(f.field, f.recording_file) for f in t.check_flags] == [("quote", 2)]
+
+
+# ------------------------------------------------------------------ the people fields
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_wants_no_people_field_reads_no_record(reads, records):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    assert (await _one(row, want=frozenset({"origin", "quote"}))).people is None
+    assert records.calls == []
+
+
+def test_a_list_entry_serves_the_people_its_record_holds():
+    from server.memory.domain.decision_people import read_people
+
+    entry = _list_entry("beta-date")
+    people = read_people(
+        {"owner": "Ann Lee", "owner_basis": "stated", "due": "2026-12-01", "due_basis": "stated"},
+        writer_agent=EXTRACTOR_AGENT,
+    )
+    apply_trust(entry, TrustFields(origin="meeting", people=people))
+    dumped = entry.model_dump(mode="json")
+    assert (dumped["owner"], dumped["owner_basis"], dumped["due"]) == (
+        "Ann Lee",
+        "stated",
+        "2026-12-01",
+    )
+    assert "decision_maker" not in dumped and "decision_maker_basis" not in dumped
+
+
+def test_a_search_hit_serves_the_people_and_leaves_them_out_on_another_row():
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.decision_people import read_people
+
+    hit = _MemorySearchHit(
+        memory_key="beta-date",
+        memory_type="decision",
+        content_excerpt="ship Friday",
+        distance=0.1,
+        similarity=0.9,
+    )
+    people = read_people(
+        {"decision_maker": "Ben", "decision_maker_basis": "asserted"}, writer_agent="agent-a"
+    )
+    apply_trust(hit, TrustFields(origin="recorded", people=people))
+    dumped = hit.model_dump(mode="json")
+    assert (dumped["decision_maker"], dumped["decision_maker_basis"]) == ("Ben", "asserted")
+    assert "owner" not in dumped and "due" not in dumped
+    other = _MemorySearchHit(
+        memory_key="a-fact", memory_type="fact", content_excerpt="x", distance=0.5, similarity=0.5
+    )
+    assert not set(models_trust.PEOPLE_SERVED) & set(other.model_dump(mode="json"))
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_the_people_alone_reads_no_edge(reads, records):
+    mined, recorded = _row("a"), _row("b", agent="agent-a", cite=None)
+    _with_edge(reads, mined, _edge(mined))
+    records.by_ns[NS] = [
+        _people_record(mined, owner="Ann Lee"),
+        _people_record(recorded, owner="Ben"),
+    ]
+    got = await trust_fields(ORG, [mined, recorded], want=frozenset({"owner", "due"}))
+    assert reads.edge_calls == reads.head_calls == 0
+    assert reads.facts_calls == reads.record_calls == []
+    assert [got[m].people.owner.name for m in ("id-a", "id-b")] == ["Ann Lee", "Ben"]
+    # No origin was worked out, so none is set: a mined decision never reads `document`.
+    assert {got[m].origin for m in ("id-a", "id-b")} == {""}
+    entry = _list_entry("a")
+    apply_trust(entry, got["id-a"])
+    dumped = entry.model_dump(mode="json")
+    assert dumped["owner"] == "Ann Lee" and "origin" not in dumped
+
+
+def test_a_question_precedent_takes_the_people_of_its_decision_row():
+    from server.memory.api.models_decision import DecisionRow
+    from server.tasks.api.models_question import QuestionPrecedent
+
+    row = DecisionRow(memory_key="k", owner="Ann Lee", owner_basis="stated", origin="recorded")
+    view = QuestionPrecedent(memory_key="k", namespace=NS)
+    apply_trust(view, row)
+    dumped = view.model_dump(mode="json")
+    assert (dumped["owner"], dumped["owner_basis"], dumped["origin"]) == (
+        "Ann Lee",
+        "stated",
+        "recorded",
+    )
+    assert "decision_maker" not in dumped, "a decision with no maker named leaves it out"
+    poll = QuestionPrecedent(memory_key="k", namespace=NS).model_dump(mode="json")
+    assert not set(models_trust.PEOPLE_SERVED) & set(poll)
