@@ -4501,8 +4501,9 @@ class KnowledgeSettings(BaseModel):
     # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
     # the rest sum in `other_count`. A larger `facet_values` is served at this value.
     knowledge_facet_count_max_values: Annotated[int, LIVE] = Field(default=50, ge=1, le=1_000)
-    # The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the
-    # items of the rest are left out, and coverage names leg `facet_counts` partial.
+    # The distinct access lists of mirrored items one facet count holds, 64 to 20,000: the
+    # largest that admit the reader; the items of the other lists that admit the reader
+    # are left out, and coverage names leg `facet_counts` partial.
     knowledge_facet_count_access_lists_max: Annotated[int, LIVE] = Field(
         default=1_000, ge=64, le=20_000
     )
@@ -5027,9 +5028,9 @@ class MemorySettings(BaseModel):
     # and their read is not sent.
     memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
     # How many writes of new keys a process may have answered, or be storing, before their
-    # verdict under ClickHouse alone: each counts from before its insert until its check
-    # ends. A write past it waits for its verdict, so a writer faster than the checks is
-    # slowed. 0: every write waits.
+    # verdict: each counts from before its insert until its check ends. A write past it
+    # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
+    # waits.
     memory_set_verdict_steps_max: Annotated[int, LIVE] = Field(default=64, ge=0)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or

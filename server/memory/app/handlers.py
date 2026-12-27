@@ -79,6 +79,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
+from server.memory.api.models_labels import disclosure_sent
 from server.memory.app import (
     graph_write_marks,
     labels,
@@ -1186,7 +1187,7 @@ async def _handle_memory_get(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row),
+        label=await labels.view_of(input.org, row, disclosable=True),
         **served,
     )
     set_states([out], states)
@@ -1239,9 +1240,17 @@ async def _read_entity_types(
     out._entity_types_read = True
 
 
+_PIN_DISCLOSURE_TEXT: Final = (
+    "memory.pin publishes nothing: disclose a memory with memory.set or memory.update_by_id."
+)
+
+
 async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.pin over the wire: its label is computed as memory.set's is
-    (`write.handle_memory_set_op`)."""
+    (`write.handle_memory_set_op`). It shares memory.set's input but publishes nothing:
+    a disclosure field is refused, 422, before anything is read."""
+    if sent := disclosure_sent(input):
+        raise ValidationError(_PIN_DISCLOSURE_TEXT, field=sent[0])
     return await handle_memory_pin(input, labelled=True)
 
 
@@ -1435,9 +1444,7 @@ async def handle_memory_delete(
         if existing is not None and not same_user(existing, identity):
             existing = None
         unserved, asked = _distinct_heads([*unserved, *ours]), wide
-    # The caller's own row of the key a write kept for its person, filed under the person's
-    # user: deleted with the user's row, or instead of it when that user holds no row the
-    # caller is served.
+    # The caller's own kept row of the key, filed under its person's user (`_own_kept_row`).
     own_kept = caller_own_kept(current_auth(), own) if reach_own_kept else None
     kept_row = None
     if own_kept is not None:
@@ -1474,17 +1481,9 @@ async def handle_memory_delete(
     if user_serves_none and unserved:
         # Before the kept row's tombstone, so its removal judges the key by what stays.
         unserved_gone = await _delete_unserved(unserved, asked, judge=False)
-    done = [
-        await _tombstone_key(
-            row,
-            others,
-            row_pair,
-            only_its_chunks=expected_version is not None,
-            kept=kept,
-            unserved_gone=unserved_gone,
-        )
-        for row, row_pair, kept, others in removals
-    ]
+    done = await _tombstone_removals(
+        removals, only_its_chunks=expected_version is not None, unserved_gone=unserved_gone
+    )
     return MemoryDeleteOutput(
         tombstoned=True,
         version=done[0][0],
@@ -1506,6 +1505,35 @@ async def _removable(existing: Any, pair: Pair[Any], *, kept: bool) -> list[Any]
     others = list(pair.others(existing.namespace, kept=kept))
     await protection_gate.refuse_early([existing, *pair.admitted(others)], "delete")
     return await protection_gate.left_to(others, "delete")
+
+
+async def _tombstone_removals(
+    removals: Sequence[tuple[Any, Pair[Any], bool, list[Any]]],
+    *,
+    only_its_chunks: bool,
+    unserved_gone: bool,
+) -> list[tuple[int, int, int]]:
+    """Each of a delete's `removals`, (row, pair, kept, others), through `_tombstone_key`,
+    in order. With `unserved_gone` the one removal is the caller's own kept row, and when
+    it raises the summaries the unserved versions left to it are judged before the error
+    is raised again."""
+    try:
+        return [
+            await _tombstone_key(
+                row,
+                others,
+                row_pair,
+                only_its_chunks=only_its_chunks,
+                kept=kept,
+                unserved_gone=unserved_gone,
+            )
+            for row, row_pair, kept, others in removals
+        ]
+    except Exception:
+        if unserved_gone:
+            # A retry finds no unserved version, so the summaries they left are judged here.
+            await _judge_unserved_summaries(removals[0][0])
+        raise
 
 
 async def _tombstone_key(
@@ -1613,12 +1641,13 @@ async def _delete_unserved(rows: Sequence[Any], asked: Any, *, judge: bool = Tru
     cite the key and that the caller reads are left as they are, so nothing the caller
     reads says the versions existed, and the rest are judged here. Without it none is: the
     kept row's removal judges them once after its tombstone (`_tombstone_key`), those the
-    caller reads included when no version of the key stays. Returns whether a version
-    went. When the removal's record cannot be written nothing is removed, and when a write
-    of the removal fails what it did not remove stays: either way the delete answers as if
-    the versions were not stored (an error would tell the caller the key holds one), and
-    what stays goes with the next delete or keyed write. A version only a person may
-    delete stays the same way, and no record names it."""
+    caller reads included when no version of the key stays, and when that removal fails
+    the delete judges them as `judge` does. Returns whether a version went. When the
+    removal's record cannot be written nothing is removed, and when a write of the removal
+    fails what it did not remove stays: either way the delete answers as if the versions
+    were not stored (an error would tell the caller the key holds one), and what stays
+    goes with the next delete or keyed write. A version only a person may delete stays the
+    same way, and no record names it."""
     gone: list[Any] = []
     try:
         rows = await protection_gate.left_to(rows, "delete")
@@ -3197,7 +3226,7 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row),
+        label=await labels.view_of(input.org, row, disclosable=True),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:

@@ -593,6 +593,7 @@ def test_the_journal_files() -> None:
         "480_code_repo_entry_settings.sql",
         "481_issue_thread_shape_gate.sql",
         "482_chunk_vector_tables.sql",
+        "483_source_disclosure.sql",
         "483_memory_scope_builds.sql",
     ]
 

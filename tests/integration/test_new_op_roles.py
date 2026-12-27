@@ -158,6 +158,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     # The synthesised operation is an op name, which no catalogue operation's pattern takes.
     "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
+    # A value takes any JSON, which the builder does not fill.
+    "memory.set": {"agent": "a", "memory_key": "canary", "value": "canary"},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
     # The builder's `entity` is an entity's name; an entity type's spec is an object.
     "namespace.register_ontology": {"entity": {"key_pattern": "canary-[0-9]+"}},

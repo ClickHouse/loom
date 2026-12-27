@@ -4565,7 +4565,7 @@
           "maximum": 20000,
           "minimum": 64,
           "type": "integer",
-          "description": "The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial."
+          "description": "The distinct access lists of mirrored items one facet count holds, 64 to 20,000: the largest that admit the reader; the items of the other lists that admit the reader are left out, and coverage names leg `facet_counts` partial."
         },
         "knowledge_facet_count_max_fields": {
           "default": 8,
@@ -7763,7 +7763,7 @@
           "default": 64,
           "minimum": 0,
           "type": "integer",
-          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict under ClickHouse alone: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
+          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,

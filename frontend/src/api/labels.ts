@@ -1,8 +1,11 @@
 // Labelled outputs: the rows a derived write left hidden behind the namespaces it read,
-// listed for whoever answers for them (`governance.labelled_list`), and the declassify that
-// removes namespaces from their labels after a dry run (`governance.declassify`). The
-// Labelled outputs tab's client, loaded with the tab.
+// listed for whoever answers for them (`governance.labelled_list`), the declassify that
+// removes namespaces from their labels after a dry run (`governance.declassify`), and the
+// disclosure that publishes a row's restricted items to its target's readers after a
+// preview (`memory.update_by_id` with `disclosure`). The Labelled outputs tab's client,
+// loaded with the tab.
 import { post } from "../api";
+import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import type { WorklistEntry } from "./assistant";
 import { LABELLED_KIND } from "./reviewWork";
 
@@ -19,6 +22,12 @@ export interface LabelView {
   namespaces: string[];
   person_only: boolean;
   lapsed: LapsedEntry[];
+  /** The caller may publish the row's restricted items to `disclosure_target`'s readers. */
+  can_disclose?: boolean;
+  /** Where the row is published: set exactly when `can_disclose` is true. */
+  disclosure_target?: string | null;
+  /** The row is kept for the caller, who may share it with the readers its items admit. */
+  can_share?: boolean;
 }
 
 /** Where a kept or withheld write is stored (`KeptIn`). */
@@ -90,7 +99,8 @@ export type LabelledView =
   | "removal_lapsed"
   | "target_counts"
   | "declared_complete"
-  | "external_content";
+  | "external_content"
+  | "disclosures";
 
 export interface LabelledNamespace {
   namespace: string;
@@ -154,6 +164,20 @@ export interface ExternalCount {
   writes: number;
 }
 
+/** One disclosure published to a target: its items by id and title only for a viewer every
+ *  item's list admits, else their sources by name, each with a count. */
+export interface DisclosureRow {
+  memory_id: string;
+  /** The kept or labelled row it was published from; '' for a new write. */
+  from_memory_id: string;
+  op: string;
+  person: string;
+  disclosed_at: string;
+  item_count: number;
+  items: { id: string; title: string }[] | null;
+  sources: { source: string; count: number }[];
+}
+
 export interface LabelledListAnswer {
   view: LabelledView;
   namespaces: LabelledNamespace[];
@@ -161,6 +185,7 @@ export interface LabelledListAnswer {
   counts: LabelledCount[];
   declared: DeclaredRow[];
   external: ExternalCount[];
+  disclosures: DisclosureRow[];
   next_cursor: string | null;
 }
 
@@ -202,6 +227,7 @@ export async function labelledList(
     counts: r.counts ?? [],
     declared: r.declared ?? [],
     external: r.external ?? [],
+    disclosures: r.disclosures ?? [],
     next_cursor: r.next_cursor ?? null,
   };
 }
@@ -231,4 +257,86 @@ export async function declassify(org: string, body: DeclassifyBody): Promise<Dec
     declassified: r.declassified ?? 0,
     moved_to_target: r.moved_to_target ?? 0,
   };
+}
+
+/** A disclosure's preview, as the server fills it: every restricted item the row carries,
+ *  how many people read the target and how many of them would read the row for the first
+ *  time; neither count when the target has more readers than the server counts
+ *  (`readers_over`). */
+export interface DisclosurePreview {
+  items: string[];
+  item_count: number;
+  target_readers: number | null;
+  newly_reading: number | null;
+  readers_over: number | null;
+  preview_sha256: string;
+}
+
+interface DisclosureReply {
+  updated?: boolean;
+  disclosure_preview?: Partial<DisclosurePreview> | null;
+  ignored_args?: string[] | null;
+}
+
+const UPDATE_BY_ID = "memory.update_by_id";
+const DISCLOSURE_WORDS = {
+  labels: { disclosure: "publishing", dry_run: "the preview", preview_sha256: "the confirm" },
+};
+
+/** What the dialog says when the row is gone, or the caller no longer reads it. */
+export const DISCLOSURE_GONE = "This memory is gone; nothing was published.";
+
+/** The preview of publishing the row `memoryId` to `target`, the row's own target as its label
+ *  view names it: the server fills the items and stores nothing. A row the server answers as
+ *  missing throws `DISCLOSURE_GONE`; a server that does not publish throws the not-applied
+ *  error. */
+export async function previewDisclosure(org: string, memoryId: string, target: string): Promise<DisclosurePreview> {
+  const sent = ["disclosure", "dry_run"];
+  const r = requireApplied(
+    UPDATE_BY_ID,
+    await post<DisclosureReply>(`/v1/${UPDATE_BY_ID}`, {
+      org,
+      memory_id: memoryId,
+      disclosure: { target },
+      dry_run: true,
+    }),
+    sent,
+    { governance: true, ...DISCLOSURE_WORDS },
+  );
+  const p = r.disclosure_preview;
+  if (!p?.preview_sha256) {
+    // A missing row answers `updated: false` and no preview, naming nothing as ignored.
+    if (r.updated === false) throw new Error(DISCLOSURE_GONE);
+    throw new NotAppliedError(UPDATE_BY_ID, ["disclosure"], { governance: true, ...DISCLOSURE_WORDS });
+  }
+  return {
+    items: p.items ?? [],
+    item_count: p.item_count ?? p.items?.length ?? 0,
+    target_readers: p.target_readers ?? null,
+    newly_reading: p.newly_reading ?? null,
+    readers_over: p.readers_over ?? null,
+    preview_sha256: p.preview_sha256,
+  };
+}
+
+/** The confirm of `preview`: the same call with every item it named and its hash. True once
+ *  the row is published; false for a row that is gone. */
+export async function confirmDisclosure(
+  org: string,
+  memoryId: string,
+  target: string,
+  preview: DisclosurePreview,
+): Promise<boolean> {
+  const r = requireApplied(
+    UPDATE_BY_ID,
+    await post<DisclosureReply>(`/v1/${UPDATE_BY_ID}`, {
+      org,
+      memory_id: memoryId,
+      disclosure: { target, disclose_items: preview.items },
+      preview_sha256: preview.preview_sha256,
+    }),
+    ["disclosure", "preview_sha256"],
+    { governance: true, ...DISCLOSURE_WORDS },
+  );
+  return r.updated !== false;
 }

@@ -4405,19 +4405,20 @@ carry removals (migration 420), the release that checks a label's per-item entri
 whose writes keep a row's per-item entries (migration 463), the release that stores task
 and run lines with their per-item entries (migration 466), the release that stores a
 question's line and readers (migration 468), the release whose link target checks
-carry removals (migration 475) and the release that leaves a person's kept version
-beside the shared version of its key (migration 477). A build below migration 427
-serves a row whose label carries items to every reader its other entries admit; a build
-below the derived release serves a thread title, a link, a facet or a derivation record
-that carries removals to every reader of its namespace; a build below the block release
-reads a block under its namespace alone; a build below the writing release stores a
-bot's write without the label its reads call for; a build below the reading release
-serves labelled rows to every reader of the namespace. The lines below say what a build
-below each later release does. A target at or above migration 477 gets the target line
-alone. Before any rollback, run the check on the build you roll back from, with the
-target build's schema version: the number of its last migration, the highest-numbered
-file in that release's `schemas/migrations/`, which its processes write into
-`loom.instances` as `schema_version`:
+carry removals (migration 475), the release that leaves a person's kept version beside
+the shared version of its key (migration 477) and the release that reads a source's
+disclosure option (migration 483). A build below migration 427 serves a row whose
+label carries items to every reader its other entries admit; a build below the derived
+release serves a thread title, a link, a facet or a derivation record that carries
+removals to every reader of its namespace; a build below the block release reads a block
+under its namespace alone; a build below the writing release stores a bot's write without
+the label its reads call for; a build below the reading release serves labelled rows to
+every reader of the namespace. The lines below say what a build below each later release
+does. A target at or above migration 483 gets the target line alone. Before any rollback,
+run the check on the build you roll back from, with the target build's schema version:
+the number of its last migration, the highest-numbered file in that release's
+`schemas/migrations/`, which its processes write into `loom.instances` as
+`schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4526,6 +4527,12 @@ Follow its lines:
   worker checked once more ([links](../architecture/links.md#target-checks)). A target
   without link target checks gets no such line: the table is truncated before that
   rollback, as described above.
+- `rollback_disclosure_off`, below the release that reads a source's disclosure option
+  (migration 483), fails while a registered source turned disclosure off. The older build
+  writes a source's controls without the option on any change to them, and the source
+  allows disclosure again once the deployment rolls forward. Roll forward instead. A
+  removed source's option holds nothing back: a source added again under its name gets a
+  new id, which starts at the default.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
