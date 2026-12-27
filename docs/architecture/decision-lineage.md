@@ -1337,6 +1337,127 @@ leaves the decision, its versions and the document's edge as they are: the docum
 states the decision, so the retire step neither drops its edge nor deletes the decision,
 and the next mining places the change.
 
+## Lineage links
+
+A mined decision's lineage is also a set of links in `loom.item_links`
+([decision addresses and lineage links](links.md#decision-addresses-and-lineage-links)),
+owned by the decision's address, `decision:<namespace>/<key>`, asserted by
+`lineage:decision`, and carrying the extractor's identity tuple, `source_class` `derived`
+and the actor of the path that sends it: the caller's, the enclosing stage's (the
+cascade's), else the source sync worker's, never the actor of the decision row's last
+write (`server/memory/domain/decision_lineage_links.py`,
+`server/memory/app/decision_lineage_links.py`):
+
+- `decided_in` from each source lineage keeps: an edge `live` or `kept`, not folded, not
+  marked by a privacy removal, and supporting a held version;
+- `supersedes` from each held version to the version said before it, in said-time order
+  (ingest time for a version that stores no said time), so a history version mined after
+  a later one still takes its place in the chain;
+- `restates` or `revises` from the decision to a decision of another link scope that it
+  states again or changes.
+
+Each lineage event sends the decision's whole set: the link writer writes what is new and
+tombstones what the set leaves out. The set is read and sent under the decision's review
+lease, and only for the row the lease was taken for: a row written under the key since
+leaves the set to the decision's next lineage event, and a key whose row is gone sends an
+empty set with `erase`, never one rebuilt from a row read before the lease. Every read a
+set is built from is a decision statement. A decision that is no longer served (deleted,
+tombstoned or marked wrong) sends its `restates` and `revises` links alone: they live only
+as its links, so a set that left them out would lose them for good, and once the decision
+is served again its set holds them beside its sources and versions. A link to a decision
+no longer served resolves to nothing. A set that finds the lease busy, or fails, waits for
+the decision's next lineage event, which sends the whole set again.
+
+- **The extractor** sends, once every write and the retire step of its run are done, the
+  set of each decision the run wrote, revised, restated, placed a version onto or dropped
+  a source or row of, and of each it left unchanged or with its outcome known whose
+  lineage keeps the document as a source but that runs no `decided_in` from it yet
+  (`decision_lineage_links.unlinked`: one keyed read of the decisions' held versions and
+  one links read per source, before the run's writes): a decision mined before its links
+  were kept, once its document is mined again, or one whose scope link was not sent. A
+  run that cannot read which decisions those are sends the set of none it leaves so, as
+  that would clear the mark of one still to compare, and, when it has link scopes, is
+  refused, so a mining of the same revision reads them again. The sets go eight at a
+  time.
+- **The cascade** sends the set after it retires, keeps, revives, releases or drops a
+  decision. When a privacy removal reached the decision (by the verdict's cause, an edge's
+  own cause or its document's removal), the erase comes first: under the decision's
+  review lease, held through the act, the set is sent without the removed sources and
+  with `erase`, which deletes every row of a link it leaves out, then the act runs, then
+  the set as the act left it. An erase that is not sent (the lease busy, the write
+  failed) leaves the key for the next pass, acted on by none, so the key settles only
+  once no link row names the removed item.
+- **The decision purge** deletes every link row of each purged decision before it marks
+  the decision's edges `deleted`, under the review lease of the row the key held before
+  its deletes, and keeps a key whose delete failed (the lease busy, the key taken again,
+  the write failed) for its next call. It then sends, with `erase`, the set of each
+  decision whose `restates` or `revises` link names a purged one, without that link; a
+  holder's set that is not sent is logged, and its link names a key no read resolves.
+
+Links are written once every live server sends and deletes them
+(`decision_gates.links_ready`: the versions marks and migration 462) and runs the link
+writers (`links_open`). An older build's purge and privacy cascade leave the links of
+what they remove, so this build writes none while one serves. No pass sends the sets of
+the decisions mined before the gates opened: each gains its links at its next lineage
+event, so a document mined only before then lists none of its decisions until it is
+mined again or the cascade acts on them. A rollback below migration 462 after links were
+written leaves rows behind: a privacy removal that reaches a mined decision while the
+fleet reads behind, on the older build or on this one, which then sends no set, leaves
+the decision's `decided_in` row naming the removed item, and no later event of the
+settled key reaches it. No read resolves that end, and a namespace erasure deletes the
+row ([rolling upgrades](rolling-upgrades.md), rule 927).
+
+**Link scopes.** A decision of another link scope, a namespace of the collection's
+default answer set ([the default set](answer-sets.md#the-default-set)) whose own default
+set lists the collection back, is never placed onto. A default set is an admin's choice
+for their own namespace and is stored without a check against the admin's reach, and a
+mining has no asker whose reach could bound it, so a namespace is a link scope only when
+the admins of both namespaces chose each other: naming another namespace alone brings
+none of its decisions into a mining and writes no link into it. The link scopes are read
+once a run, before its writes. A candidate the extractor writes as a new decision, or one
+of the document's decisions that runs no `decided_in` from it yet, whether the document
+is its only source or one of several, is compared, in one more placement call once the
+run knows what it does to it, with the extractor's namespace-scope decisions of those
+namespaces closest by meaning to it (at most five in all, a decision a person marked
+wrong left out; the namespaces searched four at a time): a candidate, or a decision the
+run revises or gives a new current version, as it is written, said when its quotes were;
+a decision the run leaves standing (unchanged, its outcome known, stated again or given
+an earlier version) as its active version stands, said when that version was. A decision
+the run flags as contradicted, defers, proposes a change to or leaves to a person is not
+compared and sends no set, so its mark stays for a mining that leaves it standing. On a
+`same` or `changes` verdict the candidate stays its own decision, with its own source
+alone, and the one of the two whose current version was said later (the candidate on a
+tie) owns a `restates` or `revises` link to the other
+(`decision_lineage_write.scope_match`). The search in the other namespace keeps none of
+the candidate's words in its trace, and the link is sent with the owner's whole set once
+the candidate is written. A comparison that could not be made (the link scopes unread, a
+namespace that could not be searched, a lost model call or an unreadable reply) is
+deferred as a placement is: a new decision is left unwritten and a decision compared
+again keeps its set back, and the run is refused, so a mining of the same revision
+compares it. A scope link that is not sent is a refused write of the run, and the
+candidate's own set is not sent either: the source's sync mines the document again, and
+that run finds the decision with no `decided_in` from it and compares it again. That mark
+holds only until a set holding the document's `decided_in` is sent: another document's
+mining that restates the decision or places a version onto it, or a cascade act on it,
+before the document is mined again sends one, and the decision is then not compared
+again. A link counts one `loom.decision.lineage` with outcome `linked` once it is in the
+set sent.
+
+**Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
+only where the reader reads the decision: in a namespace of the reader's own whose rows
+the label scope leaves none out of, for a token not bounded to one user, and while the
+extractor's decision row is served (not deleted, tombstoned or marked wrong) and holds an
+active record; a version end also needs that version held
+(`server/memory/app/decision_ends.py`). The decision is a live node of kind `decision`,
+titled with the outcome of the version it names (at most 120 characters; none for a
+decision whose row is `high`, as the review queue shows its outcome, so its words are
+read only by id, audited), and the owner of its lineage links, so a link is served only
+to a reader of the decision and of both its ends. A reader of one of two scopes that
+state the same decision sees its own decision alone, and neither the other's quote nor
+the link between them. A decision whose rows live in a mirror resolves nothing, so a link
+that names one is left out with no count. When the decisions cannot be read, their links
+are dropped and `degraded` names `knowledge: decisions_unread`.
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and

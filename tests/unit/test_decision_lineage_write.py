@@ -17,11 +17,13 @@ from fastapi import HTTPException
 
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.addresses import decision_address
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.domain import decision_extract as dx
+from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
@@ -993,3 +995,159 @@ async def test_a_placed_edge_carries_the_check_flags_of_the_version_it_supports(
     ((outcome, quotes),) = seen
     stated = "Spill the hash table to disk" if verdict == "same" else "Spill at half"
     assert outcome == stated and quotes == edge.quotes
+
+
+# --- a decision of another link scope -------------------------------------------------
+
+
+def _defaults(monkeypatch: pytest.MonkeyPatch, sets: dict[str, list[str]]) -> list[str]:
+    """Each namespace's stored default answer set, `sets`; the reads made, one entry per
+    namespace read."""
+    from server.identity.app import answer_defaults
+
+    reads: list[str] = []
+
+    async def stored(org: str, namespace: str) -> list[str]:
+        reads.append(namespace)
+        return sets.get(namespace, [])
+
+    async def stored_sets(org: str, namespaces: list[str]) -> dict[str, list[str]]:
+        reads.extend(namespaces)
+        return {ns: sets[ns] for ns in namespaces if ns in sets}
+
+    monkeypatch.setattr(answer_defaults, "stored", stored)
+    monkeypatch.setattr(answer_defaults, "stored_sets", stored_sets)
+    return reads
+
+
+async def test_a_link_scope_is_a_namespace_whose_set_and_the_collections_list_each_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace the collection's set lists is a link scope though its own
+    set does not list the collection back: an admin of one namespace would bring another's
+    decisions into its mining, and write links into it, by naming it alone."""
+    reads = _defaults(
+        monkeypatch,
+        {"ns": ["ns", "payments", "billing", "unset"], "payments": ["ns"], "billing": ["ops"]},
+    )
+    assert await placing.link_scopes("o", scope_of("ns")) == ["payments"]
+    assert reads == ["ns", "payments", "billing", "unset"]
+
+
+async def test_link_scopes_that_cannot_be_read_are_told_apart_from_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when unread link scopes read as none: the run would write its candidates
+    with no comparison, and no later mining would compare them."""
+    from server.identity.app import answer_defaults
+
+    async def unread(org: str, namespace: str) -> list[str]:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(answer_defaults, "stored", unread)
+    assert await placing.link_scopes("o", scope_of("ns")) is None
+    _defaults(monkeypatch, {"ns": ["ns"]})
+    assert await placing.link_scopes("o", scope_of("ns")) == []
+
+
+@pytest.mark.parametrize(("verdict", "relation"), [("same", "restates"), ("changes", "revises")])
+async def test_a_decision_said_before_in_another_scope_is_linked_from_the_candidate(
+    planes: _Planes, verdict: str, relation: str
+) -> None:
+    """Fails when a candidate that states again or changes a decision of another scope is
+    placed onto it, keeps its words in that scope's search trace, or does not own the link
+    though it was said later."""
+    planes.add("decision:other", said=1)
+    planes.replies = [_verdict("d1", verdict)]
+
+    match = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+
+    to = decision_address("payments", "decision:other")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink(relation, to))
+    assert planes.search_agents == [EXTRACTOR_AGENT]
+    assert [f["id"] for f in json.loads(planes.calls[0])["recorded"]] == ["d1"]
+    assert planes.mined == [] and planes.writes == [] and planes.leases == []
+
+
+async def test_a_decision_said_later_in_another_scope_owns_the_link(planes: _Planes) -> None:
+    """Fails when the link names another key than the one the candidate is written under."""
+    planes.add("decision:other", said=9)
+    match = await placing.scope_match(
+        planes.ctx(), "decision:written", _inp(), _quotes(5), ["payments"]
+    )
+    assert match == placing.ScopeMatch(
+        "payments",
+        "decision:other",
+        ScopeLink("restates", decision_address("ns", "decision:written")),
+    )
+
+
+@pytest.mark.parametrize("case", ["no link scope", "gate off", "different", "marked wrong"])
+async def test_no_scope_link_without_a_decision_of_another_scope_it_states(
+    planes: _Planes, case: str
+) -> None:
+    planes.add("decision:other", said=1, status="rejected" if case == "marked wrong" else "active")
+    if case == "different":
+        planes.replies = [_verdict("d1", "different")]
+    scopes = [] if case == "no link scope" else ["payments"]
+    ctx = planes.ctx(widened=case != "gate off")
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes) is None
+    assert planes.mined == [] and planes.writes == []
+    if case != "different":
+        assert planes.calls == []
+
+
+async def test_a_decision_compared_again_owns_the_link_by_its_active_versions_said_time(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision compared again takes its said time from this document's
+    quotes rather than its active version's (`said_at`): said after the other scope's
+    decision, it owns the link, though this document said it before."""
+    planes.add("decision:other", said=9)
+    ctx, scopes = planes.ctx(), ["payments"]
+    to = ScopeLink("restates", decision_address("payments", "decision:other"))
+
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, said_at=_at(12))
+
+    assert match == placing.ScopeMatch("ns", _key(), to)
+    by_quotes = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes)
+    assert isinstance(by_quotes, placing.ScopeMatch) and by_quotes.owner_key == "decision:other"
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [(None, ""), ("not a verdict", placing._UNREADABLE)],
+    ids=["lost call", "unreadable reply"],
+)
+async def test_a_scope_comparison_whose_call_was_lost_or_unread_is_deferred(
+    planes: _Planes, reply: str | None, why: str
+) -> None:
+    """Fails when a lost call or an unreadable reply reads as no match: the candidate
+    would be written with no comparison, and no later mining would compare it."""
+    planes.add("decision:other", said=1)
+    planes.replies = [reply]
+    got = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+    assert got == why and len(planes.calls) == 1
+    assert planes.mined == [] and planes.writes == []
+
+
+async def test_a_scope_comparison_with_a_scope_that_could_not_be_searched_is_deferred(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link scope that could not be searched is left out: its decision could
+    be the one the candidate states, and the comparison would never be made again."""
+    from server.memory.app import search
+
+    planes.add("decision:other", said=1)
+    searched = search.handle_memory_search
+
+    async def memory_search(inp: Any) -> Any:
+        if inp.namespace == "billing":
+            raise RuntimeError("store down")
+        return await searched(inp)
+
+    monkeypatch.setattr(search, "handle_memory_search", memory_search)
+    got = await placing.scope_match(
+        planes.ctx(), _key(), _inp(), _quotes(5), ["payments", "billing"]
+    )
+    assert got == placing._UNSEARCHED and planes.calls == []

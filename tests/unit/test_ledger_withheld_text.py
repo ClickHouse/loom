@@ -435,6 +435,7 @@ _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
         {"source_uri": "notes/door.md", "content": text}
     ],
     ("run.intent", "summary"): lambda text: text,
+    ("assistant.ask", "history"): lambda text: [{"role": "user", "content": text}],
 }
 
 
@@ -448,6 +449,8 @@ def _shaped(op_name: str, field: str, text: str) -> Any:
 # `always` every one (`LEDGER_WITHHELD`: the call cannot tell what the store withholds),
 # and `high` one that reads as high.
 _WITHHELD: list[tuple[str, str, str]] = [
+    ("assistant.ask", "history", "always"),
+    ("assistant.ask", "question", "always"),
     ("blacklist.add", "pattern", "always"),
     ("blacklist.add", "reason", "always"),
     ("conflicts.resolve", "reason", "always"),
@@ -627,6 +630,7 @@ _STEP = (
     " holds: a step reads its id and `judge` alone"
 )
 _NOT_A_TEXT: dict[str, dict[str, str]] = {
+    "assistant.ask": {"audience": _A_SCOPE, "namespaces": _A_SCOPE, "turn_key": _A_KEY},
     "blacklist.add": {"created_by": _A_WHO},
     "blacklist.sweep": {"pattern_id": _A_KEY},
     "code.refresh": {"consumer": _A_WHO, "expected_head": _A_ADDRESS},
