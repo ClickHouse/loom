@@ -16,9 +16,10 @@
  * ticks are disabled through a running Add, and Cancel, Close and Escape once its terms are
  * sent, and at the org scope the reach stands above the table, Add confirms with the reach
  * of the ticked terms first, the status line says while that reach is read, a failed reach
- * plan is said as a read that added nothing, Cancel, Close and Escape close the dialog
- * while that reach is read, which ends the read and opens no confirm, and every sentence
- * names the scope as "org acme".
+ * plan is said as a read that added nothing, a lost connection after the terms were sent is
+ * said as a write that may have landed, Cancel, Close and Escape close the dialog while
+ * that reach is read, which ends the read and opens no confirm, and every sentence names
+ * the scope as "org acme".
  */
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -37,7 +38,7 @@ import {
 } from "../../api/structure";
 import * as ConfirmDialog from "../../components/ConfirmDialog";
 import { keepFocusThroughLoading } from "../../lib/clickUiFixes";
-import { ApiError } from "../../lib/errors";
+import { ApiError, LOST_CONNECTION } from "../../lib/errors";
 import { wait } from "../../lib/wait";
 import { axeViolations } from "../../test/axe";
 import { planSummary } from "./ReviewTable";
@@ -717,6 +718,23 @@ describe("StarterDialog", () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(applyOntology).not.toHaveBeenCalled();
       expect(add).not.toHaveAttribute("aria-busy");
+    });
+
+    // Fails when a failure after the confirmed Add was sent reads as the reach plan's, which
+    // added nothing, though the terms may have landed in every namespace that follows the org.
+    it("words a lost connection after the confirmed Add as a write that may have landed", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")], { reach: REACH }));
+      vi.mocked(applyOntology).mockRejectedValue(new TypeError("Failed to fetch"));
+      vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not add the starter vocabulary.");
+      expect(alert).toHaveTextContent(LOST_CONNECTION);
+      expect(alert).not.toHaveTextContent("Nothing was added.");
+      expect(applyOntology).toHaveBeenCalledTimes(1);
     });
 
     // Fails when a tick can change while the reach of an org Add is read, so the confirm

@@ -84,11 +84,13 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * file's format: a file picked in the other format drops it, and Remove plans without it.
  * A document fault shows the faulty line in the document that holds it. With Prune ticked,
  * every plan that retires more terms than the one before asks with the count, and a no
- * unticks Prune. At the org scope Apply, busy meanwhile, plans what it sends, the status
- * line saying so, and first confirms with where that reaches; a failed plan of that reach
- * says nothing was applied, and closing the dialog meanwhile aborts it. While an apply runs,
- * every control that changes what it sends is disabled; once it is sent, Cancel and Close
- * are too and Escape does nothing until it answers, so the page always says it.
+ * unticks Prune. While a plan runs, Apply and Skip refused are busy, so a press always
+ * sends the plan the table shows. At the org scope Apply, busy meanwhile, plans what it
+ * sends, the status line saying so, and first confirms with where that reaches; a failed
+ * plan of that reach says nothing was applied, and closing the dialog meanwhile aborts it.
+ * While an apply runs, every control that changes what it sends is disabled; once it is
+ * sent, Cancel and Close are too and Escape does nothing until it answers, so the page
+ * always says it.
  */
 export function ApplyFileDialog({
   scope,
@@ -119,6 +121,9 @@ export function ApplyFileDialog({
   // While the org apply's reach is read. The status line says so: a screen reader hears the
   // dialog's status region, not the app's, which the modal hides.
   const [checking, setChecking] = useState(false);
+  // How many plans run. Each may replace the table, so Apply and Skip refused wait for them:
+  // a press meanwhile would send the new request with the old table's `expect` and count.
+  const [planning, setPlanning] = useState(0);
   const [changedSince, setChangedSince] = useState(0);
   // The retire count of the plan shown with Prune ticked, which the person agreed to.
   const agreed = useRef(0);
@@ -149,6 +154,9 @@ export function ApplyFileDialog({
     retried = false,
   ): Promise<OntologyPlan | null> => {
     if (!r) return null;
+    // Counted until `finally`. A re-plan started from here (after a no to Prune, or a busy
+    // retry) counts itself first, so the count never drops to 0 in between.
+    setPlanning((n) => n + 1);
     // A plan without Prune leaves nothing agreed, even when it fails: ticking Prune again asks.
     if (!r.prune) agreed.current = 0;
     setPlanError(null);
@@ -181,6 +189,8 @@ export function ApplyFileDialog({
       setStatus("");
       setPlanError(err);
       return null;
+    } finally {
+      setPlanning((n) => n - 1);
     }
   };
 
@@ -303,6 +313,7 @@ export function ApplyFileDialog({
   // Cancel, Close and Escape wait for the apply, not for the reach read before it: that read
   // writes nothing, and closing the dialog aborts it (`gone`).
   const holdOpen = busy && !checking;
+  const applyHeld = busy || planning > 0;
 
   return (
     <Modal
@@ -503,7 +514,7 @@ export function ApplyFileDialog({
           </Button>
         )}
         {refused.length > 0 && conflicts.length === 0 && !applyReason && (
-          <BusyButton type="secondary" htmlType="button" busy={busy} onClick={() => void apply(true)}>
+          <BusyButton type="secondary" htmlType="button" busy={applyHeld} onClick={() => void apply(true)}>
             {docsText("ui.structure.review.skip_refused")}
           </BusyButton>
         )}
@@ -516,7 +527,7 @@ export function ApplyFileDialog({
               ref={primary}
               type="primary"
               htmlType="button"
-              busy={busy}
+              busy={applyHeld}
               aria-disabled={conflicts.length > 0 || refused.length > 0 || undefined}
               onClick={() => {
                 if (conflicts.length === 0 && refused.length === 0) void apply(false);

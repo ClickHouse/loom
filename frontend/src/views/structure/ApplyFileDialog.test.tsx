@@ -12,14 +12,15 @@
  * applied shown to be skipped, the sentence for a file that changes nothing, a viewer's
  * preview, and the status line's sentence. Prune asked again when a re-plan retires more,
  * or when it is ticked again after a failed plan without it, and closed once the dialog
- * has gone, an earlier version removed with the focus on the picker that replaces it,
+ * has gone, Apply busy through the plan a no to Prune starts, an earlier version removed with the focus on the picker that replaces it,
  * the controls that change what Apply sends disabled through a running apply, and Cancel,
  * Close and Escape once it is sent, a plan that lost its connection said as a read, and at
  * the org scope the reach above the table, a confirm before the apply with the reach of
  * what it sends, the status line saying while that reach is read, a failed or stalled reach
- * plan said as a read that applied nothing, Cancel, Close and Escape closing the dialog
- * while that reach is read, which ends the read and opens no confirm, and the scope named
- * as "org acme".
+ * plan said as a read that applied nothing, a lost connection after the apply was sent said
+ * as a write that may have landed, Apply and Skip refused held while a re-plan runs, Cancel,
+ * Close and Escape closing the dialog while that reach is read, which ends the read and
+ * opens no confirm, and the scope named as "org acme".
  */
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -34,7 +35,7 @@ import {
   planOntology,
 } from "../../api/structure";
 import * as ConfirmDialog from "../../components/ConfirmDialog";
-import { ApiError } from "../../lib/errors";
+import { ApiError, LOST_CONNECTION } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { ApplyFileDialog } from "./ApplyFileDialog";
 import { appliedWords, planSummary } from "./ReviewTable";
@@ -626,6 +627,25 @@ describe("ApplyFileDialog", () => {
     expect(screen.queryByRole("cell", { name: "old" })).toBeNull();
   });
 
+  // Fails when Apply turns idle while the plan a no to Prune starts still runs, as it would
+  // if the plan that asked ended the hold before the plan it started.
+  it("keeps Apply busy through the plan a no to Prune starts", async () => {
+    let unpruned: (plan: OntologyPlan) => void = () => {};
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire")]))
+      .mockReturnValueOnce(new Promise((resolve) => (unpruned = resolve)));
+    vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(false);
+    show();
+    await upload();
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Also retire terms not in the file" }));
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("button", { name: "Apply 2 changes" })).toHaveAttribute("aria-busy", "true");
+    await act(async () => unpruned(plan([ADD])));
+    expect(screen.getByRole("button", { name: "Apply 1 change" })).not.toHaveAttribute("aria-busy");
+  });
+
   // Fails when a plan sent without Prune that fails leaves the earlier count agreed, so
   // ticking Prune again retires as many terms with no question.
   it("asks the count again when Prune is ticked after a failed plan without it", async () => {
@@ -872,6 +892,63 @@ describe("ApplyFileDialog", () => {
       expect(applyOntology).not.toHaveBeenCalled();
       expect(apply).not.toHaveAttribute("aria-busy");
       expect(apply).toHaveFocus();
+    });
+
+    // Fails when a failure after the confirmed apply was sent reads as the reach plan's, which
+    // applied nothing, though the apply may have landed in every namespace that follows the org.
+    it("words a lost connection after the confirmed apply as a write that may have landed", async () => {
+      vi.mocked(planOntology).mockResolvedValue(orgPlan());
+      vi.mocked(applyOntology).mockRejectedValue(new TypeError("Failed to fetch"));
+      vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+      show(null, ORG);
+      await upload();
+      await userEvent.click(await screen.findByRole("button", { name: "Apply 2 changes" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not apply the file.");
+      expect(alert).toHaveTextContent(LOST_CONNECTION);
+      expect(alert).not.toHaveTextContent("Nothing was applied.");
+      expect(applyOntology).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when Apply or Skip refused can be pressed while a re-plan runs: the press would
+    // send the new Prune with the old table's `expect` and count, and the plan landing during
+    // the apply would swap the table and open its Prune confirm against the reach confirm.
+    it.each([
+      ["Apply", [], "Apply 2 changes", "Apply 3 changes"],
+      ["Skip refused", [REFUSED], "Skip refused and apply", "Skip refused and apply"],
+    ])("holds %s while a re-plan runs, then sends the plan it shows", async (_case, extra, name, after) => {
+      const p = plan([ADD, CHANGE, ...extra], { reach: REACH });
+      const pruned = plan([ADD, CHANGE, row("deal", "retire"), ...extra], { reach: REACH });
+      let planned: (plan: OntologyPlan) => void = () => {};
+      vi.mocked(planOntology).mockImplementation((_at, r) =>
+        r.onRefusal
+          ? Promise.resolve(pruned)
+          : r.prune
+            ? new Promise((resolve) => (planned = resolve))
+            : Promise.resolve(p),
+      );
+      vi.mocked(applyOntology).mockResolvedValue({ ...pruned, applied: { written: 3, skipped: [] } });
+      const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+      show(null, ORG);
+      await upload();
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Also retire terms not in the file" }));
+      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
+      const held = screen.getByRole("button", { name });
+      expect(held).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(held);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(planOntology).toHaveBeenCalledTimes(2);
+      await act(async () => planned(pruned));
+      const press = screen.getByRole("button", { name: after });
+      await waitFor(() => expect(press).not.toHaveAttribute("aria-busy"));
+      await userEvent.click(press);
+      await waitFor(() => expect(applyOntology).toHaveBeenCalled());
+      expect(confirm.mock.calls.map(([c]) => c.title)).toEqual([
+        "Retire 1 term not in the file?",
+        "Apply 3 changes for 14 namespaces?",
+      ]);
+      expect(vi.mocked(planOntology).mock.calls[2][1]).toMatchObject({ prune: true });
+      expect(vi.mocked(applyOntology).mock.calls[0][2]).toEqual(pruned.expect);
     });
 
     // Fails when a reach read that stalls keeps Apply busy and the pickers held past the 60 s
