@@ -572,8 +572,9 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
 
 async def heads_answer(org: str) -> None:
     """One read of the org's heads, whose row is not used: it raises the store's error,
-    503 POSTGRES_UNAVAILABLE when Postgres does not answer. A search whose page names no
-    source asks it in place of `serving`, as its answer rests on the heads all the same."""
+    503 POSTGRES_UNAVAILABLE when Postgres does not answer. A search, grep or covering
+    page that names no source asks it in place of `serving`, as its answer rests on the
+    heads all the same."""
     if pg.unstorable(org):
         return
     await pg.fetchval("SELECT 1 FROM loom.knowledge_heads WHERE org = $1 LIMIT 1", org)
