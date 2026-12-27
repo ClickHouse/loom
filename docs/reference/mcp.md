@@ -1581,10 +1581,11 @@ arguments."` followed by each field error, every unknown key with the field
   directory read that failed, a rate limiter that failed) is a fault whose message starts
   `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
   for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
-  For a tool that is no op, `<op>` is `tools/call` or `loom_activate`. An unexpected fault
-  carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
-  Loom administrator. For an operation that can change state, it also sets
-  `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
+  For a tool that is no op, `<op>` is `tools/call` or `loom_activate`, or `loom_op` for a
+  `loom_op` call that names no operation. An unexpected fault carries `INTERNAL_ERROR` and
+  a `next` step to share the request ID with a Loom administrator. For an operation that
+  can change state, it also sets `outcome_unknown: true` and asks the caller to verify
+  what was saved before retrying.
   The server logs the traceback under the request ID. A request's `id` is a string of
   valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII character escaped, or
   an integer of at most 128 bits written without a fraction or an exponent. The string
