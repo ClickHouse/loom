@@ -4,6 +4,7 @@ not, through the real handler: the vector leg and the head read are faked."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,7 @@ from server.memory.app.loom_search import fanout
 from server.memory.app.search import computed, handle_memory_search, handler, telemetry
 from server.memory.domain.fact_scope import PROPOSED_TAG, ServeLine, rank_reasons
 from server.memory.domain.request_repo import (
+    set_request_branch,
     set_request_lineage,
     set_request_repo,
     set_request_repos,
@@ -1006,6 +1008,65 @@ async def test_a_short_reply_checks_history_even_when_the_answer_fitted(
     if state not in {"live", "include_scoped"}:
         expected = [key for key in expected if key not in {"new", "old"}]
     assert [h.memory_key for h in again._memory_hits] == expected
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("ranked", [False, True])
+@pytest.mark.parametrize("merged_hour", [None, 11, 12, 13])
+async def test_a_branch_merge_ends_the_support_of_an_earlier_answer(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    ranked: bool,
+    merged_hour: int | None,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app import scope_ended
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    merged = None
+
+    async def merge_time(org: str, namespace: str, repo: str, branch: str) -> datetime | None:
+        return merged
+
+    monkeypatch.setattr(scope_ended, "branch_merged_at", merge_time)
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    set_request_branch("feature")
+    size = 2 if ranked else 4
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", size)
+    hits = world.hits_by_ns["ns"]
+    hits[1] = replace(
+        hits[1], tags=[HERE, "scope:branch", "branch:feature"], created_at="2026-12-02 12:00:00"
+    )
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=size,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert [h.memory_key for h in out._memory_hits] == ["first", "new", "spare", "old"][:size]
+    if ranked:
+        assert out.memory is not None
+        arguments = out.model_dump()["memory"]["cut"]["next"]["arguments"]
+    else:
+        cut = await parked.park(
+            op="search.query", auth=None, input=asked, result=out, kept=2, dropped=2
+        )
+        assert cut
+        arguments = cut.arguments
+
+    if merged_hour is not None:
+        merged = datetime(2026, 12, 2, merged_hour)
+    page = await handle_search(
+        SearchInput.model_validate({"org": "o", **arguments, "query": "next"})
+    )
+    expected = ["spare"] if merged_hour is not None and merged_hour >= 12 else ["spare", "old"]
+    assert [h.memory_key for h in page._memory_hits] == expected
 
 
 @pytest.mark.usefixtures("pages")

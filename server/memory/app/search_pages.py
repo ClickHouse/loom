@@ -231,7 +231,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
 
 
 def history_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The identity, revision and relevance of a prior answer, without its text."""
+    """Keep the write time of an earlier answer to check if its branch has since merged."""
     out: dict[str, Any] = {}
     for key in (
         "namespace",
@@ -244,6 +244,7 @@ def history_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "below_threshold",
         "distance",
         "similarity",
+        "created_at",
         "version",
         "status",
         "source_class",
