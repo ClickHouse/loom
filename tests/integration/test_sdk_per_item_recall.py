@@ -20,11 +20,11 @@ search takes no limit. A previous release's search serves the agent's own row al
 and the write it sends next is kept for the agent's person, as that row is.
 `loom history list` lists the rows its sign-in wrote and counts the rest it may read,
 naming `--include-per-item`, which lists them. LangChain's memory retriever, which needs
-its extra, reads the same way. So do the recalls of a client outside this process's event
-loop, at each setting and under the limits: CrewAI's, through a `SyncAgent` that runs its
-own loop on its own thread; AutoGen's, in an interpreter that holds its extra and not the
-server; and the TypeScript ones (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`),
-both in another process that reaches this one's server on a loopback port."""
+its extra, reads the same way. So do the recalls of a client outside the test's event loop,
+at each setting and under the limits, which reach this process's server on a loopback
+port: CrewAI's, through a `SyncAgent` that runs its own loop on its own thread; AutoGen's,
+in an interpreter whose path holds its extra and the standard library alone; and the
+TypeScript ones (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`), in node."""
 
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ import shutil
 import sys
 import warnings
 from asyncio.subprocess import PIPE, STDOUT
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -447,21 +447,6 @@ async def _memory_rows(made: Writes) -> PerItemWorld:
     return w
 
 
-async def _through(sdk: Any, transport: httpx.AsyncBaseTransport) -> None:
-    """Send the requests of the SDK transport `sdk` through `transport`, with its client's
-    headers, auth and hooks."""
-    built = sdk._client
-    sdk._client = httpx.AsyncClient(
-        transport=transport,
-        base_url="http://test",
-        headers=built.headers,
-        auth=built.auth,
-        event_hooks=built.event_hooks,
-        timeout=60.0,
-    )
-    await built.aclose()
-
-
 @asynccontextmanager
 async def _in_process(w: PerItemWorld, token: str, **options: Any) -> AsyncIterator[Any]:
     """An SDK `Agent` of `eng` on `token`, sending to this process's server."""
@@ -476,7 +461,16 @@ async def _in_process(w: PerItemWorld, token: str, **options: Any) -> AsyncItera
         auto_run=False,
         **options,
     ) as agent:
-        await _through(agent.transport, w.http._transport)
+        built = agent.transport._client
+        agent.transport._client = httpx.AsyncClient(
+            transport=w.http._transport,
+            base_url="http://test",
+            headers=built.headers,
+            auth=built.auth,
+            event_hooks=built.event_hooks,
+            timeout=60.0,
+        )
+        await built.aclose()
         yield agent
 
 
@@ -669,13 +663,13 @@ async def test_a_memory_retriever_reads_as_the_client_asks(
         assert {str(d.metadata.get("memory_key")) for d in docs} & RECALLED == expected, setting
 
 
-# --- The recalls of a client outside this process's event loop, each setting on a new token
-# of x's agent: CrewAI's, whose `SyncAgent` runs a loop of its own on its own thread, and
-# AutoGen's and the TypeScript ones, in another process that reaches the server on a
-# loopback port. Each reads as the core case: at `"own"` B alone, no answer marked, and the
-# next write kept for x; at `False` none, and the next write stored in `eng`; at `True` all
-# three, an answer marked, and the next write kept for x; under `eng`'s limits at `off`, B
-# alone, while the application's own search serves all three.
+# --- The recalls of a client outside the test's event loop, which reach this process's server
+# on a loopback port, each setting on a new token of x's agent: CrewAI's, whose `SyncAgent`
+# runs a loop of its own on its own thread, and AutoGen's and the TypeScript ones, in another
+# process. Each reads as the core case: at `"own"` B alone, no answer marked, and the next
+# write kept for x; at `False` none, and the next write stored in `eng`; at `True` all three,
+# an answer marked, and the next write kept for x; under `eng`'s limits at `off`, B alone,
+# while the application's own search serves all three.
 
 # The client's setting, and whether `eng`'s collection limits are at `off`.
 PHASES: tuple[tuple[bool | str, bool], ...] = (
@@ -711,6 +705,27 @@ class _Sent:
     ignored: Sequence[str]
 
 
+def _recording(sent: list[_Sent]) -> Callable[[httpx.Response], Awaitable[None]]:
+    """A response hook for an SDK client's `httpx` client that records in `sent` each request
+    the client sent."""
+    from loom.per_item import FIELD, READ_HEADER
+
+    async def heard(response: httpx.Response) -> None:
+        await response.aread()
+        request, answer = response.request, response.json()
+        sent.append(
+            _Sent(
+                op=request.url.path.removeprefix("/v1/"),
+                read=request.headers.get(READ_HEADER),
+                per_item=json.loads(request.content).get(FIELD, "-"),
+                mirrored=answer.get("mirrored") is True,
+                ignored=answer.get("ignored_args") or (),
+            )
+        )
+
+    return heard
+
+
 def _check_recall(
     found: set[str], sent: Sequence[_Sent], setting: bool | str, clamped: bool
 ) -> None:
@@ -742,62 +757,62 @@ async def _then_kept_or_stored(made: Writes, token: str, setting: bool | str, ke
         assert after["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, after
 
 
-@contextmanager
-def _limits_off(monkeypatch: pytest.MonkeyPatch, clamped: bool) -> Iterator[None]:
-    """When `clamped`, `eng`'s collection limits at `off` while the block runs: the
-    deployment defaults, which bind `eng` as it sets no limit of its own."""
+async def _each_phase(
+    made: Writes,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    recall: Callable[[str, bool | str, bool], Awaitable[None]],
+) -> None:
+    """`recall(token, setting, clamped)`, which runs a client's recall and checks what it
+    served, at each of `PHASES` on a new token of x's agent. Fails when the write that token
+    sends next is not where `_then_kept_or_stored` says, or when the application's own
+    search under the limits leaves out a row the check admits."""
     from server.settings import settings
 
-    with monkeypatch.context() as patch:
-        if clamped:
-            patch.setattr(settings, "knowledge_bulk_per_item_default", "off")
-            patch.setattr(settings, "knowledge_recall_per_item_default", "off")
-        yield
+    for n, (setting, clamped) in enumerate(PHASES):
+        token = _agent_token(made.w)
+        with monkeypatch.context() as patch:
+            if clamped:
+                # `eng` sets no limit of its own, so the deployment defaults bind it.
+                patch.setattr(settings, "knowledge_bulk_per_item_default", "off")
+                patch.setattr(settings, "knowledge_recall_per_item_default", "off")
+            await recall(token, setting, clamped)
+            if clamped:
+                assert await _searched_unmarked(made.w, token) == RECALLED
+        if not clamped:
+            await _then_kept_or_stored(made, token, setting, f"after-{label}-{n}")
 
 
-class _OnLoop(httpx.AsyncBaseTransport):
-    """`inner`, a transport that runs on `loop`, for a client on another thread's loop:
-    each request is handled on `loop` and its answer comes back. Records each in `sent`."""
-
-    def __init__(self, inner: httpx.AsyncBaseTransport, loop: asyncio.AbstractEventLoop) -> None:
-        self.inner, self.loop = inner, loop
-        self.sent: list[_Sent] = []
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        from loom.per_item import FIELD, READ_HEADER
-
-        await request.aread()
-        handled = self.inner.handle_async_request(request)
-        response = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(handled, self.loop))
-        body = b"".join([part async for part in response.stream])
-        answer = json.loads(body)
-        self.sent.append(
-            _Sent(
-                op=request.url.path.removeprefix("/v1/"),
-                read=request.headers.get(READ_HEADER),
-                per_item=json.loads(request.content).get(FIELD, "-"),
-                mirrored=answer.get("mirrored") is True,
-                ignored=answer.get("ignored_args") or (),
-            )
-        )
-        return httpx.Response(response.status_code, headers=response.headers, content=body)
-
-
-def _crew_recall(agent: Any, families: Path | None) -> set[str]:
-    """The rows of `TEXTS` CrewAI's recall over the `SyncAgent` `agent` serves, one recall
-    of a new memory for each row's text; inside automatic work when `families` names a
-    directory, each recall a new conversation's family there, since a family an answer
-    marked stops its later automatic reads."""
+def _crew_recall(
+    url: str, org: str, token: str, setting: bool | str, families: Path | None
+) -> tuple[set[str], list[_Sent]]:
+    """CrewAI's recall over a `SyncAgent` of `eng` at `url` on `token` at `setting`, one
+    recall of a new memory for each row's text: the rows of `TEXTS` it served and the
+    requests it sent. Inside automatic work when `families` names a directory, each recall
+    a new conversation's family there, since a family an answer marked stops its later
+    automatic reads. It blocks, so the test runs it off its loop, which serves the requests."""
+    from loom import SyncAgent
     from loom.integrations.crewai import LoomCrewMemory
     from loom.session_protection import SessionProtection
 
     found: set[str] = set()
-    for text in TEXTS.values():
-        memory = LoomCrewMemory(agent=agent, honour_abstain=False)
-        family = SessionProtection.create(base=families) if families else None
-        with family.automatic() if family else nullcontext():
-            found |= {match.record.id for match in memory.recall(text, limit=10)}
-    return found & RECALLED
+    sent: list[_Sent] = []
+    with SyncAgent(
+        org,
+        ENG,
+        "recaller",
+        base_url=url,
+        api_key=token,
+        auto_run=False,
+        automatic_per_item=setting,
+    ) as agent:
+        agent.transport._client.event_hooks["response"].append(_recording(sent))
+        for text in TEXTS.values():
+            memory = LoomCrewMemory(agent=agent, honour_abstain=False)
+            family = SessionProtection.create(base=families) if families else None
+            with family.automatic() if family else nullcontext():
+                found |= {match.record.id for match in memory.recall(text, limit=10)}
+    return found & RECALLED, sent
 
 
 @pytest.mark.skipif(_missing("crewai"), reason="needs the crewai extra")
@@ -806,51 +821,32 @@ async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """CrewAI's recall, outside automatic work and inside it, over a `SyncAgent` that
-    reaches this process's server from its own loop (`_OnLoop`); the test waits for it off
-    its loop, which serves the requests. Fails as `_check_recall` and
-    `_then_kept_or_stored` say, or when the application's own search under the limits
-    leaves out a row the check admits."""
-    from loom import SyncAgent
-
+    """CrewAI's recall over a `SyncAgent`, outside automatic work and inside it, at each
+    setting. Fails as `_check_recall` and `_each_phase` say."""
     w = await _memory_rows(writes)
-    loop = asyncio.get_running_loop()
-    for inside in (False, True):
-        for n, (setting, clamped) in enumerate(PHASES):
-            token, reached = _agent_token(w), _OnLoop(w.http._transport, loop)
-            agent = SyncAgent(
-                org=w.org,
-                namespace=ENG,
-                agent="recaller",
-                base_url="http://test",
-                api_key=token,
-                auto_run=False,
-                automatic_per_item=setting,
-            )
-            try:
-                await _through(agent.transport, reached)
-                families = tmp_path / f"families-{n}" if inside else None
-                with _limits_off(monkeypatch, clamped):
-                    found = await asyncio.to_thread(_crew_recall, agent, families)
-                    _check_recall(found, reached.sent, setting, clamped)
-                    if clamped:
-                        assert await _searched_unmarked(w, token) == RECALLED
-            finally:
-                await asyncio.to_thread(agent.close)
-            if not clamped:
-                await _then_kept_or_stored(writes, token, setting, f"after-crew-{int(inside)}-{n}")
+    async with on_port(w.http._transport.app) as url:
+
+        async def recall(token: str, setting: bool | str, clamped: bool) -> None:
+            for families in (None, tmp_path / "families"):
+                found, sent = await asyncio.to_thread(
+                    _crew_recall, url, w.org, token, setting, families
+                )
+                _check_recall(found, sent, setting, clamped)
+
+        await _each_phase(writes, monkeypatch, "crew", recall)
 
 
 async def _autogen_recall(
     target: str, url: str, org: str, token: str, setting: bool | str
 ) -> tuple[set[str], list[_Sent]]:
-    """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter,
-    with `target` first on its path: the rows of `TEXTS` it served and the requests it
-    sent."""
+    """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
+    with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
+    `TEXTS` it served and the requests it sent."""
     asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
     script = Path(__file__).with_name("_autogen_recall.py")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
+        "-S",
         "-P",
         str(script),
         stdin=PIPE,
@@ -864,31 +860,25 @@ async def _autogen_recall(
     return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]
 
 
-@pytest.mark.skipif(
-    not os.environ.get("LOOM_AUTOGEN_CLIENT"),
-    reason="LOOM_AUTOGEN_CLIENT names no target holding the autogen extra",
-)
 async def test_autogen_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AutoGen's `update_context` in an interpreter that holds the SDK's `autogen` extra and
-    not the server, whose environment needs a later `protobuf` than `autogen-core` allows:
-    `LOOM_AUTOGEN_CLIENT` names the extra's private target. Fails as `_check_recall` and
-    `_then_kept_or_stored` say, or when the application's own search under the limits
-    leaves out a row the check admits."""
-    target = os.environ["LOOM_AUTOGEN_CLIENT"]
+    """AutoGen's `update_context` at each setting, in an interpreter whose path holds the
+    private target `LOOM_AUTOGEN_CLIENT` names, with the SDK's `autogen` extra, and the
+    standard library alone: the server's environment needs a later `protobuf` than
+    `autogen-core` allows. Fails as `_check_recall` and `_each_phase` say."""
+    target = os.environ.get("LOOM_AUTOGEN_CLIENT") or pytest.skip(
+        "LOOM_AUTOGEN_CLIENT names no target holding the autogen extra"
+    )
     w = await _memory_rows(writes)
     async with on_port(w.http._transport.app) as url:
-        for n, (setting, clamped) in enumerate(PHASES):
-            token = _agent_token(w)
-            with _limits_off(monkeypatch, clamped):
-                found, sent = await _autogen_recall(target, url, w.org, token, setting)
-                _check_recall(found, sent, setting, clamped)
-                if clamped:
-                    assert await _searched_unmarked(w, token) == RECALLED
-            if not clamped:
-                await _then_kept_or_stored(writes, token, setting, f"after-autogen-{n}")
+
+        async def recall(token: str, setting: bool | str, clamped: bool) -> None:
+            found, sent = await _autogen_recall(target, url, w.org, token, setting)
+            _check_recall(found, sent, setting, clamped)
+
+        await _each_phase(writes, monkeypatch, "autogen", recall)
 
 
 def _vitest_report(report: Path) -> dict[str, Any]:
@@ -937,24 +927,20 @@ async def test_the_typescript_memory_recalls_read_as_the_client_asks(
 ) -> None:
     """The TypeScript recalls (`sdk/typescript/test/integ/memory-recall-per-item.test.ts`),
     run by vitest in node once per setting, with the setting, the rows and the keys the
-    setting serves in `LOOM_RECALL`. Fails when a case of that file fails or skips, as
-    `_then_kept_or_stored` says, or when the application's own search under the limits
-    leaves out a row the check admits."""
+    setting serves in `LOOM_RECALL`. Fails when a case of that file fails or skips, or as
+    `_each_phase` says."""
     rows = [
         {"key": key, "text": TEXTS[key], "memory_type": kind, "user_id": user, "own": key == ROW_B}
         for key, (kind, user) in STORED_AS.items()
     ]
     w = await _memory_rows(writes)
     async with on_port(w.http._transport.app) as url:
-        for n, (setting, clamped) in enumerate(PHASES):
-            token = _agent_token(w)
+
+        async def recall(token: str, setting: bool | str, clamped: bool) -> None:
             served = sorted(_served_at(setting, clamped))
-            recall = {"setting": setting, "clamped": clamped, "served": served, "user": "x"}
+            world = {"setting": setting, "clamped": clamped, "served": served, "user": "x"}
             env = {"LOOM_BASE_URL": url, "LOOM_API_KEY": token, "LOOM_ORG": w.org}
-            env |= {"LOOM_NAMESPACE": ENG, "LOOM_RECALL": json.dumps({**recall, "rows": rows})}
-            with _limits_off(monkeypatch, clamped):
-                await _vitest(tmp_path / f"recall-{n}.json", env)
-                if clamped:
-                    assert await _searched_unmarked(w, token) == RECALLED
-            if not clamped:
-                await _then_kept_or_stored(writes, token, setting, f"after-typescript-{n}")
+            env |= {"LOOM_NAMESPACE": ENG, "LOOM_RECALL": json.dumps({**world, "rows": rows})}
+            await _vitest(tmp_path / f"recall-{setting}-{clamped}.json", env)
+
+        await _each_phase(writes, monkeypatch, "typescript", recall)

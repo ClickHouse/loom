@@ -659,6 +659,17 @@ framework; to run them, install the extra's requirements into `.venv`
 and run them against a server as in [integration tests](#integration-tests). `uv sync`
 removes the framework again.
 
+The `autogen` extra cannot go into `.venv`: `autogen-core` pins a `protobuf` below the one
+the server needs. AutoGen's case in `tests/integration/test_sdk_per_item_recall.py` runs
+the client in an interpreter whose path holds a private target of the extra and the
+standard library alone, and skips unless `LOOM_AUTOGEN_CLIENT` names that target:
+
+```bash
+target="$(mktemp -d)"
+uv pip install --python .venv/bin/python --target "$target" './sdk/python[autogen]'
+LOOM_AUTOGEN_CLIENT="$target" pytest tests/integration/test_sdk_per_item_recall.py -k autogen
+```
+
 `sdk-python-adapters` runs that target twice. Python 3.12 installs the newest release
 each extra allows. Python 3.11 installs every direct requirement, including the extra,
 at its lower bound. A Haystack release inside `haystack-ai>=3.5,<4` is installed on

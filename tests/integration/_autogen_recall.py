@@ -1,8 +1,9 @@
-"""AutoGen's memory recall over HTTP, run as a script by an interpreter that holds the SDK's
-`autogen` extra and not the server: `autogen-core` pins a `protobuf` below the one the
-server's environment needs, so the two cannot share a process
-(`test_sdk_per_item_recall.py`, which runs this file with the extra's private target on
-`PYTHONPATH`). It imports nothing of the test tooling.
+"""AutoGen's memory recall over HTTP, run as a script by an interpreter whose path holds the
+SDK's `autogen` extra and the standard library alone: `autogen-core` pins a `protobuf`
+below the one the server's environment needs, so the two cannot share a path.
+`test_sdk_per_item_recall.py` runs this file with `python -S -P` and the extra's private
+target on `PYTHONPATH`, so no module comes from the server's environment. It imports
+nothing of the test tooling.
 
 It reads one request on stdin, a JSON object: `base_url`, `org`, `namespace`, `token`,
 `setting` (the client's `automatic_per_item`) and `texts`. For each text, `LoomMemory`'s

@@ -1737,10 +1737,11 @@ jobs:
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_memory_retriever_reads_as_the_client_asks
       # The TypeScript memory recalls and AutoGen's over the same rows, served in this process
-      # on a loopback port to a client in another process: vitest in node, and an interpreter
-      # with the SDK's autogen extra in a private target and not the server, whose
-      # environment needs a later protobuf than autogen-core allows. The checks come first:
-      # without the packages the cases would skip, not fail.
+      # on a loopback port to a client in another process: vitest in node, and this
+      # interpreter run with -S -P, whose path then holds the SDK's autogen extra in a private
+      # target and the standard library alone, since the server's environment needs a later
+      # protobuf than autogen-core allows. The checks come first: without the packages the
+      # cases would skip, not fail.
       - name: Install the TypeScript SDK and the AutoGen client in a private target
         id: recall_clients
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
@@ -1758,9 +1759,10 @@ jobs:
           LOOM_AUTOGEN_CLIENT: ${{ runner.temp }}/loom-autogen-client
         run: |
           test -d sdk/typescript/node_modules
-          PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -P -c 'import autogen_core, loom.integrations.autogen'
-          pytest -q tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks
-          pytest -q tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
+          PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -S -P -c 'import autogen_core, loom.integrations.autogen'
+          pytest -q \
+            tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks \
+            tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
       # private target, outside the server's environment. The import check comes first:
@@ -1820,6 +1822,22 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
+      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
+      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
+      # the server without changing a package of the server's environment, but adds packages
+      # no other step should see, so this step comes last. The import check comes first:
+      # without the extra the case would skip, not fail.
+      - name: CrewAI memory recall per-item reads (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          CREWAI_DISABLE_TELEMETRY: "true"
+        run: |
+          uv pip install --python "$PWD/.venv/bin/python" \
+            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
+          python -c 'import crewai.memory.unified_memory'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

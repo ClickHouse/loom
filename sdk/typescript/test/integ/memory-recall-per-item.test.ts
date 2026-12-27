@@ -17,11 +17,12 @@
  * the application's own search.
  */
 import { describe, expect, it } from "vitest";
-import { Agent } from "../../src/agent.js";
+import type { Agent } from "../../src/agent.js";
 import { LoomMemoryService } from "../../src/integrations/google-adk.js";
 import { LoomMemoryRetriever } from "../../src/integrations/langchain.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";
+import { apiKey, baseUrl, recorded } from "./recorded.js";
 
 // A row: its key, its text, the memory type and user it is stored under, and whether the token's
 // agent wrote it.
@@ -30,46 +31,9 @@ type Row = { key: string; text: string; memory_type: string; user_id: string; ow
 // user whose rows a recall that names one reads, and the rows.
 type World = { setting: AutomaticPerItem; clamped: boolean; served: string[]; user: string; rows: Row[] };
 
-const baseUrl = process.env.LOOM_BASE_URL ?? "";
-const apiKey = process.env.LOOM_API_KEY ?? "";
 const org = process.env.LOOM_ORG ?? "";
 const namespace = process.env.LOOM_NAMESPACE ?? "";
 const world = process.env.LOOM_RECALL ? (JSON.parse(process.env.LOOM_RECALL) as World) : undefined;
-
-// One request the client sent: its op, its read mark, the include_per_item it sent ("-" for none),
-// and its answer's mirrored mark and ignored_args.
-type Sent = { op: string; read: string | null; perItem: unknown; mirrored: boolean; ignored: string[] };
-
-/** An Agent at `setting` whose op requests are recorded in `sent` as each answer arrives. */
-function recorded(setting: AutomaticPerItem) {
-  const sent: Sent[] = [];
-  const fetch = async (url: string, init: RequestInit) => {
-    const response = await globalThis.fetch(url, init);
-    const op = new URL(url).pathname.split("/v1/").pop() ?? "";
-    if (init.method === "POST" && /^[a-z_]+(\.[a-z_]+)+$/.test(op)) {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      const answer = response.ok
-        ? ((await response.clone().json()) as { mirrored?: boolean; ignored_args?: string[] })
-        : {};
-      sent.push({
-        op,
-        read: new Headers(init.headers).get("X-Loom-Read"),
-        perItem: body.include_per_item ?? "-",
-        mirrored: answer.mirrored === true,
-        ignored: answer.ignored_args ?? [],
-      });
-    }
-    return response;
-  };
-  const agent = new Agent(org, namespace, "recaller", {
-    baseUrl,
-    apiKey,
-    consumer: "ts-sdk-integ",
-    automaticPerItem: setting,
-    fetch,
-  });
-  return { agent, sent };
-}
 
 // A recall: the keys among `w.rows` it serves for one query, and the rows it can reach.
 type Recall = {
@@ -113,7 +77,7 @@ describe.skipIf(!baseUrl || !apiKey || !world)("memory recalls over rows drawn f
   const w = world as World;
 
   it.for(RECALLS)("$name serves the rows its setting admits", async (recall) => {
-    const { agent, sent } = recorded(w.setting);
+    const { agent, sent } = recorded(org, namespace, "recaller", w.setting);
     const found = new Set<string>();
     for (const row of w.rows) {
       for (const key of await recall.keys(agent, row.text, w)) found.add(key);
