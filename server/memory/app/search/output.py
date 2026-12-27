@@ -73,6 +73,7 @@ from server.memory.app.search.tiers import (
 from server.memory.app.search_pages import parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.serve_line import drop_unsettled
+from server.memory.app.served_superseded import replaced_facts
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
@@ -172,11 +173,13 @@ def _successor_positions(
     check = input._answer_candidate
     if not input.include_superseded or check is None:
         return {}
-    needed = {(h.namespace, h.superseded_by) for h in tail if h.superseded_by}
-    if not needed:
+    if not any(h.superseded_by for h in tail):
         return {}
+    # A first-page decision can itself point to the answer that qualified it.
+    rows = (*first_page, *tail)
+    needed = {(h.namespace, h.superseded_by) for h in rows if h.superseded_by}
     positions = []
-    for index, hit in enumerate((*first_page, *tail)):
+    for index, hit in enumerate(rows):
         if (hit.namespace, hit.memory_key) not in needed:
             continue
         named = bool(hit.score_components.get("named_match")) and not (
@@ -196,13 +199,15 @@ def _earlier_successors(
     """A readable answer on an earlier page can explain a low-scoring predecessor.
     Recheck scope and labels before counting it. Keep no earlier text.
     """
+    positions = set(payload.get("answer_positions") or ())
+    if not positions:
+        return ()
     first = payload.get("first_page_scope") or []
     tail = payload.get("hits") or []
-    out = []
-    for index in payload.get("answer_positions") or ():
-        if index in denied or not 0 <= index < len(first) + min(offset, len(tail)):
+    answers, links = [], []
+    for index, row in enumerate([*first, *tail[:offset]]):
+        if index in denied or (index not in positions and not row.get("superseded_by")):
             continue
-        row = first[index] if index < len(first) else tail[index - len(first)]
         identity = row.get("row_identity")
         if (
             row["namespace"] not in readable
@@ -210,10 +215,16 @@ def _earlier_successors(
             or not hit_in_read_scope(identity, allow_unidentified=False)
         ):
             continue
-        out.append(
-            {"namespace": row["namespace"], "memory_key": row["memory_key"], "user_id": identity[1]}
-        )
-    return tuple(out)
+        fact = {
+            "namespace": row["namespace"],
+            "memory_key": row["memory_key"],
+            "user_id": identity[1],
+        }
+        if index in positions:
+            answers.append(fact)
+        else:
+            links.append({**fact, "superseded_by": row["superseded_by"]})
+    return tuple(answers + replaced_facts(links, answers))
 
 
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:

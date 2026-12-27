@@ -321,11 +321,13 @@ async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
 
 @pytest.mark.parametrize("transport", ["http", "coding"])
 @pytest.mark.parametrize("bodies", ["none", "full"])
+@pytest.mark.parametrize("chain", [False, True])
 async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
     control_plane_url: str,
     mint_test_token: Callable[..., str],
     transport: str,
     bodies: str,
+    chain: bool,
 ) -> None:
     """Only the new decision mentions the alert. The old one can be below the
     precision floor, including when it is alone on the next page."""
@@ -348,7 +350,14 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
             }
             return str((await _call(c, "decision.record", body))["memory_key"])
 
-        old = await record("An older database choice", "Brambledock")
+        earliest = await record("An older database choice", "Brambledock")
+        old = (
+            await record(
+                "Choose the account ledger", "Use the accounting store.", supersedes=[earliest]
+            )
+            if chain
+            else earliest
+        )
         new = await record(query, "Use AccountSweep to store ledger entries.", supersedes=[old])
 
     async with _client(control_plane_url, reader) as c:
@@ -362,24 +371,36 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
             )
             return dict(answer["memory"])
 
-        async def pair() -> dict[str, Any] | None:
-            result = await search({**args, "top_k": 3, "include_superseded": True})
-            return result if len(result["results"]) == 2 else None
+        expected = [new, old, earliest] if chain else [new, old]
 
-        together = await eventually(pair, description="the current and superseded decisions")
-        assert [h["memory_key"] for h in together["results"]] == [new, old]
+        async def history() -> dict[str, Any] | None:
+            result = await search({**args, "top_k": 3, "include_superseded": True})
+            return result if len(result["results"]) == len(expected) else None
+
+        together = await eventually(history, description="the current and superseded decisions")
+        assert [h["memory_key"] for h in together["results"]] == expected
         current = await search({**args, "top_k": 3})
         assert [h["memory_key"] for h in current["results"]] == [new]
-        first = await search({**args, "top_k": 1, "include_superseded": True})
-        follow = first["cut"]["next"]["arguments"]
-        assert follow["include_superseded"] is True and follow["top_k"] == 1
-        second = await search(follow)
-        (active,), (prior,) = first["results"], second["results"]
-        assert [active["memory_key"], prior["memory_key"]] == [new, old]
-        assert prior["status"] == "superseded" and prior["superseded_by"] == new
-        assert not prior.get("below_threshold") and not second.get("cut")
-        for hit in (active, prior):
-            assert bool(hit.get("content_excerpt")) == (bodies == "full")
+        for size in range(1, len(expected)):
+            page = await search({**args, "top_k": size, "include_superseded": True})
+            hits = list(page["results"])
+            for _ in range(len(expected) - 1):
+                if not page.get("cut"):
+                    break
+                follow = page["cut"]["next"]["arguments"]
+                assert follow["include_superseded"] is True and follow["top_k"] == size
+                page = await search(follow)
+                hits.extend(page["results"])
+            assert not page.get("cut")
+            assert [h["memory_key"] for h in hits] == expected
+            for hit in hits:
+                assert bool(hit.get("content_excerpt")) == (bodies == "full")
+            for active, prior in zip(hits[:-1], hits[1:], strict=True):
+                assert (
+                    prior["status"] == "superseded"
+                    and prior["superseded_by"] == active["memory_key"]
+                )
+                assert not prior.get("below_threshold")
 
 
 async def test_a_teammate_can_find_an_approved_runbook_by_its_exact_symptom(

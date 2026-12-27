@@ -32,7 +32,7 @@ from server.memory.app.search.verdict import _flag_below_threshold
 from server.memory.app.search_tag_filter import stored_row, tagged_row_hit
 from server.memory.app.serve_line import current_serve_line, on_line
 from server.memory.domain import code_change, fact_scope, record_kinds
-from server.memory.domain.context_block import cap_rows_per_session, next_rows, repeats_of_named
+from server.memory.domain.context_block import next_rows, repeats_of_named
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.request_repo import current_request_repos, parse_request_lineage
 from server.memory.domain.search_types import is_replaced, is_shared_row
@@ -98,16 +98,12 @@ def _next(
     ranked: list[_MemorySearchHit],
     places: int,
 ) -> list[_MemorySearchHit]:
-    held = {id(h) for h in window}
-    capped = cap_rows_per_session(
-        [*window, *ranked], _diversify_session_cap(ctx.input, ctx.query_shape)
-    )
-    tail = [h for h in capped if id(h) not in held]
     return next_rows(
-        tail,
+        ranked,
         window,
         places,
         ctx.input.namespace,
+        session_cap=_diversify_session_cap(ctx.input, ctx.query_shape),
         per_key_cap=rows_per_key(ctx.query_shape),
         settled_only=ctx.input._serve_line is not None,
     )

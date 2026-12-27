@@ -546,27 +546,31 @@ async def test_a_name_refill_counts_surviving_sessions_of_each_key(
 @pytest.mark.parametrize("postgres", [True, False])
 @pytest.mark.parametrize("paging", [True, False])
 @pytest.mark.parametrize("cap", [0, 1, 2])
+@pytest.mark.parametrize("same_text", [True, False])
 async def test_a_surviving_name_counts_when_an_ordinary_row_goes_stale(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     postgres: bool,
     paging: bool,
     cap: int,
+    same_text: bool,
 ) -> None:
     monkeypatch.setattr(settings, "memory_search_per_key_cap", cap)
-    _hold(world, guide=(HERE,), obsolete=(HERE,), fallback=(HERE,), second=(HERE,))
-    guide, obsolete, fallback, second = world.hits_by_ns["ns"]
+    _hold(world, guide=(HERE,), obsolete=(HERE,), second=(HERE,), fallback=(HERE,))
+    guide, obsolete, second, fallback = world.hits_by_ns["ns"]
     rows = [
         replace(guide, content_excerpt="AccountSweep opens the bank ledger."),
         replace(obsolete, content_excerpt="Obsolete instructions for cross-country transfers."),
-        replace(fallback, content_excerpt="Read the reconciliation guide."),
         replace(
             second,
             memory_key="guide",
             identity=("a", "-", "s2"),
             session_id="s2",
-            content_excerpt="AccountSweep shows the monthly reconciliation report.",
+            content_excerpt="Read the reconciliation guide."
+            if same_text
+            else "AccountSweep shows the monthly reconciliation report.",
         ),
+        replace(fallback, content_excerpt="Read the reconciliation guide."),
     ]
     world.hits_by_ns["ns"] = [replace(hit, status="active") for hit in rows]
     world.heads["obsolete"] = {"version": 2, "content_sha256": "changed"}
@@ -586,30 +590,75 @@ async def test_a_surviving_name_counts_when_an_ordinary_row_goes_stale(
         assert out.results[1].session_id == "s2"
 
 
+@pytest.mark.parametrize("limit", ["key", "summary", "session"])
+@pytest.mark.parametrize("first", ["held", "replacement"])
+def test_a_limited_row_cannot_hide_an_available_copy(
+    world: SimpleNamespace, limit: str, first: str
+) -> None:
+    from server.memory.app.search.knobs import fill_places
+
+    _hold(world, guide=(HERE,), blocked=(HERE,), backup=(HERE,), later=(HERE,))
+    guide, blocked, backup, later = world.hits_by_ns["ns"]
+    guide = replace(
+        guide,
+        score_components={"named_match": 1.0},
+        session_id="busy",
+        source="summary" if limit == "summary" else "fact",
+    )
+    blocked = replace(
+        blocked,
+        memory_key="guide" if limit == "key" else "blocked",
+        identity=("a", "-", "busy" if limit == "session" else "other"),
+        session_id="busy" if limit == "session" else "other",
+        source="summary" if limit == "summary" else "fact",
+        content_excerpt="How to start a review",
+    )
+    backup = replace(backup, content_excerpt=blocked.content_excerpt, session_id="free")
+    later = replace(later, session_id="other")
+    held, ranked = (
+        ([guide], [blocked, backup, later])
+        if first == "held"
+        else ([], [guide, blocked, backup, later])
+    )
+    out = fill_places(_asked(summary_cap=1), held, ranked, 3, session_cap=1, per_key_cap=1)
+    assert [h.memory_key for h in [*held, *out]] == ["guide", "backup", "later"]
+
+
 @pytest.fixture
-def decision_versions(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+def decision_versions(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     from server.memory.store.dedup import SupersededSuccessor
+
+    links = {"old": "new"}
 
     async def successors(org: str, rows: list[Any], *, scope: Any) -> list[SupersededSuccessor]:
         return [
             SupersededSuccessor.from_row(
                 row._asdict()
-                | {"superseded_by": "an-id", "successor_key": "new", "superseded_at": "2026-09-10"}
+                | {
+                    "superseded_by": "an-id",
+                    "successor_key": links[row.memory_key],
+                    "superseded_at": "2026-09-10",
+                }
             )
             for row in rows
-            if row.memory_key == "old"
+            if row.memory_key in links
         ]
 
     monkeypatch.setattr(settings, "memory_search_min_similarity", 0.25)
     monkeypatch.setattr(store, "superseded_successors", successors)
     _hold(world, first=(HERE,), new=(HERE,), old=(HERE,))
+    return links
 
 
-@pytest.mark.usefixtures("pages", "decision_versions")
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("size", [1, 2, 3])
-@pytest.mark.parametrize("qualifies", [True, False])
+@pytest.mark.parametrize("path", ["direct", "weak", "chain"])
 async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
-    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, size: int, qualifies: bool
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+    path: str,
+    decision_versions: dict[str, str],
 ) -> None:
     from server.memory.api.models_loom_search import SearchInput
     from tests.unit._search_plan import plan_of
@@ -617,6 +666,10 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
     async def empty(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
         return []
 
+    qualifies = path != "weak"
+    if path == "chain":
+        decision_versions["new"] = "first"
+        world.heads["new"] = {"status": "superseded"}
     monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0 if qualifies else 0.6)
     monkeypatch.setattr(PageStore, "query_all", empty, raising=False)
     world.heads["old"] = {"status": "superseded"}
@@ -632,9 +685,10 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         ),
         replace(
             new,
-            status="active",
+            status="superseded" if path == "chain" else "active",
             memory_type="decision",
-            distance=0.11 if qualifies else 0.65,
+            distance={"direct": 0.11, "weak": 0.65, "chain": 0.88}[path],
+            rank_score=0.12 if path == "chain" else new.rank_score,
             content_excerpt="The active engine uses new embedded stores.",
         ),
         replace(
@@ -675,6 +729,28 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         page = out.next_page
     assert found == ["first", "new", "old"]
     assert shown == (found if qualifies else ["first"])
+
+
+@pytest.mark.parametrize("first_size", [1, 2])
+@pytest.mark.parametrize("missing", ["none", "answer", "link", "other_user", "unseen"])
+def test_a_page_follows_only_visible_links_back_to_a_qualifying_answer(
+    first_size: int, missing: str
+) -> None:
+    from server.memory.app.search.output import _earlier_successors
+
+    new = {"namespace": "ns", "memory_key": "new", "row_identity": ["a", "author", "s"]}
+    middle = {**new, "memory_key": "middle", "superseded_by": "new"}
+    if missing == "other_user":
+        middle["row_identity"] = ["a", "another", "s"]
+    rows = [new, middle]
+    payload = {
+        "first_page_scope": rows[:first_size],
+        "hits": rows[first_size:],
+        "answer_positions": [0] if missing != "unseen" else [],
+    }
+    denied = {"answer": {0}, "link": {1}}.get(missing, set())
+    prior = _earlier_successors(payload, 2 - first_size, {"ns"}, denied)
+    assert any(row["memory_key"] == "middle" for row in prior) is (missing == "none")
 
 
 @pytest.mark.parametrize("first_page", [True, False])

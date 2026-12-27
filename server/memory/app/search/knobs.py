@@ -6,14 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.domain.context_block import (
-    apply_speaker_quota,
-    cap_chunk_share,
-    cap_rows_per_session,
-    cap_summaries,
-    is_chunk_hit,
-    next_rows,
-)
+from server.memory.domain.context_block import cap_chunk_share, is_chunk_hit, next_rows
 
 
 def fill_places(
@@ -26,23 +19,18 @@ def fill_places(
     per_key_cap: int,
 ) -> list[_MemorySearchHit]:
     """Fill a rejected name's places within the limits of the original request."""
-    held = {id(h) for h in kept}
-    # A repeated excerpt must not spend its session's or its summary's place.
-    distinct = next_rows(
+    share = float(getattr(input, "chunk_cap_share", None) or 0)
+    rows = next_rows(
         ranked,
         kept,
-        len(ranked),
+        len(ranked) if share else count,
         input.namespace,
         per_key_cap=per_key_cap,
         settled_only=input._serve_line is not None,
+        session_cap=session_cap,
+        summary_cap=int(getattr(input, "summary_cap", None) or 0),
+        speaker_quota=int(getattr(input, "per_speaker_quota", None) or 0),
     )
-    pool = apply_speaker_quota(
-        [*kept, *distinct], int(getattr(input, "per_speaker_quota", None) or 0)
-    )
-    pool = cap_summaries(pool, int(getattr(input, "summary_cap", None) or 0))
-    pool = cap_rows_per_session(pool, session_cap)
-    share = float(getattr(input, "chunk_cap_share", None) or 0)
-    rows = [h for h in pool if id(h) not in held]
     if share:
         rows, _ = cap_chunk_share(
             rows[:count],

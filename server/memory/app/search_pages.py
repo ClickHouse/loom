@@ -237,6 +237,9 @@ def first_page_row(hit: Any) -> dict[str, Any]:
         "source": hit.source,
         "memory_key": hit.memory_key,
     }
+    # A later page may need the intervening decisions to follow a replacement.
+    if successor := getattr(hit, "superseded_by", None):
+        out["superseded_by"] = successor
     if (stored := getattr(hit, "_row_namespace", "")) and stored != hit.namespace:
         out["row_namespace"] = stored
     if (label := getattr(hit, "_row_label", None)) is not None:

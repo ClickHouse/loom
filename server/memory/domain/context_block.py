@@ -36,6 +36,7 @@ Hard constraints:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from server.memory.domain import code_change
@@ -412,9 +413,26 @@ def without_held_values(ranked: list[Any]) -> list[Any]:
     return [h for h in ranked if not is_replaced(h) or (hit_row(h), h.content_excerpt) not in held]
 
 
-def cap_rows_per_key(
-    ranked: list[Any], cap: int, *, settled_only: bool = False, fixed: int = 0
-) -> list[Any]:
+def _key_group(hit: Any, settled_only: bool) -> tuple[str, str, bool, bool]:
+    return (
+        str(getattr(hit, "namespace", "") or ""),
+        str(getattr(hit, "memory_key", "") or ""),
+        is_replaced(hit),
+        settled_only and may_be_undecided(hit),
+    )
+
+
+def _newest_rows(rows: list[Any], settled_only: bool) -> dict[tuple[str, str, bool, bool], Any]:
+    newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
+    for hit in rows:
+        date = hit_date_key(hit)
+        key = _key_group(hit, settled_only)
+        if date and (key not in newest or date > newest[key][0]):
+            newest[key] = (date, hit)
+    return {key: hit for key, (_, hit) in newest.items()}
+
+
+def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
     best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
     and session, and the rows of a value that changed are served side by side, so above a
@@ -434,35 +452,23 @@ def cap_rows_per_key(
     every row dated after its instant before this step, so the newest row here is the one
     valid then.
 
-    When filling a vacancy, the first `fixed` rows already passed the head read.
-    They count towards their keys' limits and cannot give up their places.
-
     A key's replaced rows are capped apart from those that hold, and take no seat of
     theirs. So are its rows that may be undecided under `settled_only`, where the caller
     drops the undecided rows later."""
     if cap <= 0:
         return ranked
     seats: dict[tuple[str, str, bool, bool], list[int]] = {}
-    newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
     out: list[Any] = []
-    for i, h in enumerate(ranked):
-        ident = (
-            str(getattr(h, "namespace", "") or ""),
-            str(getattr(h, "memory_key", "") or ""),
-            is_replaced(h),
-            settled_only and may_be_undecided(h),
-        )
-        date = hit_date_key(h)
-        if date and (ident not in newest or date > newest[ident][0]):
-            newest[ident] = (date, h)
+    for h in ranked:
+        ident = _key_group(h, settled_only)
         held = seats.setdefault(ident, [])
-        if i < fixed or len(held) < cap:
+        if len(held) < cap:
             held.append(len(out))
             out.append(h)
     if cap > 1:
-        for ident, (_date, h) in newest.items():
+        for ident, h in _newest_rows(ranked, settled_only).items():
             held = seats[ident]
-            if held[-1] >= fixed and not any(out[i] is h for i in held):
+            if not any(out[i] is h for i in held):
                 out[held[-1]] = _seated(h, _rank_of(out[held[-1]]))
     return out
 
@@ -510,6 +516,9 @@ def next_rows(
     namespace: str,
     *,
     per_key_cap: int = 0,
+    summary_cap: int = 0,
+    session_cap: int = 0,
+    speaker_quota: int = 0,
     settled_only: bool = False,
 ) -> list[Any]:
     """The first `count` rows of `ranked` that repeat neither the memory (`hit_row`, in a read
@@ -528,20 +537,52 @@ def next_rows(
             keys.add((text,))
         return keys
 
+    # A duplicate cannot take a place from its session. A row with no
+    # place under any one limit cannot suppress a later copy either.
     seen = {name for hit in block if not is_replaced(hit) for name in names(hit)}
+    fixed = {id(hit) for hit in block}
+    candidates = [hit for hit in ranked if id(hit) not in fixed and seen.isdisjoint(names(hit))]
+    all_rows = [*block, *candidates]
+    newest = _newest_rows(all_rows, settled_only) if per_key_cap > 1 else {}
+    if speaker_quota:
+        candidates = [h for h in apply_speaker_quota(all_rows, speaker_quota) if id(h) not in fixed]
+    keys: Counter[tuple[str, str, bool, bool]] = Counter()
+    sessions: Counter[tuple[str, str]] = Counter()
+    summaries = 0
     out: list[Any] = []
-    for h in ranked:
-        if per_key_cap <= 0 and len(out) >= count:
+    for i, hit in enumerate([*block, *candidates]):
+        held = i < len(block)
+        if not held and len(out) >= count:
             break
-        if seen.isdisjoint(names(h)):
-            seen |= names(h)
-            out.append(h)
-    if per_key_cap <= 0:
-        return out
-    capped = cap_rows_per_key(
-        [*block, *out], per_key_cap, settled_only=settled_only, fixed=len(block)
-    )
-    return capped[len(block) : len(block) + count]
+        key = _key_group(hit, settled_only)
+        if not held:
+            if per_key_cap > 0 and keys[key] >= per_key_cap:
+                continue
+            if not seen.isdisjoint(names(hit)):
+                continue
+            # Only a new place can go to the newest row. An answer that
+            # already passed its head read cannot lose its place.
+            if keys[key] + 1 == per_key_cap and (last := newest.get(key)) is not None:
+                if last is not hit and id(last) not in fixed and seen.isdisjoint(names(last)):
+                    hit = _seated(last, _rank_of(hit))
+        # A recent or pinned result may carry its session only in the row identity.
+        row = hit_row_key(hit, namespace)
+        sid = session_of_hit(hit) or row.session_id
+        session = (row.namespace, "" if sid == "-" else sid)
+        summary = _source_of(hit) in _SUMMARY_SOURCES
+        if not held:
+            if not _holds_newest_seat(hit):
+                if summary and summary_cap > 0 and summaries >= summary_cap:
+                    continue
+                if session[1] and session_cap > 0 and sessions[session] >= session_cap:
+                    continue
+            seen.update(names(hit))
+            out.append(hit)
+        keys[key] += 1
+        summaries += int(summary)
+        if session[1]:
+            sessions[session] += 1
+    return out
 
 
 def cap_summaries(ranked: list[Any], cap: int) -> list[Any]:
