@@ -358,6 +358,11 @@ class TurnHome(NamedTuple):
     label_sets: tuple[int, ...] | None = None
 
 
+# not a setting: the copies of one turn `message_home` reads, the request's own first, then
+# its namespace's; a key held by more, none of them one the request reads, reads as held
+_TURN_COPIES_MAX = 64
+
+
 async def message_home(
     org: str,
     namespace: str,
@@ -365,20 +370,30 @@ async def message_home(
     thread_id: str,
     msg_id: str,
     *,
+    writer: str = "",
+    user_id: str = "",
     ch: _CHClient | None = None,
 ) -> TurnHome | None:
     """Where the request addresses a turn of the thread's namespace `namespace` by its
     msg_id, a tombstoned one too, as `message_exists` finds it: that namespace when it
     holds a copy, else its derived shadow when the request's label condition admits a copy
     there (`label_scope.kept_rows`), a turn drawn from per-item reads; None when neither
-    holds one. A copy another reader holds in the shadow reads as absent, so the request
-    stores its own turn under the msg_id and learns nothing of the other. A re-sent append,
+    holds one. An admitted shadow copy that is the request's own, written by `writer` or
+    stored or saved for `user_id`, comes before a namespace copy, so a turn another writer
+    stored in the namespace under the msg_id since does not take its place. A copy another
+    reader holds in the shadow reads as absent, so the request stores its own turn under
+    the msg_id and learns nothing of the other. A key held by more copies than one read
+    takes (`_TURN_COPIES_MAX`), none of them admitted, reads as held by copies the request
+    does not read: it addresses none of them and writes no further copy. A re-sent append,
     an import, a save and an unsave find the turn under either name."""
-    copies = await _turn_copies(org, namespace, agent, thread_id, msg_id, ch=ch)
-    if any(c["namespace"] == namespace for c in copies):
+    copies = await _turn_copies(
+        org, namespace, agent, thread_id, msg_id, writer=writer, user_id=user_id, ch=ch
+    )
+    shadow = [c for c in copies if c["namespace"] != namespace]
+    held = await label_scope.kept_rows(org, namespace, shadow) if shadow else []
+    if len(shadow) < len(copies) and not any(c["own"] for c in held):
         return TurnHome(namespace)
-    held = await label_scope.kept_rows(org, namespace, copies) if copies else []
-    if not held:
+    if not held and len(copies) < _TURN_COPIES_MAX:
         return None
     sets = tuple(sorted({int(c["label_set_id"]) for c in held}))
     return TurnHome(naming.shadow_of(namespace), sets)
@@ -391,26 +406,39 @@ async def _turn_copies(
     thread_id: str,
     msg_id: str,
     *,
+    writer: str,
+    user_id: str,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The name and label columns of each copy of a turn under the names of its thread's
-    namespace (`naming.key_names`), one per label set, which `message_home` judges."""
+    namespace (`naming.key_names`), one per label set, which `message_home` judges, and
+    whether it is the request's own (`own`): written by `writer`, or stored or saved for
+    `user_id`. At most `_TURN_COPIES_MAX`, the request's own first, then the namespace's."""
     ch = ch or _default_client()
     with own_write_reads():
         return await ch.query_all(
             """
-            SELECT DISTINCT namespace, label_set_id, input_namespaces, reach_removed
+            SELECT namespace, label_set_id, input_namespaces, reach_removed,
+                   max(({writer:String} != '' AND writer = {writer:String})
+                       OR ({uid:String} NOT IN ('', '-') AND user_id = {uid:String})) AS own
             FROM loom.conversations
             WHERE org = {org:String} AND namespace IN {nss:Array(String)}
               AND agent = {agent:String} AND thread_id = {tid:String}
               AND msg_id = {mid:String}
+            GROUP BY namespace, label_set_id, input_namespaces, reach_removed
+            ORDER BY own DESC, namespace = {ns:String} DESC, label_set_id
+            LIMIT {copies:UInt32}
             """,
             params={
                 "org": org,
+                "ns": namespace,
                 "nss": naming.key_names(namespace),
                 "agent": agent,
                 "tid": thread_id,
                 "mid": msg_id,
+                "writer": writer,
+                "uid": user_id,
+                "copies": _TURN_COPIES_MAX,
             },
         )
 
@@ -505,7 +533,8 @@ async def message_state(
     )
     if not pg.enabled():
         return stored
-    return _with_head(stored, await _head(org, namespace, (thread_id, agent, msg_id)), user_id)
+    head = await _head(org, namespace, (thread_id, agent, msg_id))
+    return _with_head(stored, head, user_id, copies=label_sets is not None)
 
 
 async def _head(
@@ -520,13 +549,22 @@ async def _head(
 
 
 def _with_head(
-    stored: StoredMessage, head: pg_conversation_states.Head | None, user_id: str
+    stored: StoredMessage,
+    head: pg_conversation_states.Head | None,
+    user_id: str,
+    *,
+    copies: bool = False,
 ) -> StoredMessage:
     """Under the Postgres authority a message's saved state is its head's, exact at its
     commit, whatever the rows' flags say: its saver is one of the owners and the message's
-    user, and its rows are saved for `user_id` only when the head is saved by that user."""
+    user, and its rows are saved for `user_id` only when the head is saved by that user.
+    In a derived shadow (`copies`, the copies of some label sets) every copy of the key
+    shares its head, so a saver who owns none of those copies and is not `user_id` saved
+    another reader's copy: the copies read as saved by nobody, and show nothing of it."""
     saver = head.user_id if head is not None and head.user_id not in ("-", "") else ""
     saved = head is not None and head.is_saved
+    if copies and saver not in ("", user_id, *stored.owners):
+        saver, saved = "", False
     return stored.model_copy(
         update={
             "user_id": saver or stored.user_id,
@@ -570,14 +608,20 @@ class StoredEmbedding(BaseModel):
     key_other_turn: int = 0
     # Live rows under this key, of any model, that hold a vector.
     key_any_vector: int = 0
-    # Live rows under this key and model of a label set the request does not read: the key's
-    # one row is another reader's live copy's, which a row written for this turn would
-    # replace. A store writes none and answers as if it had, so the answer shows nothing of
-    # that copy. A row that copy's undo or erasure retired holds the key for nobody.
+    # Live rows under this key and model that hold a vector, of a label set the request does
+    # not read (`_HELD`): the key's one row is another reader's live copy's, which a row
+    # written for this turn would replace. A store writes none and answers as if it had, so
+    # the answer shows nothing of that copy. A row that copy's undo or erasure retired, or a
+    # failed embed's placeholder, holds the key for nobody.
     key_held: int = 0
     # The newest version under this key and model of any copy, retired ones included: a row
     # written for this turn must replace it, another reader's retired row among them.
     key_version_ts: datetime | None = None
+
+
+# An embedding row that holds its key for its copy: live, of the model `{model}`, with a
+# vector.
+_HELD = "tombstoned_at IS NULL AND embedding_model = {model:String} AND embedding_dim > 0"
 
 
 async def embedding_state(
@@ -632,8 +676,7 @@ async def embedding_state(
                    maxOrNullIf(ts, ours AND embedding_model = {{model:String}}) AS version_ts,
                    countIf(ours AND tombstoned_at IS NULL AND embedding_dim > 0)
                        AS key_any_vector,
-                   countIf(NOT ours AND tombstoned_at IS NULL
-                           AND embedding_model = {{model:String}}) AS key_held,
+                   countIf(NOT ours AND {_HELD}) AS key_held,
                    maxOrNullIf(ts, embedding_model = {{model:String}}) AS key_version_ts,
                    (SELECT count() FROM loom.conversations
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -677,6 +720,35 @@ async def embedding_state(
         key_held=int(row.get("key_held") or 0),
         key_version_ts=row.get("key_version_ts"),
     )
+
+
+async def vector_held(
+    org: str,
+    namespace: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    embedding_model: str,
+    label_sets: Collection[int],
+    ch: _CHClient | None = None,
+) -> bool:
+    """`StoredEmbedding.key_held` alone, for a turn just stored in a derived shadow as the
+    copy of `label_sets`: whether its key's live vector of `embedding_model` is another
+    copy's, which a row written for the turn would replace."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "tid": thread_id, "mid": msg_id}
+    with own_write_reads():
+        row = await ch.query_one(
+            f"""
+            SELECT 1 AS held FROM loom.conversation_embeddings FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND NOT {_COPIES} AND {_HELD}
+            LIMIT 1
+            """,
+            params=_copies({**params, "model": embedding_model}, label_sets),
+        )
+    return bool(row)
 
 
 async def saved_message_owner(
@@ -1940,11 +2012,13 @@ async def tombstone_embedding_if_message_gone(
 _SHORT_EXCERPT_CHARS = 240  # not a setting: stored rows are matched at this length
 
 
-def _peer_turns() -> str:
+def _peer_turns(copies: bool) -> str:
     """Live copies of the thread's turns that search indexes (user and assistant turns,
     and compaction summaries); `full` is the text append embeds. Under the Postgres
     authority a copy's saved state and user are its key's latest version
-    (`turn_saves`), which a hand-off writes onto the embedding."""
+    (`turn_saves`), which a hand-off writes onto the embedding. With `copies`, only the
+    copies of the label sets `_COPIES` binds: in a derived shadow another reader's copy
+    neither holds nor takes a row that keeps its own label set."""
     state, saved, joined = "user_id, is_saved, saved_at", "is_saved", ""
     if pg.enabled():
         saved = f"states.{turn_saves.SAVED}"
@@ -1960,38 +2034,39 @@ def _peer_turns() -> str:
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND thread_id = {{tid:String}}
       AND (agent != {{agent:String}} OR ({{preserve_saved:Bool}} AND {saved}))
-      AND {_live(_THREAD_BOUND)}
+      AND {_live(_THREAD_BOUND)}{f" AND {_COPIES}" if copies else ""}
       AND (role IN ('user', 'assistant')
            OR (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))))
 """
 
 
-def _peer_copies() -> str:
-    """Each peer copy with the text a row would hold for it at either excerpt length."""
+def _peer_copies(copies: bool) -> str:
+    """Each peer copy (`_peer_turns`) with the text a row would hold for it at either
+    excerpt length."""
     return (
         "SELECT msg_id, agent, arrayJoin([full, substringUTF8(full, 1, {short:UInt32})])"
-        " AS excerpt FROM (" + _peer_turns() + ")"
+        " AS excerpt FROM (" + _peer_turns(copies) + ")"
     )
 
 
 _RECONCILE_ROUNDS = 8
 
 
-def _unheld_embeddings(turns: str) -> str:
+def _unheld_embeddings(turns: str, copies: bool) -> str:
     """The thread's live embedding rows of the turns `turns` selects whose own agent
-    holds no peer copy of them: `agent`'s rows, and rows handed to a peer that has
-    since removed its copy."""
+    holds no peer copy of them (`_peer_turns`): `agent`'s rows, and rows handed to a peer
+    that has since removed its copy."""
     return (
         "SELECT * FROM loom.conversation_embeddings FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND thread_id = {tid:String} AND tombstoned_at IS NULL AND "
         + turns
         + " AND (msg_id, content_excerpt, agent) NOT IN"
-        " (SELECT msg_id, excerpt, agent FROM (" + _peer_copies() + "))"
+        " (SELECT msg_id, excerpt, agent FROM (" + _peer_copies(copies) + "))"
     )
 
 
-def _reconcile_sql(turns: str) -> str:
+def _reconcile_sql(turns: str, copies: bool) -> str:
     """A version row for each unheld row: passed to the latest peer copy that holds
     it (its agent, role, run, user and writer, so it answers that copy's searches,
     reach and erasure), or tombstoned when none does. `matched` marks a join match: an unmatched
@@ -2019,14 +2094,14 @@ def _reconcile_sql(turns: str) -> str:
         f" if({keep}, NULL, {{now:DateTime}}) AS tombstoned_at)"
         f" FROM (SELECT u.*, if({own}, s.src, u.content_excerpt) AS embedded,"
         f" ({own}) OR lengthUTF8(u.content_excerpt) != {{short:UInt32}} AS known"
-        " FROM (" + _unheld_embeddings(turns) + ") AS u"
+        " FROM (" + _unheld_embeddings(turns, copies) + ") AS u"
         " LEFT JOIN (SELECT agent, msg_id, 1 AS found,"
         " any(substringUTF8(content, 1, {embedded:UInt32})) AS src FROM loom.conversations"
         " WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
         " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
         " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
         " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
-        " FROM (" + _peer_turns() + ") GROUP BY msg_id, full) AS p"
+        " FROM (" + _peer_turns(copies) + ") GROUP BY msg_id, full) AS p"
         " ON e.msg_id = p.msg_id AND e.embedded = p.full"
     )
 
@@ -2044,8 +2119,9 @@ async def tombstone_embeddings(
     ch: _CHClient | None = None,
 ) -> None:
     """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread; with
-    `label_sets` (`TurnHome.label_sets`), only the rows of those label sets, so in a derived
-    shadow another reader's copy keeps the row it holds.
+    `label_sets` (`TurnHome.label_sets`), only the rows of those label sets, held by or
+    passed to the copies of those label sets alone, so in a derived shadow another reader's
+    copy keeps the row it holds and takes none.
 
     The embeddings key has no agent, so a turn several agents logged is one row. It
     stays while another agent holds a live copy with the row's text, and passes to that
@@ -2063,7 +2139,8 @@ async def tombstone_embeddings(
         "preserve_saved": preserve_saved,
     }
     turns = "msg_id IN {ids:Array(String)}"
-    if label_sets is not None:
+    copies = label_sets is not None
+    if copies:
         params = _copies(params, label_sets)
         turns += f" AND {_COPIES}"
     # Sequential reads: on a multi-replica service a lagging replica could miss a turn
@@ -2076,9 +2153,10 @@ async def tombstone_embeddings(
             # unheld row; a round goes again only when a write landed on these turns
             # between its reconcile and that read.
             for _ in range(_RECONCILE_ROUNDS):
-                await ch.execute(_reconcile_sql(turns), bound)
+                await ch.execute(_reconcile_sql(turns, copies), bound)
                 if not await ch.query_all(
-                    "SELECT 1 FROM (" + _unheld_embeddings(turns) + ") LIMIT 1", params=bound
+                    "SELECT 1 FROM (" + _unheld_embeddings(turns, copies) + ") LIMIT 1",
+                    params=bound,
                 ):
                     break
             else:
@@ -2116,19 +2194,28 @@ async def turns_to_embed(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[WalkedTurn]:
-    """The user and assistant turns stored in (`since`, `until`] that hold no live embedding
-    row with a vector under any model, past `after` in the walk's order (ts, org,
-    namespace, thread_id, agent, msg_id), at most `limit` of them, in namespaces that are
-    live and record conversations, as the titler reads them, and in those namespaces'
-    derived shadows, which hold their turns drawn from per-item reads (`naming.target_sql`).
-    A turn whose embed failed holds a row with no vector and is read, unless the walk stored
-    that row: the walk stores a failed row only when the text was the cause, and records
-    its attempt (`embed_attempts`). A vector of another model is a re-embed's to replace,
-    not the walk's. A retired row holds no vector, so a shadow copy whose sibling under the
-    same msg_id held the key's row and was undone is read; a turn whose rows carry a stamp
-    is removed and is not (`turn_liveness.stamp_sql`). An embedding row's ts is its turn's
-    or later, so the rows that count are read from the walk's place on, and the bound on
-    `ts` lets both reads skip the parts before it."""
+    """The user and assistant turns stored in (`since`, `until`] that hold no embedding row
+    with a vector under any model, past `after` in the walk's order (ts, org, namespace,
+    thread_id, agent, msg_id), at most `limit` of them, in namespaces that are live and
+    record conversations, as the titler reads them, and in those namespaces' derived
+    shadows, which hold their turns drawn from per-item reads (`naming.target_sql`). A turn
+    whose embed failed holds a row with no vector and is read, unless the walk stored that
+    row: the walk stores a failed row only when the text was the cause, and records its
+    attempt (`embed_attempts`). A vector of another model is a re-embed's to replace, not
+    the walk's. A turn whose rows carry a stamp is removed and is not read
+    (`turn_liveness.stamp_sql`).
+
+    In a namespace any row counts, a retired one too: a turn a compaction or an undo
+    removed keeps its retired rows, and under the Postgres authority its rows carry no
+    stamp. In a derived shadow only a live row counts (`FINAL`), so a copy whose sibling
+    under the same msg_id held the key's row and was undone is read; compaction never
+    removes a shadow turn, and under the Postgres authority a shadow turn an undo removed
+    is read once, which its repair leaves as deleted. An embedding row's ts is its turn's
+    or later, so the rows that count are read from the walk's place on: the bound on `ts`
+    lets the namespace reads skip the parts before it. `FINAL` prunes no partition by
+    `ts`, which is not in the sort key, so the shadow read is bounded by the sort key
+    instead, to the shadow names of the namespaces read, and skips the granules that hold
+    no such name."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "since": since,
@@ -2152,6 +2239,7 @@ async def turns_to_embed(
         sequential_reads(),
     ):
         namespaces = await registry.source(params)
+        shadow = naming.shadow_name_sql()
         rows = await ch.query_all(
             f"""
             SELECT c.ts AS ts, c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
@@ -2170,8 +2258,18 @@ async def turns_to_embed(
                      {{aagent:String}}, {{amid:String}})
               AND (c.org, c.namespace, c.thread_id, c.msg_id) NOT IN (
                   SELECT org, namespace, thread_id, msg_id
+                  FROM loom.conversation_embeddings
+                  WHERE ts >= {{ats:DateTime64(3)}} AND NOT {shadow}
+                    AND (embedding_dim > 0 OR embed_attempts > 0)
+              )
+              AND (c.org, c.namespace, c.thread_id, c.msg_id) NOT IN (
+                  SELECT org, namespace, thread_id, msg_id
                   FROM loom.conversation_embeddings FINAL
-                  WHERE ts >= {{ats:DateTime64(3)}} AND tombstoned_at IS NULL
+                  WHERE (org, namespace) IN (
+                      SELECT org, concat(namespace, '{naming.SHADOW_SUFFIX}') FROM {namespaces}
+                      WHERE active = true AND conversation_logging_enabled = true
+                  )
+                    AND ts >= {{ats:DateTime64(3)}} AND tombstoned_at IS NULL
                     AND (embedding_dim > 0 OR embed_attempts > 0)
               )
             ORDER BY c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id

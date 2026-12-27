@@ -488,17 +488,21 @@ async def sessions_with_conversations(
     """S4: those of `pairs` (namespace, session id) that have recorded conversation rows,
     live or deleted: an evidence hit of such a session is left out, so a session is found
     in one source only. A presence check that serves no row, so it names the namespaces
-    alone (`key_sql`): a hidden session's evidence hits are left out too."""
+    alone (`key_sql`): a hidden session's evidence hits are left out too. A row of the
+    namespace's derived shadow, a turn drawn from per-item reads, counts only where the
+    request's whole label condition admits it, as the conversation search serves it: a
+    session whose rows are all another reader's turns there keeps its evidence hits."""
     if not pairs:
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "pairs": _with_shadows(pairs)}
     label = await label_scope.scope(org, {ns for ns, _ in pairs})
+    held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT namespace, thread_id
         FROM loom.conversations
-        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} AND {held}
           AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}
         """,
         params=params,

@@ -684,6 +684,12 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         content_sha256="x",
         ch=ch,
     )
+    # A turn just appended to a derived shadow: whether another copy holds its key's vector.
+    await R.vector_held(
+        ORG, f"{NS}~derived", "t1", "m1", embedding_model="m", label_sets=(21,), ch=ch
+    )
+    # A turn addressed under either name, a shadow copy of the request's own first.
+    await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
         ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch

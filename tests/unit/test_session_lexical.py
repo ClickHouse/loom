@@ -442,3 +442,23 @@ async def test_session_writers_count_the_shadow_turns_the_reader_reads(
     _reads_sets(monkeypatch, 7, 9)
     read = await S.session_writers("o", [("ns", "t")], ch=ch)
     assert read == {("ns", "t"): {"human:w", "human:x"}}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_session_of_another_readers_shadow_turns_alone_has_no_conversation_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the presence check judges a shadow row by its name alone: a session whose
+    only rows are another reader's turns there would read as recorded for a reader of some
+    other label set, so its evidence hits would be left out while the conversation search
+    shows that reader none of its turns, and the session would drop out of their search."""
+    ch = LocalCH(
+        ddl("conversations"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " content, writer, label_set_id) VALUES"
+        " ('o', 'ns~derived', 'a', 's', 'm1', 'user', 'kept', 'human:x', 9)",
+    )
+    _reads_sets(monkeypatch, 7)
+    assert await S.sessions_with_conversations("o", [("ns", "s")], ch=ch) == set()
+    _reads_sets(monkeypatch, 9)
+    assert await S.sessions_with_conversations("o", [("ns", "s")], ch=ch) == {("ns", "s")}

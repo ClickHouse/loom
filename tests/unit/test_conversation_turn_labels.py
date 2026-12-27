@@ -171,7 +171,7 @@ class _Turns:
         async def logging_on(*_a: Any, **_k: Any) -> bool:
             return True
 
-        async def home(org: str, namespace: str, agent: str, tid: str, mid: str) -> Any:
+        async def home(org: str, namespace: str, agent: str, tid: str, mid: str, **_: Any) -> Any:
             copies = [r for r in self.rows if r.msg_id == mid]
             if any(r.namespace == namespace for r in copies):
                 return repo.TurnHome(namespace)
@@ -374,7 +374,7 @@ async def test_a_save_of_a_turn_drawn_from_a_read_is_kept_in_the_shadow(
     store = _Store(monkeypatch, [None, _SAVED], StoredEmbedding(current=0, unsaved=0, foreign=0))
     homes: list[str | None] = []
 
-    async def home(org: str, namespace: str, *_a: Any) -> str | None:
+    async def home(org: str, namespace: str, *_a: Any, **_k: Any) -> str | None:
         found = next((m.namespace for m, _ in store.appends), None)
         homes.append(found)
         return found
@@ -504,6 +504,111 @@ async def test_a_save_under_a_key_another_readers_copy_holds_embeds_nothing(
     assert (out.indexed, out.reason) == (True, "")
 
 
+@pytest.mark.parametrize("op", ["append", "import"])
+async def test_a_turn_under_a_key_another_readers_copy_holds_embeds_nothing(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an append or an import of a new turn whose key another reader's copy holds
+    in the shadow still sends its text to the embedder: no vector of the turn is stored
+    there, so the provider call is paid for nothing, and an append would answer `pending`
+    for a vector that never lands. The turn answers `indexed`, as a save of it does."""
+    person_read(1)
+    world.admitted = frozenset({P1})
+    turns = _Turns(monkeypatch)
+
+    async def held_state(*_a: Any, **_k: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0, key_held=1)
+
+    async def held(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def no_embed(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no vector is stored, so none is built")
+
+    def no_queue(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("no vector is stored, so none is queued")
+
+    monkeypatch.setattr(repo, "embedding_state", held_state)
+    monkeypatch.setattr(repo, "vector_held", held)
+    monkeypatch.setattr(app, "_embed_turns", no_embed)
+    monkeypatch.setattr(app, "_embed_after_answer", no_queue)
+    monkeypatch.setattr(app, "get_embedder", lambda: SimpleNamespace(model_name="fake"))
+    turn = _system_turn(role="user")
+    if op == "append":
+        out = await app.handle_conversation_append(ConversationAppendInput(**turn))
+    else:
+        at = datetime.now(UTC) - timedelta(days=1)
+        out = await app.handle_conversation_import(ConversationImportInput(**turn, ts=at))
+    _assert_kept(turns, out)
+    assert (out.indexed, out.not_indexed) == (True, "")
+
+
+async def test_a_turn_refused_before_its_write_records_no_label_set(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn's label set is recorded before what refuses the turn: an import or
+    a save answered 409 on a key another agent's different turn holds, and a save of a turn
+    that reads as a credential, would each leave a label set and its items that no row
+    carries."""
+    from fastapi import HTTPException
+
+    from tests.unit.test_conversation_saved_messages import OPENAI_KEY
+
+    person_read(1)
+    world.admitted = frozenset({P1})
+    turns = _Turns(monkeypatch)
+    conflict = StoredEmbedding(current=0, unsaved=0, foreign=0, key_other_turn=1)
+    store = _Store(monkeypatch, [None], conflict)
+    _homes(monkeypatch, None)
+    at = datetime.now(UTC) - timedelta(days=1)
+    for refused in (
+        app.handle_conversation_import(ConversationImportInput(**_system_turn(role="user", ts=at))),
+        app.handle_conversation_save_message(_save()),
+    ):
+        with pytest.raises(HTTPException) as e:
+            await refused
+        assert e.value.status_code == 409
+    credential = _save().model_copy(update={"content": f"my key is {OPENAI_KEY}"})
+    out = await app.handle_conversation_save_message(credential)
+    assert out.reason == "high_sensitivity"
+    assert (turns.rows, store.appends, turns.recorded) == ([], [], [])
+
+
+async def test_a_shadow_copy_shows_no_save_of_another_readers_copy_under_its_key() -> None:
+    """Fails when a shadow copy's state takes its key's head whoever saved it: under the
+    Postgres authority every copy of the key in the derived shadow shares one head, so
+    another reader's save would make this copy read as theirs, and a save of it would answer
+    `owner_mismatch`, telling its reader that a saved turn they cannot read is stored under
+    the key. The saver's own copy, and a turn of the namespace, show the save."""
+    from server.knowledge.store import pg_conversation_states
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    head = pg_conversation_states.Head(
+        "acme", SHADOW, "t", "a", "m1", "x", True, at, None, "", False, None, None, at, 1
+    )
+    theirs = StoredMessage(
+        role="user",
+        content="the same words",
+        user_id="y",
+        run_id="-",
+        ts=at,
+        owners=("y",),
+        tombstoned=False,
+        unsaved=1,
+    )
+    hidden = repo._with_head(theirs, head, "y", copies=True)
+    assert (hidden.user_id, hidden.owners, hidden.saved_at, hidden.unsaved) == (
+        "y",
+        ("y",),
+        None,
+        1,
+    )
+    mine = theirs.model_copy(update={"user_id": "x", "owners": ("x",)})
+    shown = repo._with_head(mine, head, "x", copies=True)
+    assert (shown.user_id, shown.saved_at, shown.unsaved) == ("x", at.replace(tzinfo=None), 0)
+    assert repo._with_head(theirs, head, "y").owners == ("x", "y")
+
+
 # --- a turn is addressed only where the request reads it ----------------------------------
 
 
@@ -593,10 +698,11 @@ async def test_an_unsave_never_reaches_a_turn_kept_for_another_reader(
 # 9) and another reader's turn labelled for its items' readers (label set 7).
 _COPIES = (
     "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, content,"
-    " ts, user_id, label_set_id) VALUES"
-    " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'kept', '2026-01-01 10:00:00', 'x', 9),"
+    " ts, user_id, writer, label_set_id) VALUES"
+    " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'kept', '2026-01-01 10:00:00', 'x',"
+    " 'human:x', 9),"
     " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'labelled', '2026-01-01 10:01:00',"
-    " 'r', 7)"
+    " 'r', 'human:r', 7)"
 )
 
 
@@ -616,8 +722,10 @@ async def test_a_turn_is_addressed_only_where_the_request_reads_it(
     """Fails when `message_home` takes a shadow copy the request's label condition leaves
     out for the turn's home, or `message_state` folds another label set's copy into the
     request's: a re-sent turn, a save or an unsave would answer from, or act on, a turn the
-    request cannot read. A copy in the namespace is the turn's home whatever the shadow
-    holds."""
+    request cannot read. A copy in the namespace is the turn's home unless the shadow holds
+    one the request reads and wrote, or that is stored or saved for its user: a turn
+    another writer stored in the namespace under the msg_id since would take the place of
+    the request's own, and an unsave would answer `not saved` for a turn it saved."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -641,6 +749,33 @@ async def test_a_turn_is_addressed_only_where_the_request_reads_it(
         " VALUES ('acme', 'team', 'a', 't', 'm1', 'user')"
     )
     assert await repo.message_home(*key, ch=ch) == repo.TurnHome("team")
+    assert await repo.message_home(*key, writer="human:r", ch=ch) == repo.TurnHome(SHADOW, (7,))
+    assert await repo.message_home(*key, user_id="r", ch=ch) == repo.TurnHome(SHADOW, (7,))
+    # x's copy is not one the request reads, whoever it is for
+    assert await repo.message_home(*key, writer="human:x", ch=ch) == repo.TurnHome("team")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_key_held_by_as_many_copies_as_one_read_takes_reads_as_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a key held by as many copies as `message_home` reads, none of them one the
+    request reads, reads as absent: a copy the request reads may lie past the read's bound,
+    and the request would store another over it. It addresses none of them instead."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    copies = (
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " label_set_id) SELECT 'acme', 'team~derived', 'a', 't', 'm1', 'user', number + 100"
+        " FROM numbers({n})"
+    )
+    key = ("acme", "team", "a", "t", "m1")
+    _reads_sets(monkeypatch, 7)
+    fewer = LocalCH(ddl("conversations"), copies.format(n=repo._TURN_COPIES_MAX - 1))
+    assert await repo.message_home(*key, ch=fewer) is None
+    bound = LocalCH(ddl("conversations"), copies.format(n=repo._TURN_COPIES_MAX))
+    assert await repo.message_home(*key, ch=bound) == repo.TurnHome(SHADOW, ())
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
@@ -650,7 +785,8 @@ async def test_a_turns_key_reads_keep_to_the_copies_the_request_reads(
     """Fails when the saved owner or the vector row of a shadow turn's key is read across
     label sets: another reader's saved copy would answer an unsave of the caller's own
     turn as not found, and another reader's vector row would read as a row another user
-    owns. That row is `key_held`, so no row is written over it."""
+    owns. That row is `key_held`, so no row is written over it; a failed embed's
+    placeholder holds the key for nobody."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -660,8 +796,9 @@ async def test_a_turns_key_reads_keep_to_the_copies_the_request_reads(
         _COPIES,
         "ALTER TABLE loom.conversations UPDATE is_saved = true WHERE 1 SETTINGS mutations_sync = 2",
         "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
-        " role, embedding_model, embedding_dim, user_id, label_set_id) VALUES"
-        " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'fake', 2, 'x', 9)",
+        " role, embedding_model, embedding_dim, user_id, label_set_id, ts) VALUES"
+        " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'fake', 2, 'x', 9,"
+        " '2026-01-01 10:00:00')",
     )
     turn = ("acme", SHADOW, "a", "t", "m1")
     assert await repo.saved_message_owner(*turn, label_sets=(7,), ch=ch) == "r"
@@ -672,6 +809,18 @@ async def test_a_turns_key_reads_keep_to_the_copies_the_request_reads(
     assert (mine.current, mine.foreign, mine.key_foreign, mine.key_held) == (0, 0, 0, 1)
     every = await repo.embedding_state(*turn, **state, ch=ch)
     assert (every.current, every.foreign, every.key_foreign, every.key_held) == (1, 1, 1, 0)
+    vector = {"embedding_model": "fake", "ch": ch}
+    assert await repo.vector_held("acme", SHADOW, "t", "m1", label_sets=(7,), **vector)
+    assert not await repo.vector_held("acme", SHADOW, "t", "m1", label_sets=(9,), **vector)
+    ch.setup.append(
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, embedding_model, embedding_dim, user_id, label_set_id, ts) VALUES"
+        " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'fake', 0, 'x', 9,"
+        " '2026-01-01 11:00:00')"
+    )
+    placeholder = await repo.embedding_state(*turn, **state, label_sets=(7,), ch=ch)
+    assert placeholder.key_held == 0
+    assert not await repo.vector_held("acme", SHADOW, "t", "m1", label_sets=(7,), **vector)
 
 
 # --- another reader's copy under the same msg_id is never the request's ---------------------
@@ -841,10 +990,16 @@ _BATCH = "imp_0123456789abcdef"
 
 
 async def _undo_one_of_two_imports(
-    monkeypatch: pytest.MonkeyPatch, ch: _Deduplicating, undone: str, *, y_ago: timedelta
+    monkeypatch: pytest.MonkeyPatch,
+    ch: _Deduplicating,
+    undone: str,
+    *,
+    y_ago: timedelta,
+    y_saves: bool = False,
 ) -> None:
     """x, then y, import one turn into `team`'s shadow in one batch, y's stamped `y_ago`,
-    and `undone` undoes the batch: x's copy holds the key's one vector row, y's none."""
+    y saves its copy when `y_saves`, and `undone` undoes the batch: x's copy holds the key's
+    one vector row, y's none."""
     from server.knowledge.api.models_conversations import ConversationUndoImportInput
     from server.knowledge.app import conversation_undo
     from server.knowledge.store import conversation_batches
@@ -856,6 +1011,20 @@ async def _undo_one_of_two_imports(
         _as(monkeypatch, person)
         monkeypatch.setattr(app, "session_owner", lambda person=person: f"human:{person}")
         await app.handle_conversation_import(_import(metadata=batch, ago=ago))
+    if y_saves:
+        saved = await app.handle_conversation_save_message(
+            ConversationSaveMessageInput(
+                org="acme",
+                namespace="team",
+                agent="a",
+                conversation_id="t",
+                message_id="m1",
+                role="user",
+                content="the same words",
+                user_id="y",
+            )
+        )
+        assert (saved.indexed, saved.reason) == (True, "")
 
     async def writers(org: str, me: str) -> tuple[str, ...]:
         return (me,)
@@ -891,6 +1060,35 @@ async def test_an_undo_of_one_readers_import_leaves_another_readers_vector_row(
     x, y = (_as(monkeypatch, p).label_set_id for p in ("x", "y"))
     assert await _live(ch, "conversations") == [("x", x, 1), ("y", y, 0)]
     assert await _live(ch, "conversation_embeddings FINAL") == [("x", x, 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_an_undo_passes_its_row_to_no_copy_of_another_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an undo's reconcile lets another reader's copy in the shadow hold or take
+    the caller's row: y saved their copy of the turn whose vector row x's copy holds, so x's
+    undo would leave x's row live under x's label set, held by y's copy, and y's copy would
+    read as held for good, never getting a vector of its own. The row is retired, and the
+    walk embeds y's copy."""
+    from server.knowledge.workers import conversation_embed_repair
+
+    ch = _readers(monkeypatch, tmp_path)
+    ch.create(ddl("namespaces"))
+    await ch.execute(
+        "INSERT INTO loom.namespaces (org, namespace, active, conversation_logging_enabled)"
+        " VALUES ('acme', 'team', true, true)"
+    )
+    y_ago = timedelta(days=1, hours=1)
+    await _undo_one_of_two_imports(monkeypatch, ch, "x", y_ago=y_ago, y_saves=True)
+    x, y = (_as(monkeypatch, p).label_set_id for p in ("x", "y"))
+    assert await _live(ch, "conversation_embeddings FINAL") == [("x", x, 0)]
+    after = repo.WalkedTurn(datetime(2000, 1, 1), "", "", "", "", "")
+    until = datetime.now(UTC).replace(tzinfo=None)
+    turns = await repo.turns_to_embed(after, since=after.ts, until=until, limit=10, ch=ch)
+    assert [(t.user_id, t.label_set_id) for t in turns] == [("y", y)]
+    assert await conversation_embed_repair._repair(turns[0]) == "embedded"
+    assert await _live(ch, "conversation_embeddings FINAL") == [("y", y, 1)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")

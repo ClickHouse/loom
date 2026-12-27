@@ -29,10 +29,12 @@ class _Replicas:
         target.extend(rows)
 
     async def query_all(self, sql, params=None):
-        assert "SELECT DISTINCT namespace, label_set_id" in sql, sql
+        assert "SELECT namespace, label_set_id" in sql, sql
         visible = bool(query_settings().get("select_sequential_consistency"))
         messages = self.transcript if visible else []
-        return [{"namespace": row["namespace"], "label_set_id": 0} for row in messages[-1:]]
+        return [
+            {"namespace": row["namespace"], "label_set_id": 0, "own": 1} for row in messages[-1:]
+        ]
 
     async def query_one(self, sql, params=None):
         visible = bool(query_settings().get("select_sequential_consistency"))

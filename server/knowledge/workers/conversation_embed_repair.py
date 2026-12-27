@@ -133,9 +133,10 @@ async def _repair(turn: WalkedTurn) -> conversations.TurnEmbedding:
 class _Pass:
     """What one pass counts and passes over: the orgs that refuse work (`refused`), the orgs
     whose model calls are off (`held_orgs`), the threads whose lock stayed held once (a busy
-    lock is waited for once per thread in a pass), and the first turn it left for a later
-    pass (`deferred`); whether a call's identity keeps its namespace (`apart`, read once a
-    pass, so a hold's key has one shape in it)."""
+    lock is waited for once per thread in a pass, the thread named as its lock names it,
+    `_thread`), and the first turn it left for a later pass (`deferred`); whether a call's
+    identity keeps its namespace (`apart`, read once a pass, so a hold's key has one shape
+    in it)."""
 
     refused: Collection[str] = ()
     held_orgs: set[str] = field(default_factory=set)
@@ -167,6 +168,12 @@ def _takes(run: _Pass, turn: WalkedTurn) -> bool:
     return turn.org not in run.held_orgs and org_registry.takes_work(turn.org, run.refused)
 
 
+def _thread(turn: WalkedTurn) -> tuple[str, str, str]:
+    """The thread of `turn` as its lock names it (`saved_message_write_lock`): its
+    namespace's, for a turn its derived shadow holds too."""
+    return turn.org, naming.target_of(turn.namespace), turn.thread_id
+
+
 async def _walk(page: list[WalkedTurn], run: _Pass) -> int:
     """Embed the turns of `page`, in order, while the pass's tries and time last, the cell
     gate stays open, the pass is not stopped and `_embed_once` does not stop the walk; how
@@ -183,7 +190,7 @@ async def _walk(page: list[WalkedTurn], run: _Pass) -> int:
             return walked
         if not _takes(run, turn):
             pass
-        elif (turn.org, turn.namespace, turn.thread_id) in run.busy_threads:
+        elif _thread(turn) in run.busy_threads:
             counts["busy"] += 1
             run.defer(turn)
         elif _REFUSED_KEYS.left(turn.org) or _HELD_WHO.left(_held_as(run, turn)):
@@ -205,7 +212,7 @@ async def _embed_once(turn: WalkedTurn, run: _Pass) -> bool:
     try:
         outcome = await _repair(turn)
     except ThreadLockBusy:
-        run.busy_threads.add((turn.org, turn.namespace, turn.thread_id))
+        run.busy_threads.add(_thread(turn))
         counts["busy"] += 1
         run.defer(turn)
     except customer.ModelCallsDisabled:

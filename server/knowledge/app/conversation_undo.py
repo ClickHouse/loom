@@ -124,8 +124,9 @@ async def _tombstone_page_heads(
     `tombstone_batch_page`'s order: each page key's embeddings, the turns under each name
     that holds them, the titles of the threads it emptied, the embeddings again. A head is
     keyed by its name and turn alone, so the copies of one turn there take one head, at
-    their newest `ts`. Returns the turns and the threads it tombstoned, which leave out a
-    turn saved or tombstoned since the page was read. A publication of the page's turns
+    their newest `ts`, and the page holds no shadow key whose head another live copy shares
+    (`batch_page`). Returns the turns and the threads it tombstoned, which leave out
+    a turn saved or tombstoned since the page was read. A publication of the page's turns
     that has not landed, its own or a call's before it, answers PUBLICATION_PENDING once
     the writes are done."""
     org, namespace = input.org, input.namespace

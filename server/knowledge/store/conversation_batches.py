@@ -16,7 +16,9 @@ A batch's turns are read and tombstoned under both names of its namespace
 reads. A thread's title is its namespace's, so whether a thread was emptied is judged on
 the namespace's turns. In the shadow a turn's vector row is reconciled only for the label
 set of the caller's copy (`PageKey`): another reader's copy under the same msg_id keeps the
-row it holds.
+row it holds. Under the Postgres authority every copy of a key there shares one head, so a
+key that holds a live copy of a label set none of the caller's copies in the batch has is
+left out of it (`_SHARED_HEADS`): its head's tombstone would remove that copy too.
 """
 
 from __future__ import annotations
@@ -52,6 +54,22 @@ _BATCH_THREADS = (
 )
 
 
+# Under the Postgres authority one head is every copy's of a key in the derived shadow: a
+# row of the shadow is in the batch only while every live copy of its key has a label set
+# of the caller's copies in the batch, so its tombstone removes no other copy.
+_SHARED_HEADS = (
+    "(namespace = {ns:String} OR (agent, thread_id, msg_id) NOT IN ("
+    "SELECT agent, thread_id, msg_id FROM loom.conversations"
+    " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+    " AND namespace != {ns:String} AND " + turn_liveness.stamp_sql() + " AND thread_id IN"
+    " (SELECT thread_id FROM loom.conversations WHERE " + _BATCH + ")"
+    " GROUP BY agent, thread_id, msg_id"
+    " HAVING NOT hasAll(groupUniqArrayIf(label_set_id, writer IN {writers:Array(String)}"
+    " AND JSONExtractString(metadata, 'import_batch') = {batch:String}),"
+    " groupUniqArray(label_set_id))))"
+)
+
+
 def _live() -> str:
     return turn_liveness.live_sql(_BATCH_THREADS, heads=pg.enabled())
 
@@ -59,12 +77,14 @@ def _live() -> str:
 def _batch_where() -> str:
     """The caller's live, unsaved turns of one batch: the reads and the mutation share it,
     so a turn saved or tombstoned after the read stays as it is. Under the Postgres
-    authority a turn is saved by its latest version in the projection (`turn_saves`)."""
+    authority a turn is saved by its latest version in the projection (`turn_saves`), and a
+    shadow key whose head another live copy shares is left out (`_SHARED_HEADS`)."""
     saved = turn_saves.saved_sql(_BATCH_THREADS, heads=pg.enabled())
+    shared = f" AND {_SHARED_HEADS}" if pg.enabled() else ""
     return f"""
     org = {{org:String}} AND namespace IN {{nss:Array(String)}}
     AND writer IN {{writers:Array(String)}}
-    AND {_live()} AND NOT {saved}
+    AND {_live()} AND NOT {saved}{shared}
     AND JSONExtractString(metadata, 'import_batch') = {{batch:String}}
 """
 

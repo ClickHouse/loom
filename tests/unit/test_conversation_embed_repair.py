@@ -317,6 +317,21 @@ async def test_a_busy_thread_lock_is_counted_once_a_thread_and_the_walk_goes_on(
     assert walk.embedded == ["first", "other", "busy-1", "busy-2"]
 
 
+@pytest.mark.asyncio
+async def test_a_busy_thread_is_one_thread_under_both_names(walk) -> None:
+    """Fails when the walk keys a busy thread by the name that holds the turn: the thread's
+    lock covers its namespace and its derived shadow, so a turn of the other name would wait
+    on the same held lock once more in the pass."""
+    walk.turns = [
+        _turn(29, "kept")._replace(namespace="ns~derived", label_set_id=9),
+        _turn(28, "plain"),
+    ]
+    walk.fail["kept"] = ThreadLockBusy("the conversation's saved state is busy; retry")
+    counts, _ = await _pass()
+    assert walk.tried == ["kept"]
+    assert (counts["busy"], counts["walked"]) == (2, 2)
+
+
 def _held_for_every_org() -> list[BaseException]:
     from server.clients._http_errors import CredentialsRefused
     from server.core.errors import (
@@ -566,6 +581,44 @@ async def test_the_walk_reads_a_shadow_turn_with_its_namespace() -> None:
         ("ns", "m0", 0),
         ("ns~derived", "m1", 9),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+@pytest.mark.asyncio
+async def test_a_retired_row_counts_in_a_namespace_and_not_in_its_shadow() -> None:
+    """Fails when the walk counts only live rows in a namespace: a turn a compaction removed
+    under the Postgres authority carries no stamp and keeps only its retired row, so every
+    such turn would be walked, each costing a repair that leaves it as deleted. In the
+    derived shadow only a live row counts, so a copy whose sibling's row was retired is
+    walked."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    class _Dated(LocalCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            rows = await super().query_all(sql, params, **kw)
+            return [{**r, "ts": datetime.fromisoformat(r["ts"])} for r in rows]
+
+    at = (_NOW - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    gone = (_NOW - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+    ch = _Dated(
+        ddl("namespaces"),
+        ddl("conversations"),
+        ddl_less_vector_codec("conversation_embeddings"),
+        "INSERT INTO loom.namespaces (org, namespace, active, conversation_logging_enabled)"
+        " VALUES ('o', 'ns', true, true)",
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        f" content, ts, label_set_id) VALUES ('o', 'ns', 'a', 't', 'm0', 'user', 'x', '{at}', 0),"
+        f" ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'y', '{at}', 9)",
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, embedding_model, embedding_dim, label_set_id, ts, tombstoned_at) VALUES"
+        f" ('o', 'ns', 'a', 't', 'm0', 'user', 'm', 2, 0, '{at}', '{gone}'),"
+        f" ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'm', 2, 7, '{at}', '{gone}')",
+    )
+    after = WalkedTurn(_NOW - timedelta(days=1), "", "", "", "", "")
+    turns = await conversation_repo.turns_to_embed(
+        after, since=after.ts, until=_NOW, limit=10, ch=ch
+    )
+    assert [(t.namespace, t.msg_id) for t in turns] == [("ns~derived", "m1")]
 
 
 @pytest.mark.asyncio

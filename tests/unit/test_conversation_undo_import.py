@@ -27,6 +27,7 @@ from server.knowledge.app import conversation_undo
 from server.knowledge.app.conversation_undo import handle_conversation_undo_import
 from server.knowledge.domain.conversations import TITLE_REFUSED, title_refused
 from tests.unit.claims_fake import HeldLease, held_leases
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ME = ("human:a@x.io", "process:a-token")
 # The derived shadow of namespace `n`: it holds the turns an import drew from per-item reads.
@@ -617,3 +618,37 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
         ("probe", "n", keys),
         ("probe", SHADOW, shadowed),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_under_postgres_a_shadow_key_another_copy_shares_is_left_out_of_the_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an undo under the Postgres authority takes a shadow key that a live copy
+    outside the caller's batch holds too: the key's one head is that copy's as well, so its
+    tombstone would remove a turn its reader never asked to remove. Two of the caller's
+    copies of one key in the batch are undone together, and the namespace's turns are
+    taken as before."""
+    from server.core import pg
+    from server.knowledge.store import conversation_batches as batches
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    mine = f"'{ME[0]}', '{json.dumps({'import_batch': BATCH})}'"
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl("conversation_states"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " label_set_id, writer, metadata) VALUES"
+        f" ('o', 'n', 'cli', 't1', 'm1', 'user', 0, {mine}),"
+        f" ('o', 'n~derived', 'cli', 't1', 'm2', 'user', 9, {mine}),"
+        " ('o', 'n~derived', 'cli', 't1', 'm2', 'user', 7, 'human:y@x.io', '{}'),"
+        f" ('o', 'n~derived', 'cli', 't1', 'm3', 'user', 9, {mine}),"
+        f" ('o', 'n~derived', 'cli', 't1', 'm3', 'user', 10, {mine})",
+    )
+    rows = await batches.batch_page("o", "n", ME, BATCH, turns=10, ch=ch)
+    assert [(r["namespace"], r["msg_id"], r["copy_set"]) for r in rows] == [
+        ("n", "m1", 0),
+        (SHADOW, "m3", 9),
+        (SHADOW, "m3", 10),
+    ]
+    assert await batches.batch_size("o", "n", ME, BATCH, ch=ch) == {"turns": 2, "threads": 1}

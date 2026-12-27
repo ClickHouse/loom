@@ -11,8 +11,9 @@ not. A turn x appended before reading `P` is everyone's, the positive control, s
 read cannot pass by accident. Deleting the session erases the kept turn with the rest.
 
 A turn is addressed only where its writer reads it: the bot w's turn under the msg_id of
-x's kept turn is w's own turn, each reader numbers the turns it reads, and w deletes a
-session whose turns in `eng` are all w's, x's kept turn with them.
+x's kept turn is w's own turn, and x's unsave still reaches x's saved turn; each reader
+numbers the turns it reads, and w deletes a session whose turns in `eng` are all w's, x's
+kept turn with them.
 """
 
 from __future__ import annotations
@@ -174,13 +175,21 @@ async def test_another_writers_turn_under_a_kept_turns_msg_id_is_their_own(
 ) -> None:
     """Fails when x's kept turn answers the bot w's turn under its msg_id as a duplicate:
     w's turn would be dropped, and the answer would tell w that a turn it cannot read
-    exists."""
+    exists. Fails too when w's turn then takes the place of x's own for x's requests: x's
+    unsave would reach w's turn, answer `found: false` and leave x's turn saved."""
     _kept(await thread.say("m1", NOTE))
+    turn = {"conversation_id": thread.id, "message_id": "m1", "user_id": "x"}
+    saved = await thread.call(
+        "xw", "conversation.save_message", {**turn, "role": "user", "content": NOTE}
+    )
+    assert (saved["indexed"], saved["reason"]) == (True, ""), saved
     answer = await thread.say_as("w", "m1", LATER)
     assert (answer["stored"], answer["reason"], answer["withheld"]) == (True, "", None), answer
     assert await thread.stored() == {ENG: 2, SHADOW: 1}
     for who in ("l", "r"):
         assert await thread.read_by(who) == ([PLAIN, LATER], 2), who
+    unsaved = await thread.call("xw", "conversation.unsave_message", turn)
+    assert (unsaved["found"], unsaved["removed"]) == (True, False), unsaved
 
 
 async def test_each_reader_numbers_the_turns_it_reads(thread: Thread) -> None:
