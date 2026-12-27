@@ -108,6 +108,19 @@ def test_reader_refuses_other_tools_even_by_name(name):
     assert refused["isError"] and refused["structuredContent"]["code"] == "UNKNOWN_OP"
 
 
+@pytest.mark.parametrize("trim", [True, False])
+def test_exact_miss_never_suggests_retrying_under_another_user(monkeypatch, trim):
+    from server.transport.lean_results import mcp_op_result
+
+    monkeypatch.setattr(settings, "mcp_toolset", "recall")
+    miss = {"found": False, "next": "It is live under another user. Send that user_id to read it."}
+    for toolset in (None, "recall"):
+        reply = mcp_op_result("memory.get", miss, {}, None, toolset=toolset, trim=trim)
+        assert reply["found"] is False and "next" not in reply
+    ordinary = mcp_op_result("memory.get", miss, {}, None, toolset="core", trim=trim)
+    assert ordinary["next"] == miss["next"]
+
+
 def test_related_cases_search_this_namespace_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from tests.unit.test_loom_search_mcp_render import _make_harness
 

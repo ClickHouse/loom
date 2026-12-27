@@ -20,8 +20,10 @@ call unlisted operations by name through `loom_op`.
    Verify that `tools/list` returns just `loom_memory_get` and `loom_search`.
    A separate plugin entry or startup hook can still add its own context.
 3. For the same case, call `loom_memory_get` once with the key and namespace.
-   A miss ends the exact lookup. For a different ticket, search by symptom,
-   component and version with `loom_search` on a connection whose default
+   If the writer scoped the note to a user or session, include that `user_id`
+   or `session_id` in the handoff and the read. A miss ends the exact lookup.
+   For a different ticket, search by symptom, component and version with
+   `loom_search` on a connection whose default
    namespace holds the team's findings. Use a component tag shared across
    incidents. An exact case tag would exclude other tickets.
 4. Compare the finding with current evidence. Reuse a completed check only if
@@ -58,8 +60,9 @@ with the [shared memory checks](../getting-started/evaluate.md#shared-memory-acr
 A small resume cursor (the ids already done) fits a working-memory block instead of a blob;
 see [trace and resume](trace-and-resume.md).
 
-Put the agent's **read contract** (how to navigate all of this) in a `profile.set` section, so
-every session loads it through `context.pack`.
+For sessions that use `context.pack`, put the agent's **read contract** (how to
+navigate this state) in a `profile.set` section. The `recall` toolset omits
+profiles and packs. Give its reader the case key directly.
 
 ## Keys and tags
 
@@ -116,8 +119,9 @@ while the writer is changed. It deletes nothing.
 | "Resume attempt N"                 | `context.fetch blob_key=sre/steps/<case>/<attempt>`                                                                                                |
 | "Load everything for this session" | `context.pack` with a `token_budget`                                                                                                               |
 
-Over MCP, [`loom_search`](../features/unified-search.md#loom_search) answers the first row: it searches memory, knowledge and
-conversations in one call.
+On the `core` toolset, [`loom_search`](../features/unified-search.md#loom_search)
+can search memory, knowledge and conversations in one call. On `recall` it
+searches memory alone by default.
 
 ## Related
 
