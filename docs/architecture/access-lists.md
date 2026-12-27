@@ -284,8 +284,8 @@ and binds the answer for the request (`server/core/per_item_scope.py`); every re
 it from there and never reads the field. A mirrored copy follows the answer's items in
 the read plan (`source_access.prepare`), on every document read and in the knowledge
 section and the memory stack of `context.pack`. The resolved `rows` say which
-rows carrying per-item entries a read serves; no stored row carries any yet, so none is
-left out.
+rows carrying per-item entries ([labels](labels.md#per-item-entries)) a read serves, and a
+collection limit leaves out more of them ([collection limits](#collection-limits)).
 
 The document search of `knowledge.search`, `search.query` and `context.pack`, and the
 knowledge passages of the pack's memory stack, count what the call leaves out, and the
@@ -384,9 +384,8 @@ and '' reads the deployment's `knowledge_recall_per_item_default` or
 caller, `people` a caller with a person behind its credential (`person_behind`), and `off`
 none; a value the build does not know reads as `off` (`per_item_scope.served_limit`). A
 `read` op called without the automatic mark, such as an agent's own `knowledge.search`,
-takes neither limit. No `bulk` op plans mirrored sources and no stored row carries
-per-item entries yet, so `bulk_per_item` is stored and gated now but binds nothing until
-a bulk read serves per-item rows or documents.
+takes neither limit. No `bulk` op plans mirrored sources, so `bulk_per_item` binds only
+the rows that carry per-item entries a bulk read serves.
 
 The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
 source whose registering collection sets a limit that refuses the caller is served to no
@@ -404,7 +403,15 @@ serves no copy, notes `mirror_unread` and names no count. The memory stack of
 `context.pack` counts the left-out copies of a plan it serves from, as the document search
 does; a failed count fails that plan, so it serves the admitted collections' copies no
 more than the refused ones, and notes `mirror_unread` when the plan had such copies to
-serve. The rows that carry per-item entries take no clamp yet, since none is stored.
+serve.
+
+A row whose label carries per-item entries takes the clamp through the check of its items
+([labels](labels.md#per-item-entries)): `item_check.check` reads the items' lists through
+`source_access.prepare`, without the count, so under a clamped scope it admits no item of
+a refused collection, and a row that carries one is left out of the read, the caller's own
+rows too. Nothing counts such a row in `left_out` or names the limit for it. A failed read
+of the limits admits no item and marks the answer the server's, as an unverified item
+check does.
 
 ## The fleet gate
 

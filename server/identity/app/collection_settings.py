@@ -93,11 +93,12 @@ async def handle_collection_settings_set(
             **decision_categories.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
-        changed = regrouped or any(held[key] != value for key, value in patch.items())
+        changed = (
+            regrouped or bool(limited) or any(held[key] != value for key, value in patch.items())
+        )
         if regrouped:
             patch = {**patch, "facet_person_grouping": grouping}
-        if limited:
-            patch, changed = {**patch, **limited}, True
+        patch = {**patch, **limited}  # the limits that change what the row holds
         if opt_out is not None:
             patch, changed = {**patch, **opt_out.column()}, True
         if changed:

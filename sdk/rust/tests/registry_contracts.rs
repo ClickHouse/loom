@@ -15543,16 +15543,6 @@ fn collection_settings_set() {
         "collection.settings_set:label_person_writes"
     );
     assert_eq!(
-        encoded["label_preview"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "collection.settings_set:label_preview"
-    );
-    assert_eq!(
-        encoded["label_settings"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "collection.settings_set:label_settings"
-    );
-    assert_eq!(
         encoded["recall_per_item"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:recall_per_item"
@@ -15561,6 +15551,16 @@ fn collection_settings_set() {
         encoded["bulk_per_item"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:bulk_per_item"
+    );
+    assert_eq!(
+        encoded["label_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_preview"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_settings"
     );
 }
 #[test]

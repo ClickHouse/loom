@@ -1242,7 +1242,9 @@ REDO: Final[Mapping[str, Redo]] = {
     "namespaces": Redo(
         "namespace opened, or a limit of it raised",
         NO_CONTROL,
-        "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
+        "a namespace admin sets it again in the namespace's settings (`namespace.register`), "
+        "a collection admin a per-item limit in the collection's settings "
+        "(`collection.settings_set`)",
     ),
     "namespace_label_settings": Redo(
         "label settings widened",

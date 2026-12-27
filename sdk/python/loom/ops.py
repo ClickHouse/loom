@@ -17086,9 +17086,9 @@ class CollectionEntry(TypedDict, total=False):
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
-    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -17150,9 +17150,9 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     working_for: NotRequired[Optional[list[str]]]
     declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
-    declassify_review: NotRequired[Optional[bool]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -17174,9 +17174,9 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     working_for: NotRequired[Optional[list[str]]]
     declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
-    declassify_review: NotRequired[Optional[bool]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -17188,10 +17188,10 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     decision_categories: NotRequired[list[str]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
-    label_preview: NotRequired[Optional["LabelPreview"]]
-    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
     bulk_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class AttributionPreview(TypedDict, total=False):
