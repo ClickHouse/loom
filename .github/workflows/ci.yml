@@ -1285,10 +1285,10 @@ jobs:
         name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
-      # every part but isolation: the TypeScript rename fixture's tests run under Node's
-      # type stripping (22.18 or later) in whichever part holds them
+      # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
+      # later) in whichever part holds them, and the isolation part runs the TypeScript
+      # memory recalls of the per-item recall cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.part != 'isolation'
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1735,7 +1735,32 @@ jobs:
         run: |
           python -c 'import langchain_core.tools.retriever'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
-          pytest -q tests/integration/test_sdk_per_item_recall.py::test_framework_recalls_read_as_the_client_asks
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_memory_retriever_reads_as_the_client_asks
+      # The TypeScript memory recalls and AutoGen's over the same rows, served in this process
+      # on a loopback port to a client in another process: vitest in node, and an interpreter
+      # with the SDK's autogen extra in a private target and not the server, whose
+      # environment needs a later protobuf than autogen-core allows. The checks come first:
+      # without the packages the cases would skip, not fail.
+      - name: Install the TypeScript SDK and the AutoGen client in a private target
+        id: recall_clients
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: |
+          npm --prefix sdk/typescript ci --no-audit --no-fund
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-autogen-client" './sdk/python[autogen]'
+      - name: TypeScript and AutoGen memory recall per-item reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled()
+          && steps.recall_clients.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          LOOM_AUTOGEN_CLIENT: ${{ runner.temp }}/loom-autogen-client
+        run: |
+          test -d sdk/typescript/node_modules
+          PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -P -c 'import autogen_core, loom.integrations.autogen'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
       # private target, outside the server's environment. The import check comes first:
