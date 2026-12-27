@@ -1978,14 +1978,16 @@ def _check(table: str) -> None:
         raise GovernanceBypass(table, site)
 
 
-def _qualified(table: str) -> str:
+def _qualified(table: str, database: str) -> str:
     table = table.strip("`")
-    return table if "." in table else f"loom.{table}"
+    return table if "." in table else f"{database}.{table}"
 
 
-def observe_insert(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """`CHClient.insert`: a governance table's rows, or a content table's removal rows."""
-    t = _qualified(table)
+def observe_insert(table: str, rows: Sequence[Mapping[str, Any]], database: str = "loom") -> None:
+    """`CHClient.insert`: a governance table's rows, or a content table's removal rows. An
+    unqualified table is `database`'s: `content` for a content shard's client, whose tables
+    the census names `content.<table>`."""
+    t = _qualified(table, database)
     if t in GOVERNANCE_TABLES or ((tomb := TOMBSTONES.get(t)) and any(tomb(r) for r in rows)):
         _check(t)
 
@@ -2001,9 +2003,10 @@ _CH_WRITE = re.compile(
 
 
 @functools.lru_cache(maxsize=4096)
-def _ch_target(sql: str) -> tuple[str, bool] | None:
-    """The table a ClickHouse write statement writes and whether it removes rows; None for
-    any other statement (a read, DDL, an ALTER that changes no row)."""
+def _ch_target(sql: str, database: str) -> tuple[str, bool] | None:
+    """The table a ClickHouse write statement writes, an unqualified one in `database`, and
+    whether it removes rows; None for any other statement (a read, DDL, an ALTER that
+    changes no row)."""
     m = _CH_WRITE.match(sql)
     if m is None:
         return None
@@ -2012,12 +2015,13 @@ def _ch_target(sql: str) -> tuple[str, bool] | None:
     if is_alter and not alter:
         return None
     removes = bool(m["delete"] or m["truncate"]) or alter.startswith(("DELETE", "DROP"))
-    return _qualified(m["t"]), removes
+    return _qualified(m["t"], database), removes
 
 
-def observe_statement(sql: str) -> None:
-    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update."""
-    found = _ch_target(sql)
+def observe_statement(sql: str, database: str = "loom") -> None:
+    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update,
+    an unqualified table in `database` (`observe_insert`)."""
+    found = _ch_target(sql, database)
     if found is not None:
         table, removes = found
         if table in GOVERNANCE_TABLES or (removes and table in _census):

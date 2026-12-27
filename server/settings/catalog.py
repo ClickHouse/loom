@@ -3994,6 +3994,10 @@ class KnowledgeSettings(BaseModel):
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
 
     # ---- document sources ----
+    # The field changes, 10 to 5000, one issue document of a code host or tracker source
+    # keeps as History turns: the first and the latest, one line counting the others. A
+    # change applies at each issue's next write.
+    knowledge_issue_events_max: Annotated[int, LIVE] = Field(default=500, ge=10, le=5000)
     # OAuth client id for personal Drive connections; empty disables the provider.
     connect_gdrive_client_id: str = ""
     # Secret of that Drive OAuth registration; kept outside source rows.
@@ -4810,12 +4814,11 @@ class McpSettings(BaseModel):
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
 
     # Which tools `tools/list` shows when a connection names no `?toolset=` (a request that
-    # names one gets that one instead). Rosters are the frozensets in
-    # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-    # "assistant", nor where "coding" lists the code tools alone); on every toolset but
-    # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
-    # "context" refuses a direct call of any other op too.
+    # names one gets that one instead). See server/operations/toolsets.py for the rosters.
+    # "assistant" and "recall" limit calls to their own reads. Both list loom_search
+    # from the registry and omit loom_activate and loom_op. "readonly" and "context"
+    # route reads only through loom_op. "context" also refuses direct calls to other ops.
+    # The toolset does not affect /v1/*.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4832,6 +4835,7 @@ class McpSettings(BaseModel):
     #                 only. It joins any curated roster: "core+context" and
     #                 "coding+context" keep their other part's tools and route writes by
     #                 role.
+    #   "recall"    — only loom_memory_get and loom_search. No startup memories or profile.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -10018,6 +10022,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
+    # one remote read when a token is rotated, one claimed row read and write
+    "code.repo.update": 5000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
     # whole.

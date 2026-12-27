@@ -237,6 +237,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
+    # A content shard's merge figure, set again on each table of the shard's own database
+    # whose figure differs from the member's pool; a cell holds no content shard table.
+    "server/core/schema/content_migrate.py": {
+        ("set_figure", "ALTER TABLE", "{quote_identifier(name)}"): 1
+    },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
     # `loom instance absorb` pass's); a cell refuses both commands.
