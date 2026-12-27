@@ -17,6 +17,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_branches import copy_setting, returned_copies
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_scopes import LocalFunction, leading_error
 from loom.file_selection import (
@@ -263,7 +264,9 @@ def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, .
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     return bool(_locations(query, paths[:1])) and (
-        _source_query(query) is not None or _ordering(query, catalog) is not None
+        _source_query(query) is not None
+        or _ordering(query, catalog) is not None
+        or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
     )
 
 
@@ -403,6 +406,7 @@ def source_catalog(
     frequency: Counter[bytes] = Counter()
     # Reuse hashes across files in this checkout. Never retain source words in the catalog.
     memo: dict[str, _Spelling] = {}
+    copies: dict[bytes, str] | None = {} if all(p.endswith(".py") for p in paths) else None
     pending = _guard_candidates(catalog)
     errors: dict[str, tuple[str, frozenset[bytes]]] = {}
     sites: dict[str, list[OrderSite]] = defaultdict(list)
@@ -417,6 +421,13 @@ def source_catalog(
         if module.path in sites:
             for site, operands in order_operands(source, sites[module.path]):
                 orders[site] = frozenset(_terms(operands))
+        if copies is not None:
+            keys = returned_copies(source, names[module.path])
+            if keys is None:
+                copies = None
+            else:
+                for digest in keys:
+                    copies[digest] = module.path if digest not in copies else ""
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -441,6 +452,7 @@ def source_catalog(
         owners,
         MappingProxyType(errors),
         MappingProxyType(orders),
+        MappingProxyType(copies or {}),
     )
 
 
@@ -630,6 +642,8 @@ class SourceCatalog:
 
     _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+
+    _copies: Mapping[bytes, str] = field(repr=False)
 
     def _match(
         self,
@@ -887,6 +901,9 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
+        if self._copies and (key := copy_setting(query)) is not None:
+            chosen = self._copies.get(key)
+            return _locations(query, (chosen,)) if chosen else ()
         if request := _source_query(query):
             if paths := self._single(query, request):
                 return paths
