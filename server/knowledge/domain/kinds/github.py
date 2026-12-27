@@ -463,7 +463,8 @@ def _value_of(item: Mapping[str, Any], field_name: str) -> str:
 def _change(item: Mapping[str, Any], fields: Collection[str]) -> tuple[str, str, str] | None:
     """(field, from, to) of one timeline item, of a field among `fields`; None for an item
     of another type or field. A closed event is one `status` change, its reason shown
-    when `resolution` is among the fields too, or else one `resolution` change."""
+    when `resolution` is among the fields too, or else one `resolution` change, to
+    `closed` for a closing that names no reason."""
     kind = str(item.get("__typename") or "")
     if kind == "ClosedEvent":
         reason = _reason(item)
@@ -473,7 +474,7 @@ def _change(item: Mapping[str, Any], fields: Collection[str]) -> tuple[str, str,
                 "open",
                 f"closed ({reason})" if reason and "resolution" in fields else "closed",
             )
-        return ("resolution", "", reason) if "resolution" in fields else None
+        return ("resolution", "", reason or "closed") if "resolution" in fields else None
     if kind == "ReopenedEvent":
         return ("status", "closed", "open") if "status" in fields else None
     if kind == "RenamedTitleEvent":
@@ -1154,7 +1155,7 @@ __all__ = [
     "revision_digest",
     "synced_at",
     "tags",
-    "timeline_types",
     "takes_pulls",
+    "timeline_types",
     "user_id_of",
 ]

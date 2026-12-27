@@ -91,7 +91,9 @@ CLOSED_BY_MAX = 25  # not a setting: the pull requests read that close one issue
 CLOSES_MAX = 50  # not a setting: the issues read that one pull request closes
 COMMIT_PAGE = 100  # not a setting: the API's page ceiling
 EVENT_PAGE = 100  # not a setting: the API's page ceiling
-_AUTHOR = "author { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+# Who wrote or did something: a login and, for a user or a bot, its numeric id.
+_PERSON = "{ __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+_AUTHOR = f"author {_PERSON}"
 _COMMENT_NODES = f"nodes {{ databaseId body url createdAt isMinimized {_AUTHOR} }}"
 _REF = "number repository { nameWithOwner }"
 # The fields of an issue or a pull request whose nodes name items of other repositories.
@@ -107,7 +109,7 @@ _ELSEWHERE_ERRORS = frozenset({"FORBIDDEN", "NOT_FOUND"})
 _ITEM_REF = f"__typename ... on Issue {{ {_REF} }} ... on PullRequest {{ {_REF} }}"
 _DUPLICATE_EVENT = f"createdAt duplicate {{ {_ITEM_REF} }} canonical {{ {_ITEM_REF} }}"
 # The fields of each timeline item type an issue's history read asks (`issue_events`).
-_ACTOR = "actor { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+_ACTOR = f"actor {_PERSON}"
 _EVENT_FIELDS = {
     "ClosedEvent": "url stateReason",
     "ReopenedEvent": "",

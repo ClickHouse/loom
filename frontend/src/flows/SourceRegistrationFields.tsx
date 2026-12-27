@@ -29,11 +29,13 @@ import {
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
+  DEFAULT_EVENT_FIELDS,
   DEFAULT_FILE_TYPES,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
   GITHUB_INSTALLATION_HELP,
+  historyKind,
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
@@ -68,8 +70,6 @@ import {
   TRANSCRIBE_NOTICE,
   TRANSCRIPT_OPTIONS,
   toggleLinearInclude,
-  DEFAULT_EVENT_FIELDS,
-  historyKind,
   WAITING_HEADING,
   type PlaceNoun,
   type RecordingAudience,
@@ -82,9 +82,9 @@ import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
+import { IssueHistoryFields } from "./IssueHistoryFields";
 import { LinearArchived, LinearPrivateTeams } from "./LinearTeamOptions";
 import { RetentionFields } from "./RetentionFields";
-import { IssueHistoryFields } from "./IssueHistoryFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { ErrorNote } from "./TaskDialogFrame";

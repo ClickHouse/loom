@@ -127,14 +127,15 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import github_boards, native_write, source_unread, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import kinds
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.kinds.base import NativeDocument
 from server.knowledge.domain.kinds.issues import (
+    EVENT_FIELDS_KEY,
     NO_HISTORY,
     ComposedIssue,
     IssueHistory,
-    chosen_event_fields,
     compose_issue,
 )
 from server.knowledge.domain.removals import Mechanism
@@ -295,7 +296,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             key,
             items[key],
             dict(kept.get(key) or {}),
-            github.revision_digest(items[key], chosen_event_fields("github", src.kind_options)),
+            github.revision_digest(items[key], kinds.option(src, EVENT_FIELDS_KEY)),
             history,
             copies=by_repo.get(key, {}),
         )

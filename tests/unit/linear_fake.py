@@ -219,8 +219,12 @@ class FakeTracker:
             if variables["id"] not in self.issues:
                 return _not_found()
             comments = self.comments.get(variables["id"], [])
-            page = self._page("comments", comments, variables)
-            return self._data({"issue": json.loads(page.content)["data"]})
+            issue = json.loads(self._page("comments", comments, variables).content)["data"]
+            if variables.get("history"):
+                newest = list(reversed(self.history.get(variables["id"], [])))
+                first = {"first": variables["first"]}
+                issue |= json.loads(self._page("history", newest, first).content)["data"]
+            return self._data({"issue": issue})
         if op in ("IssueHistory", "IssueHistoryOldest"):
             if variables["id"] not in self.issues:
                 return _not_found()

@@ -552,7 +552,7 @@ operation.
   `loom knowledge source update --namespace eng --name issues --kind-option 'issue_event_fields:=["status","labels"]'`
   sets them; in the dashboard, the **History fields** checkboxes of Add a source and
   Edit items. `loom knowledge source inspect` prints `History fields:`. A changed list
-  writes each github issue again, and each tracker issue at its next change
+  writes each issue again
   ([issue history](../architecture/discussion-contract.md#issue-history)).
 - A tracker source read with an app's client credentials:
   `loom knowledge source add --kind linear --credential-file <file>` or

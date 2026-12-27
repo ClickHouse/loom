@@ -223,7 +223,9 @@ def test_a_changed_issue_s_history_is_read_once_and_written_after_its_comments(
     tracker.change(1, minute=13, by=2, toAssignee={"displayName": "Bo"}, toTitle="Renamed")
     world.sources = [_teams_source(_team(eng))]
     _sync()
-    assert sorted(v["id"] for v in tracker.ops("IssueHistory")) == [uid(1), uid(2)]
+    # The newest history page comes with the first comment page: one query an issue.
+    assert sorted(v["id"] for v in _history_asked(tracker)) == [uid(1), uid(2)]
+    assert tracker.ops("IssueHistory") == []
     content = world.docs[_uri(1)]["content"]
     # The default fields: the title change is not shown.
     assert content.endswith(
@@ -238,7 +240,12 @@ def test_a_changed_issue_s_history_is_read_once_and_written_after_its_comments(
     tracker.requests.clear()
     tracker.issues[uid(2)]["updatedAt"] = at(30)
     _sync()
-    assert [v["id"] for v in tracker.ops("IssueHistory")] == [uid(2)]
+    assert [v["id"] for v in _history_asked(tracker)] == [uid(2)]
+
+
+def _history_asked(tracker: FakeTracker) -> list[dict[str, Any]]:
+    """The comment pages that asked for their issue's newest history page."""
+    return [v for v in tracker.ops("IssueComments") if v.get("history")]
 
 
 def test_a_long_history_is_read_a_page_of_ids_at_a_time(
@@ -251,7 +258,9 @@ def test_a_long_history_is_read_a_page_of_ids_at_a_time(
         tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
     world.sources = [_teams_source(_team(eng))]
     _sync()
-    assert [v["after"] for v in tracker.ops("IssueHistory")] == [None, "250", "500"]
+    # The first 50 with the comments, then 250 a query.
+    assert len(_history_asked(tracker)) == 1
+    assert [v["after"] for v in tracker.ops("IssueHistory")] == ["50", "300", "550"]
     assert tracker.ops("IssueHistoryOldest") == []
     content = world.docs[_uri(1)]["content"]
     assert "→ S0\n\n100 changes between 2026-01-01 and 2026-01-01 are not included." in content
@@ -264,19 +273,35 @@ def test_a_history_past_its_read_bound_reads_its_oldest_page_once_and_says_more_
     monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
     eng = tracker.team(1, "ENG")
     tracker.issue(1, eng, updated=10)
-    for n in range(800):
+    for n in range(850):
         tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
     world.sources = [_teams_source(_team(eng))]
     _sync()
     assert len(tracker.ops("IssueHistory")) == 2
     assert [v["last"] for v in tracker.ops("IssueHistoryOldest")] == [linear.ID_PAGE_SIZE]
     content = world.docs[_uri(1)]["content"]
-    # The first change leads, then the latest 499: of the 750 read, 250 are left out, and
+    # The first change leads, then the latest 499: of the 800 read, 300 are left out, and
     # the 50 between the pages were never read.
     assert content.split("History\n\n", 1)[1].startswith(
         "Person 1 changed status at 2026-01-01T00:20:00Z: (none) → S0\n\n"
-        "More than 250 changes between 2026-01-01 and 2026-01-01 are not included."
+        "More than 300 changes between 2026-01-01 and 2026-01-01 are not included."
     )
+
+
+def test_an_oldest_page_that_reaches_the_newest_read_counts_the_history_whole(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(700):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    assert len(tracker.ops("IssueHistoryOldest")) == 1
+    content = world.docs[_uri(1)]["content"]
+    # The newest 550 and the oldest 250 share 100 nodes: all 700 were read and counted.
+    assert "→ S0\n\n200 changes between 2026-01-01 and 2026-01-01 are not included." in content
 
 
 @pytest.mark.parametrize("off", ["gate", "no_fields"])
@@ -298,7 +323,7 @@ def test_no_history_is_read_before_the_gate_or_for_no_fields(
         source = dataclasses.replace(source, kind_options={"issue_event_fields": []})
     world.sources = [source]
     _sync()
-    assert tracker.ops("IssueHistory") == []
+    assert _history_asked(tracker) == [] and tracker.ops("IssueHistory") == []
     assert "History" not in world.docs[_uri(1)]["content"]
 
 
@@ -307,7 +332,8 @@ def test_a_rate_limited_history_writes_nothing_of_the_issue_and_retires_nothing(
 ) -> None:
     eng = tracker.team(1, "ENG")
     tracker.issue(1, eng, updated=10)
-    tracker.change(1, minute=12, toState={"name": "Done"})
+    for n in range(60):
+        tracker.change(1, minute=12 + n, toState={"name": f"S{n}"})
     world.sources = [_teams_source(_team(eng))]
     _once(tracker, "IssueHistory", lambda v: True, _limited())
     result = _sync()
@@ -315,7 +341,41 @@ def test_a_rate_limited_history_writes_nothing_of_the_issue_and_retires_nothing(
     assert world.docs == {}
     tracker.answers.clear()
     assert _sync().changed == 1
-    assert "→ Done" in world.docs[_uri(1)]["content"]
+    assert "→ S0" in world.docs[_uri(1)]["content"]
+
+
+def test_a_changed_list_of_history_fields_writes_each_unchanged_issue_again(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, fromState={"name": "Todo"}, toState={"name": "Done"})
+    tracker.change(1, minute=13, toTitle="Renamed")
+    source = _teams_source(_team(eng))
+    world.sources = [source]
+    _sync()
+    assert world.docs[_uri(1)]["metadata"]["source_revision"] == at(10)
+    assert "changed title" not in world.docs[_uri(1)]["content"]
+    # The list changes and the issue does not: the next turn lists every id and writes it.
+    fields = ["status", "title"]
+    digest = kind.history_digest(fields)
+    world.sources = [dataclasses.replace(source, kind_options={"issue_event_fields": fields})]
+    tracker.requests.clear()
+    assert _sync().changed == 1
+    assert tracker.ops("IssueIds")
+    doc = world.docs[_uri(1)]
+    assert doc["metadata"]["source_revision"] == f"{at(10)}#{digest}"
+    assert "Person 1 changed title at 2026-01-01T00:13:00Z: (none) → Renamed" in doc["content"]
+    assert _detail(world)[source_sync_linear_teams.HISTORY_DIGEST] == digest
+    # Recorded once listed whole: the turn after lists nothing again.
+    tracker.requests.clear()
+    assert _sync().changed == 0
+    assert tracker.ops("IssueIds") == [] and tracker.ops("IssueComments") == []
+    # Back to the default, the issue is written under its plain revision.
+    world.sources = [source]
+    assert _sync().changed == 1
+    assert world.docs[_uri(1)]["metadata"]["source_revision"] == at(10)
+    assert _detail(world)[source_sync_linear_teams.HISTORY_DIGEST] == ""
 
 
 def test_a_team_turned_private_has_its_copies_removed_for_privacy(

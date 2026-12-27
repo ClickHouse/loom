@@ -232,7 +232,7 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
-from server.knowledge.domain.kinds.issues import chosen_event_fields
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
@@ -2146,7 +2146,7 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
 async def issue_history_fields(src: KnowledgeSource) -> tuple[str, ...]:
     """The fields of each issue's history a tracker source's turn reads: its
     `issue_event_fields`, and none before every live process writes event turns."""
-    fields = chosen_event_fields(src.kind, src.kind_options)
+    fields = tuple(kinds.option(src, EVENT_FIELDS_KEY))
     if fields and await instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION):
         return fields
     return ()
@@ -5753,7 +5753,6 @@ async def _write_mined(
 
 
 __all__ = [
-    "issue_history_fields",
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "STAMP_SKEW_S",
@@ -5776,6 +5775,7 @@ __all__ = [
     "hold_for_checks",
     "hold_for_quota",
     "index_with_room",
+    "issue_history_fields",
     "listed_size",
     "mark_refetch",
     "mirror_state",

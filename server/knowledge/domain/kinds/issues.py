@@ -195,15 +195,6 @@ def event_fields_option(
     )
 
 
-def chosen_event_fields(kind: str, kind_options: Mapping[str, Any]) -> tuple[str, ...]:
-    """The fields of the kind's history a source with `kind_options` shows: as stored,
-    else the kind's default."""
-    stored = kind_options.get(EVENT_FIELDS_KEY)
-    if not isinstance(stored, (list, tuple)):
-        return default_event_fields(kind)
-    return tuple(f for f in EVENT_FIELDS[kind] if f in stored)
-
-
 def _omitted(count: int) -> str:
     return f"{count} earlier comment{' is' if count == 1 else 's are'} not included."
 
@@ -240,25 +231,41 @@ def _event_text(e: IssueEvent) -> str:
 
 
 def _history(
-    record: IssueRecord, events_max: int
+    record: IssueRecord, events_max: int, room: int
 ) -> tuple[list[tuple[str, IssueEvent | None]], list[IssueEvent], int]:
-    """The `History` parts of the text, the events they keep and how many the history
-    holds past those: the first event and the latest `events_max - 1`, oldest first, with
-    one line after the first counting the ones between."""
+    """The `History` parts of the text within `room` bytes, the events they keep and how
+    many the history holds past those: the first event and the latest `events_max - 1`,
+    oldest first, with one line after the first counting the ones between. Latest events
+    that would pass `room` join that count, the oldest of them first; a room too small for
+    the first event and that line keeps none."""
     events = sorted(record.events, key=lambda e: (e.at, e.event_id))
-    tail = max(events_max - 1, 0)
-    kept = events if len(events) <= events_max else [events[0], *events[len(events) - tail :]]
     total = record.events_total if record.events_total is not None else len(events)
-    folded = max(total - len(kept), 0)
-    if not kept:
-        return [], kept, folded
-    parts: list[tuple[str, IssueEvent | None]] = [(HISTORY_LINE, None)]
-    parts.append((_event_text(kept[0]), kept[0]))
-    if folded or record.events_more:
-        after = kept[1].at if len(kept) > 1 else None
-        parts.append((_folded(folded, record.events_more, kept[0].at, after), None))
-    parts += [(_event_text(e), e) for e in kept[1:]]
-    return parts, kept, folded
+    if not events:
+        return [], [], max(total, 0)
+    first, latest = events[0], events[max(1, len(events) - max(events_max - 1, 0)) :]
+    lead = _event_text(first)
+    texts = [_event_text(e) for e in latest]
+    costs = [len(t.encode()) + 2 for t in texts]
+    spent = len(HISTORY_LINE) + 2 + len(lead.encode()) + sum(costs)
+    start = 0
+    while True:
+        folded = max(total - 1 - len(latest) + start, 0)
+        line = ""
+        if folded or record.events_more:
+            after = latest[start].at if start < len(latest) else None
+            line = _folded(folded, record.events_more, first.at, after)
+        need = spent + (len(line.encode()) + 2 if line else 0)
+        if need <= room or start == len(latest):
+            break
+        spent -= costs[start]
+        start += 1
+    if need > room:
+        return [], [], max(total, 0)
+    parts: list[tuple[str, IssueEvent | None]] = [(HISTORY_LINE, None), (lead, first)]
+    if line:
+        parts.append((line, None))
+    parts += zip(texts[start:], latest[start:], strict=True)
+    return parts, [first, *latest[start:]], folded
 
 
 def _head(record: IssueRecord) -> str:
@@ -275,11 +282,12 @@ def _head(record: IssueRecord) -> str:
     )
 
 
-def _writer(by: IssueComment | IssueEvent) -> tuple[str, str, bool]:
-    """Who wrote a comment or made a change: name, the tracker's id, and whether a bot."""
+def _writer(by: IssueComment | IssueEvent) -> tuple[str, str, bool, datetime]:
+    """Who wrote a comment or made a change, and when: name, the tracker's id, whether a
+    bot, and the time."""
     if isinstance(by, IssueEvent):
-        return by.actor, by.actor_id, by.actor_non_human
-    return by.author, by.author_id, by.non_human
+        return by.actor, by.actor_id, by.actor_non_human, by.at
+    return by.author, by.author_id, by.non_human, by.created_at
 
 
 def _participants(
@@ -291,7 +299,7 @@ def _participants(
     index: dict[str, int] = {}
     people: list[Participant] = []
     for by in said:
-        name, user_id, non_human = _writer(by)
+        name, user_id, non_human, _ = _writer(by)
         key = user_id or name
         if key and key not in index:
             index[key] = len(people)
@@ -303,21 +311,20 @@ def _turn(
     n: int, start: int, end: int, by: IssueComment | IssueEvent, index: Mapping[str, int]
 ) -> Turn:
     """The turn of a comment's or a change's block at [start, end) of the text."""
-    name, user_id, non_human = _writer(by)
-    event = isinstance(by, IssueEvent)
+    name, user_id, non_human, at = _writer(by)
     return Turn(
         n,
         name,
         index.get(user_id or name, -1),
         None,
         None,
-        by.at if isinstance(by, IssueEvent) else by.created_at,
+        at,
         start,
         end,
         by.url,
         None,
         author_kind="bot" if non_human else "person",
-        turn_kind="event" if event else "",
+        turn_kind="event" if isinstance(by, IssueEvent) else "",
     )
 
 
@@ -340,8 +347,9 @@ def compose_issue(
     one turn each; a change by an ignored commenter is kept, as it carries no words of
     theirs. Past `events_max` changes the first and the latest stay and one line after the
     first counts the others. Past `max_bytes` the head, the body and the changes stay, the
-    oldest comments leave first and one line counts them. A label or an author matches
-    whole and in its stored case."""
+    oldest comments leave first and one line counts them; changes that alone would pass it
+    fold more of their middle into that count, so the text stays within it whenever the
+    head and the body do. A label or an author matches whole and in its stored case."""
     if record.author in ignore.issue_authors or not ignore.labels.isdisjoint(record.labels):
         return None
     dropped = dict.fromkeys(DROP_REASONS, 0)
@@ -371,8 +379,11 @@ def compose_issue(
     fixed: list[tuple[str, IssueComment | None]] = [(head, None)]
     if body.strip():
         fixed.append((body, opener))
-    history, kept, folded = _history(record, events_max)
-    # The changes are paid for before the comments: past the bound the comments leave.
+    # The changes are paid for before the comments, which leave first past the bound, the
+    # line that counts the comments left out set aside.
+    fixed_bytes = len("\n\n".join(t for t, _ in fixed).encode())
+    counted = len(_omitted(len(said)).encode()) + 2 if said else 0
+    history, kept, folded = _history(record, events_max, max_bytes - fixed_bytes - 2 - counted)
     room = max_bytes - (len("\n\n".join(t for t, _ in history).encode()) + 2 if history else 0)
     fitted, cut = fit_blocks(fixed, said, _omitted, room)
     parts: list[tuple[str, IssueComment | IssueEvent | None]] = [*fitted, *history]
@@ -553,11 +564,10 @@ __all__ = [
     "IssueEvent",
     "IssueHistory",
     "IssueRecord",
-    "chosen_event_fields",
     "clean_markdown",
     "compose_issue",
     "default_event_fields",
-    "event_fields_option",
     "event_fields_form",
+    "event_fields_option",
     "parse_event_fields",
 ]

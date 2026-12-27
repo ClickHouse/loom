@@ -41,8 +41,9 @@ from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import read_item, source_sync_github
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
+from server.knowledge.domain import kinds
 from server.knowledge.domain.kinds import github
-from server.knowledge.domain.kinds.issues import chosen_event_fields, compose_issue
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY, compose_issue
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.knowledge.store import sources as source_store
 
@@ -131,7 +132,7 @@ async def read_github_item(
         return _CREDENTIAL
     except github_issues.VendorError as e:
         return _NO_ACCESS if e.status == 403 else _UNAVAILABLE
-    fields = chosen_event_fields("github", src.kind_options)
+    fields = kinds.option(src, EVENT_FIELDS_KEY)
     read = item_read(found, digest=github.revision_digest(item, fields))
     if read.state == "present" and opts.text and read.revision != opts.stored_revision:
         read = await _with_text(inst, key, item, found.issue or {}, read)

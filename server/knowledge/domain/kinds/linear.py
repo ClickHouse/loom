@@ -8,16 +8,20 @@ An issue, a project, a project update and a customer request each live at
 project document lives at its own link, as a project item's documents do. An issue is one
 discussion document whose turns are its body, its comments and the field changes of its
 history (`issue_event_fields`: status and assignee unless set), each author keyed by the
-tracker's user id; the other data sets are plain documents that name people by display
-name alone. A team's privacy is read from its `visibility`, and anything but `public` is
-private: a private team's issues are left out and counted, unless the source was added to
-read them (`private_teams`): for each team's members, in the namespace's mirror, or for
-every reader of the namespace, which a person attests (`private_teams_attested`). An
-archived issue is kept, marked archived, or retired (`archived`).
+tracker's user id, and its revision is its change time, joined by the digest of those
+fields once they are not the default, so a changed list writes every issue again; the
+other data sets are plain documents that name people by display name alone. A team's
+privacy is read from its `visibility`, and anything but `public` is private: a private
+team's issues are left out and counted, unless the source was added to read them
+(`private_teams`): for each team's members, in the namespace's mirror, or for every
+reader of the namespace, which a person attests (`private_teams_attested`). An archived
+issue is kept, marked archived, or retired (`archived`).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -53,6 +57,7 @@ from server.knowledge.domain.kinds.issues import (
     IssueHistory,
     IssueRecord,
     compose_issue,
+    default_event_fields,
     event_fields_option,
 )
 from server.knowledge.domain.linear_address import ADDRESS_PREFIX
@@ -317,7 +322,6 @@ def field_changes(
     events: list[IssueEvent] = []
     for node in nodes:
         actor = node.get("actor")
-        bot = node.get("botActor")
         for field_name in EVENT_FIELDS["linear"]:
             if field_name not in fields:
                 continue
@@ -329,10 +333,9 @@ def field_changes(
                     field=field_name,
                     from_value=before or "",
                     to_value=after or "",
-                    actor=_name(actor) or _name(bot, "name"),
+                    actor=_name(actor) or _name(node.get("botActor"), "name"),
                     actor_id=_name(actor, "id"),
-                    actor_non_human=bool(bot)
-                    or (isinstance(actor, Mapping) and actor.get("app") is True),
+                    actor_non_human=non_human(node, "actor"),
                     at=_at(node.get("createdAt")),
                     url=issue_url,
                     event_id=str(node.get("id") or ""),
@@ -349,16 +352,18 @@ def history_of(
     issue_url: str,
 ) -> IssueHistory:
     """The issue's history as a turn read it: every node (`newest`), the composer counting
-    its events; or, past the read bound, the newest nodes and the `oldest`, whose first
-    event leads, counted as the events read with `more` set, since the nodes between are
-    not read."""
+    its events; or, past the read bound, the newest nodes and the `oldest`. An oldest page
+    that reaches the newest nodes read completes the history; one that does not leads
+    with its first event, counted as the events read with `more` set, since the nodes
+    between are not read."""
     events = field_changes(newest, fields, issue_url=issue_url)
     if not oldest:
         return IssueHistory(events)
     read = {str(n.get("id") or "") for n in newest}
-    earlier = field_changes(
-        [n for n in oldest if str(n.get("id") or "") not in read], fields, issue_url=issue_url
-    )
+    unread = [n for n in oldest if str(n.get("id") or "") not in read]
+    earlier = field_changes(unread, fields, issue_url=issue_url)
+    if len(unread) < len(oldest):
+        return IssueHistory((*earlier, *events))
     first = min(earlier, key=lambda e: (e.at, e.event_id), default=None)
     return IssueHistory(
         (*((first,) if first else ()), *events), len(events) + len(earlier), more=True
@@ -381,29 +386,54 @@ def issue_tags(node: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
-def revision_of(node: Mapping[str, Any], hinted_at: str) -> str:
+def history_digest(fields: Sequence[str]) -> str:
+    """The first 8 hex of the SHA-256 of a source's history `fields`, which its issues'
+    revisions carry (`revision_of`), so a changed list writes each issue again; '' for the
+    kind's default, so a source that keeps it stamps the revisions it always did."""
+    if tuple(fields) == default_event_fields("linear"):
+        return ""
+    return hashlib.sha256(json.dumps(list(fields)).encode()).hexdigest()[:8]
+
+
+def digest_of(revision: str) -> str:
+    """The history digest an issue's revision carries (`revision_of`); '' for none."""
+    return revision.partition("#")[2]
+
+
+def revision_time(revision: str) -> str:
+    """The change time an issue's revision names, its history digest left out."""
+    return revision.partition("#")[0]
+
+
+def revision_of(node: Mapping[str, Any], hinted_at: str, digest: str = "") -> str:
     """An issue's revision: its `updatedAt`, or the later change of one of its comments
-    the comment stream named, which need not move the issue's own time."""
-    updated = str(node.get("updatedAt") or "")
-    seen, hinted = parse_iso_aware(updated), parse_iso_aware(hinted_at)
-    return hinted_at if seen is not None and hinted is not None and hinted > seen else updated
+    the comment stream named, which need not move the issue's own time, then `#<digest>`
+    once the source's history fields are not the default (`history_digest`). `hinted_at`
+    may be a revision, whose own digest is left out."""
+    updated, hinted = str(node.get("updatedAt") or ""), revision_time(hinted_at)
+    seen, at = parse_iso_aware(updated), parse_iso_aware(hinted)
+    stamp = hinted if seen is not None and at is not None and at > seen else updated
+    return f"{stamp}#{digest}" if digest else stamp
 
 
 def later(*stamps: str) -> str:
-    """The latest of `stamps` read as times; '' when none reads as one."""
-    timed = [(at, s) for s in stamps if (at := parse_iso_aware(s)) is not None]
+    """The latest of `stamps` read as times, a revision by the time it names; '' when
+    none reads as one."""
+    timed = [(at, s) for s in stamps if (at := parse_iso_aware(revision_time(s))) is not None]
     return max(timed)[1] if timed else ""
 
 
-def issue_revision(state: Mapping[str, Any], stored: str, commented_at: str | None) -> str:
+def issue_revision(
+    state: Mapping[str, Any], stored: str, commented_at: str | None, digest: str = ""
+) -> str:
     """The latest of the issue's own change, `stored` (the copy's revision) and, when it
     is later than `commented_at`, the change of the issue's newest comment, archived or
-    not: the revision a turn would stamp the issue's copy with now, from the issue's state
-    (`linear.issue_state`). `commented_at` is the newest comment change the copy recorded
-    when it was written (`revision_of`). A turn reads a comment's time only off its
-    comment stream, so an older comment moves nothing. A copy that recorded none (None)
-    compares the issue's own time alone, and a deleted comment moves nothing: the comment
-    reconcile finds it."""
+    not, under the source's history `digest`: the revision a turn would stamp the issue's
+    copy with now, from the issue's state (`linear.issue_state`). `commented_at` is the
+    newest comment change the copy recorded when it was written (`revision_of`). A turn
+    reads a comment's time only off its comment stream, so an older comment moves
+    nothing. A copy that recorded none (None) compares the issue's own time alone, and a
+    deleted comment moves nothing: the comment reconcile finds it."""
     comments = state.get("comments")
     nodes = comments.get("nodes") if isinstance(comments, Mapping) else None
     newest = nodes[0] if isinstance(nodes, list) and nodes else None
@@ -411,7 +441,7 @@ def issue_revision(state: Mapping[str, Any], stored: str, commented_at: str | No
     commented_since = (
         commented_at is not None and later(newest_comment_at, commented_at) != commented_at
     )
-    return revision_of(state, later(newest_comment_at if commented_since else "", stored))
+    return revision_of(state, later(newest_comment_at if commented_since else "", stored), digest)
 
 
 def _status(node: Mapping[str, Any]) -> Literal["current", "archived"]:
@@ -959,8 +989,10 @@ __all__ = [
     "comment_counts_differ",
     "comment_filter",
     "customer_request_document",
+    "digest_of",
     "document_id",
     "field_changes",
+    "history_digest",
     "history_of",
     "ids_filter",
     "issue_comment_filter",
@@ -985,6 +1017,7 @@ __all__ = [
     "reads_team",
     "retires_archived",
     "revision_of",
+    "revision_time",
     "set_filter",
     "synced_at",
     "team_data_sets",

@@ -159,13 +159,7 @@ def test_an_issue_s_changes_follow_its_comments_as_history_turns() -> None:
     assert doc.counts["events_folded"] == 0
 
 
-def test_a_history_past_its_read_bound_leads_with_its_oldest_change_and_says_more_than() -> None:
-    url = _issue()["url"]
-    newest = [_change(n, toState={"name": f"S{n}"}) for n in range(100, 104)]
-    oldest = [_change(n, toState={"name": f"S{n}"}) for n in (1, 2, 100)]
-    history = kind.history_of(newest, oldest, ("status",), issue_url=url)
-    assert history.more and history.total == 6
-    assert [e.to_value for e in history.events] == ["S1", "S100", "S101", "S102", "S103"]
+def _history_document(history: Any) -> NativeDocument:
     doc = kind.issue_document(
         ORG,
         _issue(),
@@ -176,9 +170,32 @@ def test_a_history_past_its_read_bound_leads_with_its_oldest_change_and_says_mor
         events_max=3,
     )
     assert doc is not None
-    assert "→ S1\n\nMore than 3 changes between 2026-01-01 and 2026-01-01 are not included." in (
+    return doc
+
+
+def test_a_history_past_its_read_bound_leads_with_its_oldest_change_and_says_more_than() -> None:
+    url = _issue()["url"]
+    newest = [_change(n, toState={"name": f"S{n}"}) for n in range(100, 104)]
+    oldest = [_change(n, toState={"name": f"S{n}"}) for n in (1, 2, 3)]
+    history = kind.history_of(newest, oldest, ("status",), issue_url=url)
+    assert history.more and history.total == 7
+    assert [e.to_value for e in history.events] == ["S1", "S100", "S101", "S102", "S103"]
+    doc = _history_document(history)
+    assert "→ S1\n\nMore than 4 changes between 2026-01-01 and 2026-01-01 are not included." in (
         doc.text
     )
+    assert doc.counts["events_folded"] == 4
+
+
+def test_an_oldest_page_that_reaches_the_newest_read_completes_the_history() -> None:
+    url = _issue()["url"]
+    newest = [_change(n, toState={"name": f"S{n}"}) for n in range(100, 104)]
+    oldest = [_change(n, toState={"name": f"S{n}"}) for n in (1, 2, 100)]
+    history = kind.history_of(newest, oldest, ("status",), issue_url=url)
+    assert not history.more and history.total is None
+    assert [e.to_value for e in history.events] == ["S1", "S2", "S100", "S101", "S102", "S103"]
+    doc = _history_document(history)
+    assert "→ S1\n\n3 changes between 2026-01-01 and 2026-01-01 are not included." in doc.text
     assert doc.counts["events_folded"] == 3
 
 
@@ -198,6 +215,25 @@ def test_a_revision_takes_a_later_comment_change() -> None:
     assert kind.revision_of(node, "") == node["updatedAt"]
     assert kind.revision_of(node, "2026-01-09T00:00:00.000Z") == "2026-01-09T00:00:00.000Z"
     assert kind.revision_of(node, "2025-12-01T00:00:00.000Z") == node["updatedAt"]
+
+
+def test_a_revision_carries_the_digest_of_history_fields_other_than_the_default() -> None:
+    node = _issue()
+    assert kind.history_digest(("status", "assignee")) == ""
+    digest = kind.history_digest(("status",))
+    assert len(digest) == 8 and digest != kind.history_digest(())
+    assert kind.revision_of(node, "", digest) == f"{node['updatedAt']}#{digest}"
+    # A stored revision is read by its time, under whichever digest it carries.
+    stored = "2026-01-09T00:00:00.000Z#0badc0de"
+    assert kind.revision_of(node, stored, digest) == f"2026-01-09T00:00:00.000Z#{digest}"
+    assert kind.revision_of(node, stored) == "2026-01-09T00:00:00.000Z"
+    assert kind.later("2026-01-08T00:00:00.000Z", stored) == stored
+    assert (kind.digest_of(stored), kind.revision_time(stored)) == (
+        "0badc0de",
+        "2026-01-09T00:00:00.000Z",
+    )
+    state = {**node, "comments": {"nodes": []}}
+    assert kind.issue_revision(state, stored, None, digest) == f"2026-01-09T00:00:00.000Z#{digest}"
 
 
 @pytest.mark.parametrize(

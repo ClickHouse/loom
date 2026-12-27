@@ -10,7 +10,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from server.knowledge.app import discussion_hits
-from server.knowledge.domain.discussion import CitedSpan, Participant, discussion_kind
+from server.knowledge.domain.discussion import (
+    DOCUMENT_MAX_BYTES,
+    CitedSpan,
+    Participant,
+    discussion_kind,
+)
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
     IgnoreLists,
@@ -385,6 +390,27 @@ def test_the_size_cap_drops_comments_before_changes():
     assert composed.cut_comments == 2
     assert sum(t.turn_kind == "event" for t in composed.turns) == 3
     assert composed.text.endswith("cy changed status at 2025-03-04T12:30:00Z: open → closed")
+
+
+def test_changes_that_alone_pass_the_size_bound_fold_their_middle_into_the_count():
+    big = "v" * 999 + "é"  # 1,001 bytes each side, under the value cut
+    events = tuple(_event(n, "title", big, big) for n in range(1, 5001))
+    comments = (_comment(1, "first"),)
+    composed = _compose(_record(comments=comments, events=events), events_max=5000)
+    assert len(composed.text.encode()) <= DOCUMENT_MAX_BYTES
+    kept = [t for t in composed.turns if t.turn_kind == "event"]
+    assert composed.events_folded == 5000 - len(kept) > 0
+    # The first change, then the count, then the latest that fit.
+    history = composed.text.split("History\n\n", 1)[1].split("\n\n")
+    assert history[0].startswith("cy changed title at 2025-03-04T10:30:00Z: ")
+    assert history[1] == (
+        f"{composed.events_folded} changes between 2025-03-04 and "
+        f"{events[-len(kept) + 1].at:%Y-%m-%d} are not included."
+    )
+    assert composed.text.endswith(f"{big} → {big}")
+    # A bound too small for the first change keeps no History, and counts every change.
+    tight = _compose(_record(events=events[:3]), max_bytes=len(HEAD) + 20)
+    assert "History" not in tight.text and tight.events_folded == 3
 
 
 def test_a_change_keeps_its_values_byte_for_byte_up_to_its_cut():

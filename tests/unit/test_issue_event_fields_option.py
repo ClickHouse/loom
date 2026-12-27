@@ -15,7 +15,7 @@ from server.knowledge.app import source_gates
 from server.knowledge.domain import kinds
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
-    chosen_event_fields,
+    EVENT_FIELDS_KEY,
     default_event_fields,
 )
 from server.knowledge.domain.sources import ISSUE_EVENTS_MIGRATION, KnowledgeSource
@@ -86,13 +86,13 @@ def test_the_entry_answers_the_list_in_effect(kind: str, items: list[dict[str, A
     answered = kinds.entry_options(plain)
     assert answered is not None
     assert answered["issue_event_fields"] == list(default_event_fields(kind))
-    assert chosen_event_fields(kind, plain.kind_options) == default_event_fields(kind)
+    assert kinds.option(plain, EVENT_FIELDS_KEY) == default_event_fields(kind)
     none = KnowledgeSource(
         ORG, NS, "tracker", kind, "s1", items=items, kind_options={"issue_event_fields": ()}
     )
     answered = kinds.entry_options(none)
     assert answered is not None and answered["issue_event_fields"] == []
-    assert chosen_event_fields(kind, none.kind_options) == ()
+    assert kinds.option(none, EVENT_FIELDS_KEY) == ()
 
 
 def test_a_linear_source_that_reads_no_issues_answers_no_fields() -> None:

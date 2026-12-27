@@ -23652,11 +23652,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `kind_options.issue_event_fields` answers 503 `OVERLOADED`, reason
      `rollout_incomplete`, until then (`OptionSpec.gate`); N-1 refuses the key with 422,
      as a field its wire model does not name. N's entry answers the list in effect, the kind's
-     default when none is stored. A github source's revision digest takes the fields only
-     when they differ from the default, so the upgrade rewrites no issue; an issue changed
-     after the gate is written with its history at its next turn. **Rollback**: N-1 keeps
-     the stored option, which it does not read, and serves a written issue's event turns
-     as comments until each issue changes again.
+     default when none is stored. An issue's revision carries the fields' digest only when
+     they differ from the default, on github and on linear, so the upgrade rewrites no
+     issue; an issue changed after the gate is written with its history at its next turn.
+     **Rollback**: N-1 keeps the stored option, which it does not read, and serves a
+     written issue's event turns as comments until each issue changes again. A linear
+     copy written under a non-default list carries `#<digest>` after its change time,
+     which N-1 does not read as a time, so its next full listing fetches each such issue
+     once and writes it under a plain revision.
      `tests/unit/test_discussion_turns_schema.py` and
      `tests/unit/test_issue_event_fields_option.py` check N's side; the mixed-version gate
      does not check this rule.

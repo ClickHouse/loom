@@ -104,11 +104,19 @@ side of the gap: `100 changes between 2025-03-04 and 2025-03-08 are not included
 history read past its bound, which the tracker does not count, says `More than`. A github
 issue's timeline is read for the picked types alone, its first item and newest page with
 the issue's first comment page and each older page of 100 by itself, so a changed issue
-with up to 101 changes costs one GraphQL query; a linear issue's history is read 250
-nodes a query, at most 10,000, and past that its oldest page once. Past `max_bytes` the
-head, the body and the changes stay and the oldest comments leave first. The changes left
-out are counted in `events_folded` beside the document's other counts and in
+with up to 101 changes costs one GraphQL query. A linear issue's newest 50 history nodes
+come with its first comment page, so a changed issue with up to 50 of each costs one
+query; the rest are read 250 nodes a query, at most 10,000, and past that its oldest page
+once. Past `max_bytes` the head, the body and the changes stay and the oldest comments
+leave first; changes that alone would pass it fold more of their middle into the count
+line, so the text stays within the bound. The changes left out are counted in
+`events_folded` beside the document's other counts and in
 `loom.knowledge.issue_events_folded_total`.
+
+An issue's revision carries the digest of its source's fields once they differ from the
+kind's default, so an upgrade rewrites no issue and a changed list writes each one again:
+a github repository is listed whole, and a linear source's next turns are full until one
+lists every team whole, fetching each issue whose copy carries another digest.
 
 ### Char offsets count code points
 
@@ -575,6 +583,6 @@ ignores a participant's `email_verified` and `person_keys` and writes the column
 ([rule 779](rolling-upgrades.md#the-rules)). No source reads an issue's history, and no
 call that sets `issue_event_fields` is taken, until every live replica runs migration 466,
 since a build without `turn_kind` reads an event turn as a comment
-([rule 932](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
+([rule 921](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
 `email_thread` item types before any source writes one, so a build that predates them
 never meets an issue or email thread's map.

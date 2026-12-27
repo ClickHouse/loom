@@ -219,6 +219,10 @@ def test_a_closed_item_shows_its_reason_by_the_fields_chosen() -> None:
     assert (alone.field, alone.from_value, alone.to_value) == ("resolution", "", "not planned")
     (bare,) = github.field_changes(closed, ("status",), issue_url=ISSUE_URL)
     assert bare.to_value == "closed"
+    # A closing that names no reason, as an older one does, is a resolution to `closed`.
+    reasonless = [_item("ClosedEvent", 4, stateReason=None)]
+    (older,) = github.field_changes(reasonless, ("resolution",), issue_url=ISSUE_URL)
+    assert (older.field, older.from_value, older.to_value) == ("resolution", "", "closed")
     # A field outside the list is never emitted, whatever the timeline answers.
     others = [_item("ReopenedEvent", 2), _item("LabeledEvent", 3, label={"name": "bug"})]
     assert github.field_changes(others, ("assignee",), issue_url=ISSUE_URL) == ()

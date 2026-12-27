@@ -2752,8 +2752,7 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "labels. The entry answers the list in effect, the kind's default (status, "
         "resolution and assignee where the kind reports them) when none is stored; [] reads "
         "no history; a field the kind's history does not report is refused (BAD_CONFIG). A "
-        "github source writes every issue again with the new list, a linear source each "
-        "issue at its next change. null keeps the stored value on update.",
+        "changed list writes every issue again. null keeps the stored value on update.",
     )
 
 
