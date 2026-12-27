@@ -13,6 +13,7 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -34,7 +35,7 @@ from server.memory.domain.trust import (
     PROCESS_PREFIX,
     fold_principal,
 )
-from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
+from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
@@ -723,19 +724,21 @@ RUN_KEPT_LINE_UP_TO = (
     " <= {recorded_at:DateTime})"
 )
 # A question whose answer is kept for the user: its answered version names them in the
-# outcome's `kept_for`, lower-cased as `spellings` are bound, beside their answer. Only
-# that version names them, so the step reads these questions and deletes every version
-# by id (`QUESTION_IDS`): a delete by this predicate would leave the open version, and
-# the question would read as open again.
+# outcome's `kept_for`, lower-cased as `spellings` are bound, beside their answer. The
+# step blanks that answer in place (`ERASED_ANSWER`), and the question, another's, stays
+# answered. Its census counts them up to the second the erasure was recorded in, as kept
+# lines.
 QUESTION_KEPT_FOR = (
     f"(kind = '{QUESTION_KIND}' AND has({{spellings:Array(String)}},"
     f" lowerUTF8(JSONExtractString(outcome, '{KEPT_FOR}'))))"
 )
-QUESTION_IDS = "task_id IN {question_ids:Array(UUID)}"
-# What a user census counts of `loom.tasks`: those tasks, the answered versions of the
-# questions the step deletes by id, and the row versions that hold a line kept for the
-# user, which the same step blanks.
-PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {QUESTION_KEPT_FOR} OR {TASK_KEPT_LINE_UP_TO})"
+# The outcome an answer kept for an erased user is blanked to: answered privately, with no
+# choice, text, note, time or identity, as every reader but its answerer read it before.
+ERASED_ANSWER = json.dumps(dict(PRIVATE_ANSWER))
+QUESTION_KEPT_FOR_UP_TO = f"({QUESTION_KEPT_FOR} AND updated_at <= {{recorded_at:DateTime}})"
+# What a user census counts of `loom.tasks`: those tasks, and the row versions that hold
+# an answer or a line kept for the user, which the same step blanks.
+PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {QUESTION_KEPT_FOR_UP_TO} OR {TASK_KEPT_LINE_UP_TO})"
 # The task events a user erasure deletes: those the user's calls logged (`user_id`), and
 # every event of a question kept for them, each of which carries the question's `readers`.
 TASK_EVENT_PEOPLE = f"({UID} OR hasAny(readers, {{spellings:Array(String)}}))"

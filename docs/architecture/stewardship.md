@@ -646,9 +646,8 @@ transition, and no brief.
 `brief.accounts` lists the user under any spelling the directory ties to them, in every
 namespace of the org, under the lease the namespace step holds (`tasks.person_delete`).
 The reminders and the questions addressed to the user, posted by their token or kept for
-them go in one mutation. A question holding an answer kept for them is read first and
-deleted by id, before that mutation, since only its answered version names them. The
-reminder is deleted whole, with the other accounts it names. Its events stay: they hold
+them go in one mutation. An answer kept for them on another's question is then blanked in
+place, and the question stays answered. The reminder is deleted whole, with the other accounts it names. Its events stay: they hold
 no brief. An event of a transition a person made holds that person's principal, reason
 and note, as any task's event does. A transition a person makes after the step can write
 a row version that still holds the brief: the census counts it, and a resumed saga runs

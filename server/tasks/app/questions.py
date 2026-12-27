@@ -134,6 +134,7 @@ from server.tasks.domain.questions import (
     build_brief,
     default_inbox,
     derived_key,
+    held_answer,
     is_question,
     option_labelled,
     parse_brief,
@@ -334,17 +335,9 @@ async def handle_question_ask(input: QuestionAskInput) -> QuestionAskOutput:
     out = await _answer_for(
         task, input.wait_seconds, found=[f.row for f in found], versions=versions
     )
-    return out.model_copy(update=_line_fields(line))
-
-
-def _line_fields(line: Line) -> dict[str, Any]:
-    """The answer parts of a write that stored `line`, as a memory write answers them.
-    Only the call that stores a question or an answer carries them: a retry of the ask's
-    key and a poll answer the question as stored."""
-    return {
-        "applied": labels.per_item_applied([line.label]),
-        **labels.per_item_fields(line.label),
-    }
+    # Only the call that stores the question answers its line: a retry of the key and a
+    # poll answer the question as stored.
+    return out.model_copy(update=per_item.line_answer(line))
 
 
 async def _ask_line(input: QuestionAskInput, owner: str) -> Line:
@@ -929,20 +922,23 @@ async def answer_view(
     the label of an `other` answer, the text, the note and the answerer ''. `versions`:
     the versions a caller read already, by record id. A copied decision's answer names its
     class (`DecisionRow.source_class`). An answer that carries items is served from the
-    task (`HELD_OUTCOME_KEYS`), and as answered privately alone to a reader it does not
-    serve (`per_item.question_outcome`, with the answer sets `admitted` a caller read
-    already for its rows) and to one the row's line leaves out, which a retry of the ask's
-    key, reading its question by the key alone, may be."""
+    task (`HELD_OUTCOME_KEYS`), as answered privately alone to a request the row's line
+    leaves out, which a retry of the ask's key, reading its question by the key alone, may
+    be, and to a reader it does not serve; one it serves notes its item set
+    (`per_item.question_outcome`, with the answer sets `admitted` a caller read already
+    for its rows)."""
     if task["status"] != "done":
         return None
     org = str(task["org"])
+    stored = _loads(task.get("outcome"), {})
+    if held_answer(stored) and await per_item.left_out(org, task):
+        return QuestionAnswer(answered_privately=True)
     if admitted is None:
         admitted = await per_item.admitted_answers(org, (task,))
-    outcome = per_item.question_outcome(task, _loads(task.get("outcome"), {}), admitted)
-    held = _answer_on_question(outcome)
-    if outcome.get("answered_privately") or (held and await per_item.left_out(org, task)):
+    outcome = per_item.question_outcome(task, stored, admitted)
+    if outcome.get("answered_privately"):
         return QuestionAnswer(answered_privately=True)
-    if held:
+    if held_answer(outcome):
         return _held_view(outcome, brief)
     key = str(outcome.get("decision_key") or "")
     ns = str(outcome.get("decision_namespace") or "")
@@ -968,11 +964,6 @@ async def answer_view(
         decision_record_id=rid,
         source_class=version.source_class if version else "",
     )
-
-
-def _answer_on_question(outcome: Mapping[str, Any]) -> bool:
-    """Whether `outcome` is an answer kept on its question rather than as a decision."""
-    return "text" in outcome and not outcome.get("decision_key")
 
 
 def _held_view(outcome: Mapping[str, Any], brief: Brief) -> QuestionAnswer:
@@ -1084,7 +1075,7 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
         ),
         next=_answered_next(line, stored),
         ignored_args=["text"] if given.text_unused else [],
-        **_line_fields(line),
+        **per_item.line_answer(line),
     )
 
 
@@ -1270,7 +1261,7 @@ async def _dry_answer(
         next="A dry run: nothing was recorded. Send the answer without dry_run to record it.",
         ignored_args=["text"] if given.text_unused else [],
         dry_run=True,
-        **_line_fields(line),
+        **per_item.line_answer(line),
     )
 
 
@@ -1357,7 +1348,9 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
     """The questions a run asked that the caller is served (`per_item.listed`), newest
     first: those whose inbox belongs to the run's namespace, and those in another
     namespace the caller reads. The answers' decisions are read once per decision
-    namespace, each namespace is checked once, and the answers' item sets once."""
+    namespace, each namespace is checked once, and the answers' item sets once. A title
+    served notes its question's item set (`per_item.note_read`), as a served answer
+    notes its own (`answer_view`)."""
     rows = await per_item.listed(
         org, lambda left: store.for_run(org, run_ns, run_id, limit=RUN_QUESTIONS, left=left)
     )
@@ -1388,10 +1381,12 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
     now = utc_now()
     out = []
     for r, brief in kept:
+        title = str(r["title"])[:200]
+        per_item.note_read(r, title)
         out.append(
             QuestionSummary(
                 question_id=str(r["task_id"]),
-                title=str(r["title"])[:200],
+                title=title,
                 status=question_status(
                     str(r["status"]), _loads(r.get("outcome"), {}), r.get("deadline"), now
                 ),

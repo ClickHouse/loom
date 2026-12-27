@@ -41,6 +41,7 @@ from server.erasure.store.predicates import (
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
+    ERASED_ANSWER,
     ERASED_SAVED_EMBEDDINGS,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON,
@@ -53,7 +54,6 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
-    QUESTION_IDS,
     QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
@@ -1841,37 +1841,40 @@ async def delete_person_tasks_by_user(
     """Every row version of every task that names the user under any of their spellings,
     in every namespace of the org, under the lease `delete_tasks_by_namespace` holds: a
     reminder whose brief names them, and a question addressed to them, posted by their
-    token or kept for them (`PERSON_TASKS`), in one mutation by predicate; and a question
-    whose answer is kept for them (`QUESTION_KEPT_FOR`), read first, in sequence, and
-    deleted by id, since only its answered version names them. A question answered after
-    the read fails the census, and the rerun finds it. Then the lines kept for the user on
-    the other tasks are blanked (`scrub_kept_lines`). The tasks' events hold no brief and
-    no question text; those of a question kept for the user name them in `readers`, and
-    `delete_task_events_by_user` deletes them."""
+    token or kept for them (`PERSON_TASKS`), in one mutation by predicate. Then the
+    answers kept for the user on the other questions (`blank_kept_answers`) and the lines
+    kept for them on the other tasks (`scrub_kept_lines`) are blanked. The tasks' events
+    hold no brief and no question text; those of a question kept for the user name them in
+    `readers`, and `delete_task_events_by_user` deletes them."""
     # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
     named = sorted(set(spellings))
-    client = ch or _default_client()
     async with _tasks_writer_lease(org, ch):
-        with sequential_reads():
-            answered = await client.query_all(
-                "SELECT DISTINCT toString(task_id) AS id FROM loom.tasks"
-                f" WHERE org = {{org:String}} AND {QUESTION_KEPT_FOR}",
-                params={"org": org, "spellings": named},
-            )
-        n = 0
-        for ids in chunks(sorted(str(r["id"]) for r in answered)):
-            # The ids are bound: a mutation takes no subquery.
-            n += await delete_scoped(
-                "loom.tasks", org=org, scope_where=QUESTION_IDS, params={"question_ids": ids}, ch=ch
-            )
-        n += await delete_scoped(
+        n = await delete_scoped(
             "loom.tasks",
             org=org,
             scope_where=PERSON_TASKS,
             params={"spellings": named, "label_actors": label_actors(spellings)},
             ch=ch,
         )
+        n += await blank_kept_answers(org, named, ch)
         return n + await scrub_kept_lines(("loom.tasks",), org, spellings, ch)
+
+
+async def blank_kept_answers(org: str, spellings: Sequence[str], ch: _CHClient | None) -> int:
+    """Blank each answer kept for the user under any of their sorted `spellings` on a
+    question of another's (`QUESTION_KEPT_FOR`), in place: the answered version's outcome
+    becomes `ERASED_ANSWER`, so the question stays answered, and its asker and every
+    other reader keep it, as `scrub_kept_lines` keeps a task whose line it blanks."""
+    where = f"org = {{org:String}} AND {QUESTION_KEPT_FOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.tasks",
+        count_where=where,
+        mutation="UPDATE outcome = {erased_answer:String}",
+        mutation_where=where,
+        params={"org": org, "spellings": spellings, "erased_answer": ERASED_ANSWER},
+        final=False,
+        ch=ch,
+    )
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")

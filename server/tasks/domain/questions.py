@@ -6,8 +6,8 @@ edited and it is never moved to another inbox (`task.update`, `task.unblock`,
 `task.wont_do`, `task.reopen` and `task.reassign` refuse it), so every row version of a
 question holds the one brief it was posted with: the computed `q_` columns of `loom.tasks`
 read it, and user erasure deletes the task by it, its poster and the people its readers
-name (`server.erasure.store.predicates.QUESTION_PEOPLE`), and every version of a question
-whose answer is kept for the user (`QUESTION_KEPT_FOR`).
+name (`server.erasure.store.predicates.QUESTION_PEOPLE`), and blanks in place an answer
+kept for the user (`QUESTION_KEPT_FOR`).
 """
 
 from __future__ import annotations
@@ -106,6 +106,12 @@ _DISMISSED = frozenset({"cancelled", "wont_do", "failed"})
 def is_question(task: Mapping[str, Any]) -> bool:
     """Whether the task row is a question."""
     return task.get("kind") == QUESTION_KIND
+
+
+def held_answer(outcome: Mapping[str, Any]) -> bool:
+    """Whether a question's `outcome` is an answer kept on the question
+    (`HELD_OUTCOME_KEYS`) rather than recorded as a decision."""
+    return "text" in outcome and not outcome.get("decision_key")
 
 
 # The `q_` columns of a task row and the brief keys they hold.

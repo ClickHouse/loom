@@ -25,6 +25,7 @@ import pytest
 from server.core import pg
 from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
+from server.erasure.store.predicates import ERASED_ANSWER
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
@@ -864,8 +865,11 @@ async def _nothing() -> None:
 async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a task that names the user stays, or when a question whose answer is
+    kept for her is deleted rather than its answer blanked: its asker keeps it."""
     named = [uuid.uuid4() for _ in range(3)]
-    asked = [uuid.uuid4() for _ in range(4)]
+    asked = [uuid.uuid4() for _ in range(3)]
+    answered = uuid.uuid4()
 
     def reminder(task_id: uuid.UUID, brief: str) -> dict[str, Any]:
         return {
@@ -897,8 +901,9 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             question(asked[0], "bob", {"addressed_to": "human:alice"}),
             question(asked[1], "bob", {"addressed_to": "process:alice"}),
             question(asked[2], "Alice", {"addressed_to": "human:carl"}),
-            # Holding an answer kept for her, which only its outcome names.
-            question(asked[3], "bob", {"addressed_to": "human:bob"}, {"kept_for": "alice"}),
+            # Holding an answer kept for her, which only its outcome names: blanked, not
+            # deleted.
+            question(answered, "bob", {"addressed_to": "human:bob"}, {"kept_for": "Alice"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "human:bob"}, {"kept_for": "carl"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "alice"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "human:bob"}),
@@ -910,6 +915,7 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
     )
     pages: list[Any] = []
     deleted: list[uuid.UUID] = []
+    blanked: list[tuple[Any, ...]] = []
     marked: list[str] = []
 
     class _Conn(_ErasureConn):
@@ -923,6 +929,9 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             return [t for t in tasks if after is None or t["task_id"] > after][: args[1]]
 
         async def execute(self, sql: str, *args: Any) -> str:
+            if sql == steps_pg._BLANK_KEPT_ANSWERS:
+                blanked.append(args)
+                return f"UPDATE {len(args[1])}"
             return "UPDATE 0" if sql == steps_pg._SCRUB_KEPT_TASKS else "SET"
 
         async def fetchval(self, sql: str, *args: Any) -> int:
@@ -945,9 +954,43 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice", "a\x00"]) == 7
     assert sorted(deleted) == sorted(named + asked) and marked == [ORG]
+    assert blanked == [(ORG, [answered], ERASED_ANSWER)]
     # One pass over both kinds, each page after the last one's final id.
     ids = [t["task_id"] for t in tasks]
     assert pages == [None, *ids[1::2]]
+
+
+async def test_the_user_census_counts_an_answer_kept_for_the_user_up_to_the_erasure() -> None:
+    """Fails when the census of `pg:loom.tasks` misses an answer kept for the user, which
+    the step blanks, or counts one stored after the second the erasure was recorded in, as
+    the kept lines' count leaves those out."""
+    from server.erasure.store import mutations
+
+    def answered(updated_at: datetime) -> dict[str, Any]:
+        outcome = json.dumps({"choice": "a", "kept_for": "alice"})
+        return {
+            "task_id": uuid.uuid4(),
+            "kind": QUESTION_KIND,
+            "brief": "{}",
+            "from_subject": "bob",
+            "readers": [],
+            "outcome": outcome,
+            "updated_at": updated_at,
+        }
+
+    page = [answered(NOW + timedelta(milliseconds=999)), answered(NOW + timedelta(seconds=1))]
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            assert sql == steps_pg._PERSON_PAGE
+            return page
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            return 0
+
+    with mutations.recorded_scope(NOW):
+        got = await steps_pg._scope_tasks(_Conn(), ORG, "user_id", "alice", ["alice"])
+    assert got == {"pg:loom.tasks": 1}
 
 
 @pytest.mark.parametrize("unsent", [0, 2])

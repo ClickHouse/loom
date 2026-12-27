@@ -12,6 +12,7 @@ filter, the event's line and the count folds are checked alone."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,19 +22,20 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.core import instances
+from server.core import instances, request_work
 from server.core.errors import NotFoundError, OverloadedError
 from server.core.label_scope import (
     LINE_PER_ITEM_MIGRATION,
     QUESTION_READERS_MIGRATION,
     ItemRef,
 )
+from server.memory.api.models_labels import WITHHELD_MESSAGES, KeptIn, Withheld
 from server.memory.app import blacklist_guard, labels
 from server.memory.app.labels import NO_LINE, Line
 from server.memory.domain.labels import LabelSet, Resolved
 from server.tasks.api.models_question import QuestionAnswer
 from server.tasks.app import common, per_item, questions
-from server.tasks.domain.questions import ANSWER_SET, HELD_OUTCOME_KEYS, KEPT_FOR
+from server.tasks.domain.questions import ANSWER_SET, HELD_OUTCOME_KEYS, KEPT_FOR, PRIVATE_ANSWER
 from server.tasks.store import repo, rows
 from server.tasks.store.rows import LeftOut
 from tests.unit.test_questions_answer import answer
@@ -56,14 +58,16 @@ ASKER = "agent-1"
 @pytest.fixture
 def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The line each write stores: `ask`, and `answer` for the answerer's own (None: it
-    drew on no item), joined with the question's as `labels.line_label` joins them, and
-    refused, as it refuses them, before every build runs the migration the call names; the
-    identities the request holds a line by (`held`) and its token subject (`subject`);
-    whether every build reads question lines (`fleet`); the item sets the request's check
-    refuses (`refused`); each call's op, migration and `for_person` (`calls`)."""
+    drew on no item, and keeps the question's line, described by `left`), joined with the
+    question's as `labels.line_label` joins them, and refused, as it refuses them, before
+    every build runs the migration the call names; the identities the request holds a
+    line by (`held`) and its token subject (`subject`); whether every build reads question
+    lines (`fleet`); the item sets the request's check refuses (`refused`); each call's
+    op, migration and `for_person` (`calls`)."""
     state = SimpleNamespace(
         ask=NO_LINE,
         answer=None,
+        left=None,
         held=(PERSON,),
         subject=ASKER,
         fleet=True,
@@ -87,7 +91,7 @@ def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         if ctx.op.name == "question.ask":
             return own
         if own is None:
-            return stored
+            return dataclasses.replace(stored, left=state.left if stored.item_set_id else None)
         kept = stored.kept_person or own.kept_person
         return Line(own.item_set_id, kept, own.label)
 
@@ -397,6 +401,30 @@ async def test_a_dry_run_answers_where_the_answer_would_be_kept_and_records_noth
     assert _row(world, asked.question_id) == before
 
 
+async def test_an_answer_that_drew_on_no_item_answers_the_kept_line_it_joins(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    """Fails when an answer that drew on no item, over a question kept for its answerer,
+    answers no `withheld`, or its dry run none: `labels.line_label` describes the line the
+    answer joins (`Line.left`) as it does for a task line write, so the dialog shows the
+    holder where the answer is kept, and an agent reads it from the answer's own
+    `withheld`."""
+    lines.ask = Line(5, PERSON)
+    lines.left = Withheld(
+        reason="derived_from_mirror",
+        message=WITHHELD_MESSAGES[("kept", "derived_from_mirror")],
+        kept_in=KeptIn(namespace=NS, user_id=PERSON),
+    )
+    asked = await ask()
+    for dry_run in (True, False):
+        out = await answer(asked.question_id, "a", dry_run=dry_run)
+        assert (out.withheld, out.applied, out.withheld_from_readers) == (lines.left, None, None)
+    row = _row(world, asked.question_id)
+    assert (row["status"], row["item_set_id"], row["kept_person"]) == ("done", 5, PERSON)
+    assert world.recorded == []
+
+
 # --- reads ----------------------------------------------------------------------------------
 
 
@@ -477,6 +505,67 @@ async def test_a_task_count_subtracts_the_rows_whose_readers_leave_the_caller_ou
     monkeypatch.setattr(per_item, "identities", lambda: (OTHER,))
     got = await per_item.counts(ORG)
     assert [c["n"] for c in got] == [1] and asked == [(OTHER,)]
+
+
+async def test_a_question_served_notes_its_item_set_for_the_readers_record(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read serves a labelled question's title and brief, or an answer whole,
+    without noting the item set of its line, so the reader's later writes would carry
+    none of its items: an open question's row set, a held answer's row set on the poll,
+    an answer's own set (`ANSWER_SET`) where it is served, on `task.get`, the poll, a
+    retry of the ask's key and a run's questions alike; nothing for an answer read as
+    answered privately, and nothing for the answer of a question its reader is left out
+    of."""
+    lines.ask = Line(5, "")
+    labelled = await ask()
+    with request_work.collect_served() as served:
+        common._payload(_row(world, labelled.question_id))  # type: ignore[arg-type]
+    assert served.item_sets == {5}
+    await answer(labelled.question_id, "b", note="see the page")
+    with request_work.collect_served() as served:
+        polled = await ask(question_id=labelled.question_id)
+    assert polled.answer is not None and polled.answer.note == "see the page"
+    assert served.item_sets == {5}
+
+    lines.ask, lines.answer = NO_LINE, Line(9, "")
+    plain = await ask(idempotency_key="plain")
+    await answer(plain.question_id, "b", note="drawn from page 2")
+    row = _row(world, plain.question_id)
+    with request_work.collect_served() as served:
+        common._payload(row, frozenset({9}))  # type: ignore[arg-type]
+        whole = await ask(question_id=plain.question_id)
+        again = await ask(idempotency_key="plain")
+    assert whole.answer is not None and again.answer is not None
+    assert whole.answer.note == again.answer.note == "drawn from page 2"
+    assert served.item_sets == {9}
+
+    lines.refused = frozenset({9})
+    with request_work.collect_served() as served:
+        assert common._payload(row).outcome == dict(PRIVATE_ANSWER)  # type: ignore[arg-type]
+        hidden = await ask(question_id=plain.question_id)
+    assert hidden.answer == QuestionAnswer(answered_privately=True)
+    assert served.item_sets == set()
+    lines.refused = frozenset({5})
+    with request_work.collect_served() as served:
+        retried = await ask()
+    assert retried.answer == QuestionAnswer(answered_privately=True)
+    assert served.item_sets == set()
+
+    async def for_run(org: str, namespace: str, run_id: str, **_: Any) -> list[Any]:
+        return [_row(world, labelled.question_id), row]
+
+    lines.refused = frozenset()
+    monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
+    with request_work.collect_served() as served:
+        listed = await questions.questions_for_run(ORG, NS, RUN)
+    assert [q.answer is not None and q.answer.note for q in listed] == [
+        "see the page",
+        "drawn from page 2",
+    ]
+    assert served.item_sets == {5, 9}
 
 
 # --- loom questions -------------------------------------------------------------------------

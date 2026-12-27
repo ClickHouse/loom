@@ -12,11 +12,13 @@ task or event whose line its check refuses is not served, listed or counted, and
 texts read as ''. A line whose text a request is served notes its item set, so the run's
 record takes its items as reads, as a served memory row's are.
 
-A question is its own line: a kept question names its `readers`, its person and its
-poster, and is served, listed and counted to them alone, with every event it logs; a
-labelled one is left out as a labelled line is. An answer kept for another identity than
-the request's, and one whose items the request's check refuses, read as answered
-privately (`question_outcome`); the question itself stays served.
+A question is its own line, over its title and brief too (`QUESTION_TEXT`): a kept
+question names its `readers`, its person and its poster, and is served, listed and counted
+to them alone, with every event it logs; a labelled one is left out as a labelled line is.
+An answer kept for another identity than the request's, and one whose items the request's
+check refuses, read as answered privately (`question_outcome`); the question itself stays
+served. An answer served whole notes the item set it names, or the row's, whose line it is
+held under.
 """
 
 from __future__ import annotations
@@ -38,7 +40,13 @@ from server.core.logging_config import log_value
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
-from server.tasks.domain.questions import ANSWER_SET, KEPT_FOR, PRIVATE_ANSWER, is_question
+from server.tasks.domain.questions import (
+    ANSWER_SET,
+    KEPT_FOR,
+    PRIVATE_ANSWER,
+    held_answer,
+    is_question,
+)
 from server.tasks.domain.run_summary import summary_json
 from server.tasks.store import pg_tasks
 from server.tasks.store import repo as repo
@@ -74,6 +82,8 @@ CHECK_TEXT: Final[Mapping[str, str]] = MappingProxyType(
 )
 # How a question's readers name its poster, apart from a person or writer identity.
 POSTER_PREFIX: Final = "sub:"
+# A question's texts beside a task's reason and outcome: a question is its own line.
+QUESTION_TEXT: Final = ("title", "brief")
 
 
 def _set_of(row: Mapping[str, Any]) -> int:
@@ -146,8 +156,9 @@ def question_outcome(
     """A question's outcome as the current request reads it. An answer kept for another
     identity than the request's, and one whose item set (`ANSWER_SET`) is not in
     `admitted` (`admitted_answers`), read as answered privately, with no choice, text, note
-    or time; every other outcome as stored, without the answer's item set; every other
-    task's as stored."""
+    or time; every other outcome as stored, without the answer's item set, an answer kept
+    on the question (`held_answer`) noting that set as served, or the row's, whose line it
+    is held under; every other task's as stored."""
     if not (is_question(row) and isinstance(outcome, dict)):
         return outcome
     holder = str(outcome.get(KEPT_FOR) or "")
@@ -158,6 +169,8 @@ def question_outcome(
         served = not answer or answer in admitted
     if not served:
         return dict(PRIVATE_ANSWER)
+    if held_answer(outcome):
+        request_work.note_served_item_set(answer or _set_of(row))
     return {k: v for k, v in outcome.items() if k != ANSWER_SET} if answer else outcome
 
 
@@ -447,11 +460,13 @@ def task_text(
     """A task row's reason and outcome as the request reads them: for a line kept for
     another identity, the placeholder in place of each that holds text; a question's
     answer as `question_outcome` reads it with the answer sets `admitted`; any other
-    line's item set is noted as served when either holds text (`_note_served`)."""
+    line's item set is noted as served when either holds text, or, for a question, the
+    row's title or brief (`QUESTION_TEXT`, those of them the row was read with)."""
     reason = str(row.get("reason") or "")
     if not private(row):
         outcome = question_outcome(row, outcome, admitted)
-        _note_served(row, reason, outcome)
+        asked = [row.get(f) for f in QUESTION_TEXT] if is_question(row) else []
+        _note_served(row, reason, outcome, *asked)
         return reason, outcome
     return _hidden(reason), {"text": KEPT_PRIVATE_TEXT} if outcome else outcome
 

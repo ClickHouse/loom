@@ -2364,7 +2364,13 @@ identity names no person, and goes with its namespace.
 ### Questions
 
 `question.ask` and `question.answer` store lines too (`stores_lines`), settled for the
-readers of the namespace that owns the question's inbox.
+readers of the namespace that owns the question's inbox. That namespace's readers are the
+question's addressees: `to` names a question inbox, never a person, and every reader of
+the inbox's owner namespace is served the question and every writer there may answer it,
+whoever the run's person is. The ask is settled by the table above with those people as
+the target's readers, so a person's question that its items would hide from one of them
+is kept unless it asks for `labelled`, and a labelled one reaches those of them its items
+admit.
 
 - **Asking.** A question asked after a per-item read takes the ask's line. A kept
   question also names its `readers` (a third column, `Array(String)` in ClickHouse and
@@ -2394,7 +2400,10 @@ readers of the namespace that owns the question's inbox.
   `per_item.admitted_answers` admits), and the poll's answer as `answered_privately` with
   no choice, text, note or time; a reader it serves reads the outcome without
   `answer_set`, and the rollback check matches `answer_set`. An answer that carries no
-  item records its decision as before. `question.answer` takes `dry_run`
+  item records its decision as before. An answer that drew on no item of the answerer's
+  keeps the question's line, and answers `withheld` for it as a task line write over a
+  stored line does (`per_item.line_answer`): `kept_in` for a holder answering their own
+  kept question. `question.answer` takes `dry_run`
   (hidden on MCP), which answers `withheld` and stores nothing; the dashboard's answer
   dialog sends it once when it opens. A task read answers `kept_for_you` on a task whose
   line is kept for the caller, so the Tasks page and `loom questions` say where a kept
@@ -2411,6 +2420,13 @@ readers of the namespace that owns the question's inbox.
   drops the refused sets. The worklist lists through `per_item.listed`. The inbox counts
   subtract the hidden rows with the refused labelled lines, and a webhook notice drops
   every event that names readers.
+- **Served text.** A question's title and brief are its line's text: a read that serves
+  them (`task.get`, `task.list`, a run's questions) notes the row's item set
+  (`per_item.task_text`, `per_item.note_read`), so the reader's later writes carry its
+  items. An answer served whole notes the set it names (`answer_set`), or the row's, whose
+  line it is held under (`per_item.question_outcome`), on every path that serves it: a
+  task read, the asker's poll, a retry of the ask's key and a run's questions. The
+  worklist names no question text, and notes nothing.
 - **Retries.** Only the call that stores a question or an answer answers `withheld`,
   `withheld_from_readers` and `applied`; the stored row does not keep the outcome's
   reason, ways forward or items, so a retry of the ask's idempotency key and a poll answer
@@ -2420,10 +2436,12 @@ readers of the namespace that owns the question's inbox.
   or posted by their token (`predicates.QUESTION_PEOPLE` and its Postgres twin): a
   personal agent's question kept for its person goes with that person. Its events, whose
   `readers` name the person too, go with the user's own events
-  (`predicates.TASK_EVENT_PEOPLE`). An answer kept for its answerer names them only in
-  the answered version's `kept_for`: the step reads those questions
-  (`predicates.QUESTION_KEPT_FOR`) and deletes every version by id, so the question does
-  not read as open again, and the census counts the answered versions.
+  (`predicates.TASK_EVENT_PEOPLE`). An answer kept for its answerer on another's
+  question names them only in the answered version's `kept_for`
+  (`predicates.QUESTION_KEPT_FOR`): the step blanks it in place, as it blanks a line kept
+  for the user, and the outcome becomes `{"answered_privately": true}`, which every
+  reader but the answerer read before. The question stays answered and served to its
+  asker, and the census counts the answers it has not blanked yet.
 
 ## One current version per key
 

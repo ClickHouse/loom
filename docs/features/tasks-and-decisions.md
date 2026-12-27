@@ -2049,7 +2049,8 @@ answer `withheld`, `withheld_from_readers` and `applied`.
 - **Erasure.** A kept question goes with its person: a user erasure deletes it and its events, as it does a question
   addressed to them, even when their personal agent asked it. An answer kept on the question goes with the question: a
   user erasure of its asker, addressee or person deletes it. An answer kept in your own scope names you in the
-  outcome's `kept_for`, and your own user erasure deletes the question with it.
+  outcome's `kept_for`: your own user erasure blanks it, and every reader of the question, which stays answered, then
+  reads it as answered privately.
 - **During an upgrade**, a question or an answer that carries a document is refused 503 `rollout_incomplete` until
   every live process runs this release, and nothing is stored ([rolling upgrades](../architecture/rolling-upgrades.md)).
 

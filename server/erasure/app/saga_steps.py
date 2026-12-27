@@ -793,7 +793,7 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
     """The reminder tasks whose brief names the user and the questions addressed to them,
     posted by their token or kept for them, under every spelling the directory ties to
-    them, and the lines kept for the user on other tasks, blanked."""
+    them, and the answers and lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
