@@ -15,9 +15,12 @@ from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
+    LoomServerError,
     items_keeping_non_finite,
     listed_errors,
 )
+from server.core.leases import LeaseBusy
+from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
@@ -376,6 +379,48 @@ def http_exception_note(he: HTTPException) -> HTTPException:
     note = HTTPException(status_code=he.status_code, detail=text)
     note.__cause__ = he  # status_class reads an unverified refusal through the chain
     return note
+
+
+# Enough of a lease name to find its row: `conversation-saved:` and 21 hex digits.
+_LEASE_NAME_CHARS = 40
+
+
+def log_server_refusal(
+    op_name: str, namespace: str | None, request_id: str, error: LoomServerError, elapsed_ms: int
+) -> None:
+    """The one WARNING line of a handler's 5xx refusal (OVERLOADED, BACKEND_UNAVAILABLE and
+    the like), which otherwise leaves only its ledger row. A refusal a busy lease raised
+    also names the lease and the process that held it (host, pid and a random tag), which
+    the reply never carries."""
+    named = ""
+    if reason := error.extra.get("reason"):
+        named += f" reason={reason}"
+    if busy := _busy_lease(error):
+        named += f" lease={busy.name[:_LEASE_NAME_CHARS]} holder={busy.holder or '-'}"
+    log.warning(
+        "op.refused %s ns=%s request_id=%s code=%s status=%d elapsed_ms=%d%s: %s",
+        op_name,
+        log_value(namespace or "-"),
+        request_id,
+        error.code,
+        error.status_code,
+        elapsed_ms,
+        log_value(named),
+        log_value(error.message),
+    )
+
+
+def _busy_lease(error: BaseException) -> LeaseBusy | None:
+    """The LeaseBusy `error` was raised from, through its causes or the exception it was
+    raised while handling (a `raise ... from None` keeps that one too), or None."""
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, LeaseBusy):
+            return cause
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return None
 
 
 def ledger_keeps_error_message(op_name: str) -> bool:

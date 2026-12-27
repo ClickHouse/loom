@@ -112,6 +112,7 @@ from server.transport._common import (
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
+    log_server_refusal,
     op_audit_actor,
     sli_columns,
     validation_errors,
@@ -949,6 +950,9 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     except LoomServerError as le:
         le = await gates.handler_refusal(op, le, call.auth, transport="http")
         elapsed_ms = request_work.ms_since(began)
+        # A 4xx is the caller's to fix, and a line for each would flood the log.
+        if le.status_code >= 500:
+            log_server_refusal(op.name, identity["namespace"], request_id, le, elapsed_ms)
         _emit_event(
             op,
             request_id,
