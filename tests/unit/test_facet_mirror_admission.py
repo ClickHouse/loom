@@ -408,20 +408,23 @@ async def test_lists_left_as_the_search_nears_its_cut_are_not_judged_and_said(
 
 
 @pytest.mark.parametrize(
-    ("timeout_s", "batches", "partial"), [(30.0, 1, "deadline"), (0.0, 3, None)]
+    ("timeout_s", "groups", "batches", "partial"),
+    [(30.0, 3, 1, "deadline"), (30.0, 1, 1, "deadline"), (0.0, 3, 3, None)],
 )
 async def test_lists_left_as_their_read_nears_its_timeout_are_not_read_and_said(
     mirror: _Mirror,
     monkeypatch: pytest.MonkeyPatch,
     timeout_s: float,
+    groups: int,
     batches: int,
     partial: str | None,
 ) -> None:
     """With no cut declared, the read of the lists ends a reserve before the read
-    timeout it was sent with, keeping the groups admitted until then; a timeout of 0 is
-    none, and every batch is judged."""
+    timeout it was sent with, keeping the groups admitted until then: no group is asked
+    of a statement whose time may have ended, so the answer says `deadline` whether or
+    not a group was left to read. A timeout of 0 is none, and every batch is judged."""
     monkeypatch.setattr(facet_reads, "ADMIT_BATCH", 1)
-    mirror.groups += [_group("s1", n) for n in range(3)]
+    mirror.groups += [_group("s1", n) for n in range(groups)]
     plan = _Plan(admitted={g.access_json for g in mirror.groups})
     monkeypatch.setattr(facet_reads, "class_timeout_s", lambda cls: timeout_s)
     # The clock reaches the reserve before the timeout once the first batch is judged.
