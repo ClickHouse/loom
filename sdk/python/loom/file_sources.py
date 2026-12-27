@@ -210,6 +210,24 @@ def _question(query: str) -> bool:
     )
 
 
+def _clauses(query: str) -> Iterator[str]:
+    parts = sentences(query)
+    # A named check of "that condition" refers to the reported failure.
+    # A different request must have evidence of its own.
+    if len(parts) == 2 and _FAILURE.search(parts[0].text):
+        question = parts[1].text
+        name = ""
+        if site := _FAILURE_SITE.fullmatch(question):
+            name = site[1] if _REFERENCE.fullmatch(site[3].strip()) else ""
+        elif ask := _WHERE_CHECK.fullmatch(question):
+            name = _referenced_check(ask)
+        if _SPELLED.search(name):
+            yield from _SEPARATOR.split(query)
+            return
+    for part in parts:
+        yield from _SEPARATOR.split(part.text)
+
+
 def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     parts = []
     # "Does the queue store ..." requires the queue, even when only the
@@ -219,14 +237,14 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     # verified against declaration metadata, not words in a source passage.
     if _DEFINITION_TARGET.match(query):
         query = _DEFINITION.sub(" ", query)
-    for item in _SEPARATOR.split(query):
+    for item in _clauses(query):
         head, *tail = _TEMPORAL.split(item)
         parts.append(tuple(_terms(head)))
         for text in tail:
             words = tuple(_terms(text))
             # A single event like "after rollback" qualifies the preceding action.
             # It must occur in the source but need not distinguish the file alone.
-            if len(text.split()) == len(words) == 1:
+            if parts[-1] and len(text.split()) == len(words) == 1:
                 modifiers.update(words)
                 parts[-1] += words
             else:
@@ -267,11 +285,15 @@ def _verb_object(verb: str, obj: str) -> tuple[bytes, ...]:
     return action if _COMMON.isdisjoint(words) and len(action) == len(words) else ()
 
 
+def _referenced_check(ask: re.Match[str]) -> str:
+    if _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
+        return ask[1] or ask[4] or ask[5]
+    return ""
+
+
 def _contrast_check(check: str, verb: str, failed: str) -> str:
     if ask := _WHERE_CHECK.fullmatch(check):
-        if _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
-            return ask[1] or ask[4] or ask[5]
-        return ""
+        return _referenced_check(ask)
     # An explicit prohibition must name the failing actor and the action,
     # not the successful actor from the first half of the report.
     target = re.fullmatch(
