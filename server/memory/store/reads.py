@@ -2822,19 +2822,12 @@ def _one_version_per_key(
     kept = label_scope.kept_read(label, identity.namespace)
     if kept is not None and not kept:
         return []
-    held = ["org = {org:String}", "namespace = {kv_shadow:String}", "tombstoned_at IS NULL"]
-    params["kv_shadow"] = shadow_of(identity.namespace)
-    if kept is not None:
-        held.append("label_set_id IN {kv_sets:Array(UInt64)}")
-        params["kv_sets"] = sorted(kept)
-    _identity_where(identity, held, params)
     keyed = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params),
         "status != 'rejected'",
         "tombstoned_at IS NULL",
-        "(memory_key, agent, user_id, session_id) IN (SELECT memory_key, agent, user_id,"
-        f" session_id FROM loom.memory FINAL WHERE {' AND '.join(held)})",
+        f"(memory_key, agent, user_id, session_id) IN ({_kept_keys(identity, kept, params)})",
     ]
     _identity_where(identity, keyed, params)
     keyed.extend(scope_where(scope, params))
@@ -2848,6 +2841,24 @@ def _one_version_per_key(
         f" ORDER BY {WILDCARD_KEY_ORDER}"
         " LIMIT 1, 1 BY memory_key, agent, user_id, session_id))"
     ]
+
+
+def _kept_keys(identity: Identity, kept: frozenset[int] | None, params: dict[str, Any]) -> str:
+    """The identity and key of each live version under the target's shadow whose label set
+    `kept` holds (any set when None: the shadow's sets were read short), for
+    `_one_version_per_key`: it picks the keys that keep one version and serves no row, so a
+    row it reads past the request's condition only leaves out a version that condition
+    admits."""
+    held = ["org = {org:String}", "namespace = {kv_shadow:String}", "tombstoned_at IS NULL"]
+    params["kv_shadow"] = shadow_of(identity.namespace)
+    if kept is not None:
+        held.append("label_set_id IN {kv_sets:Array(UInt64)}")
+        params["kv_sets"] = sorted(kept)
+    _identity_where(identity, held, params)
+    return (
+        "SELECT memory_key, agent, user_id, session_id FROM loom.memory FINAL"
+        f" WHERE {' AND '.join(held)}"
+    )
 
 
 # A deleted row, or one past an expiry that deletes it, which the sweep has not reached yet:
