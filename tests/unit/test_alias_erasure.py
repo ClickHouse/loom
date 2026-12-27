@@ -486,7 +486,7 @@ async def test_the_entry_list_holds_an_unverified_email_of_the_account_the_user_
     assert await saga_steps.naming_spellings("acme", "lee", spellings) == spellings
     # The last of the four reads judges that alias, of an account with no verified email.
     assert len(directory.calls) == 4
-    assert directory.calls[-1].params["addresses"] == ["lee@typed.example.com"]
+    assert directory.calls[-1].params["names"] == ["lee", "lee@typed.example.com"]
 
 
 @pytest.mark.parametrize("user_id", ["sam", "sam@example.com"])
