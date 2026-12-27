@@ -2709,8 +2709,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `status` | `str` | `ok`: recorded, or already recorded by an earlier commit of the turn. |
 | `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
 | `source_id` | `str` | The registration's id. |
-| `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
-| `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's copies one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `retired` | `int` | Copies this commit retired, each part of an email thread counted: those of the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
+| `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's documents, an email thread once, one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
 | `qualification` | `Literal['', 'stored', 'stored_revision', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that qualified a revision of the spec, stored beside the assigned spec's report; `other_digest` when the report judged another spec than the turn's, which is… |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
@@ -2731,7 +2731,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `text_sha256` | `str` | `''` | The SHA-256 of the document's text, or of the transcript JSON, as UTF-8, lower-case hex; required with `text` and `transcript`. |
 | `title` | `str` | required | The document's title; stored without control characters, cut at 512 characters. |
 | `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
-| `mime_type` | `str` | `''` | What the text is: text/plain, text/markdown, or an issue thread's record (application/vnd.loom.issue-thread+json); required with `text` and refused with the other kinds. |
+| `mime_type` | `str` | `''` | What the text is: text/plain, text/markdown, or an issue or email thread's record (application/vnd.loom.issue-thread+json, application/vnd.loom.email-thread+json); required with `text` and refused with the other kinds. |
 | `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. |
 | `created_at` | `str` | `''` | When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. |
 | `source_author` | `str` | `''` | Who created the document at the host, as a display name; stored on one line cut at 256 characters, and not stored when it holds an email address. |
@@ -2758,9 +2758,9 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`, with an original or a transcript `queued`, `upload_required`, `object_mismatch`, `no_extractor`, `extraction_failed` or `extractor_unavailable`, and with an… |
+| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`, with an original or a transcript `queued`, `upload_required`, `object_mismatch`, `no_extractor`, `extraction_failed` or `extractor_unavailable`, with an… |
 | `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
-| `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with `extraction_failed`: the extractor's or the transcriber's code; with `invalid_format`: the first field of the record the format refuses, as a dotted path. |
+| `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with `extraction_failed`: the extractor's or the transcriber's code; with `invalid_format`: the first field of the record the format refuses, as a dotted path; with… |
 | `format` | `str` | With an original: the format the server reads it as. |
 | `links_invalid` | `int` | The upload's declared links not kept, malformed or over a bound, and its copy's links its derive held back (`item_links.HELD_BACK`) or whose attribute or address the write found not of its type. |
 | `facets_invalid` | `int` | The upload's declared facet values not kept: malformed, or over a bound. |
@@ -2781,7 +2781,7 @@ Upload 1-500 documents of a claimed source in one call, each decided as a put de
 | `namespace` | `str` | required | The namespace of the claimed source. |
 | `name` | `str` | required | The claimed source's name. |
 | `claim` | `str` | required | The claim the turn was answered with. |
-| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type and 20 issue threads, each document id once. |
+| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type and 20 issue or email threads, each document id once. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

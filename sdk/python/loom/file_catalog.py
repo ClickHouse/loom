@@ -15,6 +15,7 @@ from loom.file_headers import response_header
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
+from loom.file_ownership import needs_copy
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -295,6 +296,8 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
+        if needs_copy(query, self):
+            return ()
         answer = _locations(query, match(self._modules, query)) or _locations(
             query, connected(query, (), self._owners, self._links)
         )

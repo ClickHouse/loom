@@ -16187,6 +16187,7 @@ type KnowledgeSourceWorkerCounts struct {
 	AccessMissing    *int64            `json:"access_missing,omitempty"`
 	ACLStale         *int64            `json:"acl_stale,omitempty"`
 	WithheldN1       *int64            `json:"withheld_n1,omitempty"`
+	MailboxRefused   *int64            `json:"mailbox_refused,omitempty"`
 	FieldsDropped    *int64            `json:"fields_dropped,omitempty"`
 	RedactionsDomain *int64            `json:"redactions_domain,omitempty"`
 	RedactionsMask   *int64            `json:"redactions_mask,omitempty"`

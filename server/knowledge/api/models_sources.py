@@ -1827,16 +1827,16 @@ class KnowledgeSourceSync(BaseModel):
     )
     absent_held: int = Field(
         default=0,
-        description="Only for a source assigned to a worker subject: how many copies its "
-        "last full listing no longer named and did not retire, because they were more than "
-        "the share one sync pass may retire. They stay searchable until "
+        description="Only for a source assigned to a worker subject: how many documents "
+        "its last full listing no longer named and did not retire, because they were more "
+        "than the share one sync pass may retire. They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
     copies: int = Field(
         default=0,
-        description="With `absent_held` above 0: the copies the source held when that "
-        "listing was measured. 0 otherwise.",
+        description="With `absent_held` above 0: the documents the source held when that "
+        "listing was measured, an email thread once whatever its parts. 0 otherwise.",
     )
     silent: bool = Field(
         default=False,

@@ -180,20 +180,20 @@ only as the connection's `?include_per_item=` asks: with none named, a section t
 carries per-item content is inlined only when the token wrote it
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
 When the read leaves out sections the caller may read, the profile ends with one line that
-counts them and names `profile.render`, which serves them. When it inlines sections the
-token wrote that carry per-item content, one more line names those sections, never an
-item, or counts them when their names are too long to list: inlining them is a per-item
-read, so the session's writes carry their items, and readers the items' access lists leave
-out cannot read those writes, whether a write is then kept in the writer's own scope or
-labelled ([outcomes](../architecture/labels.md#outcomes)). The line gives the ways to end
-that: reconnecting with `include_per_item=false` in the connection URL, or deleting the
-sections and reconnecting. On the Claude Code plugin's connection it names the plugin's
-options instead, as its SessionStart line does: `automatic_per_item` at `false` with
-`include_per_item=false` in `server_url`, or deleting the sections, and a new session. A
-per-item read counts toward the writes of the reader's sign-in
-session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a session
-that does not inline the sections stop carrying their items once that window, which the
-line names, has passed since they were last inlined.
+counts the per-item documents they carry and names `profile.render`, which serves them.
+When it inlines sections the token wrote that carry per-item content, one more line names
+those sections, never an item, or counts them when their names are too long to list:
+inlining them is a per-item read, so the session's writes carry their items, and readers
+the items' access lists leave out cannot read those writes, whether a write is then kept
+in the writer's own scope or labelled ([outcomes](../architecture/labels.md#outcomes)).
+The line gives the ways to end that: reconnecting with `include_per_item=false` in the
+connection URL, or deleting the sections and reconnecting. On the Claude Code plugin's
+connection it names the plugin's options instead, as its SessionStart line does:
+`automatic_per_item` at `false` with `include_per_item=false` in `server_url`, or deleting
+the sections, and a new session. A per-item read counts toward the writes of the reader's
+sign-in session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a
+session that does not inline the sections stop carrying their items once that window,
+which the line names, has passed since they were last inlined.
 
 A primer that inlines a profile section records the read as the run's reads before it is
 sent, as a call of `profile.render` records them

@@ -361,6 +361,9 @@ def _score_row(key: str, sensitivity: str = "", **columns: Any) -> dict[str, Any
         "tags": [],
         "entities": ["vault"] if sensitivity == "high" else [],
         "source_class": "asserted",
+        "namespace": "n",
+        "label_set_id": 0,
+        "reach_removed": [],
         **columns,
     }
 

@@ -1713,7 +1713,7 @@ assigned source. Every other caller gets none of the three keys:
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists,
-  took no files or composed no issue threads.
+  took no files or composed no issue or email threads.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -1924,8 +1924,8 @@ the setting at 1 holds nothing.
 
 | Field               | Meaning                                                                                                                       |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.                                           |
-| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
+| `sync.absent_held`  | The number of documents the last full listing no longer named and Loom did not retire.                                        |
+| `sync.copies`       | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.              |
 | `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
 Every full turn whose listing completes, names at least one document and whose worker
@@ -2552,7 +2552,7 @@ Changing the option leaves stored quotes in place until the source rewrites the 
 A sync that skips an unchanged item makes no page requests. If the source sends a new
 revision with the same text and tags, a single upload can keep the existing chunks and
 quotes. A batch rewrites the item and fetches its links under the current option,
-except an issue thread, which it keeps as a single upload does.
+except an issue or email thread, which it keeps as a single upload does.
 With the option off, or its link gone, the rewritten item has no quote from that link.
 In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
 under the same heading. Only the imported item carries `synced_from`.
@@ -3619,7 +3619,9 @@ hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats;
 takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
 both. `excluded` is the size of the list after the call (0 for a mirrored source, whose
 list is withheld as `list` withholds it) and `retired` the addresses of the copies this
-call retired. An address in `add` that is neither a live copy of this
+call retired. An email thread written in parts is one document: the address of any of
+its parts lists the thread at its first part's address and retires every part. An
+address in `add` that is neither a live copy of this
 source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
 which names it, and nothing is written.
 

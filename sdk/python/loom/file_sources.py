@@ -17,22 +17,41 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
+from loom.file_behaviors import Behavior, BranchIndex, behavior_paths, behavior_request, branches
+from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
+from loom.file_construction import (
+    Construction,
+    can_construct,
+    construction_paths,
+    construction_sites,
+)
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_diagnostics import can_diagnose, diagnostic_paths, diagnostic_sites
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
+from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
+from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
+from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_intervals import interval_request, interval_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
+from loom.file_lookups import lookup_request, lookup_sites
 from loom.file_omissions import can_omit, omission_paths, omission_sites
+from loom.file_operations import Operation, can_pair_operations, operation_paths, operation_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
+from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
+from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
+from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
+from loom.file_script_errors import ScriptError, can_trace_error, script_error_paths, script_errors
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
@@ -615,15 +634,22 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if response_header(query, catalog):
         return bool(_locations(query, paths[:1])) and can_emit(query)
+    if needs_copy(query, catalog):
+        return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
+        or absence_request(catalog, query) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
+        or (all(p.endswith(".py") for p in paths) and interval_request(catalog, query) is not None)
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
+        or can_check_predicate(query, catalog)
         or (copy_setting(query) is not None and all(p.endswith(".py") for p in paths))
+        or query_request(query, catalog, cold=True) is not None
         or (_slice_query(query) is not None and all(p.endswith(".go") for p in paths))
         or (escape_request(query) is not None and any(p.endswith(".java") for p in paths))
         or bound_request(query, catalog) is not None
+        or (all(p.endswith(".py") for p in paths) and lookup_request(catalog, query) is not None)
     )
 
 
@@ -634,12 +660,27 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         _can_use_single(query, paths, catalog)
         or delegated_error(catalog, query) is not None
         or bool(validation_paths(catalog, query))
+        or (
+            len(paths) >= 2
+            and bool(hook_request(catalog, query))
+            and all(p.endswith(".py") for p in paths)
+        )
+        or can_pair_operations(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
+        or can_retry(catalog, query, paths)
+        or can_construct(catalog, query, paths)
         or can_stage(catalog, query, paths)
+        or can_trace_error(catalog, query, _terms)
         or can_diagnose(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
+        or (
+            all(p.endswith(".py") for p in paths)
+            and binding_request(catalog, query) is not None
+            and bool(_locations(query, paths[:2]))
+        )
+        or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
     )
 
 
@@ -674,6 +715,15 @@ class _Document:
     length: int
     positions: Mapping[bytes, tuple[int, ...]]
     names: frozenset[bytes]
+
+
+def _cached_terms(text: str, memo: dict[str, _Spelling]) -> Iterator[bytes]:
+    """Reuse the document's hashes for overlapping declaration spans."""
+    for token in _IDENTIFIER.finditer(text):
+        if entry := memo.get(token[0]):
+            yield from entry[0]
+        else:
+            yield from _terms(token[0])
 
 
 def _literal(word: str) -> bytes | None:
@@ -879,7 +929,6 @@ def source_catalog(
         if len(frequency) > _VOCABULARY:
             return None
         documents.append(doc)
-    del memo
     count = len(documents)
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)
@@ -900,19 +949,32 @@ def source_catalog(
         _orders=MappingProxyType(orders),
         _copies=MappingProxyType(returned_copies(python_files, names, trees)),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
+        _queries=MappingProxyType(query_sites(catalog, scripts, go, _digest)),
+        _intervals=MappingProxyType(interval_sites(catalog, python_files, trees)),
         _limits=_limit_terms(catalog, verified),
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
+        _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo)),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
+        _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
+        _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
+        _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
+        _script_errors=script_errors(catalog, verified, _terms),
+        _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
+        _fallbacks=java_fallbacks(catalog, java, _digest),
+        _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
+        _operations=operation_sites(catalog, go, _terms),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
+        _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
+        _copy=copy_site(catalog, rust),
     )
 
 
@@ -1006,6 +1068,14 @@ def _pair_request(
     return _Pair(paths, stages, anchors)
 
 
+def _preview_request(
+    catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+) -> _Pair | Behavior | None:
+    return _pair_request(catalog, query, org, namespace, preview) or behavior_request(
+        catalog, query, org, namespace, preview, _terms
+    )
+
+
 class _SourceRead(NamedTuple):
     # Async futures cannot carry StopIteration. Deliver errors to callers directly
     # so a cancelled waiter also leaves no unobserved exception on its loop.
@@ -1084,11 +1154,11 @@ class DeferredSources:
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
 
-    async def _preview_pair(
+    async def _check_preview(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         query = command_text(query)
-        request = _pair_request(self._catalog, query, org, namespace, preview)
+        request = _preview_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
         local = self._local
@@ -1096,7 +1166,7 @@ class DeferredSources:
             pending = asyncio.wrap_future(self._load(asyncio.get_running_loop()))
             result = await asyncio.shield(pending)
             local = result.unwrap()
-        return local._confirm_pair(query, request) if local else ()
+        return local._confirm_request(query, request) if local else ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1113,8 +1183,13 @@ class SourceCatalog:
     _errors: Mapping[str, _ErrorEvidence] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
+    _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
+    _lookups: Mapping[Link, bool] = field(repr=False)
+    _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
+    _branches: BranchIndex = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
+    _queries: Mapping[bytes, str] = field(repr=False)
     _escapes: Mapping[bytes, EscapeSite | None] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
@@ -1123,12 +1198,20 @@ class SourceCatalog:
     _diagnostics: Mapping[bytes, tuple[str, str] | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
+    _operations: tuple[Operation, ...] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
+    _fallbacks: tuple[Fallback, ...] = field(repr=False)
+    _constructions: Mapping[bytes, Construction | None] = field(repr=False)
+    _intervals: Mapping[bytes, str] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
+    _script_errors: tuple[ScriptError, ...] = field(repr=False)
+    _handoffs: tuple[Handoff, ...] = field(repr=False)
+    _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
+    _copy: CopySite | None = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
@@ -1379,13 +1462,13 @@ class SourceCatalog:
                     return True
         return False
 
-    def _preview_pair(
+    def _check_preview(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
-        """Confirm a live pair without introducing any file outside the preview."""
+        """Only suggest files from this live preview."""
         query = command_text(query)
-        request = _pair_request(self.catalog, query, org, namespace, preview)
-        return self._confirm_pair(query, request) if request else ()
+        request = _preview_request(self.catalog, query, org, namespace, preview)
+        return self._confirm_request(query, request) if request else ()
 
     def _ranked(self, query: str) -> list[_Match]:
         words = tuple(_terms(query))
@@ -1396,7 +1479,9 @@ class SourceCatalog:
             key=lambda m: -m.score,
         )
 
-    def _confirm_pair(self, query: str, request: _Pair) -> tuple[str, ...]:
+    def _confirm_request(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
+        if isinstance(request, Behavior):
+            return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors = request
         ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
@@ -1423,23 +1508,42 @@ class SourceCatalog:
         query = command_text(query)
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
+        if needs_copy(query, self.catalog):
+            return copy_paths(query, self.catalog, self._copy)
         if (
             self._overflows
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
         ):
             return selection
+        if self._predicates and (guard := predicate_paths(query, self._predicates, _digest)):
+            return guard
         if self._omitted and (omitted := omission_paths(query, self._omitted, _digest)):
             return omitted
         if self._interfaces and (default := default_request(query, self.catalog)):
             return _locations(query, default_paths(default, self._interfaces))
+        if self._intervals and (range_key := interval_request(self.catalog, query)):
+            selected = self._intervals.get(range_key)
+            return _locations(query, (selected,)) if selected else ()
         if self._limits and (limit := _limit_request(self.catalog, query)):
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if self._operations and (pair := operation_paths(query, self._operations, _terms)):
+            return pair
+        if self._queries and (lookup := query_request(query, self.catalog)):
+            path = self._queries.get(_digest(lookup))
+            return _locations(query, (path,)) if path else ()
         if self._options and (flow := option_paths(query, self._options, _digest)):
             return flow
         if self._traces and (trace := trace_request(self.catalog, query)):
             return _locations(query, trace.paths(self._traces, _digest))
+        if fallback := fallback_paths(self.catalog, query, self._fallbacks, _digest):
+            return fallback
+        if self._branches.defaults and (absent := absence_request(self.catalog, query)):
+            chosen = self._branches.defaults.get(absent)
+            return _locations(query, (chosen,)) if chosen else ()
+        if found := construction_paths(self.catalog, query, self._constructions, _digest):
+            return found
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
@@ -1468,6 +1572,11 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
+        return self._rank_sources(query)
+
+    def _rank_sources(self, query: str) -> tuple[str, ...]:
+        """Rank source terms, then check declaration links if no file stands out."""
+        paths: tuple[str, ...] = ()
         if request := _source_query(query, self.catalog):
             paths = self._single(query, request)
         # A comment cannot break a tie between two Go walks. Keep other languages' answers.
@@ -1481,14 +1590,28 @@ class SourceCatalog:
                 return _locations(query, (target,)) if target else ()
         if paths:
             return paths
+        if self._hooks and (owner := hook_request(self.catalog, query)):
+            return _locations(query, self._hooks.get(owner, ()))
+        if self._lookups and (access := lookup_request(self.catalog, query)):
+            edge, dotted = access
+            if edge in self._lookups and (not dotted or self._lookups[edge]):
+                return _locations(query, (edge.target.path,))
         if order := _ordering(query, self.catalog):
             site, operands = order
             if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
                 return _locations(query, (site.path,))
+        if self._bindings and (pairing := binding_paths(self.catalog, query, self._bindings)):
+            return pairing
         if self._validators:
-            return validation_paths(self.catalog, query, self._validators)
-        return stage_paths(query, self._stages, _digest) or diagnostic_paths(
-            query, self._diagnostics, _digest
+            paths = validation_paths(self.catalog, query, self._validators)
+        else:
+            paths = stage_paths(query, self._stages, _digest) or diagnostic_paths(
+                query, self._diagnostics, _digest
+            )
+        return (
+            paths
+            or script_error_paths(query, self._script_errors, _terms)
+            or pair_paths(query, self._handoffs, _terms)
         )
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:

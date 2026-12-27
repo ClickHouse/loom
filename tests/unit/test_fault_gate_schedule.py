@@ -106,7 +106,7 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 87)],
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 89)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))

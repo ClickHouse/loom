@@ -187,7 +187,7 @@ loom ontology try "Why is the invoice total off?" --file models/invoice.py --nam
 
 ## Seed relations
 
-Every namespace inherits Loom's 15 seed relations (`references`, `duplicate_of`, `parent_of`, `blocks`, `fixes`, `reverts`, `backport_of`, `caused_by`, `mentions`, `member_of`, `moved_to`, and the decision relations `decided_in`, `supersedes`, `restates` and `revises`), which links use and which `namespace.list_ontology` serves with `origin: "seed"`, whether or not the namespace stores a row of one. A namespace cannot retire or restore a seed relation; `namespace.set_inherited_ontology` (admin) changes what it does with one instead:
+Every namespace inherits Loom's 16 seed relations (`references`, `duplicate_of`, `parent_of`, `blocks`, `fixes`, `reverts`, `backport_of`, `caused_by`, `mentions`, `member_of`, `moved_to`, `continues`, and the decision relations `decided_in`, `supersedes`, `restates` and `revises`), which links use and which `namespace.list_ontology` serves with `origin: "seed"`, whether or not the namespace stores a row of one. A namespace cannot retire or restore a seed relation; `namespace.set_inherited_ontology` (admin) changes what it does with one instead:
 
 | `action`                      | Effect in the namespace                                                                                                                                        |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |

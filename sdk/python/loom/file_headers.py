@@ -8,7 +8,18 @@ from http import HTTPMethod
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import location_request
-from loom.file_options import GoLoader, _body, _child, _items, _parser, _text, go_package
+from loom.file_options import (
+    GoLoader,
+    _body,
+    _child,
+    _imports,
+    _items,
+    _nodes,
+    _parser,
+    _rebound,
+    _text,
+    go_package,
+)
 from loom.file_selection import (
     _OTHER_INTENT,
     _locations,
@@ -151,33 +162,6 @@ def header_paths(
     if ask.item and (digest(ask.item) not in site.items or digest(ask.group) not in site.groups):
         return ()
     return _locations(query, (site.path,))
-
-
-def _nodes(node: Node, *kinds: str) -> Iterator[Node]:
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current.type in kinds:
-            yield current
-        stack.extend(_items(current))
-
-
-def _rebound(scope: Node | None, *names: str) -> bool:
-    """Decline if a local declaration or assignment could change a tracked binding."""
-    if not scope:
-        return True
-    for ident in _nodes(scope, "identifier", "type_identifier"):
-        if _text(ident) not in names or not (parent := ident.parent):
-            continue
-        if ident in parent.children_by_field_name("name"):
-            return True
-        if parent.type == "expression_list" and (statement := parent.parent):
-            if parent in (
-                statement.child_by_field_name("left"),
-                statement.child_by_field_name("alias"),
-            ):
-                return True
-    return False
 
 
 def _appended(steps: list[Node], entry: str, result: str) -> str:
@@ -384,12 +368,7 @@ def header_sites(
         return {}
     sites: dict[bytes, HeaderSite | None] = {}
     for root in roots.values():
-        imports = {
-            _text(spec)
-            for child in _items(root)
-            if child.type == "import_declaration"
-            for spec in _nodes(child, "import_spec")
-        }
+        imports = _imports(root)
         for node in _items(root):
             if "Header" not in _text(node):
                 continue
