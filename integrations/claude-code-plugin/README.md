@@ -616,8 +616,9 @@ usually at the next append. A detached
 `Idempotency-Key` of its first send, so a write the server kept but did not
 answer is stored once. It stops at the first answer that says to retry, which
 includes a server configuration it has not finished, and keeps the rest. A write
-the server refuses for good is dropped, as is one of a session that went off the
-record meanwhile, whatever the answer. A write whose cited run the server does not know is sent once
+the server refuses for good is dropped, as is a usage write it answers without
+recording. So is every write of this server and token whose session is off the
+record, one the replay did not reach included. A write whose cited run the server does not know is sent once
 more without the citation. A usage write waits while `LOOM_USAGE` is off. A write
 waits for the token that sent it: when a renewed token has another `jti`, the
 write expires unsent. A server URL with an `@` in it, as one

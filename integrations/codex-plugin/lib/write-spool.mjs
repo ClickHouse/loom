@@ -466,11 +466,14 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
  *  refuses for its own configuration (`detail.category`) is kept; so is a
  *  request that never got an answer. Every other answer, a 403
  *  or 404 included, would come again for these bytes: the line is dropped and
- *  the next one tried. */
-function verdict(res) {
+ *  the next one tried. So is a cost.record_turns whose insert failed: the
+ *  server answers it 200 with `recorded: 0`, and the same again for its key. */
+function verdict(res, { op, body }) {
   const status = Number(res?.status) || 0;
   const detail = res?.body?.detail;
-  if (status >= 200 && status < 300) return "sent";
+  if (status >= 200 && status < 300) {
+    return op === "cost.record_turns" && body?.turns?.length && res.body?.recorded === 0 ? "refused" : "sent";
+  }
   if (status === 409 && detail?.code === "IDEMPOTENT_CONFLICT") return "conflict";
   // The server's own state (a store not set up, session protection off), not
   // this line's: every line would get the same answer, a later pass another.
@@ -507,10 +510,12 @@ function postOp(srv) {
  * second replayer finds nothing; a claim left by a process that died is taken
  * over after CLAIM_STALE_MS. Per line: older than REPLAY_MAX_AGE_MS is
  * dropped (`expired`); an op that is not in SPOOLED_OPS is dropped
- * (`refused`); another server's or token's line, or one whose op
- * `allowed(op)` refuses, is kept untouched; a line of a session that is off the
- * record (`isOff(session_id)`, by default the session record, fail closed, read
- * again before each post) is dropped (`off_record`); a 2xx ends it; a 409
+ * (`refused`); another server's or token's line is kept untouched; a line of a
+ * session that is off the record (`isOff(session_id)`, by default the session
+ * record, fail closed, read again before each post and before the put-back, so
+ * for a line the pass did not reach too) is dropped (`off_record`); one whose op
+ * `allowed(op)` refuses is kept; a 2xx ends it, except a usage write the server
+ * did not record, which is dropped (`refused`); a 409
  * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a 503
  * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
  * configuration refusal keeps it and stops the pass (`verdict`), unless its
@@ -540,13 +545,31 @@ export async function replayWrites({
   let entries = [];
   let at = 0;
   let settled = false;
+  let srv = "";
+  let tid = "";
+  const mine = ({ line }) => line.srv === srv && line.tid === tid;
+  const tally = (l, reason) => {
+    const id = `${l.line.srv}|${l.line.tid}`;
+    const counts = drops.get(id) ?? { srv: l.line.srv, tid: l.line.tid };
+    counts[reason] = (counts[reason] || 0) + 1;
+    drops.set(id, counts);
+    sum[reason] += 1;
+  };
   // Put back what is not done, once: at the end of the pass, or, synchronously,
   // when the process exits first (the replayer's own exit timer included).
   const putBack = () => {
     if (settled) return;
     settled = true;
     try {
-      const back = [...kept, ...entries.slice(at)];
+      const rest = [...kept, ...entries.slice(at)];
+      const off = new Map(); // one read a session: up to 2,000 lines wait here
+      const back = rest.filter((e) => {
+        const id = e.line.session_id;
+        if (!mine(e)) return true;
+        if (!off.has(id)) off.set(id, isOff(id) !== false);
+        if (off.get(id)) tally(e, "off_record");
+        return !off.get(id);
+      });
       sum.kept = back.length;
       restore(back, { tmp, now });
       for (const { srv, tid, ...counts } of drops.values()) addDrops(srv, tid, counts, { tmp, now });
@@ -557,9 +580,9 @@ export async function replayWrites({
   };
   process.once("exit", putBack);
   try {
-    const srv = resolveServerUrl();
+    srv = resolveServerUrl();
     const token = resolveToken();
-    const tid = tokenId(token);
+    tid = tokenId(token);
     if (!tid) return sum;
     const send = post ?? postOp(srv);
     const own = claimOf(spoolPath(srv, tid, tmp), tmp);
@@ -585,13 +608,6 @@ export async function replayWrites({
         .filter(Boolean)
         .sort((a, b) => a.ts - b.ts),
     );
-    const tally = (l, reason) => {
-      const id = `${l.line.srv}|${l.line.tid}`;
-      const counts = drops.get(id) ?? { srv: l.line.srv, tid: l.line.tid };
-      counts[reason] = (counts[reason] || 0) + 1;
-      drops.set(id, counts);
-      sum[reason] += 1;
-    };
     for (; at < entries.length; at += 1) {
       const e = entries[at];
       const { line } = e;
@@ -604,8 +620,8 @@ export async function replayWrites({
         tally(e, "refused");
         continue;
       }
-      // Another server's or token's line, or an op whose plane is off: not this pass's to send.
-      if (line.srv !== srv || line.tid !== tid || !allowed(line.op)) {
+      // Another server's or token's line: not this pass's to send.
+      if (!mine(e)) {
         kept.push(e);
         continue;
       }
@@ -613,6 +629,11 @@ export async function replayWrites({
       // switched off the record during an earlier post must stop the later lines.
       if (isOff(line.session_id) !== false) {
         tally(e, "off_record");
+        continue;
+      }
+      // An op whose plane is off waits.
+      if (!allowed(line.op)) {
+        kept.push(e);
         continue;
       }
       // sendCited may post a line again: no post starts past the deadline or off the record.
@@ -633,7 +654,7 @@ export async function replayWrites({
       } catch {
         break; // a post that throws did not deliver
       }
-      const v = verdict(res);
+      const v = verdict(res, line);
       if (v === "keep") {
         if (isOff(line.session_id) === false) break;
         tally(e, "off_record"); // switched off during the post: the line leaves the disk now
@@ -655,7 +676,8 @@ export async function replayWrites({
  * Start the detached replayer (hooks/loom-write-replay.mjs) when a spool of
  * this server and token waits and none started in the last REPLAY_EVERY_MS;
  * true when it started. Never awaited, never throws, and cheap when nothing
- * waits: one stat of the spool's path. With `orphans`, a claim older than
+ * waits: one stat of the spool's path, or, without a `tid`, a directory listing
+ * before the token is resolved, which can wait seconds for a renewal. With `orphans`, a claim older than
  * CLAIM_STALE_MS, whose replayer died, starts one too (a directory listing, so
  * only session start asks). Called after a 2xx answer of a spooled
  * op (`srv` and `tid` are the line's) and at session start. The marker is
@@ -675,12 +697,10 @@ export function startReplay({
 } = {}) {
   try {
     srv ||= resolveServerUrl();
+    const orphan = orphans && ownFiles(tmp, CLAIM_RE).some(({ st }) => claimStale(st, now));
+    if (!tid && !orphan && !ownFilesAnyLinks(tmp, SPOOL_RE).length) return false;
     tid ||= tokenId(resolveToken());
-    if (!tid) return false;
-    const waits =
-      fs.existsSync(spoolPath(srv, tid, tmp)) ||
-      (orphans && ownFiles(tmp, CLAIM_RE).some(({ st }) => claimStale(st, now)));
-    if (!waits) return false;
+    if (!tid || !(orphan || fs.existsSync(spoolPath(srv, tid, tmp)))) return false;
     const marker = tmpStatePath("write-spool-replayed", `${srv}|${tid}`, { tmp });
     const age = now - Number(readJsonFile(marker, {}).ts);
     // A marker from the future was written before the clock was set back: it holds off nothing.

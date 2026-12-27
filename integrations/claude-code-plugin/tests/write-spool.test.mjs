@@ -4,8 +4,9 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -24,7 +25,7 @@ import {
   startReplay,
 } from "../lib/write-spool.mjs";
 import { claimFile, sweepStaleStateFiles, tmpStatePath, writePrivateFile } from "../lib/tmp-state.mjs";
-import { hostEnv, withEnv } from "./host-env.mjs";
+import { assertMode, hostEnv, withEnv } from "./host-env.mjs";
 
 /** A JWT-shaped token whose one claim is `jti: "t"`, and one with `jti: "u"`. */
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
@@ -1264,6 +1265,78 @@ test("a line whose session goes off the record during a post that got no answer 
     assert.deepEqual(keys(tmp), [b.key]);
   }));
 
+test("a replay that stops early still drops the off-record lines it did not reach, and leaves another token's", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [
+      { key: "a", session_id: "a", ts_ms: now - 4000 },
+      { key: "b", session_id: "b", ts_ms: now - 3000 },
+      { key: "c", session_id: "c", ts_ms: now - 2000 },
+      { key: "theirs", tid: "u", session_id: "b", ts_ms: now - 1000 },
+    ]);
+    const s = server(() => RETRY);
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: (id) => id === "b" });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["a"],
+    );
+    assert.deepEqual([out.kept, out.off_record], [3, 1]);
+    assert.deepEqual(keys(tmp), ["a", "c"]);
+    assert.deepEqual(
+      lines(tmp, "u").map((l) => l.key),
+      ["theirs"],
+    );
+    assert.equal(spoolBacklog({ tmp, now }).drops.off_record, 1);
+  }));
+
+test("a replay drops an off-record line whose plane is off, one switched off after the pass kept it too", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [
+      { key: "off", session_id: "off", ts_ms: now - 4000 },
+      { key: "later", session_id: "later", ts_ms: now - 3000 },
+      { key: "waits", session_id: "on", ts_ms: now - 2000 },
+      { key: "usage", op: "cost.record_turns", session_id: "on", ts_ms: now - 1000 },
+    ]);
+    const off = new Set(["off"]);
+    const s = server(() => {
+      off.add("later");
+      return 200;
+    });
+    const out = await replayWrites({
+      tmp,
+      now,
+      post: s.post,
+      isOff: (id) => off.has(id),
+      allowed: (op) => op === "cost.record_turns",
+    });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["usage"],
+    );
+    assert.deepEqual([out.sent, out.kept, out.off_record], [1, 1, 2]);
+    assert.deepEqual(keys(tmp), ["waits"]);
+    assert.equal(spoolBacklog({ tmp, now }).drops.off_record, 2);
+  }));
+
+test("a usage write answered 200 with nothing recorded counts as a drop, and the pass goes on", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const turns = [{ message_id: "m1" }];
+    seed(tmp, [
+      { key: "lost", op: "cost.record_turns", body: { turns }, ts_ms: now - 4000 },
+      { key: "stored", op: "cost.record_turns", body: { turns }, ts_ms: now - 3000 },
+      { key: "empty", op: "cost.record_turns", body: { turns: [] }, ts_ms: now - 2000 },
+      { key: "event", ts_ms: now - 1000 },
+    ]);
+    const s = server((key) => ({ status: 200, body: { recorded: key === "stored" ? 1 : 0 } }));
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.equal(s.calls.length, 4);
+    assert.deepEqual([out.sent, out.refused, out.kept], [3, 1, 0]);
+    assert.deepEqual(keys(tmp), []);
+    assert.equal(spoolBacklog({ tmp, now }).drops.refused, 1);
+  }));
+
 test("replay expires a line two minutes before the server's record of its key does", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
@@ -1407,6 +1480,35 @@ test("startReplay: a claim a dead replayer left starts one only when asked for o
     assert.ok(fs.existsSync(claim));
   }));
 
+test("startReplay renews no agent token while nothing waits, and renews one once a spool or a stale claim does", (t) =>
+  inTmp(
+    ({ tmp }) => {
+      const renew = t.mock.method(childProcess, "execFileSync", () => "");
+      syncBuiltinESMExports();
+      try {
+        const now = Date.now();
+        const spawn = () => true;
+        const renewals = (at = now) => {
+          renew.mock.resetCalls();
+          // A failed renewal is noted in the home directory, and none is tried for a while.
+          fs.rmSync(path.join(tmp, "home", ".loom"), { recursive: true, force: true });
+          startReplay({ tmp, now: at, spawn, orphans: true });
+          return renew.mock.callCount();
+        };
+        assert.equal(renewals(), 0, "an empty directory");
+        seed(tmp, [{ key: "waits", ts_ms: now }]);
+        assert.equal(renewals(), 1, "a spool");
+        claimFile(spoolFile(tmp), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+        assert.equal(renewals(), 0, "a claim still being replayed");
+        assert.equal(renewals(now + 11 * 60 * 1000), 1, "a stale claim");
+      } finally {
+        renew.mock.restore();
+        syncBuiltinESMExports();
+      }
+    },
+    { LOOM_API_KEY: undefined, LOOM_CLIENT_ID: "agent", LOOM_WORKLOAD_TOKEN: "proof" },
+  ));
+
 test("a replay that claims the spool between a trim's stat and its read leaves the appended line in the claim", (t) =>
   inTmp(({ tmp }) => {
     const now = Date.now();
@@ -1531,7 +1633,7 @@ test("a drop count is renamed into place from a temporary file, which never stay
     }
     assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 3);
     assert.deepEqual(fs.readdirSync(tmp).sort(), ["home", drops]);
-    assert.equal(fs.statSync(path.join(tmp, drops)).mode & 0o777, 0o600);
+    assertMode(path.join(tmp, drops), 0o600);
   }));
 
 const RETRY = { status: 503, body: { detail: { code: "STORE_DOWN", message: "down", retryable: true } } };
