@@ -941,6 +941,12 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
         ("The timeout is 40 min.", "The timeout changed from 12 min to 40 min."),
         ("The success rate is 40%.", "The success rate changed from 12% to 40%."),
         ("The timeout is 40 seconds.", "The timeout changed from 12 to 40 seconds."),
+        ("The timeout is 40ms.", "The timeout changed from 12ms to 40ms."),
+        ("The timeout is 40ms.", "The timeout changed from 12 ms to 40ms."),
+        ("The limit is 40MB.", "The limit changed from 12MB to 40MB."),
+        ("The timeout is 40ms.", "The timeout changed from 12 to 40ms."),
+        ("The timeout is 40ms.", "The timeout was 12, now 40ms."),
+        ("The timeout is 40 seconds.", "The timeout was 12, now 40 seconds."),
         ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
         (
             "The altitude rose from 1200 ft to 1700 ft.",
@@ -1061,23 +1067,27 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     assert not result.duplicate_of_id
 
 
+@pytest.mark.parametrize("distance", [0.01, 0.08])
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
     "other",
     [
         "The timeout changed from 12 min to 40 seconds.",
         "The timeout changed from 12min to 40 seconds.",
+        "The timeout changed from 12ms to 40 seconds.",
+        "The timeout changed from 2ms to 40 seconds.",
+        "The timeout changed from 12 ms to 40 seconds.",
         "The timeout changed from 12 hr to 40 seconds.",
         "The timeout changed from 12% to 40 seconds.",
         "The timeout changed from 12 kg to 40 seconds.",
     ],
 )
 async def test_a_short_unit_still_has_to_match_the_current_unit(
-    env: NS, reverse: bool, other: str
+    env: NS, reverse: bool, other: str, distance: float
 ) -> None:
     claim = "The timeout is 40 seconds."
     old, new = (claim, other) if reverse else (other, claim)
-    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.01)]
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
     result = await _check(json.dumps(new), memory_key="records/next")
     assert result.verdict == "conflict" and result.review
 
@@ -1110,14 +1120,36 @@ def test_a_shared_rollback_or_denial_still_qualifies_the_change(after: str) -> N
         ("12km", "40 mi"),
         ("12 min", "40 seconds"),
         ("12 hr", "40 min"),
+        ("12ms", "40 seconds"),
+        ("12MB", "40GB"),
+        ("12.5mg", "40 kg"),
+        ("12°C", "40°F"),
+        ("1ms", "2s"),
+        ("12MiB/s", "40GiB/s"),
+        ("12MB/s", "40Mb/s"),
+        ("12 MB", "40 Mb"),
+        ("12MW", "40mW"),
+        ("12MB", "12Mb"),
+        ("12.5ms", "12.5s"),
         ("$12", "€40"),
     ],
 )
-def test_a_compact_measure_cannot_change_units_in_a_restatement(prior: str, value: str) -> None:
+@pytest.mark.parametrize(
+    "change",
+    [
+        "changed from {prior} to {value}",
+        "was {prior}, now {value}",
+        "is {value}, up from {prior}",
+        "is {value} instead of {prior}",
+    ],
+)
+def test_a_compact_measure_cannot_change_units_in_a_restatement(
+    prior: str, value: str, change: str
+) -> None:
     from server.memory.domain.conflicts import restates_current, same_content_words
 
     first = f"The limit is {value}."
-    second = f"The limit changed from {prior} to {value}."
+    second = "The limit " + change.format(prior=prior, value=value) + "."
     for left, right in ((first, second), (second, first)):
         assert not restates_current(left, right)
         assert not same_content_words(left, right)
@@ -1199,6 +1231,19 @@ def test_a_date_alone_cannot_name_the_old_limit(value: str, previous: bool) -> N
     other = f"The retry limit is {value}."
     current, claim = current_claims(change, other)
     assert quotes_old_value(change, current, claim) is previous
+
+
+def test_a_compact_measure_keeps_all_digits_and_the_attached_unit() -> None:
+    from server.memory.domain.conflicts import value_tokens
+
+    assert value_tokens("12ms, 2ms, 12.5mg, 40GB, 7°C and 120MiB/s") == {
+        "12ms",
+        "2ms",
+        "12.5mg",
+        "40gb",
+        "7°c",
+        "120mib/s",
+    }
 
 
 @pytest.mark.parametrize("raw", ["-5", "−5"])

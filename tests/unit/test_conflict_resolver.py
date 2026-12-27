@@ -1432,6 +1432,61 @@ async def test_an_unrelated_verdict_cannot_clear_changes_to_the_same_attribute(
         assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    ("prior", "current"),
+    [("12ms", "40 seconds"), ("12MB", "40GB"), ("12MB/s", "40Mb/s"), ("12.5mg", "40 kg")],
+)
+@pytest.mark.parametrize("side", ["prior", "current"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "changed from {prior} to {current}",
+        "was {prior}, now {current}",
+        "is {current}, up from {prior}",
+        "is {current} instead of {prior}",
+    ],
+)
+async def test_a_change_of_unit_needs_review_before_replacing_either_measurement(
+    row_env: NS,
+    reverse: bool,
+    linked: bool,
+    verdict: str,
+    prior: str,
+    current: str,
+    side: str,
+    change: str,
+) -> None:
+    first = f"The limit is {prior if side == 'prior' else current} for billing."
+    second = "The limit " + change.format(prior=prior, current=current) + " for billing."
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "other",
+    ["The limit is 40 seconds for shipping.", "The delay is 40 seconds for billing."],
+)
+async def test_a_change_of_unit_leaves_other_properties_and_services_alone(
+    row_env: NS, reverse: bool, other: str
+) -> None:
+    change = "The limit changed from 12ms to 40 seconds for billing."
+    _pair_values(row_env, *((change, other) if reverse else (other, change)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
 @pytest.mark.parametrize(
     ("left", "right", "different"),
     [
@@ -2946,6 +3001,8 @@ async def test_linked_rates_for_the_same_service_stay_in_review(
         ("The retry limit is 12.", "The retry limit changed from 12 to 40."),
         ("The retry limit is 12.", "The retry limit was 12, now 40."),
         ("The retry limit is 12.", "The retry limit is 40, up from 12."),
+        ("The timeout is 12.", "The timeout was 12, now 40ms."),
+        ("The timeout is 12.", "The timeout was 12, now 40 seconds."),
         ("The retry limit is 12.", "The retry limit is 40 instead of 12."),
         ("The timeout is 12 seconds.", "The timeout changed from 12 to 40 seconds."),
         (

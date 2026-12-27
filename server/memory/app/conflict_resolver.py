@@ -521,6 +521,7 @@ def _can_flag_clear(row: Any, head: Any, confidence: float) -> bool:
 def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[str, str]:
     """An explicit change can ask for review, never authorize retirement."""
     from server.memory.domain.conflicts import (
+        compares_mixed_units,
         compatible_bounds,
         current_claims,
         different_qualified_readings,
@@ -552,6 +553,11 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         if action == cr.CLEAR and linked:
             return cr.CLEAR, ""
         return cr.NOTHING, reason
+    if compares_mixed_units(left, right):
+        # One amount can be a conversion or an error. Keep both records for review.
+        if not linked and (action != cr.CLEAR or _can_flag_clear(row, head, confidence)):
+            return cr.FLAG, "different_values"
+        return cr.NOTHING, "different_values"
     bounds = compatible_bounds(left, right)
     if bounds and action != cr.CLEAR:
         return cr.NOTHING, "compatible_bounds"

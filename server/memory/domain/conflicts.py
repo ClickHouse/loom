@@ -228,8 +228,12 @@ def strip_parentheticals(text: str) -> str:
 # Value tokens: clock times (27:12, 5:30pm), money, percentages, plain numbers with an
 # optional unit (5k, 10km).
 _MINUS = re.compile(r"(?<!\w)[-−](?=[$€£]?\d)")
+# Keep an attached unit with its entire amount. Otherwise "12ms" can
+# match just "1" or be mistaken for a name in a change of value.
 _VALUE_RE = re.compile(
-    r"(?<![A-Za-z])(?:(?<!\w)[-−])?(?:\$|€|£)?\d+(?:[.,:]\d+)*(?:\s?(?:%|am|pm|k|km|kg|lb|lbs|mi|hrs?|min|s))?(?![A-Za-z])",
+    r"(?<![A-Za-z])(?:(?<!\w)[-−])?(?:\$|€|£)?\d+(?:[.,:]\d+)*"
+    r"(?:°?[^\W\d_]{1,20}(?:/[^\W\d_]{1,20})?|\s?(?:%|am|pm|k|km|kg|lb|lbs|mi|hrs?|min|s))?"
+    r"(?![A-Za-z\d])",
     re.IGNORECASE,
 )
 # a comma before exactly three digits: "1,000" is 1000
@@ -384,7 +388,9 @@ def _unit(value: str) -> str:
     # Drop digits only from the amount. The rate can refer to a
     # specific count or identifier, such as “per 1000” or “per pool_2”.
     end = part.start() if (part := re.search(DENOMINATOR, value, re.I)) else len(value)
-    unit = re.sub(r"[\d.,\s−-]", "", value[:end].casefold())
+    # Preserve the case of symbols such as MB and Mb even if the
+    # surrounding words differ only in capitalization.
+    unit = re.sub(r"[\d.,\s−-]", "", value[:end])
     return unit + _THOUSANDS.sub("", " ".join(value[end:].casefold().split()))
 
 
@@ -450,6 +456,15 @@ def _same_attribute(m: re.Match[str]) -> bool:
     if not new or not _VALUE_END.match(m.string, new.end()):
         return False
     current = new[0].removesuffix(" again")
+    # A quantity can put its unit on the second number alone (“was 12, now 40ms”).
+    if (
+        m.re is _WAS_NOW
+        and _QUANTITY.search(m.string[: m.start()])
+        and _MEASURED_VALUE.fullmatch(old)
+        and not _unit(old)
+        and _MEASURED_VALUE.fullmatch(current)
+    ):
+        return True
     subject = ""
     if m.re is _WAS_NOW and (m["verb"] or m["subject"]):
         subject = m.string[: m.start()]
@@ -499,6 +514,8 @@ def _unqualified_value(m: re.Match[str]) -> bool:
         if amount and _QUALIFIER.match(m.string, amount.end()):
             return _unit(old) == _unit(amount[0])
         return _unit(old) == _unit(new[0])
+    if re.match(r"[+−-]?[$€£]?\d", old):
+        return False
     return len(old.split()) == 1 or _unqualified_name(old)
 
 
@@ -538,6 +555,8 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     if amount := _VALUE_RE.match(previous):
         # "10:00 instead of 09:00 on Tuesday" still refers to Tuesday.
         # A different unit, as in "order 25, previously 15 days", is ambiguous.
+        if _unit(amount[0]) and not _same_measure_or_state(claim, amount[0]):
+            return ""
         suffix = previous[amount.end() :]
         if not suffix or _QUALIFIER.match(suffix):
             return amount[0]
@@ -1118,23 +1137,47 @@ def values_differ(a: str, b: str) -> bool:
     return (bool(va and vb) and not (va <= vb or vb <= va)) or opposite_signs(a, b)
 
 
-def _rate_unit_changed(text: str) -> bool:
-    """A change of denominator can include every word of the earlier rate."""
-    if not re.search(DENOMINATOR, text, re.I):
-        return False
-    # Only compare units here. A service after either amount is not part
-    # of the unit, even when the two rates are not interchangeable.
+def _mixed_units(text: str) -> tuple[str, str, str] | None:
+    """Keep the subject and both amounts when a change names two different units."""
+    if not re.search(r"\d", text):
+        return None
+    # A service after either amount is not part of the unit.
     body = _VALUE_SERVICE.sub(r"\g<value>", _change_statement(text))
     if change := _CHANGE_FROM.search(body) or _WAS_NOW.search(body):
         old = change["old"]
         current = _MEASURED_VALUE.match(body, change.end())
         if not current or not _MEASURED_VALUE.fullmatch(old):
-            return False
-        return _unit(old) != _unit(current[0])
-    tail = _HISTORY_END.search(body)
-    if tail and _MEASURED_VALUE.fullmatch(tail["previous"]):
+            return None
+        subject, new = body[: change.start()], current[0]
+    else:
+        tail = _HISTORY_END.search(body)
+        if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
+            return None
         measure = _MEASURE.search(body[: tail.start()])
-        return bool(measure and _unit(measure["value"]) != _unit(tail["previous"]))
+        if not measure:
+            return None
+        subject, old, new = body[: measure.start()], tail["previous"], measure["value"]
+    return (subject, old, new) if _unit(old) != _unit(new) else None
+
+
+def compares_mixed_units(a: str, b: str) -> bool:
+    """The other claim states one end of a change, on the same subject."""
+    start = _shared_intro(a, b)
+    a, b = a[start:], b[start:]
+    for change, other in ((a, b), (b, a)):
+        if not (amounts := _mixed_units(change)):
+            continue
+        subject, old, new = amounts
+        # A bare number can share a unit with the other amount.
+        if not subject or not _unit(old) or not _unit(new):
+            continue
+        peer = _VALUE_SERVICE.sub(r"\g<value>", first_statement(other)).rstrip(".!?")
+        if (
+            (value := _MEASURE.search(peer))
+            and peer[: value.start()].casefold() == subject.casefold()
+            and value["value"] in (old, new)
+        ):
+            return True
     return False
 
 
@@ -1168,7 +1211,7 @@ def same_content_words(a: str, b: str) -> bool:
             _ambiguous_change(t)
             or _USED_TO.search(t)
             or _WAS_NOW.search(t)
-            or _rate_unit_changed(t)
+            or _mixed_units(t) is not None
             for t in (a, b)
         )
     ):
