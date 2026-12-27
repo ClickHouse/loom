@@ -276,20 +276,25 @@ class Targets(NamedTuple):
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_chunks` rows,
-    from each org's cached state (`index_state.index_targets`,
-    `copy_writes.ivf_namespaces`: the chunk index follows the namespace's memory method),
-    the orgs read concurrently. An org whose state cannot be read takes none: the build's
-    walk, and the `ivf` build's audit, copy its rows. With the index turned off for the
-    deployment the copies' targets alone are read."""
+    from each org's cached state of the chunk index (`index_state.index_targets`) and of
+    the memory index (`copy_writes.ivf_namespaces`: the chunk copy follows the
+    namespace's memory method), every read concurrent. An org whose state cannot be read
+    takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
+    index turned off for the deployment the copies' targets alone are read."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies = await copy_writes.ivf_namespaces(orgs)
+    copies, targets = await asyncio.gather(copy_writes.ivf_namespaces(orgs), _index_targets(orgs))
+    return Targets(targets, copies)
+
+
+async def _index_targets(orgs: Sequence[str]) -> dict[str, dict[str, tuple[str, int]]]:
+    """The chunk index's targets of each of `orgs` that takes rows; none, and no read,
+    with the index turned off for the deployment."""
     if switched_off():
-        return Targets({}, copies)
+        return {}
     found = await asyncio.gather(
         *(index_state.index_targets(MEMORY_CHUNK_INDEX, org) for org in orgs)
     )
-    targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
-    return Targets(targets, copies)
+    return {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
 
 
 async def write_index_rows(

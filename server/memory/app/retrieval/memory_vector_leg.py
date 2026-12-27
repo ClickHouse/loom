@@ -343,7 +343,9 @@ async def plan_leg(
     wanted = _candidate_count(fact_limit(q))
     if wanted is None:
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
-    narrowed = await _narrowed_count(q, where, params, wanted, ch, base=_graph_rows)
+    narrowed = await _narrowed_count(
+        q, where, params, wanted, ch, base=_graph_rows, base_scope=q.scope
+    )
     if isinstance(narrowed, str):
         return _scanned(q, scan, narrowed)
     count, fallback = narrowed
@@ -398,16 +400,19 @@ async def _narrowed_count(
     ch: _CHClient,
     *,
     base: Callable[[SearchQuery, _CHClient], Awaitable[int]],
+    base_scope: str,
 ) -> tuple[int, str | None] | str:
     """The candidates a read of the scope under the request's narrowing terms asks for,
     and the reason a page it leaves short falls to the scan with; or the reason the scan
     serves instead, when the terms keep less than `vector_filter_postfilter_min_share`
-    of the `base` rows or a count failed."""
+    of the `base` rows, which this process's count cache names `base_scope`, or a count
+    failed."""
     narrowing = _narrowing(q, where)
     if not narrowing.terms():
         return count, None
     shares: Shares | None = await _spanned(
-        "ch.query.memory_vector_counts", _kept_shares(q, narrowing, params, ch, base=base)
+        "ch.query.memory_vector_counts",
+        _kept_shares(q, narrowing, params, ch, base=base, base_scope=base_scope),
     )
     cut = settings.vector_filter_postfilter_min_share
     if shares is None:
@@ -464,7 +469,9 @@ async def _clustered(
     wanted = _candidate_count(fact_limit(q))
     if wanted is None:
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
-    narrowed = await _narrowed_count(q, where, params, wanted, ch, base=_copy_rows)
+    narrowed = await _narrowed_count(
+        q, where, params, wanted, ch, base=_copy_rows, base_scope=f"{IVF_SCOPE}{q.scope}"
+    )
     if isinstance(narrowed, str):
         return _scanned(q, scan, narrowed)
     count, fallback = narrowed
@@ -530,10 +537,12 @@ async def _kept_shares(
     ch: _CHClient,
     *,
     base: Callable[[SearchQuery, _CHClient], Awaitable[int]],
+    base_scope: str,
 ) -> Shares | None:
     """The shares of the scope's value rows that propose its candidates (`base`: those of
     its graph's partition, `vector_index.scope_rows`, or of its coded copy,
-    `vector_copy.scope_rows`) that the label removals of `narrowing`, then all of its
+    `vector_copy.scope_rows`, counted under `base_scope` in this process's cache, apart
+    for each) that the label removals of `narrowing`, then all of its
     terms, keep, with the values of `params` they name; None when a count failed or the
     base holds no row. The base is one count of the rows' `leg` column, shared by every
     set of terms searched in the scope. The heads the removals keep are a count of the scope's heads through
@@ -557,9 +566,8 @@ async def _kept_shares(
             ch=ch,
         )
 
-    rows_scope = q.scope if base is _graph_rows else f"{IVF_SCOPE}{q.scope}"
     rows_count = _counted(
-        _rows, q, [], params, lambda _names, _bound: base(q, ch), scope=rows_scope
+        _rows, q, [], params, lambda _names, _bound: base(q, ch), scope=base_scope
     )
     try:
         if removals:

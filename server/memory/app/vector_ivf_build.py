@@ -14,15 +14,17 @@ over the same state read (`build.Plane.after_pass`): the memory plane's for
 for `loom.memory_chunk_ivf`, whose build row is `build/memory/chunks`. Each row
 (`detail.method = "ivf"`) holds its build:
 
-- A build begins from any build row but a move's (none are written for memory), once
-  every writer has read the `method` row (`build.whole_after_ms`), so every row written
-  since takes its copy row (`vector_index.write_index_rows`). It takes a slot of the
-  builds in flight, or waits `queued`, and writes `clustering` in phase `fill`.
+- A build begins from any build row, once every writer has read the `method` row
+  (`build.whole_after_ms`), so every row written since takes its copy row
+  (`vector_index.write_index_rows`). No move of a memory scope is checked
+  (`methods.moves_checked`), so the `queued` row `knowledge.vector_search_set` writes,
+  which names what serves now, is the build's to take as any other. It takes a slot of
+  the builds in flight, or waits `queued`, and writes `clustering` in phase `fill`.
 - `fill` copies the servable heads the copy lacks into its fresh tier (`cid` 0), a range
-  of the base table at a time, then deletes every dead row: a row whose version is no
-  longer its key's servable head. A copy below the scan threshold
-  (`thresholds.scan_rows`) is then `ready` as one cluster: its reads scan the scope's
-  copy rows. A larger one goes on to `train`.
+  of the base table at a time, then deletes every dead row (a row whose version is no
+  longer its key's servable head), each delete applied before the next read. A copy
+  below the scan threshold (`thresholds.scan_rows`) is then `ready` as one cluster: its
+  reads scan the scope's copy rows. A larger one goes on to `train`.
 - `train` writes a generation of centroids whole (`vector_centroids`): mini-batch k-means
   on a sample, numbered above every cluster id the copy holds.
 - `rewrite` moves every row of no cluster of the generation (the fresh tier, an earlier
@@ -38,13 +40,15 @@ for `loom.memory_chunk_ivf`, whose build row is `build/memory/chunks`. Each row
 
 A `ready` build is kept each pass: its fresh tier moves into the serving generation's
 clusters once it holds a cluster's rows (`vector_ivf_target_cluster_rows`), and hourly
-whatever it holds. The hourly audit copies any head a write left out, deletes dead rows
-by key once they pass `DEAD_ROWS_SHARE` of the copy, in batches of at most
-`vector_copy.DEAD_BATCH_KEYS` keys (`lightweight_deletes_sync = 0`), and begins a build
-for a copy read as one cluster that has grown past the threshold. A purge request since
-the build began (a removal of memories whose vectors the copy may hold) empties the
-scope's `generation` row and deletes its centroids, so reads scan its copy rows as one
-cluster, and begins the build again, whose fill deletes every dead row.
+whatever it holds. The hourly audit copies any head a write left out, a range at a time
+from a cursor its build row keeps across passes. When that walk ends, it deletes dead
+rows by key if they pass `DEAD_ROWS_SHARE` of the copy, in batches of at most
+`vector_copy.DEAD_BATCH_KEYS` keys read in key order (`lightweight_deletes_sync = 0`),
+begins a build for a copy read as one cluster that has grown past the threshold, and
+stamps the audit done. A purge request since the build began (a removal of memories
+whose vectors the copy may hold) empties the scope's `generation` row, deletes its
+centroids and begins the build again, whose fill deletes every dead row before it
+trains: reads scan the base table until the build is `ready` again.
 
 Each batch that writes copy rows, and the writes that settle a build, first stamp their
 start on the build row (`vi.FILL_STARTED_AT`) and read the state again, and stop at a
@@ -118,6 +122,7 @@ INSERT_BY_SECONDS: Final = vi.FILL_SECONDS / 2
 # not a setting: a namespace's copy rows outlive its move by at most this.
 SWEEP_SECONDS: Final = vi.AUDIT_SECONDS
 _PRUNE: Final = "prune"
+# Where the walk of a fill, or of a ready build's audit, goes on from in the next pass.
 _CURSOR: Final = "cursor"
 # The highest generation number the namespace's builds used, carried from build to build.
 _NUMBERED: Final = "numbered"
@@ -357,33 +362,43 @@ class _Stopped(Exception):
     """A newer reset or another method asks for no more of the build."""
 
 
-async def delete_dead(t: _Turn, *, every: bool) -> int:
+async def delete_dead(t: _Turn, *, fill: bool) -> int:
     """Delete the copy's dead rows by key, in batches of at most `DEAD_BATCH_KEYS` keys a
-    scope, until none is read or the pass's budget is spent: with `every`, whatever their
-    count; else once they pass `DEAD_ROWS_SHARE` of the copy. The rows deleted. The
-    deletes are the writer's own housekeeping of the versions its revisions and
-    tombstones replaced, on the journal path `vector_index.ivf_build`."""
+    scope, each read in key order after the batch before's, so no delete names a key
+    twice, until none is left or the pass's budget is spent: for a fill every one, each
+    delete applied before it returns, so the training after it samples none; at the
+    audit, once they pass `DEAD_ROWS_SHARE` of the copy, applied after they answer. The
+    rows deleted. The deletes are the writer's own housekeeping of the versions its
+    revisions and tombstones replaced, on the journal path `vector_index.ivf_build`."""
     env, kind = t.env, t.kind
-    if not every:
+    if not fill:
         held = await copy_repo.counts(kind.copy, t.org, t.namespace, model=env.model)
         if held["dead"] <= DEAD_ROWS_SHARE * held["n"]:
             return 0
     deleted = 0
     scopes = ("private", "shared") if kind is FACTS else (kind.scope,)
     for scope in scopes:
+        after: tuple[Any, ...] | None = None
         while not env.spent():
             keys = await copy_repo.dead_keys(
-                kind.copy, t.org, t.namespace, model=env.model, scope=scope
+                kind.copy, t.org, t.namespace, model=env.model, scope=scope, after=after
             )
             if not keys:
                 break
             with governance_journal.not_journalled("vector_index.ivf_build"):
                 await copy_repo.delete_dead(
-                    kind.copy, t.org, t.namespace, model=env.model, scope=scope, keys=keys
+                    kind.copy,
+                    t.org,
+                    t.namespace,
+                    model=env.model,
+                    scope=scope,
+                    keys=keys,
+                    wait=fill,
                 )
             deleted += len(keys)
             if len(keys) < copy_repo.DEAD_BATCH_KEYS:
                 break
+            after = keys[-1]
     if deleted:
         t.log("deleted dead rows", rows=deleted)
     return deleted
@@ -400,7 +415,7 @@ async def _fill(t: _Turn) -> str | None:
     d[_CURSOR] = cursor
     if not ended:
         return await t.write(vi.CLUSTERING)
-    await delete_dead(t, every=True)
+    await delete_dead(t, fill=True)
     if t.env.spent():
         return await t.write(vi.CLUSTERING)
     sizes = await copy_repo.cluster_sizes(t.kind.copy, t.org, t.namespace, model=t.env.model)
@@ -432,7 +447,8 @@ async def _one_cluster(t: _Turn) -> str:
 
 
 async def _unserve(t: _Turn) -> None:
-    """Empty the scope's `generation` row: reads scan its copy rows as one cluster."""
+    """Empty the scope's `generation` row: no read routes by its centroids, and a `ready`
+    build's reads scan the scope's copy rows as one cluster."""
     await index_state.write_slot(
         t.kind.spec,
         t.org,
@@ -754,9 +770,10 @@ async def _fail(t: _Turn, reason: str) -> str:
 
 async def _purge(t: _Turn) -> str:
     """A purge request since the build began: empty the scope's `generation` row and
-    delete its centroids, which may hold the mean of a vector the request removed, so
-    reads scan its copy rows as one cluster; then begin the build again, whose fill
-    deletes every dead row, the purged versions' among them."""
+    delete its centroids, which may hold the mean of a vector the request removed; then
+    begin the build again, whose fill deletes every dead row, the purged versions' among
+    them, before it trains. Reads scan the base table until the build is `ready`
+    again."""
     if not await t.stamp_start(t.state.build):
         return "waiting"
     await _unserve(t)
@@ -797,8 +814,10 @@ async def _settled(t: _Turn) -> str:
 async def _upkeep(t: _Turn) -> str:
     """Keep a ready copy: move its fresh tier into the serving generation's clusters once
     it holds a cluster's rows, and at the hourly audit whatever it holds; at the audit,
-    copy the heads a write left out, delete the dead rows past their share, and begin a
-    build for a copy read as one cluster that has grown past the threshold."""
+    copy the heads a write left out, a range at a time from the cursor the passes before
+    reached, then once its walk ended, delete the dead rows past their share, begin a
+    build for a copy read as one cluster that has grown past the threshold, and stamp
+    the audit done."""
     state, env, kind = t.state, t.env, t.kind
     audit_ms = state.ages_ms.get(vi.AUDITED_AT, state.build_age_ms)
     audit = audit_ms >= vi.AUDIT_SECONDS * 1000
@@ -816,26 +835,21 @@ async def _upkeep(t: _Turn) -> str:
     if not audit or env.spent():
         return vi.READY
     try:
-        _cursor, ended = await back_fill(t, "", value=vi.READY)
+        cursor, ended = await back_fill(t, str(t.detail.get(_CURSOR) or ""), value=vi.READY)
     except _Stopped:
         return "waiting"
-    await delete_dead(t, every=False)
-    if not ended:
-        return vi.READY
+    if not ended or env.spent():
+        # The next pass still finds the audit due, and walks on from here.
+        t.detail[_CURSOR] = cursor
+        return await t.write(vi.READY)
+    t.detail.pop(_CURSOR, None)
+    await delete_dead(t, fill=False)
     held = await copy_repo.cluster_sizes(kind.copy, t.org, t.namespace, model=env.model)
     rows = sum(held.values())
     if not generation and rows >= thresholds.scan_rows(_CLASS):
         t.log("grew past the scan threshold", rows=rows)
         return await _begin(t)
     return await t.write(vi.READY, vi.AUDITED_AT)
-
-
-def _owns(state: IndexState) -> bool:
-    """Whether the namespace's `build` row is the `ivf` build's to take: any row but a
-    move's. Memory's plane checks no move, and a graph's row is replaced: the hourly
-    sweep drops the graph once the `ivf` build's row has replaced it
-    (`build.sweep`)."""
-    return state.move() is None
 
 
 def _turn_order(state: IndexState) -> tuple[int, int]:
@@ -881,16 +895,17 @@ async def sweep(kind: Kind, states: Sequence[IndexState]) -> int:
 
 
 async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
-    """One pass over every namespace whose memory method is `ivf`, over the state, the
-    orgs that take work and the builds in flight its plane's pass read
-    (`build.AfterPass`), inside that pass's budget, and hourly the sweep: none with every
-    index turned off for the deployment, and none while a process below the copies'
-    migration is live. Its outcomes are named `ivf.<outcome>`."""
+    """One pass over every namespace whose memory method is `ivf`, whatever its `build`
+    row (a graph's is replaced, and the hourly sweep drops the graph once it is,
+    `build.sweep`), over the state, the orgs that take work and the builds in flight its
+    plane's pass read (`build.AfterPass`), inside that pass's budget, and hourly the
+    sweep: none with every index turned off for the deployment, and none while a process
+    below the copies' migration is live. Its outcomes are named `ivf.<outcome>`."""
     build.seed_reasons(kind.table_name, _FAIL_REASONS)
     if budget.switched_off():
         return {}
     outcome: Counter[str] = Counter()
-    asked = [s for s in after.states if s.method == vi.IVF and _owns(s)]
+    asked = [s for s in after.states if s.method == vi.IVF]
     due = time.monotonic() - _swept.get(kind.copy.table, -SWEEP_SECONDS) >= SWEEP_SECONDS
     if not asked and not due:
         return {}

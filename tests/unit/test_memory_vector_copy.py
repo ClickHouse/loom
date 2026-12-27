@@ -6,8 +6,9 @@ A defect these fail on: a gate that names another migration than the one that cr
 both tables; a copy row for a namespace not set to `ivf`, for a stub, a tombstone or a
 hidden version, a key row of another width than the value's, or a row a write files
 under a cluster; a candidate read whose `WHERE` does not lead with the tenant prefix of
-the sort key before the probed clusters; a dead-row delete that is not keyed, waits for
-its replicas, or a dead-row read with no bound; a memory scope served from clusters while
+the sort key before the probed clusters; a dead-row delete that is not keyed, or whose
+wait for its replicas is not the caller's, or a dead-row read with no bound or not paged
+by key; a memory scope served from clusters while
 its `build` row is a graph's, building, of an older reset or under an erasure's drop to
 come; a reset row's detail parsed on a request's path where it names no drop; a
 clustered read that skips the fresh tier or hides the clamp that cut its probes; and an
@@ -156,12 +157,46 @@ def test_the_candidate_reads_name_the_tenant_prefix_before_the_probed_clusters()
     assert "cid IN" not in store.FACTS.every_cluster
 
 
-def test_dead_rows_are_read_in_bounded_batches_and_deleted_by_key_unsynced() -> None:
+class _Recorder:
+    """A client that records each statement and its parameters, and returns no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, params))
+        return []
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        self.sent.append((sql, params))
+        return 0
+
+
+async def test_dead_rows_are_read_in_key_order_and_deleted_by_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dead keys are read in bounded batches in key order after the last batch's, from
+    below every key; a fill's delete waits until it is applied, the audit's does not."""
     assert store.DEAD_BATCH_KEYS == 10_000
-    for copy in (store.FACTS, store.CHUNKS):
+    recorder = _Recorder()
+    monkeypatch.setattr(store, "_default_client", lambda: recorder)
+    keys = {store.FACTS: ("bot", "-", "-", "k", 1), store.CHUNKS: ("s", 1, "a" * 64, 1)}
+    starts = {store.FACTS: ("", "", "", "", 0), store.CHUNKS: ("", 0, "", 0)}
+    for copy, key in keys.items():
         assert f"LIMIT {store.DEAD_BATCH_KEYS}" in copy.dead_keys
-        assert copy.delete_dead.startswith(f"DELETE FROM {copy.table} WHERE org = {{org:String}}")
-        assert copy.delete_dead.endswith("SETTINGS lightweight_deletes_sync = 0")
+        assert " ORDER BY " in copy.dead_keys and "> {after:Tuple(" in copy.dead_keys
+        for after in (None, key):
+            await store.dead_keys(copy, ORG, NS, model="m", scope="private", after=after)
+            assert recorder.sent[-1][1]["after"] == (after or starts[copy])
+        for wait in (True, False):
+            await store.delete_dead(
+                copy, ORG, NS, model="m", scope="private", keys=[key], wait=wait
+            )
+            sql = recorder.sent[-1][0]
+            assert sql.startswith(f"DELETE FROM {copy.table} WHERE org = {{org:String}}")
+            assert ("lightweight_deletes_sync" in sql) is not wait
+            if not wait:
+                assert sql.endswith("SETTINGS lightweight_deletes_sync = 0")
     assert (
         "AND scope = {scope:String} AND (agent, user_id, session_id, memory_key, version) IN "
         "{dead:Array(Tuple(String, String, String, String, UInt64))}"

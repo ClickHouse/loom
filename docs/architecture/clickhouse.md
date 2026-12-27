@@ -2530,7 +2530,7 @@ and never changed. The namespace's `generation` state row names the one that ser
 `<generation>:<token>`, with its band, probes, codes multiplier and fresh tier rows in
 its detail, and `trained_at`, when a build named it, which a re-centre and a split
 keep. A process loads a generation once per row value and keeps it
-(`knowledge.ivf_routers`: 600 s, at most 1 GiB), for its reads' routing and its writes'
+(`vector.ivf_routers`: 600 s, at most 1 GiB for every class), for its reads' routing and its writes'
 assignment: the reads and writes that miss together share one load, which reads the
 centroids as RowBinary straight into a matrix. The token is drawn by the serve that
 writes the row: an erasure of a namespace deletes its state rows with its generations,
@@ -2806,8 +2806,10 @@ fact statement then ranks those keys' live heads in `memory_embeddings`, as for 
 **Dead rows.** A copy row whose version is not its key's servable head, or whose chunk
 row is not live, is dead: a revised version stays in its old cluster until the build
 deletes it, and no read serves it meanwhile, since the base table decides what a
-proposed key serves. A build's fill deletes every dead row; the hourly audit deletes
-them by key once they pass `DEAD_ROWS_SHARE` of the copy
+proposed key serves. A build's fill deletes every dead row before it trains, so no
+centroid is a mean over one; the hourly audit deletes them by key once they pass
+`DEAD_ROWS_SHARE` of the copy, after its walk of the base table, which goes on across
+passes from a cursor the build row keeps
 ([deletes and mutations](#deletes-and-mutations)).
 
 **How content leaves.**
@@ -2829,7 +2831,9 @@ them by key once they pass `DEAD_ROWS_SHARE` of the copy
   chunk index's `purge` row after their delete, as for the graphs. The `ivf` build that
   reads one newer than its start empties its `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
-  rows.
+  rows before it trains, and reads scan the base table until it is `ready` again. It
+  clusters the whole copy again rather than re-centring the clusters the purge touched,
+  since the memory build has no re-centre of single clusters.
 - The build's hourly sweep deletes the copy rows, centroids and `generation` row of a
   namespace whose method has left `ivf`, once no write and no read takes the row it
   replaced.
@@ -3786,8 +3790,11 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   key and former `cid`, a batch at a time, each applied on every replica before the next
   batch reads; a row whose key a cluster already holds is not inserted again. The build
   deletes dead rows by literal key (`vector_copy.delete_dead`), at most
-  `vector_copy.DEAD_BATCH_KEYS` keys a statement, with `lightweight_deletes_sync = 0`: a
-  dead row is a version its writer's own revision replaced, which no read serves. Its
+  `vector_copy.DEAD_BATCH_KEYS` keys a statement, read in key order after the last
+  batch's so no key is named twice: a fill's delete is applied on every replica before
+  the next read, so its training samples none, and the audit's is sent with
+  `lightweight_deletes_sync = 0`. A dead row is a version its writer's own revision
+  replaced, which no read serves. Its
   sweep deletes a namespace that left `ivf` whole, and the `memory_copies.delete` step a
   namespace's rows ([the memory coded copies](#the-memory-coded-copies)).
 

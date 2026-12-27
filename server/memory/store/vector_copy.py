@@ -12,11 +12,13 @@ generation a read may have stopped routing by. The candidate read names the name
 primary key prefix (`org`, `namespace`, `embedding_model`, then `scope` and `set_id`)
 before the probed clusters, so ClickHouse reads only their granules.
 
-A row a revision or a tombstone replaced stays in its cluster until the build's audit
-deletes it by key (`dead_keys`, `delete_dead`), with `lightweight_deletes_sync = 0`: the
-keyed read of the base table's live heads drops what such a row proposes meanwhile.
-Every other delete here is synchronous, so the next read of the build no longer finds
-the rows it named.
+A row a revision or a tombstone replaced stays in its cluster until the build deletes it
+by key (`dead_keys`, `delete_dead`): the keyed read of the base table's live heads drops
+what such a row proposes meanwhile. The dead keys are read in key order after the last
+batch's, so no delete names a key twice whether or not the one before was applied yet.
+A fill's delete is applied before it returns, so the training after it samples no dead
+row; the audit's with `lightweight_deletes_sync = 0`. Every other delete here is
+synchronous, so the next read of the build no longer finds the rows it named.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ _OF_SOURCE = "org = {org:String} AND namespace = {ns:String}"
 # The keys of the dead-row audit one read returns, and one delete names at most.
 # not a setting: it bounds a statement (`DEAD_BATCH_KEYS` keys of five columns)
 DEAD_BATCH_KEYS: Final = 10_000
+# What the audit's dead-row delete is sent with: applied after it answers.
+_UNSYNCED: Final = {"lightweight_deletes_sync": 0}
 # What the build's reads of a copy allow, as a fill does.
 _BUILD_READ: Final = {"max_execution_time": FILL_SECONDS}
 _SAMPLE_ROW: Final = (("cid", "<u4"), ("v", ch_stream.VECTOR))
@@ -80,7 +84,7 @@ class Copy(NamedTuple):
     exact_neighbours: str
     # The copy's rows and its dead rows, in one read.
     counts: str
-    # The dead rows' keys, and their delete.
+    # The dead rows' keys in key order after `{after}`, and their delete.
     dead_keys: str
     delete_dead: str
     # The namespace's rows of every model, and their delete.
@@ -153,6 +157,8 @@ _FACT_LIVE = (
     f"WHERE {_OF_SOURCE} AND {fact_index._SERVABLE}"
 )
 _FACT_DEAD = f"({_VERSION}) NOT IN ({_FACT_LIVE})"
+# A dead row's key within its scope.
+_FACT_DEAD_KEY = "agent, user_id, session_id, memory_key, version"
 _FACT_HASH = f"cityHash64({_FACT_KEY}, {{seed:UInt64}})"
 
 FACTS: Final = Copy(
@@ -210,16 +216,14 @@ FACTS: Final = Copy(
         f"WHERE {_OF_COPY} {_settings(SOURCE_SETTINGS)}"
     ),
     dead_keys=(
-        f"SELECT agent, user_id, session_id, memory_key, version FROM {COPY_TABLE} "
-        f"WHERE {_OF_COPY} AND scope = {{scope:String}} AND {_FACT_DEAD} "
-        "GROUP BY agent, user_id, session_id, memory_key, version "
+        f"SELECT {_FACT_DEAD_KEY} FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} "
+        f"AND ({_FACT_DEAD_KEY}) > {{after:Tuple(String, String, String, String, UInt64)}} "
+        f"AND {_FACT_DEAD} GROUP BY {_FACT_DEAD_KEY} ORDER BY {_FACT_DEAD_KEY} "
         f"LIMIT {DEAD_BATCH_KEYS} {_settings(SOURCE_SETTINGS)}"
     ),
     delete_dead=(
         f"DELETE FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} "
-        "AND (agent, user_id, session_id, memory_key, version) IN "
-        "{dead:Array(Tuple(String, String, String, String, UInt64))} "
-        "SETTINGS lightweight_deletes_sync = 0"
+        f"AND ({_FACT_DEAD_KEY}) IN {{dead:Array(Tuple(String, String, String, String, UInt64))}}"
     ),
     held=(
         f"SELECT count() AS n FROM {COPY_TABLE} "
@@ -339,14 +343,15 @@ CHUNKS: Final = Copy(
         f"WHERE {_OF_COPY} {_settings(SOURCE_SETTINGS)}"
     ),
     dead_keys=(
-        f"SELECT {_CHUNK_KEY_SELECT} FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND {_CHUNK_DEAD} "
+        f"SELECT {_CHUNK_KEY_SELECT} FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} "
+        f"AND ({_CHUNK_KEY}) > {{after:{_CHUNK_KEY_TYPE}}} AND {_CHUNK_DEAD} "
         "GROUP BY session_id, chunk_index, content_sha256, created_at "
+        "ORDER BY session_id, chunk_index, sha, version "
         f"LIMIT {DEAD_BATCH_KEYS} {_settings(SOURCE_SETTINGS)}"
     ),
     delete_dead=(
         f"DELETE FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} "
-        f"AND ({_CHUNK_KEY}) IN {{dead:Array({_CHUNK_KEY_TYPE})}} "
-        "SETTINGS lightweight_deletes_sync = 0"
+        f"AND ({_CHUNK_KEY}) IN {{dead:Array({_CHUNK_KEY_TYPE})}}"
     ),
     held=(
         f"SELECT count() AS n FROM {CHUNK_COPY_TABLE} "
@@ -709,11 +714,22 @@ async def counts(copy: Copy, org: str, namespace: str, *, model: str) -> dict[st
 
 
 async def dead_keys(
-    copy: Copy, org: str, namespace: str, *, model: str, scope: str
+    copy: Copy,
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    after: tuple[Any, ...] | None = None,
 ) -> list[tuple[Any, ...]]:
-    """Up to `DEAD_BATCH_KEYS` keys of the scope's dead rows: for `memory_ivf` (agent,
-    user, session, key, version) of the scope, for `memory_chunk_ivf` its chunk key."""
-    params = {**_ns(org, namespace, model), **({"scope": scope} if copy is FACTS else {})}
+    """Up to `DEAD_BATCH_KEYS` keys of the scope's dead rows in key order, after the key
+    `after` (from the first with None): for `memory_ivf` (agent, user, session, key,
+    version) of the scope, for `memory_chunk_ivf` its chunk key."""
+    if after is None:  # below every key: no memory key and no content hash is empty
+        after = ("", "", "", "", 0) if copy is FACTS else ("", 0, "", 0)
+    params = {**_ns(org, namespace, model), "after": after}
+    if copy is FACTS:
+        params["scope"] = scope
     with statement_timeout(FILL_SECONDS):
         rows = await _default_client().query_all(
             copy.dead_keys, params=params, settings=_BUILD_READ
@@ -740,16 +756,18 @@ async def delete_dead(
     model: str,
     scope: str,
     keys: Sequence[tuple[Any, ...]],
+    wait: bool,
 ) -> None:
     """Delete the scope's dead rows by key: the writer's own housekeeping of versions its
-    revisions replaced, applied after it answers."""
+    revisions replaced. With `wait` applied before it returns, else after it answers."""
     if not keys:
         return
     params = {**_ns(org, namespace, model), "dead": list(keys)}
     if copy is FACTS:
         params["scope"] = scope
+    sql = copy.delete_dead if wait else f"{copy.delete_dead} {_settings(_UNSYNCED)}"
     with statement_timeout(FILL_SECONDS):
-        await _default_client().execute(copy.delete_dead, params=params)
+        await _default_client().execute(sql, params=params)
 
 
 async def holds(copy: Copy, org: str, namespace: str) -> bool:

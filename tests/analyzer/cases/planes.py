@@ -1049,7 +1049,8 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespace's rows and of those a search's identity terms keep; the build's back-fill
     count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
     recall sample and exact neighbours; the count of the dead rows, their keys and their
-    delete by key; and the sweep's reads and delete of a namespace's rows."""
+    delete by key, applied before it returns or after; and the sweep's reads and delete
+    of a namespace's rows."""
     from server.memory.store import vector_copy as C
 
     facts = c["copy"] == "facts"
@@ -1097,7 +1098,8 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.counts(copy, ORG, NS, model=MODEL)
     await C.dead_keys(copy, ORG, NS, model=MODEL, scope="private")
     dead = [key[1:6]] if facts else [key]
-    await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead)
+    for wait in (True, False):
+        await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead, wait=wait)
     await C.holds(copy, ORG, NS)
     await C.namespaces(copy)
     await C.delete_namespace(copy, ORG, NS)

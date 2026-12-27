@@ -134,8 +134,8 @@ stopped serving, and its row stays `failed`. A move whose row a graph turn that 
 state before the set wrote over is queued again from the `method` row, the scan serving
 until its check passes (`lost_move`). An `ivf` row is otherwise not turned off: its
 build owns the `build` row, and begins only from none, `off` or its own on the documents
-plane, from any row but a move's on a plane that checks none (the memory scopes'), whose
-graph the hourly sweep drops once the `ivf` build's row has replaced it (`_clustered`).
+plane, and from any row on a plane that checks no move (the memory scopes'), whose graph
+the hourly sweep drops once the `ivf` build's row has replaced it (`_clustered`).
 Every other plane turns a method row that asks for no graph `off` whatever its `build`
 row says.
 
