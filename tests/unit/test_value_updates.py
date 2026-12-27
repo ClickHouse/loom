@@ -111,6 +111,56 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
         ),
         ("The retry limit changed from 12 for billing to {} for shipping", "40", "20"),
         (
+            "The retry delay is {}ms in production. This applies to billing. The retry policy is off in staging. It applies to billing",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms in production for billing. The retry policy is off in staging for billing",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms for billing in production. The retry policy is off in staging for billing",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay for billing is {}ms in production. The retry policy for billing is off in staging",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms. This applies to billing. The retry policy is off. This applies to shipping",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms in production for billing.api. The retry policy is off for billing.worker",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms. It applies to billing.api. The retry policy is off. That applies to billing.worker",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms in prod.east for billing/api. The retry policy is off for billing/worker",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay for billing.api is {}ms. The retry policy for billing.worker is off",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms for billing:api. The retry policy is off for billing:worker",
+            "1",
+            "2",
+        ),
+        (
             "The retry delay is {}ms in production for billing. The retry policy is off for shipping",
             "1",
             "2",

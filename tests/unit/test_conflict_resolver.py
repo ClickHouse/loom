@@ -2531,6 +2531,38 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry policy was on for billing. It is now off for shipping.",
         ),
         (
+            "The retry delay is 1ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
+            "The retry delay is 2ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing. The retry policy is off in staging for billing.",
+            "The retry delay is 2ms in production for billing. The retry policy is off in staging for billing.",
+        ),
+        (
+            "The retry delay is 1ms for billing in production. The retry policy is off in staging for billing.",
+            "The retry delay is 2ms for billing in production. The retry policy is off in staging for billing.",
+        ),
+        (
+            "The retry delay for billing is 1ms in production. The retry policy for billing is off in staging.",
+            "The retry delay for billing is 2ms in production. The retry policy for billing is off in staging.",
+        ),
+        (
+            "The retry delay is 1ms. This applies to billing. The retry policy is off. This applies to shipping.",
+            "The retry delay is 2ms. This applies to billing. The retry policy is off. This applies to shipping.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing.api. The retry policy is off for billing.worker.",
+            "The retry delay is 2ms in production for billing.api. The retry policy is off for billing.worker.",
+        ),
+        (
+            "The retry delay is 1ms. It applies to billing.api. The retry policy is off. That applies to billing.worker.",
+            "The retry delay is 2ms. It applies to billing.api. The retry policy is off. That applies to billing.worker.",
+        ),
+        (
+            "The retry delay is 1ms in prod.east for billing/api. The retry policy is off for billing/worker.",
+            "The retry delay is 2ms in prod.east for billing/api. The retry policy is off for billing/worker.",
+        ),
+        (
             "The retry delay is 1ms in production for billing. The retry policy is off for shipping.",
             "The retry delay is 2ms in production for billing. The retry policy is off for shipping.",
         ),

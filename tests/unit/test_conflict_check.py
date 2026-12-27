@@ -1687,6 +1687,26 @@ async def test_a_measurement_keeps_its_history_between_shared_sentences(
     ("first", "second"),
     [
         (
+            "The retry delay is 1ms in production. This applies to billing. The retry policy is off in production for billing.",
+            "The retry delay is 1ms, down from 2ms in production. This applies to billing. The retry policy is off in production for billing.",
+        ),
+        (
+            "The retry delay is 1ms for billing in production. The retry policy is off in production for billing.",
+            "The retry delay is 1ms, down from 2ms for billing in production. The retry policy is off in production for billing.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing. The retry policy is off for billing in production.",
+            "The retry delay is 1ms, down from 2ms in production for billing. The retry policy is off for billing in production.",
+        ),
+        (
+            "The retry delay is 1ms at station 1 for billing:api. The retry policy is off for billing:api at station 1.",
+            "The retry delay is 1ms, down from 2ms at station 1 for billing:api. The retry policy is off for billing:api at station 1.",
+        ),
+        (
+            "The retry delay is 1ms at station 1 for api-1/sync.v1. The retry policy is off for api-1/sync.v1 at station 1.",
+            "The retry delay is 1ms, down from 2ms at station 1 for api-1/sync.v1. The retry policy is off for api-1/sync.v1 at station 1.",
+        ),
+        (
             "The retry limit is now 40. It was 12.",
             "The retry limit is now 40. It was 20.",
         ),
@@ -1720,6 +1740,24 @@ async def test_the_current_reading_agrees_across_different_histories(
     result = await _check(new, memory_key="records/next", resolved_policy=policy)
     assert result.verdict == ("duplicate" if distance == 0.01 else "clear")
     assert not result.review
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize(
+    "change", ["is 40ms, up from 12ms", "changed from 12ms to 40ms", "is now 40ms. It was 12ms"]
+)
+@pytest.mark.parametrize("limit", ["12ms", "40ms"])
+async def test_a_shared_scoped_opening_does_not_hide_a_new_delay(
+    env: NS, reverse: bool, policy: str, change: str, limit: str
+) -> None:
+    intro = "The timeout is 1ms, down from 2ms. This applies to billing. The retry delay "
+    first, second = f"{intro}is {limit}.", f"{intro}{change}."
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, 0.01)]
+    result = await _check(new, memory_key="records/next", resolved_policy=policy)
+    assert result.verdict == ("duplicate" if limit == "40ms" else "conflict")
+    assert result.review == (limit != "40ms")
 
 
 @pytest.mark.parametrize("station", ["5", "−5"])

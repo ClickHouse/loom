@@ -421,7 +421,12 @@ def _unit(value: str) -> str:
 
 
 _SENTENCE_GAP = re.compile(r"(?<=[.!?])\s+")
-_APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
+# Leave later sentences for the next match. A single note can assign
+# its readings to different services in separate sentences.
+_APPLIES = re.compile(
+    rf"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+?)(?={_SENTENCE_GAP.pattern}|$)",
+    re.I | re.M,
+)
 
 
 _FOLLOWUP_RESET = re.compile(
@@ -454,7 +459,7 @@ def _ambiguous_change(text: str, peer: str = "") -> bool:
     start = _shared_intro(text[: change.start()], peer)[0] if peer else 0
     end = len(statement)
     if applies := _APPLIES.match(text, end):
-        end = applies.start("scope") + len(first_statement(applies["scope"]))
+        end = applies.end("scope")
     tail = text[end:]
     if tail and peer.endswith(text[end - 1 :]):
         if _REVERSAL.search(_FOLLOWUP_RESET.sub(r"\1", tail)):
@@ -612,20 +617,32 @@ def _service_name(scope: str) -> str:
     return " ".join(_symbol_case(scope, prose=True).split())
 
 
+def _applied_targets(text: str) -> Iterator[str]:
+    """In “1ms in production. This applies to billing”, both qualifiers
+    name the target. Look back only as far as the last such clause."""
+    start = 0
+    for match in _APPLIES.finditer(text):
+        site = _TRAILING_SITE.search(text, start, match.start() - 1)
+        scope = match["scope"].rstrip(".!?")
+        yield _service_name(scope + (site["site"] if site else ""))
+        start = match.end()
+
+
 def multiple_targets(text: str) -> bool:
     """A decision about one reading or service cannot retire a whole record."""
     if _compound_site(text):
         return True
+    targets = set(_applied_targets(text))
+    if len(targets) > 1:
+        return True
     if not (mention := _FOR_WORD.search(text)):
         return False
-    applies = _APPLIES.search(text)
-    if not applies and not _FOR_WORD.search(text, mention.end()):
+    if not targets and not _FOR_WORD.search(text, mention.end()):
         return False
-    targets = {_service_name(m["scope"]) for m in _VALUE_SERVICE.finditer(text)}
-    targets.update(_service_name(m["scope"]) for m in _SERVICE_BEFORE_VALUE.finditer(text))
-    targets.update(_service_name(m["scope"]) for m in _SERVICE_AFTER_SITE.finditer(text))
-    if applies:
-        targets.add(_service_name(first_statement(applies["scope"]).rstrip(".!?")))
+    for pattern in (_SERVICE_BEFORE_VALUE, _SERVICE_AFTER_VALUE):
+        targets.update(
+            _service_name(m["scope"] + (m["site"] or "")) for m in pattern.finditer(text)
+        )
     return len(targets) > 1
 
 
@@ -783,7 +800,7 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     if suffix:
         # A repeated “This applies to ...” can name the service again.
         if applies and (inline := _FOR_TARGET.search(value.rstrip(".!?"))):
-            scope = first_statement(applies["scope"]).rstrip(".!?")
+            scope = applies["scope"].rstrip(".!?")
             if _service_name(inline["scope"]) == _service_name(scope):
                 value = value[: inline.start()]
         value = value.rstrip(".!?") + suffix
@@ -1004,6 +1021,10 @@ def _compound_site(text: str) -> bool:
             continue
         # A previous reading of this station belongs to the same claim.
         current, _ = _stated_values(claim.rstrip(" .!?"))
+        # The punctuation and digits in a service identifier are not readings.
+        if service := _FOR_TARGET.search(current):
+            if re.fullmatch(_SERVICE_WORD, service["scope"]):
+                current = current[: service.start()]
         if len(_READING_FIELD.findall(current)) > 1:
             return True
         amounts = len(_VALUE_RE.findall(current))
@@ -1031,8 +1052,12 @@ _CONTEXT = re.compile(
 )
 
 
+# A separator inside an identifier belongs to the service. A final
+# period still ends a sentence.
+_SERVICE_WORD = r"[\w-]+(?:[./:][\w-]+)*"
 _FOR_SERVICE = (
-    r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for|instead\s+of)\b)[\w-]+){0,7})"
+    rf"\s+for\s+(?P<scope>(?=[^\W\d_]){_SERVICE_WORD}"
+    rf"(?:\s+(?!(?:to|is|are|for|instead\s+of)\b){_SERVICE_WORD}){{0,7}})"
 )
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
 _FOR_WORD = re.compile(r"\bfor\b", re.I)
@@ -1041,17 +1066,22 @@ _VALUE_SERVICE = re.compile(
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
-# In “1ms in production for billing” the environment qualifies the
-# reading. The service still counts when checking the whole record.
-_SERVICE_AFTER_SITE = re.compile(
-    rf"(?:{_SERVICE_VALUE.pattern})\s+(?!for\b){VALUE_QUALIFIER}"
-    rf"(?:\s+(?!(?:for|to|and|but)\b)[\w-]+){{1,8}}{_FOR_SERVICE}"
+# Compare the service and its site together in either order.
+_SERVICE_SITE = (
+    rf"(?P<site>\s+(?!for\b){VALUE_QUALIFIER}"
+    rf"(?:\s+(?!(?:for|to|and|but)\b){_SERVICE_WORD}){{1,8}})"
+)
+_TRAILING_SITE = re.compile(rf"{_SERVICE_SITE}\Z", re.I)
+# Match the entire span once. In “1ms at station 1 for billing”, the
+# station number must not start a second match without the location.
+_SERVICE_AFTER_VALUE = re.compile(
+    rf"(?:{_SERVICE_VALUE.pattern}){_SERVICE_SITE}?{_FOR_SERVICE}"
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
 _SERVICE_BEFORE_VALUE = re.compile(
     rf"{_FOR_SERVICE}(?=\s+(?:{_MEASURE_VERB}|{_CHANGE_PREFIX}|(?:was|were)\s+)"
-    rf"{_SERVICE_VALUE.pattern})",
+    rf"{_SERVICE_VALUE.pattern}{_SERVICE_SITE}?)",
     re.I,
 )
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
@@ -1105,9 +1135,8 @@ def _split_target(text: str) -> tuple[str, str]:
         body, scope = _inline_target(_with_target(text))
         if scope:
             return body, scope
-    target = first_statement(match["scope"])
-    body = text[: match.start()] + text[match.start("scope") + len(target) :]
-    return body, _service_name(target.rstrip(".!?"))
+    body = text[: match.start()] + text[match.end("scope") :]
+    return body, _service_name(match["scope"].rstrip(".!?"))
 
 
 def _without_shared_target(a: str, b: str) -> tuple[str, str]:
@@ -1123,8 +1152,13 @@ def _shared_intro(a: str, b: str, *, for_review: bool = False) -> tuple[int, int
     “applies to” clause with the measurement it qualifies."""
     i = j = 0
     for x, y in zip(_SENTENCE_GAP.finditer(a), _SENTENCE_GAP.finditer(b), strict=False):
-        if _APPLIES.match(a, x.start()) or _APPLIES.match(b, y.start()):
-            break
+        left_scope = _APPLIES.match(a, x.start())
+        right_scope = _APPLIES.match(b, y.start())
+        if left_scope or right_scope:
+            if not left_scope or not right_scope or left_scope["scope"] != right_scope["scope"]:
+                break
+            # Compare the two statements together at the next boundary.
+            continue
         if a[i : x.end()] != b[j : y.end()]:
             if not for_review:
                 break
