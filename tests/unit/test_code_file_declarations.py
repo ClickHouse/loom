@@ -690,6 +690,104 @@ async def test_too_many_declarations_skip_the_graph_read(connected, monkeypatch)
     repo.edges_for_symbols.assert_not_awaited()
 
 
+def _extra_callers(repo, count, *, tied=False):
+    rows, _ = repo.outline_rows_for_paths.return_value
+    for _ in range(count):
+        name = f"other{len(rows[ROOT])}"
+        row = {
+            **rows[ROOT][0],
+            "qualified_name": f"entry::{name}",
+            "name": name,
+            "symbol_id": name,
+        }
+        rows[ROOT].append(row)
+        if tied:
+            rows[ROOT].append({**row, "tier": "scip"})
+
+
+@pytest.mark.parametrize("count", [2560, 3500, 3501])
+async def test_sparse_links_can_spend_seven_reads_on_edges(connected, count):
+    repo, edge = connected
+    _extra_callers(repo, count - 2)
+    repo.edges_for_symbols.side_effect = [[edge]] + [[]] * 6
+    out = await _call(include_declarations=True, include_links=True)
+    if count > 3500:
+        assert all("links" not in f and f["declarations"] for f in out.files)
+        repo.edges_for_symbols.assert_not_awaited()
+        return
+    batches = [c.args[2] for c in repo.edges_for_symbols.await_args_list]
+    assert max(map(len, batches)) <= 500 and sum(map(len, batches)) == count
+    assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert repo.chunk_tag_owners.await_count == 1
+
+
+async def test_optional_ties_do_not_expand_an_ordinary_four_batch_graph(connected, monkeypatch):
+    repo, edge = connected
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
+    _extra_callers(repo, 2)
+    _extra_callers(repo, 1, tied=True)
+    repo.edges_for_symbols.side_effect = [[edge], [], [], []]
+    repo.chunk_tag_owners.side_effect = [[r] for r in repo.chunk_tag_owners.return_value]
+    out = await _call(include_declarations=True, include_links=True)
+    assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert repo.edges_for_symbols.await_count == 4
+
+
+async def test_more_endpoints_than_owner_slots_skips_verification(connected, monkeypatch):
+    repo, edge = connected
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 2)
+    _extra_callers(repo, 11)
+    other = {**edge, "from_symbol_id": "other1", "from_qualified_name": "entry::other1"}
+    repo.edges_for_symbols.side_effect = [[edge, other]] + [[]] * 6
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in f and f["declarations"] for f in out.files)
+    repo.chunk_tag_owners.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("callers", "retry_at", "sent", "owner_batches", "linked"),
+    [
+        (5, 1, 8, 2, True),
+        (6, 0, 8, 2, True),
+        (6, 1, 7, 0, False),
+        (6, 8, 8, 2, False),
+        (7, 0, 7, 0, False),
+        (7, 7, 7, 0, False),
+    ],
+)
+async def test_file_link_reads_reserve_owners_and_charge_retries(
+    connected, monkeypatch, callers, retry_at, sent, owner_batches, linked
+):
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from tests.unit.test_ch_client_hygiene import _NET, _client, _FakeAsync
+
+    repo, edge = connected
+    _extra_callers(repo, callers - 2)
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
+    monkeypatch.setattr(file_links, "_SECONDS", 10)
+    plan = {"SELECT": [None] * (retry_at - 1) + [OperationalError(_NET)]} if retry_at else {}
+    client = _client(monkeypatch, _FakeAsync(plan=plan))
+
+    async def edges(org, ns, ids, **kwargs):
+        await client.query_all("SELECT 1")
+        return [edge] if ids == ["start"] else []
+
+    async def owners(org, ns, ids, model):
+        await client.query_all("SELECT 2")
+        return [r for r in repo.chunk_tag_owners.return_value if r["symbol_id"] in ids]
+
+    repo.edges_for_symbols.side_effect = edges
+    repo.chunk_tag_owners.side_effect = owners
+    out = await _call(include_declarations=True, include_links=True)
+    assert sum(len(driver.calls) for driver in client.fakes) == sent
+    assert repo.chunk_tag_owners.await_count == owner_batches
+    if linked:
+        assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    else:
+        assert all("links" not in f and f["declarations"] for f in out.files)
+
+
 @pytest.mark.parametrize("repair", [False, True])
 async def test_graph_reads_end_before_the_publication_check(connected, repair):
     repo, edge = connected
