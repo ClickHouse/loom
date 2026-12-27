@@ -455,6 +455,49 @@ async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() 
         )
 
 
+async def test_a_chunk_keeps_its_vector_when_symbol_ownership_changes() -> None:
+    import uuid
+
+    from server.code.app.index.ingest_chunks import diff_chunks, rewritten_chunks
+    from server.settings import settings
+
+    org, ns, path, model = unique_org("chunk-owner"), "code-owner", "src/value.py", "test"
+    cid = str(uuid.uuid4())
+    row = build_row(
+        "code_chunks",
+        org=org,
+        namespace=ns,
+        path=path,
+        chunk_id=cid,
+        embedding_model=model,
+        kind="function",
+        scope="value",
+        content="def value(): return 0",
+        start_line=1,
+        end_line=1,
+        symbol_ids=["old"],
+        indexed_commit=HEAD,
+        embedding=[0.5] * settings.embedding_dim,
+        embedding_dim=settings.embedding_dim,
+    )
+    async with _repo() as repo:
+        await repo.insert_rows("code_chunks", [row])
+        (before,) = await repo.chunks_full_by_ids(org, ns, path, model, [cid])
+        batch = await repo.live_chunk_index_for_paths(org, ns, [path], model)
+        spans = [(cid, 1, 1, "function", [], ["new"])]
+        diff = diff_chunks(batch[path], spans, HEAD)
+        changed, gone = await rewritten_chunks(repo, org, ns, path, model, diff)
+        assert len(changed) == 1 and not gone and not diff.new
+        await repo.insert_rows("code_chunks", changed)
+
+        (after,) = await repo.chunks_full_by_ids(org, ns, path, model, [cid])
+        assert after["version"] > before["version"]
+        assert after == before | {"version": after["version"], "symbol_ids": ["new"]}
+        live = await repo.live_chunk_index_for_path(org, ns, path, model)
+        assert live[0]["symbol_ids"] == ["new"]
+        assert not diff_chunks(live, spans, HEAD).moved
+
+
 async def test_an_edit_retains_declarations_at_a_verified_revision() -> None:
     from server.code.app import file_declarations
     from server.code.app.index.ingest import ingest_file

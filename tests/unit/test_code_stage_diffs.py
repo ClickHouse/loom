@@ -262,11 +262,11 @@ def test_diff_chunks_names_new_moved_and_gone() -> None:
         live("gone", 25, 30, kind="function"),
     ]
     spans = [
-        ("kept", 1, 4, "function", ()),
-        ("fresh", 5, 5, "comment_block", ()),
-        ("shifted", 7, 10, "function", ()),
-        ("refiled", 11, 20, "function", ()),
-        ("unkinded", 22, 23, "other", ()),
+        ("kept", 1, 4, "function", (), ()),
+        ("fresh", 5, 5, "comment_block", (), ()),
+        ("shifted", 7, 10, "function", (), ()),
+        ("refiled", 11, 20, "function", (), ()),
+        ("unkinded", 22, 23, "other", (), ()),
     ]
     # `refiled` keeps its span and changes kind; a live row read without a kind takes
     # the chunk's own, so `unkinded` is kept
@@ -301,9 +301,9 @@ def test_diff_chunks_re_versions_a_kept_chunk_whose_doc_rows_the_report_adds() -
         },
     ]
     spans = [
-        ("doc", 2, 4, "function", [1, 2]),
-        ("same", 6, 8, "function", [1, 2]),
-        ("plain", 10, 11, "function", ()),
+        ("doc", 2, 4, "function", [1, 2], ()),
+        ("same", 6, 8, "function", [1, 2], ()),
+        ("plain", 10, 11, "function", (), ()),
     ]
     assert diff_chunks(existing, spans, _NEW) == ChunkDiff(
         new=[], moved={"doc": _span(2, 4, (1, 2))}, gone=[]
