@@ -1041,6 +1041,34 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
         ("The altitude went from 800 ft to 1100 ft.", "The altitude went from 900 ft to 1100 ft."),
         ("The batch size went from 1200 to 1600.", "The batch size went from 1300 to 1600."),
         ("The cost went from 830 USD to 1230 USD.", "The cost went from 930 USD to 1230 USD."),
+        (
+            "The retry delay is 40ms, up from 12ms at station 1.",
+            "The retry delay is 40ms at station 1.",
+        ),
+        (
+            "The retry delay was 12 ms, now 40 ms at station 1.",
+            "The retry delay is 40 ms at station 1.",
+        ),
+        (
+            "The retry delay is 40 ms, previously 12 ms in production.",
+            "The retry delay is 40 ms in production.",
+        ),
+        (
+            "The retry delay was 12 s, now 40 s in production.",
+            "The retry delay is 40 s in production.",
+        ),
+        (
+            "The retry delay went from 12 ms to 40 ms in production.",
+            "The retry delay is 40 ms in production.",
+        ),
+        (
+            "The retry delay is 40ms, up from 12ms at station −1.",
+            "The retry delay is 40ms at station −1.",
+        ),
+        (
+            "The retry delay is 40 ms, up from 12 ms on server 1.",
+            "The retry delay is 40 ms on server 1.",
+        ),
         ("The latency went from 800 ms to 1100 ms.", "The latency went from 900 ms to 1100 ms."),
     ],
 )

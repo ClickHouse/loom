@@ -1518,6 +1518,12 @@ async def test_an_unrelated_verdict_cannot_clear_changes_to_the_same_attribute(
         ("ms", "on server 1"),
         ("ms", "at station 1"),
         ("ms", "in staging for billing"),
+        (" s", "in production"),
+        (" min", "in production"),
+        (" %", "in production"),
+        (" ms", "at station 1"),
+        ("ms", "at sensor 2"),
+        (" ms", "on server 1"),
         ("s", "during import"),
         ("s", "after startup"),
         ("s", "before shutdown"),
@@ -1525,11 +1531,22 @@ async def test_an_unrelated_verdict_cannot_clear_changes_to_the_same_attribute(
         ("ms", "with retries"),
     ],
 )
+@pytest.mark.parametrize(
+    "change",
+    [
+        "changed from 12{unit} to 40{unit}",
+        "was 12{unit}, now 40{unit}",
+        "went from 12{unit} to 40{unit}",
+        "used to be 12{unit}. It is now 40{unit}",
+        "is 40{unit}, up from 12{unit}",
+        "is 40{unit}, previously 12{unit}",
+    ],
+)
 async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
-    row_env: NS, reverse: bool, linked: bool, verdict: str, unit: str, qualifier: str
+    row_env: NS, reverse: bool, linked: bool, verdict: str, unit: str, qualifier: str, change: str
 ) -> None:
     first = f"The retry delay is 40{unit} {qualifier}."
-    second = f"The retry delay changed from 12{unit} to 40{unit} {qualifier}."
+    second = f"The retry delay {change.format(unit=unit)} {qualifier}."
     _pair_values(row_env, *((first, second) if reverse else (second, first)))
     if linked:
         row_env.mem.conflict_with = ["m2"]

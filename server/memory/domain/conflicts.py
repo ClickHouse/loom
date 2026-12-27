@@ -479,10 +479,16 @@ def _interval(m: re.Match[str]) -> bool:
 def _same_attribute(m: re.Match[str]) -> bool:
     """“It is now ready” can follow either verdict on a report."""
     old = m["old"]
-    new = _CURRENT_VALUE.match(m.string, m.end())
-    if not new or not _VALUE_END.match(m.string, new.end()):
-        return False
-    current = new[0].removesuffix(" again")
+    amount = _measurement_at(m.string, m.end())
+    if amount and _QUALIFIER.match(m.string, amount.end()):
+        # “Was 12 ms, now 40 ms in production” keeps the environment
+        # in the claim, outside the amount used to compare units.
+        current = amount[0]
+    else:
+        new = _CURRENT_VALUE.match(m.string, m.end())
+        if not new or not _VALUE_END.match(m.string, new.end()):
+            return False
+        current = new[0].removesuffix(" again")
     # After excluding intervals, both “was 12, now 40ms” and “went
     # from 12 to 40ms” can put the unit on the second number alone.
     attribute = m["subject"] if m.re is _CHANGE_FROM else None
@@ -674,6 +680,17 @@ def _trailing_target(text: str) -> tuple[str, str]:
             return text, ""
         if _SERVICE_VALUE.fullmatch(amount):
             return body, text[len(body) :]
+    # In “40 ms, up from 12 ms at station 1” the station locates
+    # the reading. Keep it after comparing the two measurements.
+    if reading := _QUALIFIED_MEASURE.search(text):
+        context = reading["context"]
+        body = text[: reading.start("context")]
+        if (
+            _QUALIFIER.match(context)
+            and (history := _HISTORY_END.search(body))
+            and _same_measure_or_state(body[: history.start()], history["previous"])
+        ):
+            return body, context
     return text, ""
 
 
@@ -958,7 +975,7 @@ def _compound_site(text: str) -> bool:
         if not count or not _READING.search(claim):
             continue
         # A previous reading of this station belongs to the same claim.
-        current, _ = _stated_values(claim)
+        current, _ = _stated_values(claim.rstrip(" .!?"))
         if len(_VALUE_RE.findall(current)) > 1 or len(_READING_FIELD.findall(current)) > 1:
             return True
     return False
