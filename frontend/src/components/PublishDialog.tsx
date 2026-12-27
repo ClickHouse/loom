@@ -8,9 +8,8 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { confirmDisclosure, DISCLOSURE_GONE, previewDisclosure, type DisclosurePreview } from "../api/labels";
-import { Skeleton } from "./Skeleton";
 import { toast } from "./Toast";
-import { Alert } from "./ui";
+import { Alert, Loading } from "./ui";
 import { BusyButton } from "./ui/BusyButton";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { humanizeError } from "../lib/errorWords";
@@ -112,7 +111,7 @@ export function PublishDialog({
         {error !== null && (
           <Alert role="alert" state="danger" text={humanizeError(error, { read: preview === null })} />
         )}
-        {preview === null && error === null && <Skeleton className="h-16 w-full" />}
+        {preview === null && error === null && <Loading label="Loading preview" />}
         {preview !== null && (
           <>
             <p className="m-0 text-sm">
