@@ -11,7 +11,7 @@ from server.auth import service_accounts
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
 from server.knowledge.app import session_reach as app
-from server.knowledge.domain.session_reach import reach_from_rows, reach_sql
+from server.knowledge.domain.session_reach import pg_reach_sql, reach_from_rows, reach_sql
 from server.knowledge.store import conversations as conversation_repo
 from server.memory.app.provenance import session_owner
 from server.settings import settings
@@ -101,6 +101,22 @@ def test_reach_sql_binds_arrays_and_adds_retention_only_with_a_window() -> None:
     assert "transform" not in reach_sql(reach, {})
     open_reach = _reach([_row("team")], ["team"])
     assert "transform" not in reach_sql(open_reach, {}, time_column="ts")
+
+
+def test_pg_reach_sql_binds_the_arrays_reach_sql_binds_after_the_statements_own() -> None:
+    """The Postgres predicate reads the same split as the ClickHouse one: the namespaces
+    where every session is read, those where only the writer list's are, and the list,
+    numbered after the arguments the statement already holds."""
+    reach = _reach([_row("team"), _row("rec", recording=True)], ["team", "rec"])
+    bound: dict[str, Any] = {}
+    reach_sql(reach, bound)
+    args: list[Any] = [ORG]
+    sql = pg_reach_sql(reach, args, namespace="j.namespace", writer="j.owner")
+    assert args == [ORG, bound["reach_everyone"], bound["reach_mine_ns"], bound["reach_writers"]]
+    assert sql == (
+        "(j.namespace = ANY($2::text[]) OR (j.namespace = ANY($3::text[])"
+        " AND j.owner = ANY($4::text[]) AND j.owner <> ''))"
+    )
 
 
 _TURNS = (

@@ -16,6 +16,7 @@ from tests.unit._fake_credentials import (
     PRIVATE_KEY_BLOCK,
     PRIVATE_KEY_LINES,
 )
+from tests.unit.session_reach_fakes import every_session
 
 _PLAIN = "We moved the standup to Thursday mornings and the deploy plan is unchanged."
 
@@ -768,6 +769,7 @@ async def test_literal_completion_counts_a_credential_turn_but_never_shows_it(
         ]
 
     monkeypatch.setattr(le, "fetch_turns_with_literal", fetch)
+    monkeypatch.setattr(le, "session_reach", every_session)
     search = SimpleNamespace(org="o", namespace="n")
     hits = await le.literal_complete(
         search, "How many times did I mention 'Stripe'?", [], max_hits=10, held_out=True

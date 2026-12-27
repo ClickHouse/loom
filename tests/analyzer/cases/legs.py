@@ -1286,12 +1286,37 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The user turns that hold a value a count question names, with and without the
-    turns the ask's probation holds."""
+    """The user turns that hold a value a count question names and that the caller's
+    session reach reads, with and without the turns the ask's probation holds; `asked`
+    names a user in a namespace that keeps its turns for a window."""
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.memory.app.ask_literal_evidence import fetch_turns_with_literal
 
+    asked = c["asked"]
+    # A shared namespace with recording off, with a retention window when asked.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={
+            NS: NamespaceReach(
+                NS,
+                everyone=False,
+                own=False,
+                recording=False,
+                not_before_s=1_700_000_000 if asked else 0,
+                owner_email="",
+            )
+        },
+    )
     await fetch_turns_with_literal(
-        org=ORG, namespace=NS, literal="Chicago", limit=5, held_out=c["held"], ch=ch
+        org=ORG,
+        namespace=NS,
+        literal="Chicago",
+        limit=5,
+        held_out=c["held"],
+        reach=reach,
+        user_id="u1" if asked else None,
+        ch=ch,
     )
 
 
@@ -1876,7 +1901,7 @@ def cases() -> list[Case]:
             "literal_turns",
             "server.memory.app.ask_literal_evidence",
             _literal_turns,
-            {"held": (False, True)},
+            {"held": (False, True), "asked": (False, True)},
         ),
         Case(
             "source_bodies",

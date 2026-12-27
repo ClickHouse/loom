@@ -14,6 +14,7 @@ statement on clickhouse-local and skip without the `clickhouse` binary.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -44,7 +45,7 @@ from server.memory.domain.search_types import RecordParent
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_ask_world import ask_memory, make_env
-from tests.unit.session_reach_fakes import no_directory_rows
+from tests.unit.session_reach_fakes import every_session, everyone, no_directory_rows
 
 # What an evidence row can store: the class the hold reads, a copied class it keeps, a
 # class of text written in Loom, none, and one this build does not know.
@@ -396,12 +397,14 @@ def _said(stored: str, content: str, minute: int = 10) -> dict[str, Any]:
 
 def _literal_rows(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
     """The literal read answers `rows`, less those its statement leaves out when it is
-    handed the hold; the clickhouse-local cases below run that statement."""
+    handed the hold, to a caller who reads every session; the clickhouse-local cases
+    below run that statement."""
 
     async def read(*, held_out: bool, **_: Any) -> list[dict[str, Any]]:
         return [r for r in rows if _stays(r["source_class"], held_out)]
 
     monkeypatch.setattr(le, "fetch_turns_with_literal", read)
+    monkeypatch.setattr(le, "session_reach", every_session)
 
 
 @pytest.mark.parametrize(("stored", "named"), NAMED)
@@ -428,7 +431,13 @@ async def test_the_literal_read_holds_outside_the_version_pick(held: bool) -> No
 
     ch = _Statements()
     await le.fetch_turns_with_literal(
-        org="o", namespace="n", literal="Chicago", limit=5, held_out=held, ch=ch
+        org="o",
+        namespace="n",
+        literal="Chicago",
+        limit=5,
+        held_out=held,
+        reach=everyone("n"),
+        ch=ch,
     )
     pick, outer = ch.sql[0].split("LIMIT 1 BY evidence_id")
     assert "'external'" not in pick
@@ -526,7 +535,7 @@ def _batch(queue_id: str, declared: Any, said: str) -> dict[str, Any]:
 
 
 def _waiting(monkeypatch: pytest.MonkeyPatch, batches: list[dict[str, Any]]) -> None:
-    """The scope has `batches` waiting for extraction."""
+    """The scope has `batches` waiting for extraction, and the caller reads every session."""
 
     async def count(**_: Any) -> int:
         return len(batches)
@@ -536,6 +545,7 @@ def _waiting(monkeypatch: pytest.MonkeyPatch, batches: list[dict[str, Any]]) -> 
 
     monkeypatch.setattr("server.memory.app.pending_disclosure.pending_extraction", count)
     monkeypatch.setattr(pending, "pending_batches", read)
+    monkeypatch.setattr(pending, "session_reach", every_session)
 
 
 @pytest.mark.parametrize(
@@ -908,9 +918,11 @@ async def test_the_deep_pass_holds_a_turn_by_the_class_of_its_latest_version(
 
 
 def _evidence_table(monkeypatch: pytest.MonkeyPatch, *versions: str) -> None:
-    """Literal completion reads a `loom.memory_evidence` that holds `versions`."""
+    """Literal completion reads a `loom.memory_evidence` that holds `versions`, for a
+    caller who reads every session."""
     ch = LocalCH(ddl("memory_evidence"), *versions)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(le, "session_reach", every_session)
 
 
 async def _literal_hits(*, held: bool, max_hits: int = 40) -> list[Any]:
@@ -1024,3 +1036,147 @@ async def test_an_answer_stored_with_the_hold_off_is_keyed_apart_from_an_ask_wit
     assert await ask_shape_sha256(asked, live, scopes, held_out=True) != await ask_shape_sha256(
         asked, live, scopes, held_out=False
     )
+
+
+# ---- the stored answer of an ask that read a turn ------------------------------
+
+_CITED = "She met Samantha on 21 May 2023 [m1]."
+
+
+class _StoredAnswers:
+    """`loom.memory_ask_precedents` and the hash of each memory row a window names: the
+    answers stored, by key, and the one a key reads back."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return [
+            {"namespace": "ns", "memory_key": key, "content_sha256": "a" * 64, "held": 0}
+            for key in (params or {}).get("keys", [])
+        ]
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return self.rows.get((params or {}).get("pk", ""))
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        self.rows.update({r["precedent_key"]: dict(r) for r in rows})
+
+
+def _storing(monkeypatch: pytest.MonkeyPatch) -> _StoredAnswers:
+    """Stored answers are on, over a store whose every read answers: a read that failed
+    would make each answer a fallback's, which is stored for no one."""
+    from server.memory.app.ask.context_blocks import AskKnowledge
+    from server.memory.store import ask_precedents
+
+    stored = _StoredAnswers()
+
+    async def none_waiting(**_: Any) -> int:
+        return 0
+
+    async def no_passages(*_a: Any, **_k: Any) -> AskKnowledge:
+        return AskKnowledge()
+
+    monkeypatch.setattr(ask_precedents, "_default_client", lambda: stored)
+    monkeypatch.setattr(settings, "memory_ask_precedents", True)
+    monkeypatch.setattr("server.memory.app.pending_disclosure.pending_extraction", none_waiting)
+    monkeypatch.setattr("server.memory.app.ask.pipeline.knowledge_passages", no_passages)
+    monkeypatch.setattr("server.memory.app.ask.handler._schedule_cited_used", lambda *a, **k: None)
+    return stored
+
+
+async def _answered(**asked: Any) -> Any:
+    """One whole ask, with the store and reuse tasks it scheduled run."""
+    out = await ask_memory(**asked)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    return out
+
+
+class _RecordsOnRereading:
+    """A model that says the memories do not record the fact until its prompt holds a
+    dated turn, and then answers from it."""
+
+    provider = "fake"
+    model = "fake-llm"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        self.calls.append((system, user))
+        return NS(text=_CITED if "[turn @" in user else _NOT_RECORDED, model=self.model)
+
+    def synth_calls(self) -> list[tuple[str, str]]:
+        return list(self.calls)
+
+
+# Each path an ask reads a raw turn on: what it sets up, the fields of its ask and the
+# text of the turn its model is handed.
+def _order_window(_mp: Any, _env: Any, recalled: list[dict[str, Any]]) -> tuple[dict, str]:
+    recalled.append(_kept_turn(9, "extracted", SAID))
+    return {"query": _ORDER_QUESTION, "observation_date": "2023-01-30"}, SAID
+
+
+def _second_reading(_mp: Any, env: Any, recalled: list[dict[str, Any]]) -> tuple[dict, str]:
+    env.llm = _RecordsOnRereading()
+    recalled.append(_kept_turn(9, "extracted", SAID))
+    return {}, SAID
+
+
+def _literal_turn(monkeypatch: pytest.MonkeyPatch, _env: Any, _recalled: Any) -> tuple[dict, str]:
+    _literal_rows(monkeypatch, [_said("extracted", _FEST)])
+    return {"query": _COUNT_QUESTION}, _FEST
+
+
+def _waiting_turn(monkeypatch: pytest.MonkeyPatch, _env: Any, _recalled: Any) -> tuple[dict, str]:
+    _waiting(monkeypatch, [_batch("q1", None, _CAP_SAID)])
+    return {"query": _CAP_QUESTION}, _CAP_SAID
+
+
+def _deep_pass(_mp: Any, _env: Any, _recalled: Any) -> tuple[dict, str]:
+    return {"depth": "raw"}, SAID
+
+
+@pytest.mark.parametrize(
+    "path",
+    [_order_window, _second_reading, _literal_turn, _waiting_turn, _deep_pass],
+    ids=["order_window", "second_reading", "literal", "waiting", "deep_pass"],
+)
+async def test_an_answer_that_read_a_turn_is_stored_for_no_later_ask(
+    monkeypatch: pytest.MonkeyPatch, recalled: list[dict[str, Any]], path: Any
+) -> None:
+    """A whole ask with stored answers on, over each path an ask reads a raw turn on: the
+    dated turns of an ordering question's window and of the second reading, a turn that
+    holds a value a count question names, a turn of a batch waiting for extraction, and
+    the source turns of the deep pass. Its answer is not stored: a stored answer is keyed
+    by the question and the request's shape, not by whose turns the caller reads. The
+    same question asked again reads its own turns and is answered by the model. Fails
+    when the first answer is stored, or the second ask is served it."""
+    env = make_env(monkeypatch)
+    stored = _storing(monkeypatch)
+    _searched(monkeypatch, [_memory("m1")])
+    fields, turn = path(monkeypatch, env, recalled)
+    asked = {"depth": "excerpt", **fields}
+    first = await _answered(**asked)
+    read = [user for user in _prompts(env) if turn in user]
+    assert first.source == "synthesized" and read
+    assert stored.rows == {}
+    again = await _answered(**asked)
+    assert again.source == "synthesized"
+    assert len([user for user in _prompts(env) if turn in user]) > len(read)
+
+
+async def test_an_answer_that_read_no_turn_is_stored_and_served_to_the_same_question(
+    monkeypatch: pytest.MonkeyPatch, recalled: list[dict[str, Any]]
+) -> None:
+    """A whole ask with stored answers on that reads no raw turn: its answer is stored,
+    and the same question over the same window is served it with no model call."""
+    env = make_env(monkeypatch)
+    stored = _storing(monkeypatch)
+    _searched(monkeypatch, [_memory("m1")])
+    first = await _answered(depth="excerpt")
+    assert first.source == "synthesized" and len(stored.rows) == 1
+    again = await _answered(depth="excerpt")
+    assert (again.source, again.answer) == ("precedent", first.answer)
+    assert len(env.llm.synth_calls()) == 1

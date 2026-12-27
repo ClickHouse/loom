@@ -214,6 +214,21 @@ def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskB
     return answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages)
 
 
+def _read_turns(run: _AskRun, reader: _AskReader, ans: _AskAnswer) -> bool:
+    """Whether the ask read a raw session turn on any of its paths: a batch still waiting
+    for extraction, literal completion, the order window, the not-recorded second reading
+    or the deep pass. Which turns each path reads depends on the caller (its session
+    reach and read scope), so such an answer is the caller's own and is stored as no
+    precedent."""
+    return bool(
+        run.pending_evidence_n
+        or run.literal_turns_n
+        or reader.order_turns_text
+        or ans.when_turns_used > 0
+        or ans.deep_fired
+    )
+
+
 def _synthesized_result(
     run: _AskRun,
     reader: _AskReader,
@@ -426,6 +441,7 @@ async def _generate_answer(
             premise=premise,
             precedent_key=precedent_key,
             precedent_shape=precedent_shape,
+            read_turns=_read_turns(run, reader, ans),
             carried=carried,
         )
     if checked is not None:

@@ -23615,6 +23615,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_vector_methods_gate.py` checks N's reading of the rows, and the
      mixed-version gate does not check this rule.
 
+NNN. **`memory.ask` reads the turns of a count question and of waiting batches inside
+     its caller's session reach, and stores no answer that read a raw turn** (no
+     migration; no stored shape changes; no wire field added or removed). N reads the
+     turns that state a value a count question names, and the turns of a batch still
+     waiting for extraction, inside the caller's session reach and the request's read
+     scope, as `memory.recall` reads the dated turns: where the caller reads only its
+     own sessions, the turns its writer list wrote. A waiting batch's writer is whom its
+     replay stamps its turns with: the `session_owner` its stored request carries, else
+     its enqueuer, and a batch that names neither is nobody's. N's first read also binds
+     the user the ask names, and its second the session of a token bounded to one. N-1
+     reads the first by the request's read scope alone and the second by the agent and
+     user the ask names. So while both builds serve, the same ask can read more turns on
+     N-1 than on N. N answers from the turns it reads and refuses nothing, and a
+     namespace directory it cannot read gives it none of those turns, which `degraded`
+     names. Where stored answers are on, by `LOOM_MEMORY_ASK_PRECEDENTS` or by a
+     request's `precedents: true`, which overrides the setting, N stores no answer of an
+     ask that read a raw turn: a waiting batch's, a literal turn, a dated turn of the
+     order window or of the second reading, or a turn of the deep pass, whose answers
+     alone N-1 leaves unstored. The two builds hash one shape for a stored answer, and
+     it names no caller's reach, so N serves an answer N-1 stored from such turns until
+     the table's TTL removes its row, at a merge once 30 days have passed since it was
+     written, and N-1 keeps storing them while it serves. A stored answer whose window
+     holds a literal or waiting turn is served only to an ask whose own read returns the
+     same turns; one written from a dated turn holds no such key. No operator step is
+     needed. A deployment that wants none of them served keeps the setting off and sends
+     no `precedents: true` until those rows are gone.
+     `LOOM_MEMORY_ASK_PRECEDENTS_MAX_AGE_HOURS` bounds the age of an answer N serves
+     after retrieval. Before retrieval, a path of the ClickHouse authority alone, N
+     serves one until `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` pass after the
+     retrieval that last matched its window or a write mark of its namespaces moves,
+     with no age bound at 0. A rollback needs no step.
+     `tests/unit/test_ask_literal_evidence.py`, `tests/unit/test_pending_evidence.py`,
+     `tests/unit/test_extraction_jobs.py` and
+     `tests/unit/test_ask_holds_out_external_turns.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

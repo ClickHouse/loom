@@ -132,6 +132,21 @@ def reach_sql(
     return _REACH_SQL + _RETENTION_SQL.replace("{column}", time_column)
 
 
+def pg_reach_sql(reach: Reach, args: list[Any], *, namespace: str, writer: str) -> str:
+    """`reach_sql`'s predicate for a Postgres statement: `namespace` and `writer` are the
+    statement's expressions for a row's namespace and for who wrote its session, and the
+    three arrays are appended to `args` and named by their numbers. It has no retention
+    term: a row of a queue expires with the queue."""
+    everyone, mine_only = reach.split()
+    args += [everyone, mine_only, list(reach.mine)]
+    n = len(args)
+    return (
+        f"({namespace} = ANY(${n - 2}::text[])"
+        f" OR ({namespace} = ANY(${n - 1}::text[])"
+        f" AND {writer} = ANY(${n}::text[]) AND {writer} <> ''))"
+    )
+
+
 def delete_verdict(
     writers: Collection[str], mine: Collection[str], *, admin: bool
 ) -> DeleteVerdict:

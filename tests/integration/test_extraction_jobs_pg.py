@@ -33,7 +33,8 @@ from server.erasure.app import replay
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import refusals as capture
 from server.erasure.store import steps_pg
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.domain.session_reach import Reach
 from server.llm import customer
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app import drops, extraction_boot, pending_evidence
@@ -44,6 +45,7 @@ from server.memory.workers import extraction_queue as worker
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.unit.session_reach_fakes import everyone, mine_only
 
 pytestmark = pytest.mark.asyncio
 
@@ -143,7 +145,9 @@ async def test_a_request_is_stored_as_a_job_and_reads_back_at_each_state(dsn: st
     assert await _statuses() == {queue_id: "pending"}
     assert await q.pending_count(org=ORG, namespace=NS, agent="a", user_id="u1") == 1
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u2") == 0
-    (batch,) = await pending_evidence.pending_batches(org=ORG, namespace=NS)
+    (batch,) = await pending_evidence.pending_batches(
+        org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS)
+    )
     assert json.loads(batch["payload"])["messages"][0]["content"] == "I moved to Lisbon last week"
 
     (row,) = await _claim()
@@ -175,9 +179,49 @@ async def test_a_name_postgres_cannot_store_reads_no_job(dsn: str) -> None:
     assert await q.list_status(org=ORG, namespace="n\x00", scope=WHOLE_NAMESPACE) == []
     assert await q.list_status(org=ORG, namespace=NS, agent="\ud800", scope=WHOLE_NAMESPACE) == []
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u\x00") == 0
-    assert await pending_evidence.pending_batches(org=ORG, namespace="n\x00") == []
+    waiting = await pending_evidence.pending_batches(
+        org=ORG, namespace="n\x00", scope=WHOLE_NAMESPACE, reach=everyone("n\x00")
+    )
+    assert waiting == []
     with pytest.raises(ValidationError):
         await _enqueue(session_id="s\x00")
+
+
+async def test_an_ask_s_waiting_read_chooses_jobs_in_the_read_scope_and_the_session_reach(
+    dsn: str,
+) -> None:
+    """The open jobs whose turns an ask may read: every session's where the caller reads
+    every session, and where it reads its own alone the jobs whose request was stamped
+    with an owner of its writer list; a token bounded to a session or a user reads that
+    session's or that user's jobs alone. A job stamped with no owner is its enqueuer's,
+    and the owner a job is stamped with decides before its enqueuer, as the replay
+    stamps a job's turns."""
+    first = await _enqueue()
+    second = await _enqueue(session_id="s2")
+
+    async def read(scope: ReadFilters, reach: Reach) -> set[str]:
+        waiting = await pending_evidence.pending_batches(
+            org=ORG, namespace=NS, scope=scope, reach=reach
+        )
+        return {batch["queue_id"] for batch in waiting}
+
+    assert await read(WHOLE_NAMESPACE, everyone(NS)) == {first, second}
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, BOT)) == {first, second}
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, "sa:other")) == set()
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s2")
+    assert await read(own_session, mine_only(NS, BOT)) == {second}
+    other_user = ReadFilters(scope="own_user", user_id="u2", session_id=None)
+    assert await read(other_user, everyone(NS)) == set()
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = payload - 'session_owner' WHERE id = $1", UUID(first)
+    )
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = jsonb_set(payload, '{session_owner}', "
+        "to_jsonb('sa:other'::text)) WHERE id = $1",
+        UUID(second),
+    )
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, BOT)) == {first}
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, "sa:other")) == {second}
 
 
 async def test_the_claim_serves_each_org_in_turn(dsn: str) -> None:

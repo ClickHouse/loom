@@ -1,8 +1,19 @@
-"""Session reach stand-ins for tests: every session, or only the caller's own turns."""
+"""Session reach stand-ins for tests: every session, only the caller's own turns, or the
+real reach of a signed-in token over a stubbed namespace directory."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+
 from server.knowledge.domain.session_reach import NamespaceReach, Reach
+from server.knowledge.store import conversations as conversation_repo
+from server.memory.app.provenance import session_owner
+from server.settings import settings
+from tests.unit.principals import acting_as, principal
 
 
 def everyone(*namespaces: str) -> Reach:
@@ -36,3 +47,36 @@ async def every_session(_org: str, namespaces: list[str]) -> Reach:
 async def no_directory_rows(*_a: object, **_kw: object) -> list[dict]:
     """`session_reach_rows` for a test with no namespace directory."""
     return []
+
+
+@contextmanager
+def reader_of(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    namespace: str,
+    *,
+    recording: bool,
+    days: int = 0,
+) -> Iterator[str]:
+    """A signed-in service token (`sa:reader`) acting in `namespace`, which it does not
+    own and whose directory row has the Record conversations switch `recording` and keeps
+    turns `days` days (0: no window): the real `session_reach` then reads every session
+    where `recording`, else the token's own. Yields the writer the token's own turns
+    record."""
+
+    async def directory(_org: str, _namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "namespace": namespace,
+                "owner_email": "",
+                "conversation_logging_enabled": recording,
+                "retention_days": days,
+                "org_retention_days": 0,
+            }
+        ]
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", directory)
+    caller = principal("viewer", org=org, namespaces=(namespace,), subject="sa:reader")
+    with acting_as(caller):
+        yield session_owner()
