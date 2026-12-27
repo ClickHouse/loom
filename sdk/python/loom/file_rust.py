@@ -71,7 +71,7 @@ def _number(query: str) -> tuple[str, tuple[str, ...]] | None:
         or not re.search(
             r"\b(?:digits|digit string|decimal (?:number|values?|input|strings?))\b", text
         )
-        or re.search(r"\bnumber of (?:decimal )?digits\b", text)
+        or re.search(r"\bnumber\s+of\b", text)
         or re.search(r"\bfail(?:s|ed)? to (?!parse\b)", text)
         or not _FAILURE.search(text)
     ):

@@ -431,3 +431,12 @@ def test_a_mutable_binding_cannot_prove_the_result():
         .replace("lookup(rest)?", "0")
     )
     assert not _lookup(_FIELD, start + _SIMPLE)
+
+
+@pytest.mark.parametrize(
+    "quantity", ["valid digits", "valid decimal digits", "digits", "values", "characters"]
+)
+@pytest.mark.parametrize("join", [" ", "  "])
+def test_value_overflow_does_not_mean_a_limit_on_count(quantity, join):
+    q = f"Where does the parser reject a decimal string when the number{join}of {quantity} exceeds u32::MAX?"
+    assert not _lookup(q)

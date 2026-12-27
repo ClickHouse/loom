@@ -113,7 +113,14 @@ def _comparison(text: str, owner: str) -> tuple[str, ...] | None:
     name, noun = subject.groups("")
     opposite = _OPPOSITE.fullmatch(relation)
     text_operand = False
-    if noun and not relation.endswith(" another"):
+    if noun and relation in ("above another", "below another") and " ranked " in text:
+        # A singular category ranked against another needs the matching
+        # boolean predicate on the receiver, not just a similar field.
+        if not label.startswith(("a ", "an ")) or noun.endswith("s"):
+            return None
+        direction = "first:" if relation.startswith("above") else "last:"
+        return direction + name, "predicate:" + name
+    if noun:
         nouns = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", owner).lower().split()
         if noun.removesuffix("s") not in (*nouns, "value", "item", "one"):
             if not opposite or name != "empty" or noun.removesuffix("s") not in ("label", "tag"):
@@ -134,6 +141,11 @@ def _comparison(text: str, owner: str) -> tuple[str, ...] | None:
         return name, ties[1]
     if not _POSITION.fullmatch(relation):
         return None
+    if relation.startswith(("above ", "below ")):
+        if " ordered " in text:
+            return (("last:" if relation.startswith("above ") else "first:") + name,)
+        if " ranked " not in text:
+            return None
     direction = "first" if relation.startswith(("first", "before", "above", "ahead")) else "last"
     return (direction + ":" + name,)
 
@@ -323,6 +335,8 @@ def order_operands(source: str, sites: list[OrderSite]) -> Iterator[tuple[OrderS
                 operands.add("length")
             if direction := _direction(body, comparison[1]):
                 operands.add(direction)
+                if predicate := re.search(r"\bself\.is_(\w+)\(\)", body):
+                    operands.add("predicate:" + predicate[1])
                 if all(
                     re.search(rf"(?<![\w.]){operand}\.as_str\(\)", body)
                     for operand in ("self", comparison[1])

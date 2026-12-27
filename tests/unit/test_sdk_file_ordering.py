@@ -479,3 +479,19 @@ def test_a_plural_can_name_an_operand_inside_a_compound_identifier(key, phrase):
     q = f"Sorting TaskRank puts 7 before 9 and both before 11. Where are {phrase} compared?"
     assert local.shortlist(q, expected_commit=_COMMIT) == (_PATH,)
     assert not local.shortlist(q.replace(phrase, "salaries"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Urgent customers come before another when sorting TaskRank values. Which method compares them?",
+        "Urgent products come before another when sorting TaskRank values. Which method compares them?",
+        "When sorting TaskRank values, where is an urgent task ordered above others?",
+        "When sorting TaskRank values, where is an urgent task ordered above another?",
+        "When sorting TaskRank values, where is an urgent task ordered above a nonurgent task?",
+    ],
+)
+def test_a_position_cannot_establish_an_unrelated_noun_or_reversed_value(question):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
