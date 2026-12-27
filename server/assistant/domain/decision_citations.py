@@ -78,9 +78,8 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     decision whose quote is fullest (`_quote_rank`, the first of equals), its source title
     from that quote's source (`_source_title`), its said time from the quote, else from
     the reads (`_said_at`), each person field by field off the reads that name them
-    (`_people`), which a history version never does, its version from the first read that
-    names one, as every read holds it, and its state from the first history version, the
-    one read that states it. A field of the wrong shape reads as absent."""
+    (`_people`), which a history version never does, and its state from the first history
+    version, the one read that states it. A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     if not decisions:
         return None
@@ -96,7 +95,7 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
         "offset_ms": offset,
         "recording_file": recording,
         **_people(decisions),
-        "version": next(filter(None, map(_version, reads)), ""),
+        "version": _version(node),
         "state": next((st for r in decisions if (st := r.get(_STATE_KEY)) in _STATES), ""),
     }
     link = link_at(
@@ -141,6 +140,7 @@ def history_version(row: Mapping[str, Any], versions: object) -> dict[str, Any] 
             "speaker": source.get("speaker"),
             "said_at": source.get("said_at"),
             "offset_start_ms": source.get("offset_ms"),
+            "recording_file": source.get("recording_file"),
             "link": source.get("link"),
         },
         "valid_at": found.get("said_at"),
@@ -194,8 +194,8 @@ def _source_rank(source: Mapping[str, Any]) -> tuple[bool, bool, bool, float]:
     """A lineage source's rank as the quote of its version, the highest cited (the first of
     equals): one that stated the version (`AUTHOR_STANCES`) above one that said it again,
     which may have been said after a later version was, then one the reader can open
-    (`_opens`) above one they cannot, then the later said, one with no said time below any
-    with one."""
+    (`_opens`) above one they cannot, then, of those that open alike, the later said, one
+    with no said time below one with a time."""
     said = clean_datetime(source.get("said_at"))
     authored = source.get("stance") in AUTHOR_STANCES
     return authored, _opens(source), said is not None, said.timestamp() if said else 0.0
@@ -268,9 +268,9 @@ def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:
 
 def _recording_file(quote: Mapping[str, Any]) -> int:
     """The recording file the quote's offset counts from (1-based) when its meeting was
-    recorded in several files; 0 for one file or none, for the first file of a quote that
-    names no file count, as a `search.query` hit's does: file 1 alone does not say the
-    meeting had several; and for a history version's source, which names no file."""
+    recorded in several files; 0 for one file or none, and for the first file of a quote
+    that names no file count, as a `search.query` hit's and a history version's source's
+    do: file 1 alone does not say the meeting had several."""
     file, files = as_count(quote.get("recording_file")), as_count(quote.get("recording_files"))
     return file if file >= 2 or (file and files >= 2) else 0
 

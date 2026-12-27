@@ -52,8 +52,9 @@ A table of rows built from several rows by a worker or a sync step is listed in
 `label_scope.DERIVED_TABLES` with how its rows keep their sources' labels (see
 [Derived rows](#derived-rows)). Every other table the erasure census knows as holding
 content is listed in `label_scope.UNLABELLED_TABLES` with the reason it needs no label:
-promoted copies, the graph index copies `chunk_vectors` and `memory_vectors` (each
-candidate is read again on its base row, and no shadow is indexed), the code index,
+promoted copies, the graph index copies `chunk_vectors` (with `chunk_vectors_2` to `_4`)
+and `memory_vectors` (each candidate is read again on its base row, and no shadow is
+indexed), the code index,
 ledgers, caches and the parts of a document read through it, among others.
 `tests/unit/test_label_table_census.py` fails for a content table in none of the four,
 and for a labelled table whose columns `schemas/schema.sql` lacks.

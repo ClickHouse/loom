@@ -1706,8 +1706,10 @@ the text the run read.
 
 - **`served`** holds a memory's value or a skill's body in `value`, a document's
   passages in `passages`, each whole as stored, also where a `memory.ask` gave the model
-  a cut of it, the stored version, when it was recorded, and `since`:
-  `current` when the item is unchanged, `changed`, or `deleted`.
+  a cut of it, but for the values of a field class hidden from the request, which read
+  `masked` ([field classes](../architecture/sharing.md#field-classes)), the stored
+  version, when it was recorded, and `since`: `current` when the item is unchanged,
+  `changed`, or `deleted`.
 - **`match`** is `hash`, `version` or `nearest_version` when the history holds the
   revision, and `none` when it does not: the revision was not retained, was removed, or
   is withheld from this read. `served` is then absent, and nothing tells those cases

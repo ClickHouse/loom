@@ -1289,6 +1289,25 @@ async def _erasable_pages(client: _SettingsRecorder) -> None:
     assert [page async for page in pages] == []
 
 
+async def _facet_mirror_lists(client: _SettingsRecorder) -> None:
+    """The access-list groups a search's facet counts admit a mirror's copies by, drained
+    off their stream: sent read-only, so ClickHouse stops the statement when the stream
+    is closed, with the timeout its caller gives, whole seconds as an int."""
+    groups = document_facets.mirror_groups(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
+        {"org": "acme", "nss": ["acl-mirror"]},
+        mirrors=["acl-mirror"],
+        source_tags=["source-id:s1"],
+        coarse=["anyone"],
+        timeout_s=30.0,
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [group async for group in groups] == []
+    ((_, sent),) = client.sent
+    assert sent["use_query_condition_cache"] == 0 and sent["readonly"] == 2
+    assert sent["max_execution_time"] == 30 and type(sent["max_execution_time"]) is int
+
+
 async def _held_originals(client: _SettingsRecorder) -> None:
     """A document purge's hold read: the count of the namespace's active holds, sent and
     then answered as one hold, and the originals the stored versions of its held
@@ -3700,15 +3719,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A search's facet counts admit a mirror's copies by the list each group carries, and
     # count them by the admission term that picks the copies of the admitted lists.
-    "facet counts' access-list groups": lambda c: document_facets.mirror_groups(
-        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
-        {"org": "acme", "nss": ["acl-mirror"]},
-        mirrors=["acl-mirror"],
-        source_tags=["source-id:s1"],
-        coarse=["anyone"],
-        groups=2,
-        ch=c,  # type: ignore[arg-type]
-    ),
+    "facet counts' access-list groups": _facet_mirror_lists,
     "facet counts over admitted mirrored copies": lambda c: document_facets.counts(
         ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
         {"org": "acme", "nss": ["docs", "acl-mirror"]},

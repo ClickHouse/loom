@@ -238,7 +238,7 @@ export interface CitationDecision {
   said_at?: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offset_ms?: number | null;
-  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, for file 1 of a search hit, and for a history source. */
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 of a search hit or a history source. */
   recording_file?: number;
   /** Who made the decision, as its row names them. */
   decision_maker?: string;
@@ -440,7 +440,7 @@ export interface HistoryVersion {
   namespace?: string;
   /** The memory version cited, as a decimal string. */
   version?: string;
-  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  /** When the version's quote was said, else when the version was, else when the decision was made, ISO UTC; '' when unknown. */
   said_at?: string;
   /** current or superseded, as its read gave it; '' when it did not. */
   state?: "current" | "superseded" | "";
@@ -18686,6 +18686,8 @@ export interface ScopeStatus {
   built_at?: string | null;
   verified_at?: string | null;
   replicas?: ReplicaWarmth[];
+  table?: string | null;
+  part_budget?: VectorPartBudget | null;
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
@@ -18696,6 +18698,13 @@ export interface ReplicaWarmth {
   warm: boolean;
   warmed_at?: string | null;
   warmup_seconds?: number | null;
+}
+
+export interface VectorPartBudget {
+  table: string;
+  parts: number;
+  budget: number;
+  share: number;
 }
 
 export interface VectorIvfStatus {
@@ -22020,6 +22029,7 @@ export interface LineageOut {
   said_at?: string | null;
   link?: string;
   offset_ms?: number | null;
+  recording_file?: number;
   address?: string;
   stance?: string;
 }

@@ -133,8 +133,14 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
     for cls in classes.VECTOR_CLASSES:
         assert {t.state for t in classes.CLASS_TABLES[cls]} == {state_spec(cls).state_table}, cls
     graphs = {t.base: t.graph for ts in classes.CLASS_TABLES.values() for t in ts if t.graph}
+    assert DOCUMENT_INDEX.tables == (
+        "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
+    )
     assert graphs == {
-        "loom.chunks": (DOCUMENT_INDEX.index_table,),
+        "loom.chunks": DOCUMENT_INDEX.tables,
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
         **{
             f"loom.{spec.table}": (classes.CLASS_INDEXES[spec.cls].index_table,)
@@ -142,11 +148,24 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
         },
         "loom.memory_chunks": (MEMORY_CHUNK_INDEX.index_table,),
     }
+    assert {cls: classes.graph_tables(cls) for cls in classes.VECTOR_CLASSES} == {
+        "documents": DOCUMENT_INDEX.tables,
+        "memory": (MEMORY_INDEX.index_table, MEMORY_CHUNK_INDEX.index_table),
+        **{cls: (spec.index_table,) for cls, spec in classes.CLASS_INDEXES.items()},
+    }
+    # An index is placed in one of the graph tables of the base table it indexes.
+    assert MEMORY_INDEX.tables == (MEMORY_INDEX.index_table,)
+    assert MEMORY_CHUNK_INDEX.tables == (MEMORY_CHUNK_INDEX.index_table,)
+    assert classes.index_graphs(DOCUMENT_INDEX.index_table) == DOCUMENT_INDEX.tables
+    with pytest.raises(ValueError, match="leads no graph tables"):
+        classes.index_graphs(DOCUMENT_INDEX.tables[1])
     # A build names the class of its graph table, whose scan serves while it fails.
+    assert classes.graph_class(DOCUMENT_INDEX.tables[3]) == "documents"
     assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"
     assert classes.graph_class(MEMORY_INDEX.index_table) == "memory"
     assert classes.graph_class(MEMORY_CHUNK_INDEX.index_table) == "memory"
-    with pytest.raises(ValueError, match="no graph index table"):
+    assert classes.graph_class(classes.CLASS_INDEXES["code"].index_table) == "code"
+    with pytest.raises(ValueError, match="is no graph table"):
         classes.graph_class(DOCUMENT_INDEX.staging_table)
 
 

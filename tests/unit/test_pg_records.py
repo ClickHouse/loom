@@ -1805,10 +1805,11 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
 ) -> None:
     """memory.record.query with no time field, under Postgres: its scan of
     `memory_records` judges each row by its own label columns, and the heads it then reads
-    from Postgres by id take no label check. The record is written as a requirement,
-    hypothesis or experiment op writes one, naming no removals, under a writer's memory
-    row that carries one. Fails when the record lands in ClickHouse without the removal: a
-    reader who does not hold it would be served the record."""
+    from Postgres by id take no label check. The record is written with
+    `retire_unless_live` and names no removals, as a requirement, hypothesis or experiment
+    op writes one while its row's publication is pending, under a writer's memory row that
+    carries one. Fails when the record lands in ClickHouse without the removal: a reader
+    who does not hold it would be served the record."""
     from server.memory.api.models_records import MemoryRecordQueryInput
     from server.memory.app import records as h
 

@@ -7,6 +7,9 @@ writer, so no writer overwrites another's fact:
 - `method`: the namespace's vector search method, `brute_force`, `hnsw` or `ivf`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
+- `graph/<class>`: the graph table the namespace's index is placed in, written once
+  by the build when it first begins (`server/core/vectors/index/placement.py`). A
+  namespace with no such row is in the index's first table.
 - `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed` or
   `off`. Each row of a graph's build says so (`method: hnsw`), which is what asks for
   the graph of a namespace with no `method` override (`asks_graph`). Its `detail` names
@@ -59,6 +62,7 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -66,10 +70,13 @@ import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.core import naming
 from server.core.datetimes import to_naive_utc
+
+if TYPE_CHECKING:
+    from server.core.vectors.index.classes import VectorClass
 
 
 @dataclass(frozen=True)
@@ -103,6 +110,10 @@ class IndexSpec:
     # before every live process ran it, is built again once (`BEGAN_UNSTAMPED`). 0: the
     # rows always carried it.
     stamped_migration: int = 0
+    # The migration that creates the graph tables after `index_table`: no namespace's
+    # index is placed in one of them while a process below it is live. 0: the index has
+    # one graph table.
+    tables_migration: int = 0
     # For an index that shares its state table with another, the `<class>/<scope>` its
     # own slots end in (`slot`): its `build` row and its purge requests are its own, and
     # it follows the namespace's `method` row and every `reset` of the bare names, which
@@ -116,6 +127,39 @@ class IndexSpec:
         if not self.own_slots or kind in (METHOD, RESET):
             return kind
         return f"{kind}/{self.own_slots}"
+
+    @functools.cached_property
+    def vector_class(self) -> VectorClass:
+        """The class whose graph tables include `index_table`."""
+        from server.core.vectors.index import classes  # it imports this module
+
+        return classes.graph_class(self.index_table)
+
+    @functools.cached_property
+    def tables(self) -> tuple[str, ...]:
+        """Every graph table a namespace's index may be placed in, `index_table` first
+        (`classes.index_graphs`), each `loom.`-qualified."""
+        from server.core.vectors.index import classes  # it imports this module
+
+        return classes.index_graphs(self.index_table)
+
+    @functools.cached_property
+    def graph_slot(self) -> str:
+        """The slot that names the graph table a namespace's index is placed in."""
+        return graph_slot(self.vector_class)
+
+    def table_of(self, placed: str) -> str:
+        """The graph table a namespace's index is in, from its `graph_slot` value
+        (`placed`, '' with no row): that table when it is one of `tables`, else the
+        first, where an index with no slot row is."""
+        return placed if placed in self.tables else self.tables[0]
+
+    def checked_table(self, table: str) -> str:
+        """`table` when it is one of the spec's graph tables; raises ValueError before
+        any statement names another."""
+        if table not in self.tables:
+            raise ValueError(f"{table} is no graph table of {self.index_name}")
+        return table
 
     @property
     def index_name(self) -> str:
@@ -249,6 +293,14 @@ CACHE_TOO_SMALL: Final = "cache_too_small"
 # queued build's `detail` names the setting that queues it under the same key.
 REASON_BUDGET: Final = "vector_index_budget"
 LIMIT: Final = "limit"
+# The reason of a build held before it was placed in a graph table: every table it could
+# take was at the part budget when it was to begin
+# (`server/core/vectors/index/placement.py`). Its `detail` holds the active parts of each
+# of those tables, and on a managed service whose tables together held it, the service's
+# parts too. Such a row holds no partition, and no write copies a row for it.
+REASON_PARTS: Final = "vector_index_parts"
+PARTS: Final = "parts"
+SERVICE_PARTS: Final = "service_parts"
 # The keys of a `build` row's `detail` that hold its graphs' loaded bytes and how they
 # were counted: `observed` (the cache's growth when the build loaded them) or
 # `block_capacity` (the allocator's block model of their parts).
@@ -718,6 +770,9 @@ class IndexState(NamedTuple):
     # Milliseconds since that request's `due_at`, on the state store's clock: negative
     # while its window is open; None when it holds none that reads.
     purge_due_past_ms: int | None = None
+    # The graph slot's value (`IndexSpec.graph_slot`): the graph table the build placed
+    # the index in; '' with no row (`IndexSpec.table_of`).
+    placed: str = ""
 
     def _since_start(self, age_ms: int | None) -> bool:
         started = self.ages_ms.get(STARTED_AT)
@@ -853,9 +908,21 @@ class IndexState(NamedTuple):
         return self.build == FAILED and self.detail.get("reason") == CACHE_TOO_SMALL
 
     def held(self) -> bool:
-        """Whether the build is held for the memory budget: a `held` row, or one failed
-        for the index cache (`failed_for_cache`)."""
+        """Whether the build is held for the memory budget or the part budget: a `held`
+        row, or one failed for the index cache (`failed_for_cache`)."""
         return self.build == HELD or self.failed_for_cache()
+
+    def unplaced(self) -> bool:
+        """Whether the build is held before it was placed in a graph table
+        (`REASON_PARTS`). Such a row holds no partition, and the build begins from
+        nothing once a table has room."""
+        return self.build == HELD and self.detail.get("reason") == REASON_PARTS
+
+    def holds_partitions(self) -> bool:
+        """Whether the build row is of a build that may hold partitions
+        (`holds_partitions`). A build begun again from such a row drops them, and keeps
+        the graph table it is in."""
+        return holds_partitions(self.build, self.detail.get("reason"))
 
     def loaded_bytes(self) -> int | None:
         """The graphs' loaded bytes the row records as the namespace's own; None when
@@ -896,6 +963,7 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
         purge_age_ms=_ms(row.get("purge_age_ms")),
         purge_due_age_ms=_ms(row.get("purge_due_age_ms")),
         purge_due_past_ms=_ms(row.get("purge_due_past_ms")),
+        placed=str(row.get("placed") or ""),
     )
 
 
@@ -1207,27 +1275,80 @@ def _listed(names: Any) -> frozenset[str]:
     return frozenset(map(str, names)) if isinstance(names, list) else frozenset()
 
 
+# What the graph slot of every class begins with (`graph_slot`).
+_GRAPH_SLOTS: Final = "graph/"
+
+
+def graph_slot(cls: VectorClass) -> str:
+    """The slot whose row names the graph table a namespace's index of `cls` is in:
+    `graph/<class>`, apart from the `table/<class>` row of the class's coded copy."""
+    return f"{_GRAPH_SLOTS}{cls}"
+
+
+# The `build` values of a build that may hold partitions of a graph table.
+_HOLDING: Final = frozenset({BUILDING, HELD, READY, FAILED})
+
+
+def holds_partitions(build: str, reason: object) -> bool:
+    """Whether a `build` row of value `build`, whose detail gives `reason`, is of a
+    build that may hold partitions: `building`, `held`, `ready` or `failed`, but one
+    held before it was placed (`REASON_PARTS`)."""
+    return build in _HOLDING and not (build == HELD and reason == REASON_PARTS)
+
+
+def copy_tables(spec: IndexSpec, rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """The graph table a write copies each namespace's index rows into, from an org's
+    state rows: of each namespace whose graph is asked for (`asks_graph`) and whose
+    `build` row may hold partitions (`holds_partitions`), and of each whose move to
+    another method keeps its graph serving (`row_move`, `keeps_old_graph`), the table its
+    graph slot names (`IndexSpec.table_of`). The `build` row is the index's own
+    (`IndexSpec.slot`). A namespace whose build has not begun (no `build` row, `off`,
+    `queued`, or held before it was placed) takes no index row: its build drops the
+    namespace's partitions of every graph table when it begins, and its walk copies what
+    was written before."""
+    graph_slot, build = spec.graph_slot, spec.slot(BUILD)
+    asked = _Asked(build)
+    begun: set[str] = set()
+    moving: set[str] = set()
+    placed: dict[str, str] = {}
+    for r in rows:
+        namespace, slot, value = str(r.get("namespace")), r.get("slot"), str(r.get("value") or "")
+        if slot == graph_slot:
+            placed[namespace] = value
+            continue
+        asked.add(r)
+        if slot == build:
+            if holds_partitions(value, row_reason(r) if value == HELD else None):
+                begun.add(namespace)
+            if namespace in asked.kept and row_move(r) is not None:
+                moving.add(namespace)
+    copied = {ns for ns in begun if asked.asks(ns)} | moving
+    return {ns: spec.table_of(placed.get(ns, "")) for ns in copied}
+
+
 def graph_bytes(val: Any) -> int:
     """The loaded bytes a build row's detail holds under `GRAPH_BYTES`: the whole number
     the build wrote. Anything else reads as 0; no writer writes it."""
     return val if type(val) is int and 0 <= val < 2**64 else 0
 
 
+def row_reason(row: Mapping[str, Any]) -> object:
+    """The `reason` of a state row's detail: the one the read selects (Postgres's) or
+    else its `detail`'s (ClickHouse's); None when it gives none."""
+    if "reason" in row:
+        return row["reason"]
+    detail = detail_of(row.get("detail"))
+    return None if detail is None else detail.get("reason")
+
+
 def slot_value(row: Mapping[str, Any]) -> str:
     """A state row's value as this release reads it: `held` for a `failed` build row
-    that a build of the release before this one wrote for the index cache, by the
-    `reason` the read selects (Postgres's) or else its `detail`'s (ClickHouse's)."""
+    that a build of the release before this one wrote for the index cache, by its
+    `reason` (`row_reason`)."""
     value = str(row.get("value") or "")
     if value != FAILED:
         return value
-    reason = row.get("reason")
-    if "reason" not in row:
-        try:
-            detail = json.loads(row.get("detail") or "{}")
-        except ValueError:
-            detail = None
-        reason = detail.get("reason") if isinstance(detail, dict) else None
-    return HELD if reason == CACHE_TOO_SMALL else value
+    return HELD if row_reason(row) == CACHE_TOO_SMALL else value
 
 
 def keeps_old_graph(
@@ -1429,8 +1550,8 @@ def build_rows(rows: Iterable[Mapping[str, Any]], now_ms: int) -> list[dict[str,
     """The build's state read, one dict per namespace in the order of `rows`, with the
     columns ClickHouse's statement gives (`index_state` reads either): each slot's value,
     the reset's version, whether it is a pending erasure's and its reason, the build
-    row's detail and time, the purge requests, and every age by `now_ms`. A slot with no
-    row reads as ClickHouse's empty value."""
+    row's detail and time, the purge requests, the graph table the graph slot names, and
+    every age by `now_ms`. A slot with no row reads as ClickHouse's empty value."""
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for r in rows:
         key = (str(r["org"]), str(r["namespace"]))
@@ -1451,6 +1572,7 @@ def build_rows(rows: Iterable[Mapping[str, Any]], now_ms: int) -> list[dict[str,
                 "purge_age_ms": None,
                 "purge_due_age_ms": None,
                 "purge_due_past_ms": None,
+                "placed": "",
                 **{f"{t}_age_ms": None for t in BUILD_TIMES},
             }
         slot, detail, ms = r["slot"], r["detail"], int(r["written_ms"])
@@ -1477,6 +1599,8 @@ def build_rows(rows: Iterable[Mapping[str, Any]], now_ms: int) -> list[dict[str,
                 purge_due_age_ms=now_ms - ms,
                 purge_due_past_ms=stamp_age_ms(detail, "due_at", now_ms),
             )
+        elif slot.startswith(_GRAPH_SLOTS):
+            row["placed"] = str(r["value"])
     return list(out.values())
 
 
