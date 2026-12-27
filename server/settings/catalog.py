@@ -4961,8 +4961,10 @@ class MemorySettings(BaseModel):
     memory_session_scope_idle_seconds: int = Field(default=86400, ge=3600)
 
     # ---- instruction files ----
-    # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
-    # the ids it looks up stay unmatched and the answer notes locate_too_broad.
+    # Rows of loom.memory one locate statement of memory.instructions_sync or
+    # memory.instructions_plan may read; past it the statement finds nothing and the answer
+    # notes locate_too_broad, or restricted_too_broad for the rules the plan names in
+    # restricted.
     memory_instructions_locate_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=10_000_000, ge=1
     )
@@ -5038,7 +5040,7 @@ class MemorySettings(BaseModel):
     # MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none,
     # and their read is not sent.
     memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
-    # How many writes of new keys a process may have answered, or be storing, before their
+    # How many `memory.set` writes a process may have answered, or be storing, before their
     # verdict: each counts from before its insert until its check ends. A write past it
     # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
     # waits.
@@ -5223,11 +5225,13 @@ class MemorySettings(BaseModel):
     orphan_vector_reconcile_interval_seconds: int = 600
     # Orphaned keys one pass re-emits tombstones for (at least 1).
     orphan_vector_reconcile_max_keys_per_pass: int = Field(default=500, ge=1)
-    # Seconds a write's memory row and embedding row may land apart before a repair
-    # takes one without the other for broken. Two workers read it: the orphan vector
-    # reconcile leaves a younger unmatched embedding alone (not a deletion), and the
-    # embedding worker's orphan scan leaves alone a younger memory whose key holds no
-    # embedding row, or one of other text (not a failed write).
+    # Seconds a write's memory row and embedding row may land apart before a repair takes
+    # one without the other for broken. Two workers read it: the orphan vector reconcile
+    # leaves a younger unmatched embedding alone (not a deletion), and the embedding
+    # worker's orphan scan leaves alone a younger memory whose key holds no embedding row,
+    # or one of other text (not a failed write). A `memory.set` answered `pending` over a
+    # key's live value holds its search document's stub from the embedding worker for as
+    # long, so after its step fails or is cancelled no search serves the key until then.
     orphan_vector_reconcile_grace_seconds: int = 600
 
     # ---- procedures ----

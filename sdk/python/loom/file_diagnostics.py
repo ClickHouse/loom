@@ -295,9 +295,8 @@ def _writes(value: Node | None, sink: str) -> bool:
     )
 
 
-def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
-    method = mod.functions.get(error + "::fmt")
-    field, enum, variant = failure
+def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
+    method = mod.functions.get(owner + "::fmt")
     if (
         not method
         or _trait(method) != "Display"
@@ -306,7 +305,6 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
             mod.imports.get("self") == mod.imports["Display"]
             or mod.imports.get("fmt") == mod.imports["Display"].removesuffix("fmt::")
         )
-        or variant not in mod.types.get(enum, set())
         or _code(method.child_by_field_name("return_type")) != "fmt::Result"
         or not (
             params := re.fullmatch(
@@ -315,8 +313,15 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
             )
         )
     ):
+        return None
+    return params[1], _steps(method.child_by_field_name("body"))
+
+
+def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
+    field, enum, variant = failure
+    if variant not in mod.types.get(enum, set()) or not (display := display_method(mod, error)):
         return False
-    steps = _steps(method.child_by_field_name("body"))
+    sink, steps = display
     if (
         len(steps) != 1
         or steps[0].type != "match_expression"
@@ -335,7 +340,7 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
         if not re.fullmatch(rf"{enum}::\w+(?:\([\w,]+\))?", pattern):
             return False
         if pattern == f"{enum}::{variant}":
-            if found or not _writes(arm.child_by_field_name("value"), params[1]):
+            if found or not _writes(arm.child_by_field_name("value"), sink):
                 return False
             found = True
     return found
@@ -383,6 +388,7 @@ class _Split(NamedTuple):
     tail: str
     separator: str = ""
     consumed: bool = False
+    reader: Node | None = None
 
 
 def _character(call: Node | None, method: str) -> str:
@@ -473,7 +479,7 @@ def _split(step: Node, source: str, element: str, mod: _Module) -> _Split | None
             _code(helper.child_by_field_name("return_type")),
         )
     ):
-        return _reader_split(helper, element, split)
+        return split._replace(reader=helper)
     return None
 
 
@@ -517,8 +523,16 @@ def _advance(steps: list[Node], split: _Split) -> str:
     return separator if trim == "' '" and separator != trim else ""
 
 
-def _recursive(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) -> _Boundary | None:
-    """Require a zero-based counter, a terminal success and the next call with one more."""
+class _FirstItem(NamedTuple):
+    split: _Split
+    target: str
+    counter: str
+    steps: list[Node]
+    base: int
+
+
+def first_item(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) -> _FirstItem | None:
+    """Verify the stored value when one item consumes the input."""
     params = re.fullmatch(
         rf"\((\w+):&str,(\w+):&mut{ty},(\w+):usize\)",
         _code(fn.child_by_field_name("parameters")),
@@ -529,13 +543,13 @@ def _recursive(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) ->
     name = _text(fn.child_by_field_name("name"))
     steps = _steps(fn.child_by_field_name("body"))
     branches = [i for i, step in enumerate(steps) if step.type == "if_expression"]
-    if len(branches) != 2 or not (split := _split(steps[0], source, ty[4:-1], mod)):
+    if not branches or not (split := _split(steps[0], source, ty[4:-1], mod)):
         return None
     item, tail = split.item, split.tail
-    base, guard = branches
+    base = branches[0]
     # An extra result between the item and tail can shadow the counter too.
     bindings = _code(steps[0].child_by_field_name("pattern"))[1:-1].split(",")
-    if len({name, target, count, *bindings}) != 3 + len(bindings) or guard + 2 >= len(steps):
+    if len({name, target, count, *bindings}) != 3 + len(bindings):
         return None
     base_case = steps[base]
     success = _steps(base_case.child_by_field_name("consequence"))
@@ -558,6 +572,24 @@ def _recursive(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) ->
         or not _stored(prefix + success[:-1], target, item, count, indexed=indexed)
     ):
         return None
+    return _FirstItem(split, target, count, steps, base)
+
+
+def _recursive(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) -> _Boundary | None:
+    """Require a zero-based counter, a terminal success and the next call with one more."""
+    if not (first := first_item(fn, ty, error, mod, indexed=indexed)):
+        return None
+    split, target, count, steps, base = first
+    if split.reader:
+        if not (parsed := _reader_split(split.reader, ty[4:-1], split)):
+            return None
+        split = parsed
+    guards = [i for i, step in enumerate(steps) if i > base and step.type == "if_expression"]
+    if len(guards) != 1 or (guard := guards[0]) + 2 >= len(steps):
+        return None
+    name = _text(fn.child_by_field_name("name"))
+    item, tail = split.item, split.tail
+    prefix = steps[1:base]
     between = [s for s in steps[base + 1 : guard] if s.type != "const_item"]
     if not (separator := _advance(between, split)):
         return None
@@ -596,7 +628,7 @@ def _collection(owner: str, decl: Node, result: Node) -> tuple[str, str] | None:
     return name, ty
 
 
-def _checked(fn: Node, mod: _Module, owner: str, decl: Node) -> tuple[str, str, _Boundary] | None:
+def from_str_input(fn: Node, mod: _Module) -> tuple[str, str] | None:
     if (
         _trait(fn) != "FromStr"
         or mod.imports.get("FromStr") not in ("core::str::", "std::str::")
@@ -607,12 +639,17 @@ def _checked(fn: Node, mod: _Module, owner: str, decl: Node) -> tuple[str, str, 
     items = _steps(fn.parent)
     if len(items) != 2 or not (associated := re.fullmatch(r"typeErr=(\w+);", _code(items[0]))):
         return None
-    error = associated[1]
+    return arg[1], associated[1]
+
+
+def _checked(fn: Node, mod: _Module, owner: str, decl: Node) -> tuple[str, str, _Boundary] | None:
+    if not (signature := from_str_input(fn, mod)):
+        return None
+    source, error = signature
     steps = _steps(fn.child_by_field_name("body"))
     if not steps or not (collection := _collection(owner, decl, steps.pop())):
         return None
     field, ty = collection
-    source = arg[1]
     if not steps or source == field:
         return None
     if steps[-1].type == "if_expression":
@@ -635,14 +672,16 @@ def _checked(fn: Node, mod: _Module, owner: str, decl: Node) -> tuple[str, str, 
         ):
             return None
         return field, error, _Boundary(maximum, failure, read[1] or "")
-    if checked := _fill(steps, source, field, ty, error, mod):
-        return field, error, checked
+    if call := collection_call(steps, source, field, mod):
+        helper, indexed = call
+        if checked := _recursive(helper, ty, error, mod, indexed=indexed):
+            return field, error, checked
     return None
 
 
-def _fill(
-    steps: list[Node], source: str, field: str, ty: str, error: str, mod: _Module
-) -> _Boundary | None:
+def collection_call(
+    steps: list[Node], source: str, field: str, mod: _Module
+) -> tuple[Node, bool] | None:
     """The callee receives the original input, the returned vector and an initial zero."""
     indexed = steps[-1].type == "unsafe_block"
     if indexed:
@@ -681,7 +720,7 @@ def _fill(
         needed.append(f"let{call[2]}=0;")
     if sorted(map(_code, steps)) != sorted(needed):
         return None
-    return _recursive(helper, ty, error, mod, indexed=indexed)
+    return helper, indexed
 
 
 def _subjects(owner: str, decl: Node) -> set[str]:
@@ -699,8 +738,9 @@ def _subjects(owner: str, decl: Node) -> set[str]:
         if node.type == "line_comment":
             first = _text(node.child_by_field_name("doc"))
         node = node.prev_named_sibling
-    if expanded := re.search(rf"\b{words[-2]} +({words[-1]}[a-z]+)\b", first.lower()):
-        names.add(_root(expanded[1]))
+    for previous, expanded in re.findall(rf"\b([a-z]+) +({words[-1]}[a-z]+)\b", first.lower()):
+        if _root(previous) == words[-2]:
+            names.add(_root(expanded))
     return names
 
 

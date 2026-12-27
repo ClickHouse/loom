@@ -2059,7 +2059,8 @@ which the next call sends unlisted. Over MCP the `derivation_required` refusal n
 A label can carry per-item entries: the mirrored documents its row was derived from, each
 named by its mirror and source URI (`label_scope.ItemRef`). Such a row is served only to a
 request that every item's current access list admits, as a read of the item's mirror
-admits its copy.
+admits its copy. [Per-item labels](per-item-labels.md) states why, what the protection
+covers and the alternatives not taken.
 
 The items of a label are stored once per distinct set in `label_item_sets`, one row per
 set and item, under the set's id (`label_scope.item_set_id`, the id of its item keys,
@@ -3543,17 +3544,17 @@ outside it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
-bot's form, in any case, under any spelling the directory ties to the user (an entry
-declared under an address too), in both stores; a run's read of a person entry names that
-person among its `subjects`, so the same erasure reaches it. A run's item reads go with
-their mirror's namespace erasure, the user erasure of a person they were read as or for,
-their session's erasure, and the person erasure of their namespace or mirror when they
-name its person by an address or chat member id that is no Loom account and name no Loom
-user (`speaker.receipts` for the item rows of `loom.run_reads` in ClickHouse,
-`speaker.pg_reads` for `run_read_items` in Postgres); a privacy removal's whole purge of a
-document deletes the item reads of its address, by `item_bloom` in ClickHouse and by
-`run_read_items`' namespace index in Postgres (`pg_run_read_items.delete` takes the other
-scopes there).
+bot's form, in any case, under any spelling the directory ties to the user that names no
+other account (an entry declared under an address too), in both stores; a run's read of a
+person entry names that person among its `subjects`, so the same erasure reaches it. A
+run's item reads go with their mirror's namespace erasure, the user erasure of a person
+they were read as or for, their session's erasure, and the person erasure of their
+namespace or mirror when they name its person by an address or chat member id that is no
+Loom account and name no Loom user (`speaker.receipts` for the item rows of
+`loom.run_reads` in ClickHouse, `speaker.pg_reads` for `run_read_items` in Postgres); a
+privacy removal's whole purge of a document deletes the item reads of its address, by
+`item_bloom` in ClickHouse and by `run_read_items`' namespace index in Postgres
+(`pg_run_read_items.delete` takes the other scopes there).
 
 ## Rolling upgrades
 
@@ -3736,3 +3737,5 @@ the namespace ([upgrades](../operations/upgrades.md)).
 - [Sharing](sharing.md): grants, collections and reading for an audience.
 - [Storage layout](storage-layout.md), [rolling upgrades](rolling-upgrades.md).
 - [Security](security.md): the gate and restricted namespaces.
+- [Per-item labels](per-item-labels.md): the design of per-item entries and the alternatives
+  not taken.

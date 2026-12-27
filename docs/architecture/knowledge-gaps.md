@@ -308,11 +308,12 @@ that reaches the floor only with its other misses.
   (`speaker.receipts`, which deletes the misses in its namespaces whose asker or `user_id`
   names the person by an address or chat member id that is no Loom account, and its census
   counts those left up to the second the erasure was recorded in). The user step deletes
-  every miss whose asker or `user_id` is one of the spellings the directory ties to the
-  named subject (`spellings` in `server/auth/aliases.py`), all compared lower-cased (the
-  asker is stored that way, `user_id` is lower-cased with `lowerUTF8`), and fails closed
-  when the directory cannot be read. Its census row counts the same predicate over the
-  same spellings, so a miss the step left fails the saga's verify.
+  every miss whose asker or `user_id` is one of the user's spellings (`folded_spellings`
+  in `server/erasure/app/saga_steps.py`: those the directory ties to the named subject
+  that name no other account), all compared lower-cased (the asker is stored that way,
+  `user_id` is lower-cased with `lowerUTF8`), and fails closed when the directory cannot
+  be read. Its census row counts the same predicate over the same spellings, so a miss the
+  step left fails the saga's verify.
 - `loom.knowledge_gaps` keeps counts, not askers, so no op or page names who asked. It has
   a namespace step, and the user's miss step, before it deletes the misses, deletes the
   builds of every namespace the user has misses in, as the person erasure's step does for

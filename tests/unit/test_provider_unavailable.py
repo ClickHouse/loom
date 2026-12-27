@@ -192,8 +192,8 @@ def _dependency(detail: dict[str, Any]) -> None:
     assert (detail["category"], detail["retryable"]) == ("dependency", True)
 
 
-# It embeds before its answer: a new key's write that does not wait answers once stored and
-# leaves a failed embed to the embedding worker (`test_memory_set_after_answer.py`).
+# It embeds before its answer: a write answered `pending` answers once stored and leaves a
+# failed embed to the embedding worker (`test_memory_set_after_answer.py`).
 WRITE = {
     "org": "o",
     "namespace": "n",

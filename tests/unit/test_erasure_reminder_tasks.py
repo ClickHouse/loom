@@ -109,7 +109,11 @@ async def test_a_user_erasure_deletes_reminders_that_name_the_user(
         assert (org, user_id) == ("o", "Erin@Example.com")
         return ["Erin@Example.com", "Erin.Jones"]
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"erin.jones"} for name in names}  # one account holds each spelling
+
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     monkeypatch.setattr("server.erasure.store.mutations._default_client", lambda: ch)
     monkeypatch.setattr(ledger_steps, "_default_client", lambda: ch)
     erin = {"spellings": ["erin.jones", "erin@example.com"]}

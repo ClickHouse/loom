@@ -484,8 +484,8 @@ async def test_an_unfinished_erasures_scope_is_left_out(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A namespace's tasks, and the reminders and questions that name a user under a
-    spelling the directory ties to them, as the saga's `pg_tasks.delete` matches them; the
-    org's other reminders and questions are copied."""
+    spelling the directory ties to them (`_tied_spellings`), which covers every task the
+    saga's `pg_tasks.delete` matches; the org's other reminders and questions are copied."""
     left_out = unfinished(
         [
             {"org": "acme", "scope_type": "namespace", "scope_value": "gone"},
@@ -498,7 +498,7 @@ async def test_an_unfinished_erasures_scope_is_left_out(
         asked.append((org, user_id))
         return ["maya@x.test", "u-1"]
 
-    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "_tied_spellings", spellings)
     erased_ns = _task(namespace="gone")
     gone = _naming_maya()
     kept = [
