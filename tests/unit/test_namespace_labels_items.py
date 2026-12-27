@@ -6,12 +6,12 @@ build scopes at once, a read with no request memo keeps none past itself, and th
 never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
 a set whose lists admit the request and an item of which a collection limit refuses it is
 read on the reader's own rows alone, bound to the request's writer, and a read that takes
-such a scope names no per-item count; an unverified answer (marked the server's), a failed
-check, no check and a set past the request's item bound admit nothing, and a set past the
-bound is not loaded. The bound counts the item rows a request loaded, once a load
-succeeds, and a set that does not fit refuses itself alone; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load in parts that each
-fit a form field, or as bigints from Postgres."""
+such a scope counts the items the limit refuses and names it; an unverified answer
+(marked the server's), a failed check, no check and a set past the request's item bound
+admit nothing, and a set past the bound is not loaded. The bound counts the item rows a
+request loaded, once a load succeeds, and a set that does not fit refuses itself alone; a
+shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets
+load in parts that each fit a form field, or as bigints from Postgres."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, ch_params, label_scope, per_item_scope, pg, request_work, set_ids
 from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, LabelScope
-from server.core.per_item_scope import BULK_LIMIT, Items, PerItemScope, Rows
+from server.core.per_item_scope import BULK_LIMIT, RECALL_LIMIT, Items, PerItemScope, Rows
 from server.operations.base import Role
 
 ORG = "acme"
@@ -62,7 +62,8 @@ class _Check:
         if self.admits is None:
             return None
         listed = frozenset(self.admits) & frozenset(items)
-        return ItemsChecked(listed - self.clamps, listed & self.clamps)
+        clamped = dict.fromkeys(listed & self.clamps, RECALL_LIMIT)
+        return ItemsChecked(listed - self.clamps, clamped)
 
 
 @pytest.fixture
@@ -247,24 +248,33 @@ async def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone(world
         assert await namespace_labels.items_admitted(ORG, [B, C]) == frozenset({B})
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert scope.own_only == {SHADOW: frozenset({22})} and scope.own_actor == "process:sa:w"
+    assert scope.clamped == {RECALL_LIMIT}
+    assert scope.left_out == {per_item_scope.left_out_key(C.mirror, C.source_uri)}
     assert world.counted == [("admitted", 2), ("refused", 1)]
 
 
-def test_a_read_of_a_set_read_on_the_readers_own_rows_names_no_count() -> None:
-    """Fails when the per-item entry answers an exact count beside a set whose other rows
-    a limit leaves out, which no read counts; a scope without one leaves the count whole."""
+def test_a_read_of_a_set_read_on_the_readers_own_rows_counts_its_refused_items() -> None:
+    """Fails when the per-item entry names no count or no limit beside a set whose other
+    rows a limit leaves out: each read that takes the scope counts the items the limit
+    refuses, each once, and names the limit; a scope without one counts nothing."""
     plain = LabelScope(targets=("c",))
     clamped = LabelScope(
-        targets=("c",), own_only={SHADOW: frozenset({22})}, own_actor="process:sa:w"
+        targets=("c",),
+        own_only={SHADOW: frozenset({22})},
+        own_actor="process:sa:w",
+        left_out=frozenset({per_item_scope.left_out_key(C.mirror, C.source_uri)}),
+        clamped=frozenset({RECALL_LIMIT}),
     )
     with per_item_scope.bound(_recall("process:sa:w")):
         per_item_scope.note_left_out()
         namespace_labels._note_taken(plain)
         entry = per_item_scope.applied_entry()
-        assert entry is not None and entry.left_out == 0
+        assert entry is not None and (entry.reason, entry.left_out) == ("left_out", 0)
+        namespace_labels._note_taken(clamped)
         namespace_labels._note_taken(clamped)
         entry = per_item_scope.applied_entry()
-        assert entry is not None and entry.left_out is None
+    assert entry is not None
+    assert (entry.reason, entry.setting, entry.left_out) == ("clamped", RECALL_LIMIT, 1)
 
 
 async def test_a_set_an_item_list_refuses_is_read_on_no_row(world: Any) -> None:
@@ -367,7 +377,8 @@ async def test_the_bound_counts_the_item_rows_a_request_loaded(
     await _read()
     world.items[104] = (D,)
     later = [ShadowSet(25, ("r1#0",), 104, 1), ShadowSet(26, ("r3#0",), 104, 1)]
-    assert await namespace_labels._readable_item_sets(ORG, later) == namespace_labels.ItemSetsRead()
+    read = await namespace_labels._readable_item_sets(ORG, later, with_items=False)
+    assert read == namespace_labels.ItemSetsRead()
     # Both label sets that carry the refused item set are counted.
     assert world.capped == [2]
     assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]
@@ -381,10 +392,11 @@ async def test_a_set_that_does_not_fit_refuses_itself_alone(
     of a single item fits what is left."""
     monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
     first = ShadowSet(21, ("r1#0",), 101, 2)
-    assert (await namespace_labels._readable_item_sets(ORG, [first])).read == {101}
+    read = await namespace_labels._readable_item_sets(ORG, [first], with_items=False)
+    assert read.read == {101}
     world.items[104] = (A, C, D)
     big, small = ShadowSet(25, ("r1#0",), 104, 3), ShadowSet(26, ("r1#0",), 103, 1)
-    read = await namespace_labels._readable_item_sets(ORG, [big, first, small])
+    read = await namespace_labels._readable_item_sets(ORG, [big, first, small], with_items=False)
     assert read.read == frozenset({101, 103})
     assert world.capped == [1] and world.loads == [[101], [103]]
     assert world.check.asked == [[A, B], [D]]
@@ -426,7 +438,7 @@ async def test_a_scope_with_no_set_that_carries_items_waits_on_no_other_check(
     scope with nothing to load answers at once."""
     async with namespace_labels._memo().lock:
         plain = [ShadowSet(24, ("r1#0",))]
-        read = namespace_labels._readable_item_sets(ORG, plain)
+        read = namespace_labels._readable_item_sets(ORG, plain, with_items=False)
         assert await asyncio.wait_for(read, timeout=5) == namespace_labels.ItemSetsRead()
     assert world.loads == [] and world.check.asked == []
 

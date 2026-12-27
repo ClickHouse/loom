@@ -381,13 +381,28 @@ Both modules must mention both details in code. If matching types lead
 to different file pairs, use live search. Inspect the files to confirm
 how the code runs.
 
-For a question about two locations, pass the result of `with_sources`
+To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
 preview against the local ranking without sending source, hashes or paths.
 Use the same authorized reader, repository and checkout throughout.
 
-For example, “Where does checkout record the invoice currency and where
+For a report followed by one location question, the client can check
+which implementation branches on the reported inputs. For example, a
+description of a damaged parcel and a question about its backup carrier
+can match a condition that uses both details. The client checks identifiers
+in code, including the words in a name such as `backup_carrier`. A comment
+alone cannot establish the match. One file must stand out across the
+checkout and appear in both search rankings at the catalog commit.
+
+This check uses the optional syntax parsers for Python, Go, Java and
+TypeScript. It covers a single language and up to 1 MiB of source.
+Both compiler and syntax records need to match a local declaration by
+name and line range.
+A suggestion identifies a file to inspect. It does not establish that
+the branch ran.
+
+“Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
 The rankings must agree on the first two files. The live reply must match
