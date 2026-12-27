@@ -7231,6 +7231,7 @@ f81f290cd888	DELETE FROM loom.memory_instruction_refs WHERE org = {org:String} A
 f81f3338f7f9	SELECT toString(record_id) AS rid, max(version) AS newest FROM loom.memory_records WHERE org = {org:String} AND namespace = {ns:String} AND (schema_name, memory_key) IN {keys:Array(Tuple(String, Strin
 f829cc86d2c8	SELECT chunk_id, path, scope, kind, start_line, end_line, content, symbol_ids, context_description, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.code_chunks FINAL WHERE org = {o
 f83401bb2bae	SELECT * FROM loom.service_accounts FINAL WHERE org = {org:String} AND name = {name:String} AND (created_by IN {subs:Array(String)} OR hasAny(lineage, {subs:Array(String)})) AND revoked_at IS NULL AND
+f84a659c1a41	SELECT email, updated_at FROM loom.scim_users FINAL WHERE active = ? AND email != ? ORDER BY updated_at DESC, id LIMIT {limit:UInt32}
 f8603fc4e71a	INSERT INTO loom.decision_sources (org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, memory_id, source_name, doc_user_id, section, doc_revision, origin, item_type, ite
 f861c9ef86e0	WITH extractKeyValuePairs(args[?], ?, ?) AS pack_sections SELECT agent, namespace, countIf(operation IN {wops:Array(String)}) AS writes, countIf(operation IN {rops:Array(String)}) AS recalls, countIf(
 f86790adbe25	SELECT DISTINCT toString(memory_id) AS id FROM loom.entity_triple_rows WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}

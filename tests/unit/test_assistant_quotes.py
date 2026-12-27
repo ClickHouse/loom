@@ -16,6 +16,7 @@ from server.core.quotes import (
     QUOTE_MAX_CHARS,
     QUOTE_MIN_CHARS,
     fold,
+    held_form,
     quote_forms,
     quote_held,
     quote_in,
@@ -107,6 +108,12 @@ def test_a_quote_is_held_by_a_folded_text_that_holds_either_of_its_forms() -> No
     assert not quote_held(quote_forms("saved under the old tables"), text)
     # A quote outside the folded length bounds has no form, so no text holds it.
     assert not quote_held(quote_forms("saved under"), text)
+
+
+def test_a_held_quote_takes_the_form_the_text_holds() -> None:
+    text = fold("Saved under\nC:\\new tables, every night.")
+    assert held_form(r"saved under C:\new tables", text) == r"saved under C:\new tables"
+    assert held_form(r"Saved under\nC:\\new tables", text) == "Saved under\nC:\\new tables"
 
 
 @pytest.mark.parametrize(

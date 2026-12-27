@@ -92,6 +92,7 @@ async def search(
     delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
     allow_source_pick: bool = False,
+    omit_pick_cause: bool = False,
     page_offset: int = 0,
     embedder: Any = None,
     abstain_threshold: float = 0.30,
@@ -258,7 +259,7 @@ async def search(
         section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:
-            await _cause_stage(as_sent, ranked, st)
+            await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)
     _explain_score(
         st,
         fusion_kind=fusion_kind,
