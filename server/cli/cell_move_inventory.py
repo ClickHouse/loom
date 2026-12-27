@@ -220,6 +220,7 @@ _CH_FENCED = (
     "code_hnsw",
     "code_hook_events",
     "code_index_state",
+    "code_ingest_refusals",
     "code_paths_batches",
     "code_paths_parts",
     "code_pr_decision_reads",
@@ -328,6 +329,7 @@ _CH_FENCED = (
     "memory_belief_sources",
     "memory_categories",
     "memory_change_requests",
+    "memory_chunk_ivf",
     "memory_chunk_vectors",
     "memory_chunks",
     "memory_code_links",
@@ -337,6 +339,7 @@ _CH_FENCED = (
     "memory_event_refs",
     "memory_extraction_queue",
     "memory_instruction_refs",
+    "memory_ivf",
     "memory_projection_failures",
     "memory_record_conflicts",
     "memory_record_fields",
@@ -490,8 +493,9 @@ CLICKHOUSE: Mapping[str, Table] = {
     "loom.memory_webhook_outbox": Table("drained"),
     "loom.memory_webhook_attempts": Table("drained", finder="the ids of X's memory_webhooks"),
     **{f"loom.{n}": Table("cache") for n in ("llm_response_cache", "embedding_cache")},
-    # context.pack's stored advice, which a process that finds no row computes.
-    "loom.stored_advice": Table("cache"),
+    # context.pack's stored advice and a mentor read under a label scope, which a process
+    # that finds no row computes.
+    **{f"loom.{n}": Table("cache") for n in ("stored_advice", "scoped_advice")},
     **{
         f"loom.{n}": Table("coord")
         for n in (
