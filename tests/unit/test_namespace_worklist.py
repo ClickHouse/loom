@@ -102,6 +102,7 @@ from server.memory.domain.definitions import (
 from server.memory.domain.finding_history import shown_worklist
 from server.memory.domain.lineage import DISCUSSION_ORIGINS, EXTRACTOR_AGENT
 from server.memory.domain.worklist import (
+    ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
     GRADED_COVERS,
     KINDS,
@@ -5042,7 +5043,10 @@ def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decision
         ("Ann Lee", 3),
         (decision_owners_app.UNNAMED, 1),
     ]
-    # Every other kind's entry answers as before: no count key at all.
+    # The count is sent whenever it is set, an entity kind's as before, and an entry of a
+    # kind that keeps none answers as before: no count key at all.
+    suggested = WorklistEntry(**{**vars(_entry(ENTITY_SUGGESTION, 1)), "open_count": 2})
+    assert suggested.model_dump()["open_count"] == 2
     other = WorklistEntry(**vars(_entry("stale_section", 1)))
     assert "open_count" not in other.model_dump()
 
@@ -5299,6 +5303,7 @@ def test_entity_suggestions_count_their_kinds_and_each_kinds_open_suggestions(
     assert {k["kind"] for k in served["kinds"] if k.get("open_total") is not None} == {
         "entity_suggestion"
     }
+    # An entry of a kind that keeps no count leaves the key out.
     other = WorklistEntry(
         kind="report",
         target_kind="document",
@@ -5309,6 +5314,5 @@ def test_entity_suggestions_count_their_kinds_and_each_kinds_open_suggestions(
         state="open",
         label="a",
         waiting_since=AT,
-        open_count=2,
     )
     assert "open_count" not in other.model_dump(mode="json")

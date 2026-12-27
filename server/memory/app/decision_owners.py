@@ -4,17 +4,20 @@ who left).
 
 The directory's deactivated and removed people (`scim.inactive`) are read once per SCIM
 scope at a time, a read every org of the scope shares (under ClickHouse alone, every org),
-and kept for `runtime_overrides_refresh_seconds` from when it started. Each one's person
-keys in an org come from the one place a person resolves (`decision_filters.person_keys`),
-RESOLVE_AT_ONCE people at a time, and are kept KEYS_KEPT_S, so a refresh resolves only the
-people who left since. The kept keys are bounded (`memory.departed_keys`, five orgs' whole
-directory reads by default): past the bound the least recently used are resolved again at
-their org's next refresh, and `process_cache_entries` raises it. An org's people who left
-are kept as long as the directory read they come from; a read that fails is never kept. A
-decision whose owner tag holds one of those keys and that is still open
-(`store.decision_owners`) waits for a new owner: the worklist lists one entry per person
-and namespace with the count, and `aged_open` counts, by namespace, the decisions whose
-owner left longer than `memory_decision_owner_inactive_alert_days` ago. A decision stops
+and kept for `runtime_overrides_refresh_seconds` from when it started. Their person keys in
+an org are those of the account each one's email names, deactivated or not
+(`person_identity.identify_principals`), RESOLVE_CHUNK people to a directory statement, and
+each chunk's are kept KEYS_KEPT_S once it is read, so a refresh resolves only the people who
+left since, and a failed chunk leaves the chunks before it kept. The kept keys are bounded
+(`memory.departed_keys`, five orgs' whole directory reads by default): past the bound the
+least recently used are resolved again at their org's next refresh, and
+`process_cache_entries` raises it. An org's people who left are kept as long as the
+directory read they come from; a read that fails is never kept. A decision whose owner tag
+holds one of those keys and that is still open (`store.decision_owners`) waits for a new
+owner: the worklist lists one entry per person and namespace with the count, and
+`aged_open` counts, by namespace, the decisions whose owner left longer than
+`memory_decision_owner_inactive_alert_days` ago, over the orgs `gauge_orgs` lists. A
+decision stops
 counting once its own row's newest version names another owner, or once it is no longer
 open."""
 
@@ -22,17 +25,18 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import Final, NamedTuple
 
 from server.auth import revocation, scim
-from server.core.background import bounded_gather
+from server.core import org_registry
 from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
-from server.memory.app.decision_filters import person_keys
+from server.memory.app import person_identity
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import read_people
 from server.memory.domain.decision_schema import OWNER_TAG
@@ -44,8 +48,8 @@ from server.settings import settings
 # not a setting: the deactivated people one directory read takes, the most recently changed
 # first; past it the kind's count and the gauge's are floors
 INACTIVE_MAX: Final = 10_000
-# not a setting: the people whose keys are resolved at once, each a directory read
-RESOLVE_AT_ONCE: Final = 16
+# not a setting: the people whose keys one directory statement resolves
+RESOLVE_CHUNK: Final = 1_000
 # not a setting: how long a person's resolved keys are kept, so each refresh of the
 # directory read resolves only the people who left since the last
 KEYS_KEPT_S: Final = 3600.0
@@ -142,14 +146,15 @@ async def _read_departed(scope: str) -> _Departed:
 
 async def _keys_of(org: str, emails: Sequence[str]) -> dict[str, tuple[str, ...]]:
     """Each of `emails`' person keys in `org`: the kept ones, and the rest resolved
-    RESOLVE_AT_ONCE at a time and kept."""
+    RESOLVE_CHUNK to a statement, each chunk's kept as soon as it is read."""
     keys = {email: k for email in emails if (k := _keys.get((org, email))) is not None}
     missing = list(dict.fromkeys(email for email in emails if email not in keys))
-    started = time.monotonic()
-    resolved = await bounded_gather(RESOLVE_AT_ONCE, [person_keys(org, e) for e in missing])
-    for email, k in zip(missing, resolved, strict=True):
-        _keys.put((org, email), k, started=started)
-        keys[email] = k
+    for chunk in batched(missing, RESOLVE_CHUNK):
+        started = time.monotonic()
+        found = await person_identity.identify_principals(org, chunk, include_inactive=True)
+        for email in chunk:
+            keys[email] = found[email].keys
+            _keys.put((org, email), keys[email], started=started)
     return keys
 
 
@@ -205,12 +210,20 @@ async def _quoted_owners(
     return names
 
 
+async def gauge_orgs(refused: Collection[str]) -> list[str]:
+    """The orgs the gauge counts, in order: every org of the namespace directory, which
+    holds each account a person who left had, that a pass may take now
+    (`org_registry.takes_work`). One read of the directory."""
+    return [o for o in await store.directory_orgs() if org_registry.takes_work(o, refused)]
+
+
 async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
     """The open decisions of `org` whose owner's account left longer than
     `memory_decision_owner_inactive_alert_days` before `now`, by namespace, and whether the
     count is a floor: past the people one directory read takes, the read leaves out those
-    who left longest ago. One directory read and, with someone who left that long ago, one
-    statement over their tags alone."""
+    who left longest ago. The reads `inactive_keys` makes when its answer is not kept (the
+    directory, and a key statement for each RESOLVE_CHUNK people whose keys are not), and,
+    with someone who left that long ago, one statement over their tags alone."""
     inactive = await inactive_keys(org)
     cutoff = now - timedelta(days=settings.memory_decision_owner_inactive_alert_days)
     aged = owner_tags([p for p in inactive.people if p.since <= cutoff])

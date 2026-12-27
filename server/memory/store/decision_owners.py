@@ -4,9 +4,10 @@ who left).
 
 An owner is matched by the people tags its person keys ride (`decision:owner:<key>`), never
 by a name: two people may share one. A decision is open while its row is served (not
-deleted, superseded, rejected or expired) and carries no known outcome, whatever its date
-and whether a person confirmed it. The owner tags are bound in as many parameters as one
-form field takes (`ch_params`), so a directory of many people who left fails no read."""
+deleted, superseded or rejected), inside its time (not expired, nor past its stated
+validity) and carries no known outcome, whatever its date and whether a person confirmed
+it. The owner tags are bound in as many parameters as one form field takes (`ch_params`),
+so a directory of many people who left fails no read."""
 
 from __future__ import annotations
 
@@ -14,10 +15,13 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
-from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS
+
+# not a setting: the orgs one read of the namespace directory takes
+ORGS_READ: Final = 100_000
 
 # Each open row's owner tags joined to the bound (tag, person) pairs, by place (the bound
 # namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
@@ -48,16 +52,14 @@ ORDER BY oldest_at, person, place"""
 
 def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
     """The predicate of an open decision row whose tags hold one of `owner_tags`: typed
-    `decision`, served now, with no known outcome. The tags are bound in `params`
-    (`ch_params.has_one_of`), and the `tags` bloom index skips the parts that hold none."""
+    `decision`, served now as every read serves it (`SERVED_ROWS`, `CURRENT_ROWS`), with no
+    known outcome. The tags are bound in `params` (`ch_params.has_one_of`), and the `tags`
+    bloom index skips the parts that hold none."""
     held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
     params |= bound
     return (
-        "memory_type = 'decision' AND tombstoned_at IS NULL"
-        f" AND {served_status_sql()}"
-        " AND (expires_at IS NULL OR expires_at > now())"
-        f" AND NOT has(tags, '{OUTCOME_KNOWN_TAG}')"
-        f" AND {held}"
+        f"memory_type = 'decision' AND {SERVED_ROWS} AND {CURRENT_ROWS}"
+        f" AND NOT has(tags, '{OUTCOME_KNOWN_TAG}') AND {held}"
     )
 
 
@@ -117,3 +119,16 @@ async def count_by_owner(
         )
         for r in rows
     ]
+
+
+async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """Every org of the namespace directory, in order, whatever its state, at most
+    ORGS_READ: each org an account of a person who left can key decisions in. Under
+    Postgres, from the registry head."""
+    if pg.enabled():
+        return await pg_registry.orgs()
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT org FROM loom.namespaces ORDER BY org LIMIT {n:UInt32}",
+        {"n": ORGS_READ},
+    )
+    return [str(r["org"]) for r in rows]

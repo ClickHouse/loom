@@ -16,7 +16,7 @@ from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
-from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, ENTITY_SUGGESTION, STALE_SECTION
+from server.memory.domain.worklist import STALE_SECTION
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -230,7 +230,8 @@ class WorklistEntry(BaseModel):
     open_drafts: list[OpenDraftOut] | None = None
     # Under `entity_suggestion`, the entity kind's open suggestions; under
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
-    # rejected, deleted or expired, with no known outcome. Absent under every other kind.
+    # rejected, deleted, expired or past their stated validity, with no known outcome.
+    # Absent under every other kind.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")
@@ -248,8 +249,6 @@ class WorklistEntry(BaseModel):
                 data.pop(name, None)
         if self.kind != STALE_SECTION:
             data.pop("open_drafts", None)
-        if self.kind not in (ENTITY_SUGGESTION, DECISION_OWNER_INACTIVE):
-            data.pop("open_count", None)
         return data
 
 
@@ -261,9 +260,9 @@ _UPSTREAM_FIELDS = (
     "dependent_kind",
     "dependent_state",
 )
-# Fields absent from an entry when unset, so a row without them answers the JSON a server
-# that does not know them answers.
-_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced", "source_class")
+# The entry's optional fields, absent when unset: a row without them answers the JSON a
+# server that does not know them answers, and only a kind that counts sends `open_count`.
+_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced", "source_class", "open_count")
 
 
 class WorklistNotListed(BaseModel):

@@ -24,9 +24,10 @@ pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties t
 extractor from the decision maker of the records an older build mined, for at most
 MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it. Once the ring's
 cursor and counts are stored, the pass counts the open decisions whose owner left past
-the alert days over the orgs in its ring, for their gauge and a log line that names where
-they wait (`decision_owners.aged_open`), round-robin from the cursor's `owners_after`
-until OWNERS_STOP_SHARE of the deadline, so a ring cut at STOP_SHARE still counts them."""
+the alert days over every org of the namespace directory it may take, for their gauge and
+a log line that names where they wait (`decision_owners.aged_open`), round-robin from the
+cursor's `owners_after` until OWNERS_STOP_SHARE of the deadline, so a ring cut at
+STOP_SHARE still counts them."""
 
 from __future__ import annotations
 
@@ -301,9 +302,7 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _record_lags(lags, ring, reached)
         pass_context.set_cursor(json.dumps(cursor))
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
-        await _owners_gauge(
-            sorted({org for org, _ in ring}), cursor, started + OWNERS_STOP_SHARE * deadline
-        )
+        await _owners_gauge(refused, cursor, started + OWNERS_STOP_SHARE * deadline)
         rec.outcome = dict(counts)
         return rec.outcome
 
@@ -397,26 +396,28 @@ def _record_lags(
     metrics_gauges.set_lineage_lag(metrics_gauges.DECISION_PURGE_LAG, max(waiting, default=0.0))
 
 
-async def _owners_gauge(orgs: Sequence[str], cursor: dict[str, Any], stop_at: float) -> None:
-    """Publish `loom.decision.owners_inactive`: the open decisions of `orgs` whose owner left
-    past the alert days, one org at a time, round-robin across passes from the cursor's
-    `owners_after`, until `stop_at` (monotonic), and log the org and namespace each waits
-    in, the OWNERS_LOGGED with the most first. A pass out of time counts the orgs it left
-    in `owners_unread_orgs`, marks no pass behind (a gauge earns no shorter interval), and
-    publishes the sum of the orgs it read when above 0, a floor, as the alert asks only
-    whether any wait; a 0 would claim the orgs left hold none, so it publishes nothing. A
-    read that fails is noted and publishes nothing. The gauge goes quiet an hour after the
-    last count published. An org whose directory holds more people who left than one read
-    takes adds its floor, counted in `owners_capped_orgs`: a lasting state no operator
-    clears is no failed leg."""
+async def _owners_gauge(refused: Collection[str], cursor: dict[str, Any], stop_at: float) -> None:
+    """Publish `loom.decision.owners_inactive`: the open decisions whose owner left past the
+    alert days, over every org of the namespace directory the pass may take
+    (`decision_owners.gauge_orgs`), one org at a time, round-robin across passes from the
+    cursor's `owners_after`, until `stop_at` (monotonic), and log the org and namespace each
+    waits in, the OWNERS_LOGGED with the most first. A pass out of time counts the orgs it
+    left in `owners_unread_orgs`, marks no pass behind (a gauge earns no shorter
+    interval), and publishes the sum of the orgs it read when above 0, a floor, as the
+    alert asks only whether any wait; a 0 would claim the orgs left hold none, so it
+    publishes nothing. A read that fails is noted and publishes nothing. The gauge goes
+    quiet an hour after the last count published. An org whose directory holds more people
+    who left than one read takes adds its floor, counted in `owners_capped_orgs`: a lasting
+    state no operator clears is no failed leg."""
     now = utc_now()
-    last = str(cursor.get("owners_after") or "")
-    first = bisect.bisect_right(orgs, last) if last else 0
-    ring = [*orgs[first:], *orgs[:first]]
     found: dict[tuple[str, str], int] = {}
     capped = 0
-    unread = len(ring)
     try:
+        orgs = await decision_owners.gauge_orgs(refused)
+        last = str(cursor.get("owners_after") or "")
+        first = bisect.bisect_right(orgs, last) if last else 0
+        ring = [*orgs[first:], *orgs[:first]]
+        unread = len(ring)
         for org in ring:
             pass_context.check_stop()
             if time.monotonic() > stop_at:
@@ -435,7 +436,7 @@ async def _owners_gauge(orgs: Sequence[str], cursor: dict[str, Any], stop_at: fl
         pass_context.set_cursor(json.dumps(cursor))
     total = sum(found.values())
     if total or not unread:
-        metrics_gauges.set_pass_count(metrics_gauges.DECISION_OWNERS_INACTIVE, total)
+        metrics_gauges.set_decision_owners_inactive(total)
     pass_context.public_counts(owners_capped_orgs=capped, owners_unread_orgs=unread)
     if found:
         places = sorted(found.items(), key=lambda place: (-place[1], place[0]))

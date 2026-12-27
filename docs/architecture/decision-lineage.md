@@ -368,17 +368,22 @@ identity provider deactivated or removed over SCIM (`scim.inactive`: the cell's 
 and under the Postgres authority the org's own too). They are read once per SCIM scope at
 a time, a read every org of the scope shares (under ClickHouse alone, every org), and kept
 for `runtime_overrides_refresh_seconds` from when the read started; a read that fails is
-never kept. Each one's person keys in an org come from the one place a person resolves
-(`decision_filters.person_keys`), 16 people at a time, and are kept for an hour, so a
-refresh resolves only the people who left since. The kept keys are bounded
-(`memory.departed_keys`, five orgs' whole directory reads by default): past the bound,
-the least recently used are resolved again at their org's next refresh, and
+never kept. Each one's person keys in an org are the keys of the email itself and of the
+handle and verified emails of the one account it names, deactivated or not
+(`person_identity.identify_principals`), so a decision whose write keyed its owner by that
+email holds one of them; an email two accounts hold verified keys nobody, since the person
+may be either. One directory statement resolves 1,000 people, and each statement's keys
+are kept for an hour once it is read, so a refresh resolves only the people who left
+since, and a statement that fails leaves the ones before it kept. The kept keys are
+bounded (`memory.departed_keys`, five orgs' whole directory reads by default): past the
+bound, the least recently used are resolved again at their org's next refresh, and
 `process_cache_entries` raises it. An owner is matched by the keys its
-`decision:owner:<key>` tags hold, never by a name. A decision is open while its row
-is served (not deleted, superseded, rejected or expired) and carries no
-`decision:outcome-known` tag, whatever its date and whether a person confirmed it:
-`open_owned_sql()` in `server/memory/store/decision_owners.py`, the one predicate of an
-open decision an owner holds.
+`decision:owner:<key>` tags hold, never by a name. A decision is open while its row is
+served as every read serves it (not deleted, superseded, rejected, expired or past its
+stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
+date and whether a person confirmed it: `open_owned_sql()` in
+`server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
+holds.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -401,9 +406,9 @@ open decision an owner holds.
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
   live), which a deactivation or a removal does. A repeated deactivation, or a later
   change of a departed person's SCIM user such as a new userName or email list, starts
-  the count again. It counts the orgs in the pass's ring, those holding a mined
-  decision: an org whose decisions are all recorded through `decision.record` is not
-  counted, and its worklist still lists them. Only the tags of the people who left that
+  the count again. It counts every org of the namespace directory the pass may take (one
+  that is not suspended or being deleted), read once a pass, whether its decisions were
+  mined or recorded through `decision.record`. Only the tags of the people who left that
   long ago are bound. It carries no namespace or org label, by the metrics' cardinality
   rule: the pass logs each org and namespace that holds such decisions with its count,
   the 20 with the most first, and the worklist names them too. Like every org-wide read,

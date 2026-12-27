@@ -1523,8 +1523,8 @@ change requests, duplicates, learnings, drafted answers, skill drafts, document 
 suite drafts, extractor audits, channels waiting for their notice, channels a propose item
 offered, questions, corrections, labelled outputs, then memories that name something of a
 replaced decision, so what is served wrong comes first, then what waits unserved, then what
-may only need a look. The
-conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
+may only need a look.
+The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
 `open_conflicts` is null. A kind carries
@@ -1702,8 +1702,8 @@ read access. While a replica runs a build that reads no review record, the kind 
 The `decision_owner_inactive` kind lists the open decisions whose owner's account the
 identity provider deactivated or removed over SCIM: one entry per person and namespace,
 whatever the decisions' dates and whether a person confirmed them. A decision is open
-while it is served (not superseded, rejected, deleted or expired) and has no recorded
-outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
+while it is served (not superseded, rejected, deleted, expired or past its stated
+validity) and has no recorded outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
@@ -1718,12 +1718,13 @@ below it is not shown who left, and it counts only the decisions the caller's la
 it read. A writer reviews each decision with `decision.review` (`settle_role: writer`).
 A decision stops counting once its own row names another owner, as when the writer that
 recorded it records it again with its new owner as the same agent, user and session, or
-once it is superseded, rejected, deleted or expired or has a known outcome; a decision
+once it is superseded, rejected, deleted, expired or past its stated validity, or has a
+known outcome; a decision
 of the same key another writer records is a row of its own and leaves it counted. When
 the directory cannot be read the kind is in `not_listed` with `cause: unavailable`. After
 each `decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
-in the orgs holding a mined decision, and
+in every org of the namespace directory, and
 [`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
 when it stays above 0 for an hour ([decision lineage](../architecture/decision-lineage.md#owners-who-left)).
 

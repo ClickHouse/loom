@@ -98,6 +98,7 @@ class _World:
         self.deadline = 100.0
         self.reviewed_orgs: list[str] | Exception = []
         self.review_legs: list[str] = []
+        self.directory = ["o", "p"]  # the orgs of the namespace directory
         self.gauged: list[str] = []  # the orgs the owners gauge read, in order
         self.gauge_cost = 0.0  # the clock time each org's read takes
         self.owners: list[int] = []  # each owners gauge published
@@ -205,9 +206,8 @@ class _World:
             self.clock.mono += self.gauge_cost
             return dict(self.waiting), org in self.capped
 
-        def published(gauge: str, n: int) -> None:
-            if gauge == dc.metrics_gauges.DECISION_OWNERS_INACTIVE:
-                self.owners.append(n)
+        async def directory_orgs() -> list[str]:
+            return list(self.directory)
 
         for name, fake in (
             ("edge_namespaces", edge_namespaces),
@@ -230,7 +230,8 @@ class _World:
         monkeypatch.setattr(decision_review, "review_records_leg", review_records_leg)
         monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: refused is not None)
         monkeypatch.setattr(dc.decision_owners, "aged_open", aged_open)
-        monkeypatch.setattr(dc.metrics_gauges, "set_pass_count", published)
+        monkeypatch.setattr(dc.decision_owners.store, "directory_orgs", directory_orgs)
+        monkeypatch.setattr(dc.metrics_gauges, "set_decision_owners_inactive", self.owners.append)
         monkeypatch.setattr(dc, "time", self.clock)
         monkeypatch.setattr(dc, "_SEEN", OrderedDict())
         monkeypatch.setattr(dc, "_DISCOVERED", set())
@@ -542,16 +543,34 @@ async def test_the_namespaces_are_taken_round_robin_from_the_cursor(
     assert swept[3:] == ["a", "b", "c"] and "after" not in json.loads(ctx.cursor)
 
 
-async def test_each_pass_publishes_the_owners_gauge_over_the_orgs_of_its_ring(
+async def test_each_pass_publishes_the_owners_gauge_over_every_org_of_the_directory(
     world: _World,
 ) -> None:
     """Fails when a pass leaves the gauge of decisions whose owner left unpublished, counts
-    an org twice or one outside its ring, or reads it before the pass's counts are
-    stored."""
+    an org twice, leaves out an org that holds no mined decision, whose decisions all came
+    through decision.record, or reads it before the pass's counts are stored."""
     world.discovered = [("o", "n1"), ("o", "n2"), ("p", "n1")]
+    world.directory = ["o", "p", "q"]
     _out, ctx = await world.run()
-    assert (world.gauged, world.owners, world.stored_first) == (["o", "p"], [4], [True, True])
+    assert (world.gauged, world.owners) == (["o", "p", "q"], [6])
+    assert world.stored_first == [True, True, True]
     assert ctx.public_counts["owners_capped_orgs"] == 0
+
+
+async def test_a_directory_read_that_fails_is_noted_and_publishes_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unread directory of orgs publishes a count or fails the pass."""
+
+    async def down() -> list[str]:
+        raise RuntimeError("directory down")
+
+    monkeypatch.setattr(dc.decision_owners.store, "directory_orgs", down)
+    world.discovered = [("o", "n1")]
+    out, ctx = await world.run()
+    assert (world.gauged, world.owners) == ([], [])
+    assert [f[0] for f in ctx.failures] == ["owners_inactive"]
+    assert out["namespaces"] == 1
 
 
 async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
