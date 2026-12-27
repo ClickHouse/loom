@@ -23962,11 +23962,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      check this rule.
 
 972. **A worker or push source's email thread is composed only once every live build
-     composes it** (`485_email_thread_shape_gate.sql`, no statement). N-1 refuses the
+     composes it** (`487_email_thread_shape_gate.sql`, no statement). N-1 refuses the
      record (`application/vnd.loom.email-thread+json`) as invalid input: its put model
      refuses the media type with 422, and its `put_batch` input refuses a call that
      carries one with 422 as for an issue thread's (rule 965). N lists `email_thread_put`
-     among a claim's `server_features` only once every live replica runs migration 485
+     among a claim's `server_features` only once every live replica runs migration 487
      (`instances.fleet_at_cached(EMAIL_THREAD_SHAPE_MIGRATION)`), and before then answers
      a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a
      `put_batch` entry of one with `failed`, error code `OVERLOADED`. A worker or a push

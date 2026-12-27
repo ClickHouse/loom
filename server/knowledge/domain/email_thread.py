@@ -41,9 +41,9 @@ FORMAT: Final = mail.ITEM_TYPE
 # The word a claim answers among `server_features` once every live process composes such
 # a record: a worker sends one only then.
 PUT_FEATURE: Final = "email_thread_put"
-# schemas/migrations/485_email_thread_shape_gate.sql: a put of a record is taken only once
+# schemas/migrations/487_email_thread_shape_gate.sql: a put of a record is taken only once
 # every live process runs it, as an older build would store the record's JSON as text.
-EMAIL_THREAD_SHAPE_MIGRATION: Final = 485
+EMAIL_THREAD_SHAPE_MIGRATION: Final = 487
 # The metadata keys of a thread's copies: the mailbox it was read from, the thread's key,
 # the part a copy holds, and on part 0 how many parts the thread was written as.
 MAILBOX_KEY: Final = "mailbox"
