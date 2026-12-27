@@ -603,7 +603,7 @@ def test_the_journal_files() -> None:
         "488_decision_mining.sql",
         "489_capture_inbox.sql",
         "490_decision_mining_spend.sql",
-        "490_memory_scope_builds.sql",
+        "491_memory_scope_builds.sql",
     ]
 
 
