@@ -601,6 +601,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:sample_set",
             "server.knowledge.store.vector_copy:sample_vectors",
             "server.knowledge.store.vector_copy:set_recall_sample",
+            "server.knowledge.store.vector_copy:set_recall_vectors",
             "server.knowledge.store.vector_copy:set_sizes",
             "server.knowledge.store.vector_copy:shadow_nearest",
             "server.knowledge.store.vector_copy:split_sample",

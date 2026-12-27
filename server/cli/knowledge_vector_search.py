@@ -151,9 +151,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         default="",
         help="The scope: '' for the whole namespace (default), private or shared for "
         "memory, agent:<agent> for one agent's conversations, derived for the namespace's "
-        "derived shadow (exact or codes_first for documents and conversations; memory's "
-        "follows the memory scan), mirror for the namespace's mirrored sources, which "
-        "take no method",
+        "derived shadow (exact or codes_first for documents and conversations, and ivf "
+        "for documents; memory's follows the memory scan), mirror for the namespace's "
+        "mirrored sources, which take no method",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")

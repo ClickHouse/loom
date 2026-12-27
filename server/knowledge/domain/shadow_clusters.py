@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Final
 
 import numpy as np
 
@@ -157,30 +157,20 @@ def ranges(
     return whole, probed
 
 
-def by_run[R: Mapping[str, Any]](
-    rows: Sequence[R], runs: Mapping[int, SetRun]
-) -> list[tuple[SetRun, list[R]]]:
-    """The rows of a rewrite batch whose label set takes clusters (`runs`, by set id),
-    grouped by that set in the order they came; the rows of any other set, which no
-    cluster takes, are left out."""
-    groups: dict[int, list[R]] = {}
-    for row in rows:
-        set_id = int(row["set_id"])
-        if set_id in runs:
-            groups.setdefault(set_id, []).append(row)
-    return [(runs[set_id], held) for set_id, held in groups.items()]
-
-
 def sample_shares(runs: Sequence[SetRun], sizes: Mapping[int, int], total: int) -> dict[int, int]:
     """How many of a recall check's `total` sampled vectors each clustered set gives, by
-    its rows in `sizes`, at least one each while `total` lasts, so a small set is
-    checked as well as a large one is."""
-    held = [(r.set_id, int(sizes.get(r.set_id, 0))) for r in runs if sizes.get(r.set_id, 0)]
-    if not held or total <= 0:
+    its rows in `sizes`, at least one each, so a small set is checked as well as a large
+    one is. Of more sets than `total`, the `total` largest give one each (the lower set
+    id on a tie): the check reads `total` vectors at most, each an exact scan."""
+    held = sorted(
+        ((r.set_id, int(sizes.get(r.set_id, 0))) for r in runs if sizes.get(r.set_id, 0)),
+        key=lambda sn: (-sn[1], sn[0]),
+    )[: max(total, 0)]
+    if not held:
         return {}
     rows = sum(n for _, n in held)
     shares = {s: max(1, total * n // rows) for s, n in held}
-    while sum(shares.values()) > max(total, len(shares)):
+    while sum(shares.values()) > total:
         largest = max(shares, key=lambda s: shares[s])
         shares[largest] -= 1
-    return shares
+    return dict(sorted(shares.items()))

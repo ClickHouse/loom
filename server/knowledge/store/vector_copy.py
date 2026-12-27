@@ -592,16 +592,29 @@ _LIVE_COPY = live_copy_sql(namespace="ns", model="model")
 # the cluster and the address bound the read to the key range from the cursor on, which
 # the tuple comparison alone does not. Each is inserted again with only its cluster and
 # band replaced.
-REWRITE_ROWS: Final = (
+_REWRITE_SELECT = (
     "SELECT org, namespace, embedding_model, set_id, cid, source_uri, chunk_idx, doc_version, "
     "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "CAST(embedding AS Array(Float32)) AS embedding, created_at "
     f"FROM {COPY_TABLE} WHERE {_NS} AND NOT (cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}) "
+)
+_REWRITE_ORDER = "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+REWRITE_ROWS: Final = (
+    f"{_REWRITE_SELECT}"
     "AND (set_id > {s:UInt64} OR (set_id = {s:UInt64} AND (cid > {c:UInt32} "
     "OR (cid = {c:UInt32} AND source_uri >= {u:String})))) "
     "AND (set_id, cid, source_uri, chunk_idx, doc_version) > "
     "({s:UInt64}, {c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
-    "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+    f"{_REWRITE_ORDER}"
+)
+# The same rows of the cursor's set alone: a derived shadow's rewrite reads each label
+# set it clusters as a key range of its own, and no row of a set it reads whole.
+SET_REWRITE_ROWS: Final = (
+    f"{_REWRITE_SELECT}"
+    "AND set_id = {s:UInt64} AND (cid > {c:UInt32} OR (cid = {c:UInt32} "
+    "AND source_uri >= {u:String})) AND (cid, source_uri, chunk_idx, doc_version) > "
+    "({c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
+    f"{_REWRITE_ORDER}"
 )
 # A rewrite batch's read reads its key range in order and stops at its limit, so a
 # batch reads about its own rows from each part. Lazy materialization would sort the
@@ -751,14 +764,16 @@ async def rewrite_rows(
     ids: tuple[int, int],
     after: tuple[int, int, str, int, int],
     rows: int,
+    within_set: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The next `rows` copy rows after the key `after` (set, cluster, address, chunk,
-    version) whose cluster is outside the id range `ids` (first, last)."""
+    version) whose cluster is outside the id range `ids` (first, last); with
+    `within_set`, of the cursor's set alone."""
     s, c, u, i, v = after
     with statement_timeout(FILL_SECONDS):
         return await (ch or _default_client()).query_all(
-            REWRITE_ROWS,
+            SET_REWRITE_ROWS if within_set else REWRITE_ROWS,
             params={
                 **_ns(org, namespace, model),
                 "lo": ids[0],
@@ -1257,6 +1272,15 @@ SET_RECALL_SAMPLE: Final = (
     f"AND {_LIVE_COPY} AND {_SAMPLED} "
     "ORDER BY cityHash64(source_uri, chunk_idx, doc_version, {seed:UInt64}) LIMIT {n:UInt32}"
 )
+# A shadow's sampled vectors again by key (set, address, chunk, version), for a recall
+# check a pass's budget cut, as `RECALL_VECTORS` reads a namespace's.
+SET_RECALL_VECTORS: Final = (
+    "SELECT set_id, source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND hidden = 0 AND {_LIVE_COPY} "
+    "AND source_uri IN {uris:Array(String)} AND (set_id, source_uri, chunk_idx, doc_version) "
+    "IN {keys:Array(Tuple(UInt64, String, UInt32, UInt64))} "
+    "LIMIT 1 BY set_id, source_uri, chunk_idx, doc_version"
+)
 _SHADOW_NEAREST = (
     "SELECT source_uri, chunk_idx, doc_version, "
     f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
@@ -1331,6 +1355,28 @@ async def set_recall_sample(
             settings={"max_execution_time": FILL_SECONDS},
         )
     return [(_key(r), r["v"]) for r in rows]
+
+
+# A shadow's sampled row: its label set and its key.
+SetKey = tuple[int, str, int, int]
+
+
+async def set_recall_vectors(
+    org: str, shadow: str, *, model: str, keys: Sequence[SetKey], ch: _CHClient | None = None
+) -> dict[SetKey, list[float]]:
+    """The stored vectors of the shadow's `keys` a recall check sampled, those still live
+    and shown in their set."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_RECALL_VECTORS,
+            params={
+                **_ns(org, shadow, model),
+                "uris": sorted({k[1] for k in keys}),
+                "keys": [tuple(k) for k in keys],
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {(int(r["set_id"]), *_key(r)): r["v"] for r in rows}
 
 
 async def shadow_nearest(

@@ -158,15 +158,17 @@ BATCH_VALUES: Final = 4_096 * 1_024
 # (`vi.FILL_TIME_LIMIT_SECONDS`).
 # not a setting: derived from that limit
 INSERT_BY_SECONDS: Final = copy_repo.FILL_SECONDS / 2
-_PRUNE: Final = "prune"
-_CURSOR: Final = "cursor"
+# The build row's keys, a derived shadow's build's too (`shadow_clusters`): the
+# generations below which a settled build deletes, and the rewrite's place in the copy.
+PRUNE: Final = "prune"
+CURSOR: Final = "cursor"
 # What a recall check that a pass's budget cut kept: its sampled keys, and the exact
 # neighbours of those it scanned so far.
 RECALL_REFERENCE: Final = "recall_reference"
 # The highest generation number the namespace's builds used, carried from each build to
 # the next: a generation is numbered, and its samples drawn, above it, so a build begun
 # again after a failure, whose generations were all deleted, trains on a new sample.
-_NUMBERED: Final = "numbered"
+NUMBERED: Final = "numbered"
 # The deletes of the rewrite ClickHouse had not applied when the build began to wait for
 # them: written once, so the row's age is the wait's.
 WAITING: Final = "unapplied_deletes"
@@ -245,8 +247,8 @@ def _carried(detail: Mapping[str, Any]) -> dict[str, Any]:
     """What a build begun again keeps of its row's `detail`: the number above every
     generation it used, and, of a graph namespace's clusters, the graph they keep serving
     (`vi.GRAPH_KEPT`), through every reset."""
-    numbered = max(int(detail.get(k) or 0) for k in ("generation", _NUMBERED))
-    carried: dict[str, Any] = {_NUMBERED: numbered} if numbered else {}
+    numbered = max(int(detail.get(k) or 0) for k in ("generation", NUMBERED))
+    carried: dict[str, Any] = {NUMBERED: numbered} if numbered else {}
     if vi.GRAPH_KEPT in detail:
         carried[vi.GRAPH_KEPT] = True
     return carried
@@ -255,7 +257,8 @@ def _carried(detail: Mapping[str, Any]) -> dict[str, Any]:
 class GenerationGone(LookupError):
     """The build's generation was deleted: an erasure's re-centre deletes every
     generation but the serving one, since a training before it may have sampled the
-    vectors it erases."""
+    vectors it erases, and an erasure of a derived shadow's rows drops every one of its
+    clusters (`shadow_clusters`)."""
 
 
 class _Turn:
@@ -490,10 +493,10 @@ def batch_rows(dim: int) -> int:
     return max(1, min(BATCH_ROWS_MAX, BATCH_VALUES // max(dim, 1)))
 
 
-async def next_generation(org: str, namespace: str, above: int = 0) -> int:
-    """The number a new generation of the namespace takes: above `above` and every one
-    stored."""
-    latest = await vector_centroids.latest_generation(org, namespace, _CLASS, "")
+async def next_generation(org: str, namespace: str, above: int = 0, *, scope: str = "") -> int:
+    """The number a new generation of the namespace's `scope` takes: above `above` and
+    every one stored."""
+    latest = await vector_centroids.latest_generation(org, namespace, _CLASS, scope)
     return max(above, latest) + 1
 
 
@@ -596,7 +599,7 @@ async def _train(t: _Turn) -> str | None:
     (`_Turn.filed`), each centroid moved to the mean of a sample of the rows left in it
     (`of_members`), so it needs no generation still stored. A sample with no row leaves
     the namespace one cluster: a clustered one is read as one cluster again. The
-    generation is numbered above every one the namespace's builds used (`_NUMBERED`),
+    generation is numbered above every one the namespace's builds used (`NUMBERED`),
     and its sample is drawn under its number, so a build begun again after a failure
     trains on a new sample.
 
@@ -625,7 +628,7 @@ async def _train_held(t: _Turn) -> str | None:
     # step and the second stamp take.
     deadline = min(env.deadline, time.monotonic() + copy_repo.FILL_SECONDS)
     filed = t.filed
-    g = await next_generation(org, namespace, max(t.serving, int(d.get(_NUMBERED) or 0)))
+    g = await next_generation(org, namespace, max(t.serving, int(d.get(NUMBERED) or 0)))
     began = time.monotonic()
     trained: Trained | None = None
     if filed is not None:
@@ -702,7 +705,7 @@ async def _unserve(t: _Turn, *, below: int) -> None:
             actor=DOCUMENT_INDEX.actor,
         )
         t.env.slots.pop((t.org, t.namespace, methods.GENERATION_SLOT), None)
-    t.detail[_PRUNE] = below
+    t.detail[PRUNE] = below
 
 
 async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
@@ -741,7 +744,7 @@ async def _fill(t: _Turn) -> str | None:
         d["reason"] = ONE_CLUSTER
         t.log("ready as one cluster")
         return await t.write(vi.READY, vi.READY_AT)
-    d.update(phase=vi.PHASE_REWRITE, **{_CURSOR: [0, 0, "", 0, 0]})
+    d.update(phase=vi.PHASE_REWRITE, **{CURSOR: [0, 0, "", 0, 0]})
     await t.write(vi.CLUSTERING)
     return None
 
@@ -780,27 +783,27 @@ async def _rewrite_held(t: _Turn) -> str | None:
     cents = await t.generation()
     lo, hi = (int(i) for i in d[methods.FILED_IDS])
     rows_wanted = batch_rows(cents.matrix.shape[1])
-    s, c, u, i, v = d.get(_CURSOR) or (0, 0, "", 0, 0)
+    s, c, u, i, v = d.get(CURSOR) or (0, 0, "", 0, 0)
     after = (int(s), int(c), str(u), int(i), int(v))
     moved: list[copy_repo.RewriteKey] = []
     while not env.spent():
         unapplied = await copy_repo.rewrites_unapplied(t.org, t.namespace)
         if unapplied >= copy_repo.REWRITE_DELETES_AHEAD:
-            await _delete_moved(t, moved)
+            await delete_moved(t.org, t.namespace, moved, model=env.model, detail=d)
             return await _waits(t, unapplied, vi.CLUSTERING)
         d.pop(WAITING, None)
         if not await t.stamp_start():
-            await _delete_moved(t, moved)
+            await delete_moved(t.org, t.namespace, moved, model=env.model, detail=d)
             return "waiting"
         began = time.monotonic()
         rows = await copy_repo.rewrite_rows(
             t.org, t.namespace, model=env.model, ids=(lo, hi), after=after, rows=rows_wanted
         )
         if not rows:
-            await _delete_moved(t, moved)
+            await delete_moved(t.org, t.namespace, moved, model=env.model, detail=d)
             if int(d.get(vector_ivf_maintenance.OF_MEMBERS) or 0) != int(d["generation"]):
                 await _to_members(t, cents)
-            d.pop(_CURSOR, None)
+            d.pop(CURSOR, None)
             d["phase"] = vi.PHASE_VERIFY
             await t.write(vi.VERIFYING)
             return None
@@ -819,8 +822,8 @@ async def _rewrite_held(t: _Turn) -> str | None:
         after = keys[-1]
         *full, moved = copy_repo.rewrite_groups(moved)
         for group in full:
-            await _delete_moved(t, group)
-    await _delete_moved(t, moved)
+            await delete_moved(t.org, t.namespace, group, model=env.model, detail=d)
+    await delete_moved(t.org, t.namespace, moved, model=env.model, detail=d)
     await t.write(vi.CLUSTERING)
     return vi.CLUSTERING
 
@@ -852,15 +855,22 @@ async def _to_members(t: _Turn, cents: ivf.Centroids) -> None:
     t.log("moved its centroids to the means of their rows", generation=g, clusters=clusters)
 
 
-async def _delete_moved(t: _Turn, keys: Sequence[copy_repo.RewriteKey]) -> None:
-    """Delete the former rows of `keys`, which the rewrite inserted again under their
-    cluster, and move the cursor in the detail past them."""
+async def delete_moved(
+    org: str,
+    namespace: str,
+    keys: Sequence[copy_repo.RewriteKey],
+    *,
+    model: str,
+    detail: dict[str, Any],
+) -> None:
+    """Delete the former rows of `keys`, which a build's rewrite inserted again under
+    their cluster, and move the cursor in the build's `detail` past them."""
     if not keys:
         return
     with governance_journal.not_journalled("vector_index.ivf_build"):
-        await copy_repo.delete_rewritten(t.org, t.namespace, model=t.env.model, keys=keys)
-    t.detail[_CURSOR] = list(keys[-1])
-    t.detail["rewritten"] = int(t.detail.get("rewritten") or 0) + len(keys)
+        await copy_repo.delete_rewritten(org, namespace, model=model, keys=keys)
+    detail[CURSOR] = list(keys[-1])
+    detail["rewritten"] = int(detail.get("rewritten") or 0) + len(keys)
 
 
 async def _waits(t: _Turn, unapplied: int, value: str) -> str:
@@ -998,7 +1008,7 @@ async def recall_reference(
     budget cut goes on with them while the copy still holds every sampled row live and
     shown; else it samples again. At least one exact scan a turn once sampled; None when
     the budget ran out first."""
-    keys, exact = _kept_reference(detail.get(RECALL_REFERENCE))
+    keys, exact = kept_reference(detail.get(RECALL_REFERENCE))
     vectors = await copy_repo.recall_vectors(org, namespace, model=model, keys=keys) if keys else {}
     if keys and len(vectors) == len(keys):
         sample = [(key, vectors[key]) for key in keys]
@@ -1022,16 +1032,24 @@ async def recall_reference(
                 org, namespace, model=model, of=own, vector=vec, count=vi.RECALL_NEIGHBOURS
             )
         )
-    detail[RECALL_REFERENCE] = {
-        "keys": [list(key) for key, _ in sample],
-        "exact": [[[*key, distance] for key, distance in e.items()] for e in exact],
-    }
+    detail[RECALL_REFERENCE] = reference_detail([key for key, _ in sample], exact)
     return (sample, exact) if len(exact) == len(sample) else None
 
 
-def _kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_repo.Key, float]]]:
-    """The sampled keys and exact neighbours a cut check kept (`_reference`); none for a
-    detail that holds none, or holds what is not one."""
+def reference_detail(
+    keys: Sequence[copy_repo.Key], exact: Sequence[Mapping[copy_repo.Key, float]]
+) -> dict[str, Any]:
+    """A recall check's sampled keys and the exact neighbours of those it scanned, as a
+    build row's detail keeps them (`RECALL_REFERENCE`)."""
+    return {
+        "keys": [list(key) for key in keys],
+        "exact": [[[*key, distance] for key, distance in e.items()] for e in exact],
+    }
+
+
+def kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_repo.Key, float]]]:
+    """The sampled keys and exact neighbours a cut check kept (`reference_detail`); none
+    for a detail that holds none, or holds what is not one."""
     if not isinstance(held, dict):
         return [], []
     try:
@@ -1184,7 +1202,7 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
     await serve_generation(t.org, t.namespace, g, d, sizes)
     for key in ("phase", "rewritten", "reason", RECALL_REFERENCE):
         d.pop(key, None)
-    d[_PRUNE] = g
+    d[PRUNE] = g
     t.log("serves", generation=g, recall=d.get("recall"), probes=d.get("probes"))
     return await t.write(vi.READY, vi.READY_AT)
 
@@ -1198,7 +1216,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     d = t.detail
     if not await t.stamp_start(value):
         return "waiting"
-    d[_PRUNE] = int(d["generation"]) + 1
+    d[PRUNE] = int(d["generation"]) + 1
     d.pop("phase", None)
     d.pop(RECALL_REFERENCE, None)
     d["reason"] = reason
@@ -1216,10 +1234,10 @@ async def _settled(t: _Turn) -> str:
     no generation, which begins to train once its copy holds the rows it trains from
     (`_Turn.trains_from`)."""
     state, d = t.state, t.detail
-    if _PRUNE in d and state.build_age_ms >= build.unread_after_ms():
+    if PRUNE in d and state.build_age_ms >= build.unread_after_ms():
         with governance_journal.not_journalled("vector_index.ivf_build"):
             await vector_centroids.delete_generations_below(
-                t.org, t.namespace, _CLASS, "", generation=int(d.pop(_PRUNE)), keep=t.serving
+                t.org, t.namespace, _CLASS, "", generation=int(d.pop(PRUNE)), keep=t.serving
             )
         return await t.write(state.build)
     if state.build == vi.FAILED:

@@ -534,14 +534,13 @@ class _Facts(dict[str, Any]):
         return ""
 
 
-def ivf_read(generation: int) -> str:
+def ivf_read(generation: int, *, label_sets: bool = False) -> str:
     """What the searches of an `ivf` scope read: the clusters of its serving generation,
-    or at generation 0 its coded copy as one cluster."""
-    return (
-        f"the clusters of generation {generation:,}"
-        if generation
-        else "its coded copy as one cluster"
-    )
+    or at generation 0 its coded copy as one cluster, or with `label_sets`, a derived
+    shadow's, each label set a reader holds whole."""
+    if generation:
+        return f"the clusters of generation {generation:,}"
+    return "each label set they hold whole" if label_sets else "its coded copy as one cluster"
 
 
 def detail(reason: str, **facts: Any) -> str:

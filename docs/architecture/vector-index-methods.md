@@ -738,13 +738,19 @@ no state row is written under the shadow's name.
 The build runs in the index worker's pass, after the `ivf` builds and before the
 clustered copies' upkeep, once the shadow's copy is filled for the serving model. It
 trains each set under the shadow's clusters lease, moves each clustered set's rows into
-its nearest cluster of the set's run as the documents build moves a namespace's, moves
-each centroid to the mean of the rows its id holds, and checks recall@10 of the routed
-read of a sample of each set's rows (`vi.RECALL_SAMPLE_VECTORS` over the sets, at least
-one each) against the exact neighbours among the rows the label predicate gives a reader
-of that set alone: set 0 and the set. Below the floor (`vi.RECALL_FLOOR_METHOD`) the
-probes double up to the clusters of the widest set; it fails there, counted for
-`LoomVectorBuildFailed` under the copy, and begins again a day later. Rows move only
+its nearest cluster of the set's run as the documents build moves a namespace's, reading
+each clustered set as a key range of its own and no row of a set read whole, moves each
+centroid to the mean of the rows its id holds, and checks recall@10 of the routed read
+of a sample of each set's rows (`vi.RECALL_SAMPLE_VECTORS` over the sets, at least one
+each, of the largest sets when there are more) against the exact neighbours among the
+rows the label predicate gives a reader of that set alone: set 0 and the set. The
+sampled keys and the exact neighbours scanned so far are kept in the build row, so a
+check the pass's budget cuts goes on from them in the next pass. Below the floor
+(`vi.RECALL_FLOOR_METHOD`) the probes double up to the clusters of the widest set; it
+fails there, or once it has waited an hour for ClickHouse to apply the deletes of its
+rewrite, counted for `LoomVectorBuildFailed` under the copy, and begins again a day
+later. The admin status of the scope shows its clusters, probes, recall and the reason
+a build failed. Rows move only
 while the `generation` row names no generation and has named none for the search hold
 (`build.unread_after_ms`), so a read that routes by the clusters served before misses no
 moved row; a ready shadow begins again once a set not clustered reaches the threshold or

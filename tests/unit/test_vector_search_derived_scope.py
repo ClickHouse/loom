@@ -42,6 +42,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
+from server.knowledge.app import vector_ivf_build
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_search_option as rules
@@ -239,6 +240,87 @@ async def test_clusters_on_a_shadow_wait_for_every_process_to_drop_them_on_an_er
     assert (await _set("exact")).changed is True
     world.fleet_runs = vector_copy.SHADOW_CLUSTERS_MIGRATION
     assert (await _set(vi.IVF)).changed is True
+
+
+def _shadow_built(
+    world: World,
+    build: str,
+    built: dict[str, Any],
+    served: dict[str, Any] | None = None,
+    *,
+    recentre: str = "",
+) -> None:
+    """The target's method row of the documents scope `derived` names `ivf`, beside its
+    build row of `build`, its generation row (naming generation 4 with `served`) and its
+    recentre row of the scope."""
+    world.shadowed = frozenset({"documents"})
+    world.slots[(NS, methods.SHADOW_METHOD_SLOT)] = vi.IVF
+    named = methods.generation_value(4, "ab") if served is not None else ""
+    world.generation = [
+        {"slot": methods.SHADOW_BUILD_SLOT, "value": build, "detail": {"method": vi.IVF, **built}},
+        {"slot": methods.SHADOW_GENERATION_SLOT, "value": named, "detail": served or {}},
+        {"slot": methods.SHADOW_RECENTRE_SLOT, "value": recentre, "detail": {}},
+    ]
+
+
+async def test_a_documents_shadow_serving_clusters_reports_them(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope reports the generation its target's `generation` row names, with the
+    clusters, recall and probes its check settled on, the rows of its label sets' fresh
+    tiers, and the clusters a delete outside the lease left to re-centre."""
+    monkeypatch.setattr(settings, "vector_ivf_probes", 2)
+    served = {
+        "sets": [[3, 10, 13]],
+        "clusters": 4,
+        "probes": 3,
+        "recall": 0.97,
+        "fresh_rows": [[3, 5], [4, 2]],
+    }
+    _shadow_built(world, vi.READY, {}, served, recentre="1")
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+
+    assert (derived.configured, derived.serving) == (vi.IVF, vi.IVF)
+    assert (derived.generation, derived.clusters, derived.recall) == (4, 4, 0.97)
+    assert derived.fresh_rows == 7 and derived.recentre_due
+    assert derived.ivf is not None and derived.ivf.probes == 3
+    assert (derived.reason, derived.detail) == ("", "")
+
+
+async def test_a_documents_shadow_whose_check_failed_names_its_recall_and_what_is_read(
+    world: World,
+) -> None:
+    """A failed recall check names what it measured against the floor, and that a
+    reader's label sets are read whole meanwhile; no generation serves."""
+    _shadow_built(world, vi.FAILED, {"reason": vi.RECALL_CHECK_FAILED, "recall": 0.81})
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+
+    assert derived.reason == vi.RECALL_CHECK_FAILED
+    assert (derived.generation, derived.clusters, derived.recall) == (0, None, 0.81)
+    assert derived.detail == rules.IVF_FAILED[vi.RECALL_CHECK_FAILED].format(
+        recall="0.81", floor=vi.RECALL_FLOOR_METHOD, read="each label set they hold whole"
+    )
+
+
+async def test_a_documents_shadow_waiting_on_its_deletes_says_how_many(world: World) -> None:
+    _shadow_built(world, vi.VERIFYING, {"phase": vi.PHASE_VERIFY, vector_ivf_build.WAITING: 1234})
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+
+    assert derived.reason == rules.REASON_DELETES_PENDING
+    assert "1,234 deletes" in derived.detail
+    assert derived.generation == 0 and not derived.recentre_due
+
+
+async def test_a_documents_shadow_too_small_to_cluster_says_so(world: World) -> None:
+    _shadow_built(world, vi.READY, {"reason": vector_ivf_build.ONE_CLUSTER, "rows": 40})
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+
+    assert derived.reason == vector_ivf_build.ONE_CLUSTER
+    assert (derived.generation, derived.clusters, derived.fresh_rows) == (0, None, 0)
 
 
 @pytest.mark.parametrize("cls", sorted(set(VECTOR_CLASSES) - SHADOWED_CLASSES))

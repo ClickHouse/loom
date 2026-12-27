@@ -465,11 +465,19 @@ async def test_a_move_out_of_an_unfilled_shadow_copies_each_chunks_vector(
     assert int(copied["n"]) == int(copied["unlabelled"]) == int(chunks["n"]), (chunks, copied)
 
 
-# The rows of each label set the clusters' cases write, and the scan threshold they set to
-# it: every set of that many rows takes clusters of about `CLUSTER_ROWS` rows each, and a
+# The topics of the pages each label set of the clusters' cases holds, each of words its
+# own, so a set's rows fall into one cluster a topic and a query of a topic routes to its
+# cluster alone; the rows of each set, and the scan threshold the cases set to it: every
+# set of that many rows takes `len(TOPICS)` clusters of `CLUSTER_ROWS` rows, and a
 # read's clamp, at the threshold, keeps every cluster of such a set.
-SET_ROWS = 12
-CLUSTER_ROWS = 4
+TOPICS = (
+    "harbor ferry tide lighthouse mooring",
+    "orchard pruning blossom harvest cider",
+    "glacier crevasse moraine icefall summit",
+    "violin rosin bow concerto rehearsal",
+)
+CLUSTER_ROWS = 12
+SET_ROWS = CLUSTER_ROWS * len(TOPICS)
 
 
 def cluster_scale(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -479,15 +487,16 @@ def cluster_scale(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def clustered_pages(s: Served, bot: str, label: str, *, mark: str = "") -> list[str]:
-    """`SET_ROWS` pages of the target, each written by `bot` from a read of `label` alone,
-    so each is stored in the shadow in that label set; the addresses. `mark` is a word
-    of the first page alone."""
+    """`SET_ROWS` pages of the target, each of one of `TOPICS` in turn, written by `bot`
+    from a read of `label` alone, so each is stored in the shadow in that label set; the
+    addresses. `mark` is a word of the first page alone."""
     uris = []
     for i in range(SET_ROWS):
         uri = f"notes/{label}/{i:02d}.md"
         words = f"{mark} " if mark and not i else ""
-        content = f"{words}{VALUE} Step {i} of {i * 7 % SET_ROWS} names its owner."
-        page = {"namespace": s.c, "source_uri": uri, "title": f"Step {i}", "content": content}
+        topic = TOPICS[i % len(TOPICS)]
+        content = f"{words}{topic}. The {topic.split()[0]} log, entry {i // len(TOPICS)}."
+        page = {"namespace": s.c, "source_uri": uri, "title": f"Log {i}", "content": content}
         out = await s.ok(bot, "knowledge.upsert", {**page, "labels": [label]})
         assert out["input_namespaces"] == [label], out
         uris.append(uri)
@@ -521,24 +530,46 @@ async def _slot(org: str, target: str, slot: str) -> dict[str, Any]:
     return rows[0] if rows else {}
 
 
-async def exact_top_k(
-    org: str, shadow: str, set_id: int, vector: list[float], own: tuple[str, int, int]
-) -> dict[tuple[str, int, int], float]:
+Key = tuple[str, int, int]
+
+
+async def exact_top_k(org: str, shadow: str, set_id: int, vector: list[float]) -> dict[Key, float]:
     """The exact `vi.RECALL_NEIGHBOURS` nearest rows of `vector` among those the label
-    predicate gives a reader of `set_id` alone, set 0 and that set, at full precision,
-    `own` left out: a statement of its own, apart from the build's."""
+    predicate gives a reader of `set_id` alone, set 0 and that set, at full precision: a
+    statement of its own, apart from the build's and the search's."""
     rows = await ch.get_client().query_all(
         "SELECT source_uri, chunk_idx, doc_version, cosineDistance(embedding, {q:Array(Float32)})"
         " AS d FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String}"
         " AND set_id IN (0, {set:UInt64}) AND hidden = 0 ORDER BY d ASC LIMIT {k:UInt32}",
-        {"org": org, "ns": shadow, "q": vector, "set": set_id, "k": vi.RECALL_NEIGHBOURS + 1},
+        {"org": org, "ns": shadow, "q": vector, "set": set_id, "k": vi.RECALL_NEIGHBOURS},
     )
-    found = {
+    return {
         (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["d"])
         for r in rows
     }
-    found.pop(own, None)
-    return dict(list(found.items())[: vi.RECALL_NEIGHBOURS])
+
+
+def ranked_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[float], dict[Key, float]]]:
+    """The query vector and the nearest `vi.RECALL_NEIGHBOURS` copy rows of each ranking a
+    search sends that reads a shadow's clusters (`copy_repo.ranked`), as it ranked them."""
+    read: list[tuple[list[float], dict[Key, float]]] = []
+    real = copy_repo.ranked
+
+    async def recorded(where: list[str], params: dict[str, Any], **kw: Any) -> Any:
+        rows = await real(where, params, **kw)
+        if "shadow_clusters" in " ".join(where):
+            top = sorted(rows, key=lambda r: float(r["distance"]))[: vi.RECALL_NEIGHBOURS]
+            keys = {
+                (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(
+                    r["distance"]
+                )
+                for r in top
+            }
+            read.append((list(params["q"]), keys))
+        return rows
+
+    monkeypatch.setattr(copy_repo, "ranked", recorded)
+    return read
 
 
 async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_checked(
@@ -546,12 +577,14 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
 ) -> None:
     """A dry run of `ivf` on the documents scope `derived` writes nothing; the set queues
     the build under the target. The build clusters each label set within itself and
-    serves once its recall check passes: recall@10 of the routed read reaches the floor
-    against the exact neighbours the label predicate admits. A search routes each set the
-    reader holds by its clusters; a reader missing one input is served no row of that
-    input's set, and a reader of the target alone none of the shadow."""
+    serves once its recall check passes. A search routes each set the reader holds by its
+    clusters, reading fewer than all of them at one probe, and recall@10 of what it ranks
+    reaches the floor against the exact neighbours the label predicate admits; a reader
+    missing one input is served no row of that input's set, and a reader of the target
+    alone none of the shadow."""
     s = served
     cluster_scale(monkeypatch)
+    monkeypatch.setattr(settings, "vector_ivf_probes", 1)
     r2 = "r2-" + s.r1.split("-", 1)[1]
     bot = s.bot(s.r1, r2, s.c)
     first = await clustered_pages(s, bot, s.r1)
@@ -579,12 +612,12 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
     runs = {int(set_id): (int(lo), int(hi)) for set_id, lo, hi in named["detail"]["sets"]}
     shadow = s.c + SHADOW
     stored = await ch.get_client().query_all(
-        "SELECT source_uri, chunk_idx, doc_version, set_id, cid,"
-        " CAST(embedding AS Array(Float32)) AS v FROM loom.chunk_ivf"
+        "SELECT source_uri, set_id, cid FROM loom.chunk_ivf"
         " WHERE org = {org:String} AND namespace = {ns:String}",
         {"org": s.org, "ns": shadow},
     )
     assert len(runs) == 2 and len(stored) == 2 * SET_ROWS
+    assert all(hi - lo + 1 == len(TOPICS) for lo, hi in runs.values()), runs
     # Every row in a cluster of its own set's run: no cluster holds two sets' rows.
     for r in stored:
         lo, hi = runs[int(r["set_id"])]
@@ -592,38 +625,15 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
     sets = {str(r["source_uri"]): int(r["set_id"]) for r in stored}
     set_1, set_2 = sets[first[0]], sets[second[0]]
 
-    # Recall@10 of the routed read against the exact neighbours the label predicate admits.
     index_state.forget(DOCUMENT_INDEX, s.org)
     shadow_clusters.reset_cache()
-    model = get_embedder().model_name
-    hits = wanted = 0
-    for r in stored:
-        own = (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"]))
-        pairs = [(shadow, 0), (shadow, int(r["set_id"]))]
-        whole, probed = await shadow_clusters.routed(s.org, pairs, r["v"], model=model)
-        assert whole == [(shadow, 0)] and {(ns, k) for ns, k, _c in probed} == {pairs[1]}
-        found = await copy_repo.shadow_nearest(
-            s.org,
-            shadow,
-            model=model,
-            vector=r["v"],
-            count=vi.CANDIDATE_COUNT,
-            pairs=whole,
-            clusters=probed,
-        )
-        found.pop(own, None)
-        top = dict(sorted(found.items(), key=lambda kv: kv[1])[: vi.RECALL_NEIGHBOURS])
-        exact = await exact_top_k(s.org, shadow, int(r["set_id"]), r["v"], own)
-        got, of = vi.neighbours_found(top, exact)
-        hits, wanted = hits + got, wanted + of
-    assert vi.recall(hits, wanted) >= vi.RECALL_FLOOR_METHOD
-
     routes = routes_read(monkeypatch)
+    ranked = ranked_reads(monkeypatch)
     every = s.token(s.c, s.r1, r2, role="viewer")
     one, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
 
-    async def uris(token: str) -> set[str]:
-        out = await s.ok(token, "knowledge.search", {"namespace": s.c, "query": QUERY, "top_k": 10})
+    async def uris(token: str, query: str = QUERY) -> set[str]:
+        out = await s.ok(token, "knowledge.search", {"namespace": s.c, "query": query, "top_k": 10})
         return {str(h.get("source_uri")) for h in out.get("results", [])}
 
     async def every_served() -> bool:
@@ -631,10 +641,25 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
 
     await eventually(every_served, max_wait=30.0, description="the shadow's rows")
     assert any(probed for _pairs, probed in routes), routes
+
+    # Recall@10 of what a search of each topic ranks, as a reader of the first set alone,
+    # against the exact neighbours the label predicate admits; one probe reads fewer than
+    # all of the set's clusters.
     routes.clear()
-    seen = await uris(one)
-    assert seen & set(first) and not seen & set(second), seen
+    ranked.clear()
+    for topic in TOPICS:
+        seen = await uris(one, topic)
+        assert seen & set(first) and not seen & set(second), seen
     routed_sets = {k for _pairs, probed in routes for _ns, k, _c in probed}
-    assert routed_sets <= {set_1}, routes
+    assert routed_sets == {set_1}, routes
     assert all(set_2 not in {k for _ns, k in pairs} for pairs, _probed in routes), routes
+    lo, hi = runs[set_1]
+    probed_clusters = [{c for _ns, _k, c in probed if lo <= c <= hi} for _p, probed in routes]
+    assert probed_clusters and all(len(c) < len(TOPICS) for c in probed_clusters), routes
+    assert ranked, "no search ranked the shadow's clusters"
+    hits = wanted = 0
+    for vector, top in ranked:
+        got, of = vi.neighbours_found(top, await exact_top_k(s.org, shadow, set_1, vector))
+        hits, wanted = hits + got, wanted + of
+    assert vi.recall(hits, wanted) >= vi.RECALL_FLOOR_METHOD, (hits, wanted)
     assert not await uris(alone) & {*first, *second}
