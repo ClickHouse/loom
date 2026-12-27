@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import posixpath
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
@@ -151,7 +152,7 @@ def _trait_signature(trait: Any, receiver: Any, source: bytes) -> str:
     owner = f"{node_text(trait, source)} for {node_text(receiver, source)}"
     # Bound copies per method. The signature normalizer also drops associated
     # type bindings as defaults and can alter literal or macro arguments.
-    if len(owner) > _MAX_IMPL_OWNER or any(c in owner for c in '="!{'):
+    if len(owner) > _MAX_IMPL_OWNER or re.search(r"""[="!{]|'\s'""", owner):
         owner = "#" + hashlib.sha256(owner.encode()).hexdigest()
     # Keep the owner before any '=' in the method's own const expressions.
     return f"[impl {owner}] "

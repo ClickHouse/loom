@@ -166,6 +166,16 @@ impl Write for View { fn open(&self, _: [u8; { let x = 1 < 2; x as usize }]) {} 
     assert first.id != second.id
 
 
+def test_whitespace_char_arguments_are_distinct_even_when_they_look_alike() -> None:
+    source = """
+impl Show for View<' '> { fn render(&self) {} }
+impl Show for View<'\u00a0'> { fn render(&self) {} }
+"""
+    pf = parse_rust("src/lib.rs", source.encode())
+    a, b = [s for s in pf.symbols if s.name == "render"]
+    assert a.qualified_name == b.qualified_name and a.id != b.id
+
+
 def test_long_trait_arguments_have_a_bounded_identity_per_method() -> None:
     args = "VeryLong" * 500
     source = "\n".join(
