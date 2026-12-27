@@ -19,10 +19,11 @@ mines the sources its last scan left ready.
 
 Uploads. A namespace whose `mine_uploads` is on mines its uploads, the documents no
 source wrote, as one more source of the org (`mining.uploads_source`): the scan matches
-a document of that namespace with no `source:` tag to it, its backfill pages the
-namespace's live uploads, and it mines with the deployment's quiet period and daily
-budget under its own lease, its spend and ledger rows booked to its id. Turning the
-switch off stops it before its next document, as a source's does.
+a document of that namespace with no `source:` tag to it, unless a writer of its own
+documents wrote it (`mining.SOURCE_ACTORS`), its backfill pages the namespace's live
+uploads, and it mines with the deployment's quiet period and daily budget under its own
+lease, its spend and ledger rows booked to its id. Turning the switch off stops it before
+its next document, as a source's does.
 
 Mining. Each source's ripe rows are mined one at a time under the source's own lease,
 up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in all, every
@@ -178,9 +179,9 @@ class Mining:
         return self.src.source_id
 
     @property
-    def uploads(self) -> bool:
+    def is_uploads(self) -> bool:
         """Whether this is a namespace's uploads (`mining.uploads_source`)."""
-        return mining.is_uploads(self.src)
+        return mining.is_uploads_source(self.src)
 
     @property
     def budget_usd(self) -> float:
@@ -565,8 +566,8 @@ class _Homes:
 
     def __init__(self, sources: Iterable[Mining]) -> None:
         sources = list(sources)
-        self.by_tag = {(m.src.namespace, copy_tag(m.src)): m for m in sources if not m.uploads}
-        self.uploads = {m.src.namespace: m for m in sources if m.uploads}
+        self.by_tag = {(m.src.namespace, copy_tag(m.src)): m for m in sources if not m.is_uploads}
+        self.uploads = {m.src.namespace: m for m in sources if m.is_uploads}
         self.by_namespace: dict[str, list[Mining]] = defaultdict(list)
         for m in [*self.by_tag.values(), *self.uploads.values()]:
             self.by_namespace[m.src.namespace].append(m)
@@ -574,8 +575,8 @@ class _Homes:
 
     def owner(self, namespace: str, head: MiningHead) -> Mining | None:
         """The mining source a live document of `namespace` is the sync's copy of, or the
-        namespace's uploads for a document no source wrote; None for any other document."""
-        if mining.is_upload(head["tags"]):
+        namespace's uploads for an upload (`mining.is_upload`); None for any other document."""
+        if mining.is_upload(head["tags"], head["actor"]):
             return self.uploads.get(namespace)
         if head["actor"] != SYNC_WORKER_ACTOR:
             return None
@@ -596,7 +597,7 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
     with sequential_reads():
         after = await code_index().get_state(src.org, src.namespace, key)
     for _ in range(BACKFILL_PAGES):
-        if m.uploads:
+        if m.is_uploads:
             uris = await source_store.upload_addresses(src.org, src.namespace, after, BACKFILL_PAGE)
         else:
             uris = await source_store.page_addresses(
@@ -1456,7 +1457,7 @@ async def _still_mines(m: Mining) -> bool:
     """Whether the source still mines as its registration and controls read now; a
     namespace's uploads, as its `mine_uploads` reads now."""
     src = m.src
-    if m.uploads:
+    if m.is_uploads:
         return await upload_mining.mines(src.org, src.namespace)
     with sequential_reads():
         fresh = await source_store.get_source(src.org, src.namespace, src.name)

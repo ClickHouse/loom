@@ -5071,10 +5071,12 @@ loom call knowledge.source.update namespace=team name=support 'mining:={"reset":
 A namespace or a collection whose `mine_uploads` is on also mines its uploads: the
 documents no source wrote, those with no `source:` tag, such as a file ingested with
 `knowledge.ingest` or an [uploaded meeting transcript](../guides/transcript-uploads.md).
-The worker mines them as one more source of the namespace, which no registry row holds:
-the pass's scan of the namespace matches each upload to it, turning the switch on
-backfills the namespace's live uploads, and they are mined under their own lease with the
-deployment's quiet period (`knowledge_mining_quiet_period_seconds`) and daily budget
+A document the code index wrote from a repository's Markdown file, or a live source's
+schema card, carries no such tag either and is no upload. The worker mines the uploads as
+one more source of the namespace, which no registry row holds: the pass's scan of the
+namespace matches each upload to it, turning the switch on backfills the namespace's live
+uploads, and they are mined under their own lease with the deployment's quiet period
+(`knowledge_mining_quiet_period_seconds`) and daily budget
 (`knowledge_source_mining_daily_budget_usd`). An upload that records no source revision
 is mined at its stored revision, so a new text of it is mined again and a change of its
 tags alone is not. A machine-authored upload, such as an agent's, is never mined. The

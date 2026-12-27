@@ -12,8 +12,9 @@ mining options, since every assignment rewrites its registration row's options: 
 reads off.
 
 A namespace whose `mine_uploads` is on also mines its uploads: the documents no source
-wrote (no `source:` tag), as one source of the namespace that no registry row holds
-(`uploads_source`), with the deployment's quiet period and daily budget.
+wrote (no `source:` tag) and no other writer of its own documents (`SOURCE_ACTORS`), as one
+source of the namespace that no registry row holds (`uploads_source`), with the
+deployment's quiet period and daily budget.
 
 The `decision_mining` worker mines a source's documents newest said time first. A thread
 (a chat, an issue or an email thread) waits the source's quiet period after its last
@@ -43,10 +44,11 @@ from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import (
     CHAT_KIND,
     NAMESPACE_ACCESS,
-    SOURCE_TAG_PREFIX,
+    SOURCE_METADATA_OWNERS,
     KnowledgeSource,
     is_assigned,
     served,
+    source_tags,
 )
 from server.memory.domain import lineage
 
@@ -70,6 +72,9 @@ UPLOADS_KIND: Final = "uploads"
 UPLOADS_NAME: Final = "(uploads)"
 # The UUID namespace of each namespace's uploads id (`uploads_source_id`).
 _UPLOADS_IDS: Final = uuid.UUID("20804667-b385-4559-a31c-235a3a2a5825")
+# The writers whose documents are a source's, a repository's Markdown files or a live
+# source's schema cards, never uploads, though only a source's carry a `source:` tag.
+SOURCE_ACTORS: Final = tuple(SOURCE_METADATA_OWNERS)
 # The origins whose documents are threads that wait the quiet period.
 THREAD_ORIGINS: Final = frozenset({"chat", "email", "issue"})
 # The `ingested_format` of a document the store wrote from another one: a meeting's
@@ -171,7 +176,7 @@ def uploads_source(org: str, namespace: str) -> KnowledgeSource:
     )
 
 
-def is_uploads(src: KnowledgeSource) -> bool:
+def is_uploads_source(src: KnowledgeSource) -> bool:
     """Whether `src` is a namespace's uploads (`uploads_source`): no registered source's
     name holds a parenthesis."""
     return src.name == UPLOADS_NAME
@@ -186,10 +191,11 @@ def may_be_uploads_id(source_id: str) -> bool:
         return False
 
 
-def is_upload(tags: Iterable[str]) -> bool:
-    """Whether a document with `tags` is an upload: one no source wrote, so none of its
-    tags is a `source:` tag."""
-    return not any(t.startswith(SOURCE_TAG_PREFIX) for t in tags)
+def is_upload(tags: Iterable[str], actor: str) -> bool:
+    """Whether a document with `tags` whose newest row `actor` wrote is an upload: no
+    source wrote it, so none of its tags is a `source:` tag, and no other writer of its own
+    documents did (`SOURCE_ACTORS`)."""
+    return actor not in SOURCE_ACTORS and not source_tags(list(tags))
 
 
 def uploads_label(namespace: str) -> str:
@@ -226,7 +232,7 @@ def mined_revision(head: Mapping[str, Any]) -> str:
     each write of new text numbers anew."""
     text = str(head.get("text_sha256") or "")
     revision = str(head.get("source_revision") or "")
-    if not (text or revision) and is_upload(head.get("tags") or ()):
+    if not (text or revision) and is_upload(head.get("tags") or (), str(head.get("actor") or "")):
         return str(int(head.get("revision") or 0))
     return f"{revision}@{text}" if text else revision
 

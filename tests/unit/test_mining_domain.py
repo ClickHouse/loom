@@ -182,11 +182,22 @@ def test_an_upload_is_mined_at_its_stored_revision_unless_it_records_its_own() -
     every text it is written with."""
     assert mining.mined_revision({"tags": ["meeting"], "revision": 3}) == "3"
     assert mining.mined_revision({"tags": [], "revision": 3, "source_revision": "v9"}) == "v9"
+    assert mining.mined_revision({"actor": domain.REPO_DOCUMENTS_ACTOR, "revision": 3}) == ""
 
 
-def test_an_upload_is_a_document_no_source_wrote() -> None:
-    assert mining.is_upload([]) and mining.is_upload(["meeting", "q3"])
-    assert not mining.is_upload(["meeting", "source:decks"])
+PERSON = "human:ana@acme.com"
+
+
+def test_an_upload_is_a_document_no_source_and_no_owning_writer_wrote() -> None:
+    """Fails when a source's copy, or a repository's Markdown file or a live source's
+    schema card, which carry no `source:` tag, reads as an upload."""
+    assert mining.is_upload([], PERSON) and mining.is_upload(["meeting", "q3"], PERSON)
+    assert mining.is_upload(["meeting"], "process:ci-bot")
+    assert not mining.is_upload(["meeting", "source:decks"], PERSON)
+    repo_file = ["source-kind:repo_file", "repo:r1"]
+    assert not mining.is_upload(repo_file, domain.REPO_DOCUMENTS_ACTOR)
+    assert not mining.is_upload([], domain.LIVE_CARDS_ACTOR)
+    assert not mining.is_upload([], domain.SYNC_WORKER_ACTOR)
 
 
 def test_a_namespace_s_uploads_are_a_source_no_check_admits() -> None:
@@ -198,7 +209,7 @@ def test_a_namespace_s_uploads_are_a_source_no_check_admits() -> None:
     assert mining.uploads_source_id("acme", "docs") == mining.uploads_source_id("acme", "docs")
     others = {mining.uploads_source_id("acme", "notes"), mining.uploads_source_id("globex", "docs")}
     assert src.source_id not in others and len(others) == 2
-    assert mining.is_uploads(src) and not mining.is_uploads(_native())
+    assert mining.is_uploads_source(src) and not mining.is_uploads_source(_native())
     assert not domain.served(src) and not domain.is_assigned(src)
     assert not mining.eligible(src) and not mining.mines(src, ON)
     assert mining.may_be_uploads_id(src.source_id)

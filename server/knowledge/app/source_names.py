@@ -20,20 +20,29 @@ async def names_of(
     a source that lives elsewhere, have no entry. A namespace's uploads, which the mining
     worker books as a source of their own (`mining.uploads_source_id`), are named
     "Uploaded files in <namespace>"."""
-    ids = sorted({s for s in source_ids if s})
-    found = await store.names_by_id(org, ids)
-    named = {source_id for source_id, _, _ in found}
-    found += [
-        (source_id, ns, mining.uploads_label(ns))
-        for source_id, ns in (await _uploads_homes(org, ids, named, namespace)).items()
-    ]
     if namespace:
+        found = await _found(org, source_ids, namespace)
         readable = {namespace}
     elif scope is not None:
+        found = await _found(org, source_ids, None)
         readable = set(await admitted(scope, [ns for _, ns, _ in found]))
     else:
         return {}
     return {source_id: name for source_id, ns, name in found if ns in readable}
+
+
+async def _found(
+    org: str, source_ids: Sequence[str], namespace: str | None
+) -> list[tuple[str, str, str]]:
+    """(source id, its namespace, its name) for each of `source_ids` the registry names
+    or that is a namespace's uploads."""
+    ids = sorted({s for s in source_ids if s})
+    found = await store.names_by_id(org, ids)
+    named = {source_id for source_id, _, _ in found}
+    return found + [
+        (source_id, ns, mining.uploads_label(ns))
+        for source_id, ns in (await _uploads_homes(org, ids, named, namespace)).items()
+    ]
 
 
 async def _uploads_homes(

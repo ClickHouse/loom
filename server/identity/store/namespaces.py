@@ -152,11 +152,10 @@ async def directory_columns(
 
 async def mining_uploads(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
     """(org, namespace) of every active namespace whose uploads are mined
-    (`mine_uploads`), in order: a scan of the registry, which holds a row a namespace."""
+    (`mine_uploads`), in order: a scan of the registry, which holds a row a namespace, a
+    page at a time in Postgres."""
     if pg.enabled():
-        rows = await pg_registry.select(
-            ("org", "namespace"), "mine_uploads AND active", order=("org", "namespace")
-        )
+        rows = [r async for r in pg_registry.walk((), "mine_uploads AND active")]
     else:
         rows = await (ch or _default_client()).query_all(
             "SELECT org, namespace FROM loom.namespaces FINAL "

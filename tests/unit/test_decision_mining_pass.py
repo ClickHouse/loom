@@ -25,8 +25,10 @@ from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.sources import (
+    LIVE_CARDS_ACTOR,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    REPO_DOCUMENTS_ACTOR,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
@@ -465,7 +467,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return sorted(
             uri
             for (n, uri), d in w.docs.items()
-            if n == ns and mining.is_upload(d["tags"]) and uri > after and not d["gone"]
+            if n == ns and mining.is_upload(d["tags"], d["actor"]) and uri > after and not d["gone"]
         )[:page]
 
     async def upload_homes() -> dict[str, list[str]]:
@@ -1790,6 +1792,24 @@ def test_uploads_mine_beside_a_source_of_the_same_namespace(world: _World) -> No
     world.run()
     assert world.uris_mined()[2:] == ["u1"]
     assert world.table.of("standup.vtt", UPLOADS).state == "pending"
+
+
+def test_a_repository_file_or_a_schema_card_is_no_upload(world: _World) -> None:
+    """Fails when the backfill or the scan takes a document the code index wrote from a
+    repository's Markdown file, or a live source's schema card, for an upload: neither
+    carries a `source:` tag."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    repo_file = ("source-kind:repo_file", "repo:r1")
+    world.upload("repo/r1/README.md", tags=repo_file, actor=REPO_DOCUMENTS_ACTOR)
+    world.upload("live-card:sales:db.orders", actor=LIVE_CARDS_ACTOR)
+    world.upload("standup.vtt")
+    world.run()
+    world.upload("repo/r1/README.md", tags=repo_file, actor=REPO_DOCUMENTS_ACTOR)
+    world.upload("live-card:sales:db.orders", actor=LIVE_CARDS_ACTOR)
+    world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    assert [k[3] for k in world.table.rows] == ["standup.vtt"]
 
 
 def test_a_namespace_without_the_switch_mines_no_upload(world: _World) -> None:
