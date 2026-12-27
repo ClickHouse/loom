@@ -7,7 +7,7 @@ import {
   type Citation,
   completionOf,
   coverageOf,
-  historyOf,
+  decisionHistoryOf,
   streamAssistantChat,
   submitAnswerFeedback,
 } from "./assistantChat";
@@ -154,10 +154,10 @@ describe("the citations event", () => {
   });
 });
 
-describe("historyOf", () => {
+describe("decisionHistoryOf", () => {
   it("keeps each version that names a citation by its number and carries a line, and drops a group left with none", () => {
     expect(
-      historyOf([
+      decisionHistoryOf([
         {
           versions: [
             { citation: 2, line: "Version 1, superseded: a", state: "superseded", memory_key: "d" },
@@ -171,7 +171,7 @@ describe("historyOf", () => {
         "x",
       ]),
     ).toEqual([{ versions: [{ citation: 2, line: "Version 1, superseded: a" }] }]);
-    expect(historyOf(undefined)).toEqual([]);
+    expect(decisionHistoryOf(undefined)).toEqual([]);
   });
 });
 

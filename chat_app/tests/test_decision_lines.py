@@ -6,13 +6,11 @@ fixture (`tests/fixtures/decision_lines.json`) the server's tests pin."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
-from pathlib import Path
-from typing import Any
 
 import pytest
 from core.turns import QUESTION, both_passes, put
+from decision_lines import DECISION_LINES, DECISIONS, HISTORY, decided, history_citations
 from fake_loom import FakeLoom
 from loom.assistant import AssistantCitation
 from loom_chat_app import sources
@@ -22,25 +20,6 @@ from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.sources import Numbered
 from loom_chat_app.store.base import Store
-
-LINES = json.loads(
-    (Path(__file__).parents[2] / "tests" / "fixtures" / "decision_lines.json").read_text(
-        encoding="utf-8"
-    )
-)
-DECISIONS = {c["id"]: c["decision"] for c in LINES["citations"]}
-HISTORY = LINES["history"]
-
-
-def marker(key: str, decision: dict[str, Any]) -> str:
-    return f"[memory:{key}@v{decision['version']}]"
-
-
-def cited(key: str, decision: dict[str, Any], link: str = "") -> AssistantCitation:
-    """A verified citation of `decision`, as the SDK reads it."""
-    return AssistantCitation(
-        "memory", marker(key, decision), True, ref=key, link=link, decision=decision
-    )
 
 
 def source_line(citation: AssistantCitation) -> ir.Context:
@@ -53,15 +32,15 @@ def source_line(citation: AssistantCitation) -> ir.Context:
 def test_a_cited_decision_reads_as_its_line_after_its_number_linked_to_its_quote() -> None:
     full = DECISIONS["full"]
     quote = "https://meet.example.com/r/1?t=754"
-    assert source_line(cited("decision:7a1b", full, quote)) == ir.Context(
+    assert source_line(decided("decision:7a1b", full, link=quote)) == ir.Context(
         (ir.Text("[1] "), ir.Link(full["line"], quote))
     )
-    assert ir.plain_blocks((source_line(cited("decision:7a1b", full)),)) == f"[1] {full['line']}"
+    assert ir.plain_blocks((source_line(decided("decision:7a1b", full)),)) == f"[1] {full['line']}"
 
 
 def test_a_lead_owner_reads_unconfirmed_and_an_unresolved_speaker_quoted() -> None:
     lead = DECISIONS["lead"]
-    shown = ir.plain_blocks((source_line(cited("decision:9c2d", lead)),))
+    shown = ir.plain_blocks((source_line(decided("decision:9c2d", lead)),))
     assert shown == f"[1] {lead['line']}"
     assert lead["owner_basis"] == "field" and not lead["owner_resolved"]
     assert f'owner "{lead["owner"]}" (unconfirmed)' in shown
@@ -72,20 +51,22 @@ def test_a_lead_owner_reads_unconfirmed_and_an_unresolved_speaker_quoted() -> No
 async def test_the_posted_answer_shows_each_decision_s_line_then_its_change_history(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    history = LINES["history_citations"]
-    markers = [marker(h["memory_key"], h["decision"]) for h in history]
-    fake_loom.answers[QUESTION] = "The launch moved twice: " + ", ".join(markers) + "."
+    history = DECISION_LINES["history_citations"]
+    cited = history_citations()
+    fake_loom.answers[QUESTION] = (
+        "The launch moved twice: " + ", ".join(c.text for c in cited) + "."
+    )
     fake_loom.echo = {
         "citations": [
             {
                 "kind": "memory",
-                "text": m,
+                "text": c.text,
                 "verified": True,
-                "ref": h["memory_key"],
+                "ref": c.ref,
                 "namespace": h["namespace"],
                 "decision": h["decision"],
             }
-            for m, h in zip(markers, history, strict=True)
+            for c, h in zip(cited, history, strict=True)
         ],
         "decision_history": [HISTORY],
     }

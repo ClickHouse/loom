@@ -339,7 +339,7 @@ export interface ChatHandlers {
     scope: AnswerScope,
     coverage: ReadCoverage | null,
     set: SetRead,
-    history: DecisionHistory[],
+    decisionHistory: DecisionHistory[],
     clarification?: Clarification | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
@@ -440,7 +440,7 @@ const isVersion = (v: unknown): v is HistoryVersion =>
 /** The change histories of an answer, as its event or a stored turn holds them: of each
  *  group the versions `isVersion` keeps, a group left with none dropped; [] for any other
  *  value. */
-export function historyOf(raw: unknown): DecisionHistory[] {
+export function decisionHistoryOf(raw: unknown): DecisionHistory[] {
   return (Array.isArray(raw) ? raw : []).flatMap((h) => {
     const versions = (isRecord(h) && Array.isArray(h.versions) ? h.versions : [])
       .filter(isVersion)
@@ -526,7 +526,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       ),
       coverageOf(chunk.coverage),
       setReadOf(chunk),
-      historyOf(chunk.decision_history),
+      decisionHistoryOf(chunk.decision_history),
       clarificationOf(chunk.clarification),
     );
     return false;

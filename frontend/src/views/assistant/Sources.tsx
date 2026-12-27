@@ -125,7 +125,7 @@ export function Sources({
   namespace,
   coverage = null,
   clarifying = false,
-  history = [],
+  decisionHistory = [],
 }: {
   citations: Citation[];
   /** Absent: none came (a server that sends none, or a check that never came back). */
@@ -153,7 +153,7 @@ export function Sources({
    *  before is not listed. */
   clarifying?: boolean;
   /** The change history of each decision the answer cites two or more versions of. */
-  history?: DecisionHistory[];
+  decisionHistory?: DecisionHistory[];
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
@@ -194,7 +194,7 @@ export function Sources({
   // Each change history's versions under the number their citation's row shows, never the
   // server's index: the rows are numbered as the text draws its markers. A version whose
   // citation has no number goes, and so does a group left with fewer than two versions.
-  const groups = history.flatMap((g) => {
+  const groups = decisionHistory.flatMap((g) => {
     const versions = g.versions.flatMap((v) => {
       const c = citations[v.citation - 1];
       const n = c && numberOf(c);

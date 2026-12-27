@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from importlib import resources
-from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import yaml
 from adapters.second import SecondPlatform
-from loom.assistant import AssistantCitation
+from decision_lines import DECISIONS, HISTORY, decided, history_citations
 from loom_chat_app import inventory, sources
 from loom_chat_app.adapters.base import Target
 from loom_chat_app.adapters.slack import SlackAdapter
@@ -294,28 +293,18 @@ def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: An
     assert "Release calendar" in json.dumps(part)
 
 
-def _cited(key: str, decision: dict[str, Any]) -> AssistantCitation:
-    text = f"[memory:{key}@v{decision['version']}]"
-    return AssistantCitation("memory", text, True, ref=key, decision=decision)
-
-
 def _decision_blocks() -> dict[str, ir.Block]:
     """The blocks a live answer posts for the decision lines of the fixture the dashboard
-    and the server read, by entry: its first decision's source line, and the heading and
+    and the server read, by entry: its `full` decision's source line, and the heading and
     first line of the change history of an answer citing the history's versions in the
     order of its citations."""
-    fixture = json.loads(
-        (Path(__file__).parents[2] / "tests" / "fixtures" / "decision_lines.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    full = _cited("decision:7a1b", fixture["citations"][0]["decision"])
+    full = decided("decision:7a1b", DECISIONS["full"])
     [source] = sources.source_lines(
         sources.Numbered(1, full), ui=UiConfig(), run_id="run-1", home="handbook"
     )
-    cited = tuple(_cited(h["memory_key"], h["decision"]) for h in fixture["history_citations"])
+    cited = tuple(history_citations())
     text = " ".join(c.text for c in cited)
-    answer = AnswerResult(text, "run-1", "ok", cited, decision_history=(fixture["history"],))
+    answer = AnswerResult(text, "run-1", "ok", cited, decision_history=(HISTORY,))
     heading, first, *_ = sources.history_blocks(answer, sources.number(text, cited)[1])
     return {
         "source_decision": source,

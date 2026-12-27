@@ -29,8 +29,8 @@ import {
   chartOf,
   clarificationOf,
   coverageOf,
+  decisionHistoryOf,
   droppedOf,
-  historyOf,
   runOf,
   scopeOf,
   type AnswerLabel,
@@ -324,7 +324,7 @@ function keptTurn(t: Turn): Turn {
     t;
   const kept = keptCompletion(completion);
   const asked = clarificationOf(clarification);
-  const history = historyOf(decisionHistory);
+  const histories = decisionHistoryOf(decisionHistory);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
@@ -335,7 +335,7 @@ function keptTurn(t: Turn): Turn {
       ? { chartsNotKept }
       : {}),
     ...(asked ? { clarification: asked } : {}),
-    ...(history.length > 0 ? { decisionHistory: history } : {}),
+    ...(histories.length > 0 ? { decisionHistory: histories } : {}),
     ...(feedback !== undefined && ANSWER_LABELS.includes(feedback) ? { feedback } : {}),
   };
 }

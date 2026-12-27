@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import { type AnswerScope, type Citation, historyOf } from "../../api/assistantChat";
+import { type AnswerScope, type Citation, decisionHistoryOf } from "../../api/assistantChat";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { type DecisionLines, decided, decisionLines, decisionNamed, historyCitations } from "../../test/decisionLines";
 import { repositoryText } from "../../test/opNames";
 import { citationNumbers } from "./AnswerText";
 import { Sources, sourceName, supportLabel } from "./Sources";
@@ -506,35 +507,15 @@ describe("Sources and what the answer's reads covered", () => {
 // A decision reads as the server's line for it, and the change history of each decision an
 // answer cites two or more versions of follows the rows, each version under the number its
 // citation's row shows. The lines are the shared fixture's, which the server and the chat
-// app hold to the same bytes. null in a frontend-only checkout, which has no tests tree.
-type FixtureDecision = { source_title: string; version: string; line: string };
-type DecisionLines = {
-  citations: { id: string; decision: FixtureDecision }[];
-  history_citations: { memory_key: string; decision: FixtureDecision }[];
-  history: { versions: { citation: number; line: string }[] };
-};
-const decisionText = await repositoryText("tests/fixtures", "decision_lines.json");
+// app hold to the same bytes.
+const lines = await decisionLines();
 
-describe.skipIf(decisionText === null)("Sources of a decision", () => {
-  const fixture = JSON.parse(decisionText ?? "{}") as DecisionLines;
-  const named = (id: string) => {
-    const found = fixture.citations.find((c) => c.id === id);
-    if (!found) throw new Error(`the fixture has no ${id} citation`);
-    return found.decision;
-  };
-  /** A verified citation of the decision `d` under the memory key `key`, as the stream's
-   *  reader keeps it. */
-  const decided = (key: string, d: FixtureDecision, over: Partial<Citation> = {}): Citation => ({
-    kind: "memory",
-    text: `[memory:${key}@v${d.version}]`,
-    verified: true,
-    reason: "",
-    ref: key,
-    decision: { sourceTitle: d.source_title, line: d.line },
-    ...over,
-  });
-  const cited = fixture.history_citations?.map((h) => decided(h.memory_key, h.decision)) ?? [];
-  const history = historyOf([fixture.history]);
+describe.skipIf(lines === null)("Sources of a decision", () => {
+  // A skipped suite's body still runs: without the fixture it reads an empty one.
+  const fixture: DecisionLines = lines ?? { citations: [], history_citations: [], history: { versions: [] } };
+  const named = (id: string) => decisionNamed(fixture, id);
+  const cited = historyCitations(fixture);
+  const decisionHistory = decisionHistoryOf([fixture.history]);
   const rowsOf = (name: string | RegExp) =>
     within(screen.getByRole("list", { name }))
       .getAllByRole("listitem")
@@ -595,7 +576,7 @@ describe.skipIf(decisionText === null)("Sources of a decision", () => {
         support="supported"
         answer={1}
         numbers={citationNumbers(cited.map((c) => c.text).join(" "))}
-        history={history}
+        decisionHistory={decisionHistory}
       />,
     );
     // Read in the order they are cited, each citation's row is numbered by its place.
@@ -614,7 +595,13 @@ describe.skipIf(decisionText === null)("Sources of a decision", () => {
     // draws no number.
     const text = `Moved ${third.text}, then ${first.text}.\n\n\`\`\`\n${second.text}\n\`\`\``;
     const { rerender } = render(
-      <Sources citations={cited} support="supported" answer={1} numbers={citationNumbers(text)} history={history} />,
+      <Sources
+        citations={cited}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(text)}
+        decisionHistory={decisionHistory}
+      />,
     );
     expect(rowsOf("Sources")).toEqual([
       `1. ${third.decision?.line}`,
@@ -626,7 +613,13 @@ describe.skipIf(decisionText === null)("Sources of a decision", () => {
     // Two of three versions with no number leave a history of one: no history shows.
     const coded = `Moved ${first.text}.\n\n\`\`\`\n${second.text}\n${third.text}\n\`\`\``;
     rerender(
-      <Sources citations={cited} support="supported" answer={1} numbers={citationNumbers(coded)} history={history} />,
+      <Sources
+        citations={cited}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(coded)}
+        decisionHistory={decisionHistory}
+      />,
     );
     expect(screen.queryByText("Change history")).toBeNull();
     expect(screen.queryAllByRole("list")).toHaveLength(1);
@@ -641,14 +634,14 @@ describe.skipIf(decisionText === null)("Sources of a decision", () => {
       ref: "billing/invoices",
     };
     const [v1, v2] = fixture.history.versions;
-    const stray = historyOf([{ versions: [v1, v2, { citation: 9, line: v1.line }] }]);
+    const stray = decisionHistoryOf([{ versions: [v1, v2, { citation: 9, line: v1.line }] }]);
     render(
       <Sources
         citations={[...cited, plain]}
         support="supported"
         answer={1}
         numbers={citationNumbers([...cited, plain].map((c) => c.text).join(" "))}
-        history={stray}
+        decisionHistory={stray}
       />,
     );
     expect(rowsOf("Change history")).toEqual([`${v1.citation}. ${v1.line}`, `${v2.citation}. ${v2.line}`]);
@@ -658,7 +651,7 @@ describe.skipIf(decisionText === null)("Sources of a decision", () => {
   it("names each of two histories' lists by the source its first version was said in", async () => {
     const [full, lead] = [named("full"), named("lead")];
     const all = [...cited, decided("decision:7a1b", full), decided("decision:7a1b", lead)];
-    const two = historyOf([
+    const two = decisionHistoryOf([
       fixture.history,
       {
         versions: [
@@ -673,7 +666,7 @@ describe.skipIf(decisionText === null)("Sources of a decision", () => {
         support="supported"
         answer={1}
         numbers={citationNumbers(all.map((c) => c.text).join(" "))}
-        history={two}
+        decisionHistory={two}
       />,
     );
     const firstSaid = fixture.history_citations[fixture.history.versions[0].citation - 1].decision.source_title;

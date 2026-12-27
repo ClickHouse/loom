@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from decision_lines import DECISION_LINES, DECISIONS, HISTORY, decided, history_citations
 from fake_loom import FakeLoom
 from loom.assistant import AssistantCitation, AssistantCompletion, AssistantNotChecked
 from loom.assistant import AssistantUsage as Usage
@@ -20,9 +21,11 @@ from loom_chat_app.loom_client import AnswerResult, LoomClient
 from loom_chat_app.renderer import compose, ir
 from loom_chat_app.sources import Numbered
 
-FIXTURES = Path(__file__).parents[2] / "tests" / "fixtures"
-LINES = json.loads((FIXTURES / "abstention_lines.json").read_text(encoding="utf-8"))
-DECISION_LINES = json.loads((FIXTURES / "decision_lines.json").read_text(encoding="utf-8"))
+LINES = json.loads(
+    (Path(__file__).parents[2] / "tests" / "fixtures" / "abstention_lines.json").read_text(
+        encoding="utf-8"
+    )
+)
 FREEZE = AssistantCitation(
     "doc",
     "[doc:deploys.md]",
@@ -260,17 +263,10 @@ def test_each_kind_of_source_reads_its_own_line(
     assert texts(line(Numbered(1, citation), ui)) == [shown]
 
 
-def decided(key: str, decision: dict[str, Any], **fields: Any) -> AssistantCitation:
-    """A verified citation of `decision` under the memory key `key`."""
-    text = f"[memory:{key}@v{decision['version']}]"
-    return AssistantCitation("memory", text, True, ref=key, decision=decision, **fields)
-
-
-FULL, LEAD = (c["decision"] for c in DECISION_LINES["citations"])
+FULL, LEAD = DECISIONS["full"], DECISIONS["lead"]
 # The decision the fixture's history is of, one citation per version, in the order of the
 # citations the history names.
-VERSIONS = [decided(h["memory_key"], h["decision"]) for h in DECISION_LINES["history_citations"]]
-HISTORY = DECISION_LINES["history"]
+VERSIONS = history_citations()
 
 
 def history(text: str, citations: list[AssistantCitation], *groups: Any) -> list[str]:
