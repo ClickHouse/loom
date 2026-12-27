@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   listStarters,
@@ -136,11 +136,19 @@ export function StarterDialog({
   const [applyError, setApplyError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
-  const primary = useRef<HTMLButtonElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
   const mounted = useMounted();
+  const focusSummary = useRef(false);
+
+  // Move focus as the new plan appears. A later frame can take it back from Add or a radio.
+  useLayoutEffect(() => {
+    if (plan && focusSummary.current) {
+      focusSummary.current = false;
+      summary.current?.focus();
+    }
+  }, [plan]);
 
   const load = async () => {
     setListError(null);
@@ -171,13 +179,13 @@ export function StarterDialog({
       if (!mounted.current || asked !== latestPlan.current) return;
       // Terms unticked stay unticked while the plan lists them; a refused one is never ticked.
       setOff((o) => new Set([...o].filter((key) => answer.rows.some((r) => termKey(r) === key))));
+      focusSummary.current = focus;
       setPlan(answer);
       setStatus(
         reviewable(answer)
           ? planSummary(answer)
           : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
       );
-      if (focus) requestAnimationFrame(() => summary.current?.focus());
     } catch (err) {
       if (!mounted.current || asked !== latestPlan.current) return;
       const s = fileBusySeconds(err);
@@ -218,14 +226,13 @@ export function StarterDialog({
         // row comes back changed since the preview. The summary says the new counts, as
         // Add may be gone with nothing left to add.
         const now = withRefusedRows(plan, rows);
+        focusSummary.current = true;
         setPlan(now);
         setStatus(planSummary(now));
         setFilter(null);
-        requestAnimationFrame(() => summary.current?.focus());
         return;
       }
       setApplyError(err);
-      primary.current?.focus();
     }
   };
 
@@ -380,7 +387,6 @@ export function StarterDialog({
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
             <Button
-              ref={primary}
               type="primary"
               htmlType="button"
               loading={busy}

@@ -123,7 +123,7 @@ def _route_names(trees: list[ast.Module]) -> dict[str, set[str]]:
     return routes
 
 
-def _sdk_index(root: Path) -> tuple[dict[str, dict[str, set[str]]], dict[str, str]]:
+def sdk_index(root: Path) -> tuple[dict[str, dict[str, set[str]]], dict[str, str]]:
     """(class → method → ops posted) and (Agent attribute → class name).
 
     A method posts the op of each `/v1/<op>` literal it holds and of each route name
@@ -205,7 +205,7 @@ def derive_static_reach(root: Path | None = None) -> dict[str, tuple[str, ...]]:
 
     # sdk_example: literals in examples/ and dev/, plus SDK calls resolved
     # through the Agent attribute → client class → method → op index.
-    classes, attrs = _sdk_index(root)
+    classes, attrs = sdk_index(root)
     for rel in _EXAMPLE_DIRS:
         for path in _files(root, rel, (".py", ".sh")):
             # Generators declare contracts without calling the operations.

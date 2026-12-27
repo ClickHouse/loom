@@ -39,7 +39,7 @@ from server.assistant.domain.repeat import (
 from server.assistant.domain.searched import page_handle
 from server.auth import audience_label, reach
 from server.clients._http import new_client
-from server.core import request_work, shielded
+from server.core import per_item_scope, request_work, shielded
 from server.core.errors import (
     AssistantUpstreamError,
     AuthInsufficientError,
@@ -292,6 +292,7 @@ class Tools:
         repeat_results: bool = False,
         ends: float = math.inf,
         live: bool | None = None,
+        include_per_item: per_item_scope.Sent = None,
     ) -> None:
         """`destination`: the audience the answer's token is bound to, spelled as the
         token carries it, when it narrows what the asker reads; `reach.SELF` for an answer
@@ -303,6 +304,10 @@ class Tools:
         self.members = members or (namespace,)
         self.destination = destination
         self.narrowed = destination.kind != "self"
+        # The answer's `include_per_item`, None when its request sent none: every call of an
+        # op that takes the field carries it (`forced`), and so does each read the host
+        # makes for itself (`read_op`).
+        self.include_per_item = include_per_item
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
@@ -327,6 +332,13 @@ class Tools:
             and not (self.narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
+        # The ops whose calls carry the answer's `include_per_item` (`forced`): those that
+        # take the field, when its request sent one.
+        self._per_item_ops = (
+            frozenset(op.name for op in ops if per_item_scope.FIELD in op.input_model.model_fields)
+            if include_per_item is not None
+            else frozenset()
+        )
         # Every call in the order it ran, a turn's chart declarations after its op calls,
         # and the receipts of those that answered.
         self.calls: list[CallRecord] = []
@@ -382,13 +394,17 @@ class Tools:
         """The arguments a call of `op` carries whatever the model sent: the op's own, and
         on a search of the set the whole set, so that one call reads all of it
         (`search.query` reads only the names it lists; `knowledge.search` reads its home
-        `namespace` once, listed or not), and on `search.query` the request's `live`
-        option when it is set, which decides whether it reads live sources too."""
+        `namespace` once, listed or not), on `search.query` the request's `live` option
+        when it is set, which decides whether it reads live sources too, and on an op that
+        takes `include_per_item` the answer's when its request sent one, so each call reads
+        per-item content as the answer asked."""
         out = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
         if op in ASSISTANT_SET_SEARCH_OPS and len(self.members) > 1:
             out["namespaces"] = list(self.members)
         if op == "search.query" and self.live is not None:
             out["live"] = self.live
+        if op in self._per_item_ops:
+            out[per_item_scope.FIELD] = self.include_per_item
         return out
 
     def _hidden(self, op: str) -> set[str]:
@@ -867,8 +883,11 @@ class Tools:
     ) -> tuple[dict[str, Any], int]:
         """`op`'s answer to `body` and its size in bytes, posted to `/v1/<op>` under the
         answer's token and run: a read the host makes for itself, which the model is never
-        offered and which leaves no receipt. A refusal, an answer over `max_bytes` or one
-        that is no object raises."""
+        offered and which leaves no receipt. It reads per-item content as the answer asked:
+        `body` gains the answer's `include_per_item` when its request sent one. A refusal,
+        an answer over `max_bytes` or one that is no object raises."""
+        if self.include_per_item is not None:
+            body = {**body, per_item_scope.FIELD: self.include_per_item}
 
         async def requested() -> httpx.Response:
             async with self._client() as client:

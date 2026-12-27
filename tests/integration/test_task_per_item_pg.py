@@ -108,6 +108,7 @@ async def test_a_refused_labelled_line_is_in_no_list_pull_or_count(
             lease_seconds=60,
             actor="process:bot",
             admitted=sets,
+            readers=None,
         )
     assert _ids(pulled) == served
 

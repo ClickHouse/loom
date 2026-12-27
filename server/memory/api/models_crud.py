@@ -61,6 +61,7 @@ from server.memory.api.models_replaced import NamesReplaced, without_names_repla
 from server.memory.api.models_trust import (
     DecisionAddressesOptional,
     DecisionTrustOptional,
+    ProposedRevisionOut,
     QuoteOut,
     ReviewEntry,
     without_unset_trust,
@@ -464,18 +465,30 @@ class MemoryGetOutput(
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
     # The review actions you may take on a decision now (decision.review): confirm,
-    # withdraw (your own confirmation). Left out for a row that is no decision.
+    # correct, reject, withdraw (your own confirmation), and accept or decline while it
+    # holds a proposed revision. Left out for a row that is no decision.
     review_actions: list[str] | None = None
-    # Each review action shown closed to you -> why: writer_required, not_participant,
-    # no_participant_emails or person_required. Left out for a row that is no decision.
+    # What the decision waits in the review queue for, the first the one its row names:
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] when nothing. Left out for a row that is no decision.
+    review_kinds: list[str] | None = None
+    # The decision's pending proposed revision, with its changes and quotes, which accept
+    # takes beside this answer's content_sha256. Its words are served where the decision's
+    # value is: an answer that leaves the value out names the changed fields with no text.
+    # Left out when the decision holds none.
+    proposed_revision: ProposedRevisionOut | None = None
+    # Each review action shown closed to you -> why: writer_required, admin_required,
+    # not_participant, no_participant_emails, person_required, or proposed_revision_stale
+    # (an accept of a revision proposed before the decision changed again). Left out for a
+    # row that is no decision.
     review_refusals: dict[str, str] | None = None
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people of the chat, email thread or issue thread the decision was
-    # mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -1919,18 +1932,30 @@ class MemoryGetByIdOutput(
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
     # The review actions you may take on a decision now (decision.review): confirm,
-    # withdraw (your own confirmation). Left out for a row that is no decision.
+    # correct, reject, withdraw (your own confirmation), and accept or decline while it
+    # holds a proposed revision. Left out for a row that is no decision.
     review_actions: list[str] | None = None
-    # Each review action shown closed to you -> why: writer_required, not_participant,
-    # no_participant_emails or person_required. Left out for a row that is no decision.
+    # What the decision waits in the review queue for, the first the one its row names:
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] when nothing. Left out for a row that is no decision.
+    review_kinds: list[str] | None = None
+    # The decision's pending proposed revision, with its changes and quotes, which accept
+    # takes beside this answer's content_sha256. Its words are served where the decision's
+    # value is: an answer that leaves the value out names the changed fields with no text.
+    # Left out when the decision holds none.
+    proposed_revision: ProposedRevisionOut | None = None
+    # Each review action shown closed to you -> why: writer_required, admin_required,
+    # not_participant, no_participant_emails, person_required, or proposed_revision_stale
+    # (an accept of a revision proposed before the decision changed again). Left out for a
+    # row that is no decision.
     review_refusals: dict[str, str] | None = None
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people of the chat, email thread or issue thread the decision was
-    # mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.

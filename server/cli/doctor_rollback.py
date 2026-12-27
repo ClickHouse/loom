@@ -29,7 +29,11 @@ command that restores it. Below the release that stores a task or run line with 
 items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text to every
 reader of its inbox or run, so the check refuses while a task, a task event, a run, a run
 intent, a run board row or a run check carries a line with items, and under the Postgres
-authority while a task or an unsent task event does. Every line reads with the
+authority while a task or an unsent task event does. Below the release that reads a
+question's line and readers (`label_scope.QUESTION_READERS_MIGRATION`) a build would
+serve a question asked or answered after a per-item read to every reader of its inbox, so
+the check refuses while a question or its event carries a line with items or readers, or
+a question holds an answer its row's line does not cover. Every line reads with the
 deployment's credentials: ClickHouse, and the registered bots, the working-memory blocks,
 the thread heads, the label sets, the item reads, the tasks and the unsent task events
 from Postgres under the Postgres authority, which holds them there. It needs no running
@@ -58,11 +62,13 @@ from server.core.label_scope import (
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
+    QUESTION_READERS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.memory.domain.trust import subject_of
 from server.settings import settings
+from server.tasks.domain.questions import ANSWER_SET
 
 Line = tuple[str, str, str]
 Query = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
@@ -240,6 +246,26 @@ _TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
 _PG_TASK_LINES = (
     "SELECT 1 FROM loom.tasks WHERE item_set_id <> 0 LIMIT 1",
     """SELECT 1 FROM loom.task_outbox WHERE row ~ '"item_set_id": -?[1-9]' LIMIT 1""",
+)
+
+# An answer whose line the row does not take (kept for another identity than its
+# question's, or carrying items its question does not) leaves the question's own line on
+# the row and names its item set in the outcome; a quote in an answer's text is escaped in
+# the JSON, so only the key matches.
+_HELD_ANSWER = f'"{ANSWER_SET}":'
+# Whether a question or a question's event carries a line with items or readers, or a
+# question holds an answer whose line its row does not take: any version.
+_QUESTION_LINES = f"""
+SELECT (SELECT count() FROM loom.tasks
+        WHERE kind = 'question'
+          AND (item_set_id != 0 OR notEmpty(readers)
+               OR position(outcome, '{_HELD_ANSWER}') > 0))
+     + (SELECT count() FROM loom.task_events
+        WHERE inbox LIKE 'questions-%' AND (item_set_id != 0 OR notEmpty(readers))) AS n"""
+# The same for the questions the Postgres twin holds: a row with readers carries items.
+_PG_QUESTION_LINE = (
+    "SELECT 1 FROM loom.tasks WHERE kind = 'question' "
+    f"AND (item_set_id <> 0 OR strpos(outcome, '{_HELD_ANSWER}') > 0) LIMIT 1"
 )
 
 # The shadow rows of one labelled table by label set: row metadata alone.
@@ -597,6 +623,28 @@ def _task_lines_line(query: Query, pg_query: Query | None) -> Line:
     )
 
 
+def _question_lines_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a question or its event carries a line with items or readers, or a
+    question holds an answer whose line its row does not take: a build below
+    `QUESTION_READERS_MIGRATION` reads a question with no check of its line, readers or
+    answer, so it serves them to every reader of its inbox. Under the Postgres memory
+    authority (`pg_query`) the questions are read there as well."""
+    try:
+        rows = int(query(_QUESTION_LINES, {})[0]["n"])
+        held = rows > 0 or (pg_query is not None and bool(pg_query(_PG_QUESTION_LINE, {})))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_question_lines", FAIL, f"could not read the question lines: {e}")
+    if not held:
+        return ("rollback_question_lines", PASS, "no question carries items or readers")
+    return (
+        "rollback_question_lines",
+        FAIL,
+        "questions carry per-item entries or readers, and a build below migration "
+        f"{QUESTION_READERS_MIGRATION} serves them to every reader of their inbox. Erase "
+        "those questions first, or roll forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -678,13 +726,13 @@ def rollback_checks(
     not read them, and list none), so the check never passes on an unread store. The bot
     writers', the labelled state's and the derived rows' reads wait up to
     `doctor_rollback_scan_timeout_s` seconds, as does the working-memory blocks' read on
-    ClickHouse, the per-item rows' and reads' and the task lines'; the registry's reads
-    wait 10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread heads that carry
-    removals) and `pg_query` (the label sets, the item reads, the bots that keep contexts
-    apart, the tasks and the unsent task events under the Postgres authority) stand in for
-    ClickHouse, the bot registry and Postgres in tests."""
+    ClickHouse, the per-item rows' and reads', the task lines' and the question lines';
+    the registry's reads wait 10 seconds. `query`, `bots`, `pg_heads` (the Postgres thread
+    heads that carry removals) and `pg_query` (the label sets, the item reads, the bots
+    that keep contexts apart, the tasks and the unsent task events under the Postgres
+    authority) stand in for ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= LINE_PER_ITEM_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= QUESTION_READERS_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -707,5 +755,10 @@ def rollback_checks(
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(scan, pg_read))
             lines.append(_isolating_line(registry, pg_read))
-        lines.append(_task_lines_line(scan, pg_read))
+        if target_schema < LINE_PER_ITEM_MIGRATION:
+            lines.append(_task_lines_line(scan, pg_read))
+        # Below every target: a build that reads task lines serves a question whatever its
+        # readers, and an answer whose line its row does not take leaves none on a
+        # question asked with no line, so only the outcome's `answer_set` shows it.
+        lines.append(_question_lines_line(scan, pg_read))
     return lines

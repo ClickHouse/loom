@@ -125,6 +125,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
+    "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:e276b6bca4830e051a1b:1": {
+      "category": "delivery",
+      "reason": "Adds include_per_item, as the automatic_per_item setting says, and the automatic-read headers to the body requestJson sends (lib/automatic-reads.mjs); it sends nothing itself, and the body comes from separately scanned hook call sites."
+    },
     "integrations/claude-code-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
       "category": "scope",
       "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
@@ -313,6 +317,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
+    "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:e276b6bca4830e051a1b:1": {
+      "category": "delivery",
+      "reason": "Adds include_per_item, as the automatic_per_item setting says, and the automatic-read headers to the body requestJson sends (lib/automatic-reads.mjs); it sends nothing itself, and the body comes from separately scanned hook call sites."
+    },
     "integrations/codex-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
       "category": "scope",
       "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
@@ -421,6 +429,14 @@
       "category": "explicit",
       "reason": "Implements the explicitly selected memory-file tool command and its caller-provided path or content."
     },
+    "sdk/python/loom/integrations/dspy.py:<dynamic>:0b7dc3300f4519361ab8:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/dspy.py:<dynamic>:22a006bd8e417aa06020:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
     "sdk/python/loom/integrations/google_adk.py:memory.delete_version:efc537b00995de01ad26:1": {
       "category": "reference",
       "reason": "Deletes the caller-selected exact stored key and version, without a transcript payload."
@@ -448,6 +464,18 @@
     "sdk/python/loom/integrations/haystack.py:knowledge.upsert:b9cdc7dcb6de95a64056:1": {
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
+    },
+    "sdk/python/loom/integrations/haystack.py:<dynamic>:9f867d7c1946b0c48a75:1": {
+      "category": "delivery",
+      "reason": "Forwards the read LoomRetriever.run names: the knowledge.search query, with no other session text."
+    },
+    "sdk/python/loom/integrations/langchain.py:<dynamic>:0b7dc3300f4519361ab8:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/langchain.py:<dynamic>:6b04876fae5c8d96142c:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
     },
     "sdk/python/loom/integrations/langgraph.py:memory.bulk_get:81c52c6a3951e38b2e84:1": {
       "category": "reference",
@@ -637,7 +665,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "997b97f9e36c8c9a4a108e648e5db2cb3b9d64569acd9e2f8c602a368c73a930",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "c0dab85244ad70724e9c9b2b788d47a390d85e201704c736e6b3bedc96b1dece",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "598da81c9bc04db1f2744aa20115c243276c7ec10cbc27131cc8fc216d4abb36",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "9822675a3a0bac272a1847d9cf1a3e437015d48f00e1395bc719f19642e37f20",
     "integrations/claude-code-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/claude-code-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -647,10 +675,10 @@
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/claude-code-plugin/lib/command-flags.mjs": "70c9b4b303f71353475e2c55a3d28b6c65676e3298b1671e88c7599e6a9dc9cb",
     "integrations/claude-code-plugin/lib/first-session.mjs": "3d32c0c4ad0bc9d45e11d0c9b757390c8d3f83f5d59c8081238a1c711da11434",
-    "integrations/claude-code-plugin/lib/flush-job.mjs": "c6f218a860e961de737bbd064b5e2549aeb43849c48076643b73acbf162b4b64",
+    "integrations/claude-code-plugin/lib/flush-job.mjs": "b95ba13379f01a149657b265b779bf01bf5465a8dbd130b6d701705b650e3f8b",
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/claude-code-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
+    "integrations/claude-code-plugin/lib/loom-client.mjs": "ba00895394960e985634bf0f155ef5c2b9287eb3ce684f126501dd8400c62231",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
     "integrations/claude-code-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
     "integrations/claude-code-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
@@ -660,19 +688,19 @@
     "integrations/claude-code-plugin/lib/run-citation.mjs": "d7d004c7b482c09f1e8e27f34028600f484a1548a164114798b930392d36e0a3",
     "integrations/claude-code-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/claude-code-plugin/lib/session-start.mjs": "464ab53dd80e669e4d0be65adf7778bd868a7f93780d00a73ee29e047cc3e323",
-    "integrations/claude-code-plugin/lib/switch-actions.mjs": "6da27099eda79b873a575d80a5fb87ecdf4a4f48647adc1e7a967068fe3bbdbb",
+    "integrations/claude-code-plugin/lib/switch-actions.mjs": "e43d2c589a17b327f1b48167a2be12597c5f871edf7c48122de72a15198142f1",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/claude-code-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
-    "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
+    "integrations/claude-code-plugin/lib/workstream-start.mjs": "23011eec13c779b775b5a631e2cd195c9d5dc85c817fbd5b88d4c8296d4d6954",
     "integrations/codex-plugin/hooks/loom-capture.mjs": "142fe0401b6d09d3901a0a332638fc12d449eecfa43da8b21cc1f8ac4db83797",
     "integrations/codex-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
     "integrations/codex-plugin/hooks/loom-file-context.mjs": "e3703bfc3eb9ecd9135b2d087a0c0254ee634510598d31a3cc891a46b615fe53",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "997b97f9e36c8c9a4a108e648e5db2cb3b9d64569acd9e2f8c602a368c73a930",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "c0dab85244ad70724e9c9b2b788d47a390d85e201704c736e6b3bedc96b1dece",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "598da81c9bc04db1f2744aa20115c243276c7ec10cbc27131cc8fc216d4abb36",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "9822675a3a0bac272a1847d9cf1a3e437015d48f00e1395bc719f19642e37f20",
     "integrations/codex-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/codex-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/codex-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -682,10 +710,10 @@
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/codex-plugin/lib/command-flags.mjs": "70c9b4b303f71353475e2c55a3d28b6c65676e3298b1671e88c7599e6a9dc9cb",
     "integrations/codex-plugin/lib/first-session.mjs": "3d32c0c4ad0bc9d45e11d0c9b757390c8d3f83f5d59c8081238a1c711da11434",
-    "integrations/codex-plugin/lib/flush-job.mjs": "c6f218a860e961de737bbd064b5e2549aeb43849c48076643b73acbf162b4b64",
+    "integrations/codex-plugin/lib/flush-job.mjs": "b95ba13379f01a149657b265b779bf01bf5465a8dbd130b6d701705b650e3f8b",
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/codex-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
+    "integrations/codex-plugin/lib/loom-client.mjs": "ba00895394960e985634bf0f155ef5c2b9287eb3ce684f126501dd8400c62231",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
     "integrations/codex-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
     "integrations/codex-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
@@ -695,27 +723,29 @@
     "integrations/codex-plugin/lib/run-citation.mjs": "d7d004c7b482c09f1e8e27f34028600f484a1548a164114798b930392d36e0a3",
     "integrations/codex-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/codex-plugin/lib/session-start.mjs": "464ab53dd80e669e4d0be65adf7778bd868a7f93780d00a73ee29e047cc3e323",
-    "integrations/codex-plugin/lib/switch-actions.mjs": "6da27099eda79b873a575d80a5fb87ecdf4a4f48647adc1e7a967068fe3bbdbb",
+    "integrations/codex-plugin/lib/switch-actions.mjs": "e43d2c589a17b327f1b48167a2be12597c5f871edf7c48122de72a15198142f1",
     "integrations/codex-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/codex-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/codex-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
-    "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
+    "integrations/codex-plugin/lib/workstream-start.mjs": "23011eec13c779b775b5a631e2cd195c9d5dc85c817fbd5b88d4c8296d4d6954",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
     "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
     "sdk/python/loom/integrations/agno.py": "ea7b8aacfe45bef704793d7d401e15d10ff54be0adf48b909252a91bdb274fa4",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
-    "sdk/python/loom/integrations/google_adk.py": "cee24ba7320f4781c8851a2b1aca44a5d51ea75ac065d3d746b19504e8eca068",
-    "sdk/python/loom/integrations/haystack.py": "8ab24c9dfb4220b35c8194605a77368a9b7b8a29d27a0b6b30569668947a31e0",
+    "sdk/python/loom/integrations/dspy.py": "7fd4cbcadb8dbc7f285fff84c783dd518151fa5c11d21a74c8b1288e58467e7d",
+    "sdk/python/loom/integrations/google_adk.py": "b9f9eb7c7dbb121f473e884cc55bafa6a9b40f4001bda6fe4320a689137247fa",
+    "sdk/python/loom/integrations/haystack.py": "33399757257cb96fe449f4f3dae19903672252f8e02dc6ee6aefc706a3d96b5f",
+    "sdk/python/loom/integrations/langchain.py": "ba72cc8c58a0a5ca2db8b60ff5e227e183913f5a923cabac57cb026ff8a5dc8b",
     "sdk/python/loom/integrations/langgraph.py": "8fa29d6dcd9b8b590a406e575728d72e192e9cd4990414517b29cd9578e7c53b",
-    "sdk/python/loom/integrations/llamaindex.py": "d06590460615b3a0a97b397dfd0eb73430f70f10c0761dd37499ca04a94dcdf2",
+    "sdk/python/loom/integrations/llamaindex.py": "4a2aca621f25ac2c03f73fd556d8a5d2d57905121e50e5776089cf6ca177837d",
     "sdk/python/loom/integrations/openai_agents.py": "860917aa822fd5a395568be4c3387fca1a1ac230e84cc54f66bf1b83011002d5",
-    "sdk/python/loom/memory.py": "d6f1e2409f4b6cc526598708b60abd4fe964f55bc9350ea436e59a2fa1090063",
+    "sdk/python/loom/memory.py": "5c78dd8c348c052cffbf9da90cb50c86be589e04d190c2b1bc0d5e261ffa0931",
     "sdk/python/loom/run.py": "b9617d254b95d3edd9a6129ae891015474adb64c6e81a43eb5977d05236295a7",
     "sdk/python/loom/session.py": "57c50bd166731b2e3858b5ec0c747ca4d7dd51a809426e402dd314a8b9ee37b2",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
-    "sdk/typescript/src/integrations/google-adk.ts": "4a55368ae9d3259f24f684528d6fecbb0c97c3770121758631faa75a24af8f0c",
-    "sdk/typescript/src/integrations/langchain.ts": "8c37e338f288657726e9eba7663fed302ee17ce5f43f9c1962333ae13d83fbae",
+    "sdk/typescript/src/integrations/google-adk.ts": "1d84046097120971c77a530a8d992eb5fc04bbca2fd7cd6b3626e88f293a6629",
+    "sdk/typescript/src/integrations/langchain.ts": "de359af18ad28f7b51a4731d524c4c6f7c8c66bb6df9e377f7edd2965ff6ce80",
     "sdk/typescript/src/integrations/langgraph.ts": "4b72d044e5a5063d458206cff79e61f1083c50885ce6d5af53a1c2aba7bcf386",
     "sdk/typescript/src/integrations/mastra-memory.ts": "d0b9bf9a6a5903e8eadbb49695549bc9412d963bdf1d1a33aa90e95d72873d95",
     "sdk/typescript/src/integrations/openai-agents.ts": "a63a2020932f2626df5b57ca32edf4701fe8784888958c7a4505161cb16bb166",

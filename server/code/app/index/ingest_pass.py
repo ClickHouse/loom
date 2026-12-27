@@ -43,6 +43,7 @@ from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import (
     DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_REDERIVE_KEY,
     DEPENDENTS_SCANS_KEY,
     language_stamp_key,
     stage_stamp_key,
@@ -333,9 +334,8 @@ async def _serve(
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):
         plans = await _commit_phase(repos, result, budget, held)
-        # The drain runs before the walk: a commit whose lookups find the scan record full
-        # waits for it, and inside the walk, one entry's drain would hold the walk's cut
-        # every pass.
+        # The drain runs before the walk: inside it, one entry's drain would hold the walk's
+        # cut every pass.
         draining = [p for p in plans if p.walk and await _owes_drain(p)]
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -480,15 +480,17 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
 
 
 async def _owes_drain(plan: RepoPass) -> bool:
-    """Whether the entry has dependents queued (`dependents_pending`, or saved lookups in
-    `dependents_scans`), from one read of the two counts. An unread count leaves the entry
-    out of this pass's drain leg."""
+    """Whether the entry has dependents queued (`dependents_pending`, saved lookups in
+    `dependents_scans`, or a lap in `dependents_rederive`), from one read of the three rows.
+    An unread count leaves the entry out of this pass's drain leg."""
     if not settings.code_ingest_dependents_enabled:
         return False
     try:
         with own_write_reads():
             counts = await plan.repo.get_states(
-                plan.cfg.org, plan.cfg.namespace, [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY]
+                plan.cfg.org,
+                plan.cfg.namespace,
+                [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY, DEPENDENTS_REDERIVE_KEY],
             )
     except Exception as e:  # noqa: BLE001 — an unread count must not stop the pass
         logger.warning("code_ingest: dependents counts of %s unread: %s", plan.cfg.label, e)
@@ -1107,9 +1109,8 @@ async def _maybe_reconcile(
         prior = detail.get("unindexable") or {}
         owed = owed_in(prev)
         if owed:
-            # The drain leg freed what room it could before the walk (`_drain_leg`). No new
-            # writes before the retry: a write that changes a lookup's targets makes the
-            # retry save that lookup again.
+            # No new writes before the retry: a write that changes a lookup's targets adds
+            # lookups the retry must save.
             await _retry_owed(repo, cfg, owed_head(prev, head), owed, result, budget)
             return
         found = await find_stale_paths(
@@ -1203,9 +1204,10 @@ async def _maybe_reconcile(
                     ),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
-                    # the queue's size once this reconcile's own step queued more
+                    # the queue's size once this reconcile's own step queued more: paths,
+                    # and saved lookups and retries with a running lap counted as one
                     **(
-                        {"dependents_scans": deps.scans, "dependents_pending": deps.pending_total}
+                        {"dependents_saved": deps.scans, "dependents_pending": deps.pending_total}
                         if deps is not None and deps.enqueued
                         else {}
                     ),

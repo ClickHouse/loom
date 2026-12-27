@@ -1384,10 +1384,12 @@ batch of fetches more. A batch is sent too when the turn's uploads, the queued
 ones included, reach `documents_per_turn`, so a mirrored list read again counts
 against none of them, as by put. A turn that sends batches stops listing and
 fetching 180 seconds before a turn of puts would, or halfway through its reading
-time in a turn too short for that, so the batch its deadline cuts lands before
-the 30 seconds kept for the last commit when it is answered at its first try;
-the absence check after a completed listing gets that time back, and a turn that
-binds a revision of the spec, which lists nothing, keeps it. A reader failure
+time in a turn too short for that, the time the batch its deadline cuts has to
+answer before the 30 seconds kept for the last commit: in a turn of 390 seconds
+or more an answer at its first try lands before them, and in a shorter one an
+answer slower than half the reading time can outlast them; the absence check
+after a completed listing gets that time back, and a turn that binds a revision
+of the spec, which lists nothing, keeps it. A reader failure
 that ends the turn sends the batch before the last commit, except when the
 reader must be connected again or the upstream revoked its access, whose last
 commit retires every copy. What a batch held when a turn ended without sending

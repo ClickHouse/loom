@@ -365,6 +365,8 @@ SQL_ONLY_KINDS: frozenset[str] = SQL_OBJECT_KINDS - {"type"}
 
 
 def _binds(caller_lang: str, qualified_name: str, kind: str = "") -> bool:
+    if kind == "local_function":
+        return False  # Even a literal property of the same name has no lexical proof.
     if kind in SQL_ONLY_KINDS:
         return caller_lang == SQL_LANG
     caller_class = language_class(caller_lang)

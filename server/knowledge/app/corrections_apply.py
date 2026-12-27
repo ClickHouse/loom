@@ -190,6 +190,7 @@ async def _found_again(
     published it, whether its row is written and only its promotion is left). A
     definition's row is published once the shared layer holds its content."""
     from server.memory.app import definition_review
+    from server.memory.app.procedure import served_revision
     from server.memory.app.procedure_evolve import pending_revision
 
     if head is None or not plans.own_write(row["correction_id"], item, head):
@@ -199,7 +200,7 @@ async def _found_again(
         return _revised(
             item,
             version=int(head.version or 0),
-            revision=int(value.get("revision") or 1),
+            revision=served_revision(value),
             digest=graph_digest(plans.proposed_graph(item)),
             under_test=pending_revision(value) is not None,
         ), False

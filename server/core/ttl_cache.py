@@ -242,7 +242,6 @@ CACHE_NAMES = frozenset(
         "knowledge.github_installations",
         "knowledge.index_filter_shares",
         "knowledge.index_skips",
-        "knowledge.ivf_routers",
         "knowledge.link_audit_arms",
         "knowledge.link_audit_starts",
         "knowledge.mirror_owners",
@@ -295,6 +294,7 @@ CACHE_NAMES = frozenset(
         "memory.index_kept_counts",
         "memory.index_scope_rows",
         "memory.index_skips",
+        "memory.index_writer_rows",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
         "memory.key_axis_shares",
@@ -356,6 +356,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_unclaimed_runs",
         "upstream.reported_limits",
         "vector.class_index_skips",
+        "vector.ivf_routers",
         "vector.replicas",
     }
 )

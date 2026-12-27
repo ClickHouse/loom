@@ -224,6 +224,7 @@ import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
+import { useMenuFocusReturn } from "./ui/useMenuFocusReturn";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
 import { withCode } from "./ui/withCode";
 
@@ -513,7 +514,9 @@ export function MemoryInspector({
   const [moving, setMoving] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
+  const moreFocus = useMenuFocusReturn();
   const menuHandsOff = useRef(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   // The "Rename (keep redirect)" form — open, the draft destination key, whether the old
   // key stays readable, the last dry-run.
   const [renaming, setRenaming] = useState(false);
@@ -663,11 +666,13 @@ export function MemoryInspector({
     return mentionsRead.current.read;
   }, [identity, memoryKey]);
 
-  // Escape: cancels an active edit first; while a field has focus it is
-  // left to the field; otherwise it closes the drawer. Radix only delivers
-  // this when the drawer is the topmost layer, so a dialog over the drawer
-  // keeps its own Escape.
   const onEscapeKeyDown = (e: KeyboardEvent) => {
+    // The menu can be visible before it takes over Escape from the drawer.
+    if (moreOpen) {
+      e.preventDefault();
+      setMoreOpen(false);
+      return;
+    }
     if (editing) {
       e.preventDefault();
       setEditing(false);
@@ -886,6 +891,11 @@ export function MemoryInspector({
   const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
+  const showActions = !reading && detail?.found;
+  useLayoutEffect(() => {
+    // A refresh can remove the menu without firing its close handler.
+    if (!showActions) setMoreOpen(false);
+  }, [showActions]);
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) =>
@@ -2960,7 +2970,7 @@ export function MemoryInspector({
 
           {/* The actions are the drawer's last row, below the scrolling body, never over it:
               they wrap to two rows on a narrow drawer. */}
-          {!reading && detail && detail.found && (
+          {showActions && (
             <footer className="px-5 py-3 border-t border-border bg-surface flex flex-wrap items-center gap-2 shrink-0">
               {!editing && !renaming && !valueLocked && !discussionReviewed && (
                 <Unavailable reason={setReason}>
@@ -2996,9 +3006,14 @@ export function MemoryInspector({
                   onClose();
                 }}
               />
-              <Dropdown modal={false}>
+              <Dropdown modal={false} open={moreOpen} onOpenChange={setMoreOpen}>
                 <MenuTrigger>
-                  <IconButton icon="dots-horizontal" label="More actions" tooltip="More" />
+                  <IconButton
+                    icon="dots-horizontal"
+                    label="More actions"
+                    tooltip="More"
+                    onFocus={moreFocus.onTriggerFocus}
+                  />
                 </MenuTrigger>
                 {/* Radix names the menu after its trigger; the label names it instead. */}
                 <Dropdown.Content
@@ -3010,6 +3025,7 @@ export function MemoryInspector({
                   // trigger.
                   onCloseAutoFocus={(e) => {
                     if (menuHandsOff.current) e.preventDefault();
+                    else moreFocus.onCloseAutoFocus();
                     menuHandsOff.current = false;
                   }}
                 >

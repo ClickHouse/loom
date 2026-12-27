@@ -365,6 +365,16 @@ async def test_transport_errors_past_attempts_mark_row() -> None:
     assert len(result.requests) == 1 and len(api.bodies) == 1 + agent_loop.REQUEST_ATTEMPTS
 
 
+async def test_a_reply_that_is_not_json_marks_row() -> None:
+    """A gateway's error page answered with 200: the loop ends as an error row with what it
+    paid, never a traceback that ends the run."""
+    page = httpx.Response(200, text="<html>bad gateway</html>")
+    result = await _run(_Api(_reply(_use("a")), page))
+    assert result.error.startswith("model request failed: DecodingError: the reply is not JSON")
+    assert (result.answer, result.turns) == ("", 2)
+    assert len(result.requests) == 1 and len(result.calls) == 1
+
+
 @pytest.mark.usefixtures("_no_backoff")
 async def test_final_5xx_marks_row() -> None:
     overloaded = [

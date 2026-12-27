@@ -198,6 +198,7 @@ async def test_concurrent_pulls_take_each_task_once_with_distinct_stamps(dsn: st
                 lease_seconds=60,
                 actor="process:bot",
                 admitted=None,
+                readers=None,
             )
 
     pulls = await asyncio.gather(*(pull() for _ in range(8)))
@@ -229,6 +230,7 @@ async def test_a_pull_claims_and_locks_only_its_limit(dsn: str, ages: range) -> 
             lease_seconds=60,
             actor="process:bot",
             admitted=None,
+            readers=None,
         )
         free = await pg.fetchval(
             "SELECT count(*) FROM (SELECT 1 FROM loom.tasks FOR UPDATE SKIP LOCKED) f"
@@ -350,6 +352,7 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
             lease_seconds=60,
             actor="process:bot",
             admitted=None,
+            readers=None,
         )
     assert beaten is None and pulled == []
 
@@ -707,13 +710,17 @@ async def test_the_erasure_step_leaves_no_residue(
             ("human:bob@example.com", "bob@example.com"),
         ]:
             await pg_tasks.create(w, question(addressed, poster))
+        # Kept for alice and asked by her personal agent's token: only its readers name her.
+        kept = {"item_set_id": 5, "kept_person": "alice@example.com"}
+        readers = ["alice@example.com", "sub:agent-alice"]
+        await pg_tasks.create(w, {**question("", "agent-alice"), **kept, "readers": readers})
         await pg_tasks.create(w, question("human:alice@example.com", "bob@example.com", kind="fix"))
     namespace = await steps_pg.pg_residue(ORG, "namespace", ["team"])
     user = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
-    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 13)
+    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 14)
 
     assert await steps_pg.delete_pg_tasks_by_namespace(ORG, "team") == 40
-    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 13
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 14
     assert (await steps_pg.pg_residue(ORG, "namespace", ["team"]))["pg:loom.tasks"] == 0
     after = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
     assert after["pg:loom.tasks"] == 0

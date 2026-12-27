@@ -564,6 +564,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind matches again for a `page` and names it in
     # `ignored_args`: the answer is the first matches again.
     "procedure.match": {"page": ""},
+    # A server a release behind stores the question, and records its answer as a
+    # decision, for every reader, and names `per_item_outcome` in `ignored_args`. It
+    # refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and records nothing; a current one
+    # echoes it.
+    "question.ask": {**_PER_ITEM_FIELDS},
+    "question.answer": {**_PER_ITEM_FIELDS, "dry_run": "dry_run"},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
@@ -691,10 +697,11 @@ UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
 
 # The fields of an op with a contract that a server of this release names in
 # `ignored_args` on purpose, for a reason the caller's own request shows, each with that
-# reason. Every SDK checks them like any other contract field: the caller can leave the
-# field out. `tests/unit/test_ignored_args_census.py` holds every contract field that a
-# pinned op's handler module, or a `server.` module it imports, names in `ignored_args` to
-# this table or to `UNCHECKED_CONTRACT_FIELDS`.
+# reason, a field of each entry written `entries[].<name>` as its row writes it. Every SDK
+# checks them like any other field of the row: the caller can leave the field out.
+# `tests/unit/test_ignored_args_census.py` holds every name that a pinned op's handler
+# module, or a `server.` module it imports, names in `ignored_args` and the op's row
+# checks to this table, and every other contract field to `UNCHECKED_CONTRACT_FIELDS`.
 NAMED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {
         "links": (
