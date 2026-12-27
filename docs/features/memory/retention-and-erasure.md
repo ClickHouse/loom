@@ -952,7 +952,7 @@ flowchart TD
   caller's `user_id` and `subject`, its `memory_key`, every other entry and its cost.
   One mutation per ledger table rewrites both kinds of row and reads the `args` of every
   row of the org, and the step's `rows_affected` counts both. The count before the
-  mutation reads them too, so it runs under the mutation's deadline,
+  mutation reads them too, so it runs under the DDL statement deadline,
   `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
