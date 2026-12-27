@@ -2816,8 +2816,8 @@ jobs:
       # caller's.
       # Under this authority a mirrored copy's head and access list are Postgres rows, and
       # a profile dry run of a mirrored source selects its sample from them, so the
-      # mirrored cases of tests/integration/test_source_profile.py run here and in the
-      # ClickHouse job's auth-on step.
+      # mirrored cases of tests/integration/test_source_profile.py that need an auth-on
+      # server run here and in the ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:

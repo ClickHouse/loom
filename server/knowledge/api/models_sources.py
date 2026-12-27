@@ -698,8 +698,8 @@ class PreviewBackfill(BaseModel):
 
 
 class ProfilePreview(BaseModel):
-    """What a profile change would do to the source's stored items: a stable sample of
-    them, read as the caller may read them, and nothing written."""
+    """What a profile change would do to the source's stored items: a sample of them,
+    read as the caller may read them, and nothing written."""
 
     # The items previewed, at most 200: of a mirrored source the copies the caller's
     # listing of it selects first. An item the caller cannot read is neither listed nor

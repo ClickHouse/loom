@@ -1,10 +1,10 @@
 """Source link profiles (docs/guides/source-profiles.md): the one loader of a source's
 stored profile, its check against the namespace's relation registry and the limits, a
-namespace admin's change under the sources lease, the preview of a change over a stable
-sample of the source's stored items, read as the caller may read them, and the
-profile's reference extractors, facet and strip rules as the derive and the sync run
-them (`compiled_extractors`, `extraction_contributor`, `known_numbers`,
-`compiled_facets`, `strip_of`).
+namespace admin's change under the sources lease, the preview of a change over a sample
+of the source's stored items, read as the caller may read them, and the profile's
+reference extractors, facet and strip rules as the derive and the sync run them
+(`compiled_extractors`, `extraction_contributor`, `known_numbers`, `compiled_facets`,
+`strip_of`).
 
 A profile is stored under the source's registration namespace, never a mirror, as rows
 of the rules table under the source's id, of the kinds `source_profile.RUN_KINDS` names.

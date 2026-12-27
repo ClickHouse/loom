@@ -1068,6 +1068,8 @@ async def test_preview_leaves_out_a_selected_copy_whose_candidate_names_another_
     other = other.model_copy(update={"namespace": "acl-" + "2" * 24})
     _sampling(monkeypatch, [home, other], unread=frozenset({other.source_uri}))
     plan = _mirror(monkeypatch, [home, other], {home.source_uri, other.source_uri})
+    # the selection streams only the mirrors its plan binds to a source
+    plan.discovery_sources[(other.namespace, DRIVE.source_id)] = DRIVE.namespace
     retained: list[Any] = []
     monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
     monkeypatch.setattr(source_publication, "retain", retained.append)
