@@ -302,8 +302,7 @@ async def _named_alone(org: str, uid: str, tied: Sequence[str]) -> list[str]:
     if len(mine) != 1:
         return [uid]
     names = {s for s in tied if holders.get(s, set()) <= mine}
-    with own_write_reads(), decision_reads():
-        proved = await alias_rows.verified_pairs(org, (), names - holders.keys(), ch)
+    proved = await alias_rows.verified_pairs(org, (), names - holders.keys(), ch)
     others = {address for person, address in proved if person not in mine}
     return [uid] if uid in others else sorted(names - others)
 
