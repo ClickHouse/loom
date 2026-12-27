@@ -503,28 +503,32 @@ async def head_revisions(
 
 class HeadHash(NamedTuple):
     """A head's version, the user it belongs to, the revision its text was last
-    written as and, when it was read, the `content_sha256` its row stores."""
+    written as and, when it was read, the `content_sha256` its row stores and the
+    removals it carries."""
 
     version: int
     deleted: bool
     content_sha256: str
     user_id: str
     revision: int
+    reach_removed: tuple[str, ...] = ()
 
 
 async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict[str, HeadHash]:
     """The version, the user and the revision of each head among the sources of `held`
     (deleted ones included). `held` gives the version ClickHouse holds of each source (0
     for none):
-    the stored content hash is read only for a head newer than that, and is '' otherwise.
-    Postgres reads a head's whole row, title and text included, to answer one key of it."""
+    the stored content hash and the removals are read only for a head newer than that, and
+    are '' and () otherwise, since ClickHouse's copy answers for the others. Postgres reads
+    a head's whole row, title and text included, to answer one key of it."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
     got = await pg.fetch(
         "SELECT h.source_uri, h.version, h.deleted, h.user_id, h.revision, "
-        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END "
-        "AS content_sha256 FROM loom.knowledge_heads h "
+        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END AS content_sha256, "
+        "CASE WHEN h.version > s.version THEN h.row->'reach_removed' END AS reach_removed "
+        "FROM loom.knowledge_heads h "
         "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
         "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
         org,
@@ -539,6 +543,7 @@ async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict
             str(r["content_sha256"] or ""),
             str(r["user_id"]),
             int(r["revision"]),
+            tuple(str(e) for e in r["reach_removed"] or ()),
         )
         for r in got
     }

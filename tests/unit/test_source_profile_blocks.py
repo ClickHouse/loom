@@ -24,11 +24,13 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
+from server.identity.domain.relations import RelationDef
 from server.knowledge.app import facet_dictionaries, item_links_write, source_profile, source_sync
 from server.knowledge.domain import facets as facet_rules
 from server.knowledge.domain import hidden_text, machine_blocks
 from server.knowledge.domain import item_links as links_domain
 from server.knowledge.domain import source_profile as profiles
+from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.source_profile import SourceProfile
@@ -117,8 +119,15 @@ def _refused(p: SourceProfile) -> ValidationError:
     return e.value
 
 
+# A derived rule over `references`, and a relation whose far end is a person.
+AFFECTS = RelationDef(
+    "affects", derived=to_json(DerivedRule("affects", (Step("references", "out"),)))
+)
+OWNED_BY = RelationDef("owned_by", to_types=("entity:person",))
+
+
 def _relations() -> Any:
-    return relation_world(retired=("replaced_by",))
+    return relation_world(retired=("replaced_by",), extra=(AFFECTS, OWNED_BY))
 
 
 def test_a_valid_block_rule_passes() -> None:
@@ -150,6 +159,16 @@ def test_a_valid_block_rule_passes() -> None:
             "relation_reserved",
             "profile.blocks[0].fields.r.relation",
         ),
+        (
+            {"fields": {"r": {"type": "keyword", "link": {"relation": "affects", "extractor": "ticket_refs"}}}},
+            "derived_relation",
+            "profile.blocks[0].fields.r.relation",
+        ),
+        (
+            {"fields": {"r": {"type": "keyword", "link": {"relation": "owned_by", "extractor": "ticket_refs"}}}},
+            "profile_endpoint_type",
+            "profile.blocks[0].fields.r.relation",
+        ),
     ],
 )  # fmt: skip
 def test_a_block_rule_this_build_would_not_read_as_written_is_refused(
@@ -158,6 +177,16 @@ def test_a_block_rule_this_build_would_not_read_as_written_is_refused(
     rule = {**VERDICT, "required": [], **change}
     e = _refused(_profile(extractors=[TICKET], blocks=[rule]))
     assert (e.extra["reason"], e.extra["field"]) == (reason, field)
+
+
+def test_a_block_field_linking_by_a_derived_rule_says_it_is_computed_at_read() -> None:
+    link = {"relation": "affects", "extractor": "ticket_refs"}
+    rule = {**VERDICT, "required": [], "fields": {"r": {"type": "keyword", "link": link}}}
+    e = _refused(_profile(extractors=[TICKET], blocks=[rule]))
+    assert e.message == (
+        "profile.blocks[0].fields.r.relation: block verdict field r: relation affects is a "
+        "derived rule, computed at read and never stored"
+    )
 
 
 def test_a_block_field_linking_by_a_decision_relation_names_the_block_and_field() -> None:
