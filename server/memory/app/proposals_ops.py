@@ -243,8 +243,10 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
 
     if not pg.enabled():
         return False
-    # A copy rule can propose into the destination's readable shadow.
-    namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    # A copy rule can propose into the destination's readable shadow, and per-item `own`
+    # reads the caller's kept captures there, as the statements it guards do.
+    scope = await label_scope.scope(org, [namespace])
+    namespaces = label_scope.read_names(scope, table="loom.memory")
     return await pg_validation.admit_review_rows(org, namespaces)
 
 

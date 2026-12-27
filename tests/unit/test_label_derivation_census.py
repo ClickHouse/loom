@@ -376,12 +376,18 @@ UNLABELLED: dict[str, str] = {
     "conversation.append": "stores a turn in the thread's namespace",
     "conversation.import": "stores imported turns in the thread's namespace",
     "conversation.save_message": "stores a turn in the thread's namespace",
-    "decision.outcome": "rewrites a decision with the outcome it sends, under its row's label",
+    "decision.outcome": (
+        "rewrites a decision with the outcome it sends, under its row's label; an outcome "
+        "per-item reads attribute is refused"
+    ),
     "decision.record": (
         "stores a decision's scenario, reasoning and alternatives as a record and a memory "
         "in the namespace; a decision per-item reads attribute is refused"
     ),
-    "decision.review": "rewrites a decision's fields from a person's correction",
+    "decision.review": (
+        "rewrites a decision's fields from a person's correction; a correction per-item "
+        "reads attribute is refused"
+    ),
     "experiment.record": "stores an experiment's record and memory in the namespace",
     "hypothesis.record": "stores a hypothesis's record and memory in the namespace",
     "knowledge.add": "stores a document in the namespace; knowledge.upsert labels it",

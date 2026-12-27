@@ -154,15 +154,6 @@ from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
 
-# The refusal of a decision drawn from per-item reads (`handle_decision_record_op`).
-DECISION_FROM_ITEMS_TEXT: Final = (
-    "This decision draws on restricted documents this writer read, each served through its "
-    "own access list, and a decision is served to every reader of its namespace; nothing "
-    "was recorded. Save it with memory.set, which serves it only to readers those "
-    "documents admit, or record it from a run that read none once this writer's reads of "
-    "them have left labels_token_run_window_s."
-)
-
 
 # -------------------------------------------------------------------- reads
 
@@ -917,7 +908,7 @@ async def handle_decision_record_op(input: DecisionRecordInput) -> DecisionRecor
     reader of its namespace and rendered into pull requests, and its record lives beside
     its row in the namespace itself, where no item's list is checked; else recorded."""
     ctx = labels.WriteContext.current(input.org, input.namespace, "decision.record")
-    await labels.refuse_drawn_from_items(ctx, DECISION_FROM_ITEMS_TEXT)
+    await labels.refuse_drawn_from_items(ctx)
     return await handle_decision_record(input)
 
 
@@ -1540,6 +1531,9 @@ def _no_active_decision(org: str, namespace: str, key: str) -> NoActiveDecisionE
 async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcomeOutput:
     from server.memory.app.write import served_sha256
 
+    # The outcome is served with its decision to every reader of the namespace.
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.outcome")
+    await labels.refuse_drawn_from_items(ctx)
     ch = get_client()
 
     # Only the record's live writer revises it; record and writer come from one read.

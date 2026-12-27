@@ -1601,19 +1601,18 @@ async def test_a_decision_drawn_from_items_is_refused_and_one_from_none_passes(
     reader of its namespace text drawn from items their lists may refuse, or when one with
     no item read, or with no writer, is refused. A dry run counts no refused write."""
     ctx = _ctx(PERSON, "decision.record")
-    await labels.refuse_drawn_from_items(ctx, "refused")
-    await labels.refuse_drawn_from_items(
-        dataclasses.replace(ctx, auth=None, principal=None), "refused"
-    )
+    await labels.refuse_drawn_from_items(ctx)
+    await labels.refuse_drawn_from_items(dataclasses.replace(ctx, auth=None, principal=None))
     assert world.counted == []
     person_read(1)
     with pytest.raises(DerivedFromMirrorError) as e:
-        await labels.refuse_drawn_from_items(ctx, "refused")
+        await labels.refuse_drawn_from_items(ctx)
     detail = e.value.to_detail()
-    assert (detail["reason"], detail["message"]) == ("derived_from_mirror", "refused")
+    reason = ("derived_from_mirror", labels.DECISION_FROM_ITEMS_TEXT)
+    assert (detail["reason"], detail["message"]) == reason
     assert world.counted == [("refused", "person")]
     with pytest.raises(DerivedFromMirrorError):
-        await labels.refuse_drawn_from_items(dataclasses.replace(ctx, dry_run=True), "refused")
+        await labels.refuse_drawn_from_items(dataclasses.replace(ctx, dry_run=True))
     assert world.counted == [("refused", "person")] and world.stored_sets == []
 
 
@@ -1623,7 +1622,7 @@ async def test_a_decision_whose_item_reads_were_lost_is_held(world: World) -> No
     key = "wid:ses:sid-1"
     world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
     with pytest.raises(DerivationPendingError) as e:
-        await labels.refuse_drawn_from_items(_ctx(PERSON, "decision.record"), "refused")
+        await labels.refuse_drawn_from_items(_ctx(PERSON, "decision.record"))
     assert _classified(e.value)["message"] == labels.IDENTITY_ITEMS_LOST_TEXT
 
 
@@ -1656,5 +1655,92 @@ async def test_decision_record_refuses_before_it_records(
     person_read(1)
     with pytest.raises(DerivedFromMirrorError) as e:
         await decision.handle_decision_record_op(body)
-    assert e.value.to_detail()["message"] == decision.DECISION_FROM_ITEMS_TEXT
+    assert e.value.to_detail()["message"] == labels.DECISION_FROM_ITEMS_TEXT
     assert recorded == ["which store holds the cache"]
+
+
+async def test_decision_outcome_refuses_before_it_reads_the_decision(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when decision.outcome writes an outcome per-item reads attribute into a
+    decision, served to every reader of its namespace, or refuses one sent from a run that
+    read no item."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision
+
+    looked_up: list[str] = []
+
+    async def no_writer(org: str, namespace: str, key: str, **_k: Any) -> None:
+        looked_up.append(key)
+
+    monkeypatch.setattr(decision, "get_client", lambda: None)
+    monkeypatch.setattr(decision, "live_writer_record", no_writer)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: PERSON)
+    body = DecisionOutcomeInput(
+        org=ORG, namespace="team", memory_key="decision:k", realized_outcome="it held"
+    )
+    with pytest.raises(decision.NoActiveDecisionError):
+        await decision.handle_decision_outcome(body)
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await decision.handle_decision_outcome(body)
+    assert e.value.to_detail()["message"] == labels.DECISION_FROM_ITEMS_TEXT
+    assert looked_up == ["decision:k"]
+
+
+async def test_a_decision_correction_refuses_before_its_review(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when decision.review writes a correction per-item reads attribute into a
+    decision, served to every reader of its namespace, or refuses a correction from a run
+    that read no item, or a confirmation, which writes no text, after item reads."""
+    from contextlib import asynccontextmanager
+
+    from server.core.hashing import served_content_sha256
+    from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
+    from server.memory.app import decision_review
+
+    row = SimpleNamespace(
+        org=ORG, namespace="team", memory_id="m1", memory_type="decision", value="v"
+    )
+    reviewed: list[str] = []
+
+    async def ready() -> bool:
+        return True
+
+    async def reviewed_row(org: str, memory_id: str) -> Any:
+        return row
+
+    async def gate(op: str) -> None:
+        return None
+
+    @asynccontextmanager
+    async def lease(org: str, memory_id: str) -> Any:
+        yield
+
+    async def review(input: DecisionReviewInput, row: Any, actor: str) -> Any:
+        reviewed.append(input.action)
+        return SimpleNamespace(changed=False)
+
+    monkeypatch.setattr(decision_review, "review_fleet_ready", ready)
+    monkeypatch.setattr(decision_review, "_reviewed_row", reviewed_row)
+    monkeypatch.setattr(decision_review, "gate_row", gate)
+    monkeypatch.setattr(decision_review, "deciding_actor", lambda: "human:" + P1)
+    monkeypatch.setattr(decision_review, "review_lease", lease)
+    monkeypatch.setattr(decision_review, "_review", review)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: PERSON)
+
+    def body(action: str, **more: Any) -> DecisionReviewInput:
+        sha = served_content_sha256("v")
+        return DecisionReviewInput(
+            org=ORG, namespace="team", memory_id="m1", action=action, if_match_sha256=sha, **more
+        )
+
+    correct = body("correct", fields=CorrectFields(outcome="the local store"))
+    await decision_review.handle_decision_review(correct)
+    person_read(1)
+    await decision_review.handle_decision_review(body("confirm"))
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await decision_review.handle_decision_review(correct)
+    assert e.value.to_detail()["message"] == labels.DECISION_FROM_ITEMS_TEXT
+    assert reviewed == ["correct", "confirm"]

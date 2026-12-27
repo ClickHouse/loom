@@ -67,9 +67,9 @@ person's review: one written by the person's sign-in that read the copy, kept in
 scope, and one by a sign-in that read nothing. A session there under LOOM_CAPTURE_REVIEW
 counts them at its start with a count-only `memory.proposals`, which names the setting and
 carries the mark; the server takes it and counts the kept capture at `own` and `true` but
-not at `false`, and the other at every value. A session's own capture is stored with no
-per-item label, so the captures are written as one is stored: `memory.set` with
-`proposed`, a session and a `conversation:` trace.
+not at `false`, and the other at every value, the captures a listing at that value names.
+A session's own capture is stored with no per-item label, so the captures are written as
+one is stored: `memory.set` with `proposed`, a session and a `conversation:` trace.
 
 A sign-in of the person's that read nothing within `labels_token_run_window_s` is past it.
 Its session at `false` reads none of a repository row whose only version is the person's
@@ -122,7 +122,7 @@ from tests.integration._resources import (
     grant_row,
     grant_rows,
     past_rate_limit_sync,
-    seed_namespaces,
+    register_rows,
     unique_org,
 )
 
@@ -984,9 +984,7 @@ def surfaces(world: dict[str, Any]) -> dict[str, Any]:
     # A correction given in two sessions by each sign-in, the one that read the copy and the
     # one that read nothing: an offer of each to the person.
     offered = {"drawn": person, "plain": fresh}
-    corrections = {
-        name: _offered(world, f"{name}fix{tag}", token) for name, token in offered.items()
-    }
+    corrections = {who: _offered(world, f"{who}fix{tag}", token) for who, token in offered.items()}
 
     def offered_twice() -> bool:
         body = {"org": org, "namespace": NOTES, "offers_only": True}
@@ -1103,10 +1101,12 @@ def own_places(world: dict[str, Any]) -> dict[str, Any]:
     two captures waiting for the person's review, stored as a session's capture is
     (`memory.set` with `proposed`, a session and a `conversation:` trace): one written by
     a sign-in of the person's that read the copy, and so kept in their own scope (`kept`,
-    by place), and one by a sign-in of theirs that read nothing (`control`). `token`: a
-    sign-in of the person's that claims every place and the copy's namespace and read
-    nothing, for the sessions that review them."""
+    by place), and one by a sign-in of theirs that read nothing (`control`); `keys` names
+    each capture's key, the same in every place. `token`: a sign-in of the person's that
+    claims every place and the copy's namespace and read nothing, for the sessions that
+    review them."""
     from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now
 
     org, person, tag = world["org"], world["person"], uuid.uuid4().hex[:8]
     places = {
@@ -1115,18 +1115,28 @@ def own_places(world: dict[str, Any]) -> dict[str, Any]:
         for peritem in SENT
     }
     names = tuple(places.values())
-    with closing(ch_client_from_env(settings={"async_insert": 0})) as ch:
-        seed_namespaces(ch, [{"org": org, "namespace": n, "owner_email": person} for n in names])
+    now = naive_utc_now()
+    owned = {"org": org, "owner_email": person, "contact_email": "", "password_hash": ""}
+    owned |= {"description": "", "tags": [], "active": True, "visibility": "private"}
+    owned |= {"created_at": now, "updated_at": now}
     readers = [
-        grant_row(org, n, who, role)
+        {**grant_row(org, n, who, role), "revoked_at": None}
         for n in names
         for who, role in ((person, "writer"), (f"kim-{person}", "viewer"))
     ]
-    _in_process.run(lambda: grant_rows(get_client(), [{**g, "revoked_at": None} for g in readers]))
+
+    async def own() -> None:
+        # Stored as a server stores a registration: the servers have read this org already.
+        ch = get_client()
+        await register_rows(ch, [{**owned, "namespace": n} for n in names])
+        await grant_rows(ch, readers)
+
+    _in_process.run(own)
     acl_change_adopted()
     drawn, control = _sign_in(org, person, (*names, ARCHIVE)), _sign_in(org, person, names)
     with httpx.Client(base_url=world["url"], timeout=60, trust_env=False) as c:
         assert _search(c, drawn, world["text"], ARCHIVE)["structuredContent"]["mirrored"] is True
+    keys = {name: f"capture-{name}-{tag}" for name in ("kept", "control")}
 
     def capture(namespace: str, name: str, token: str) -> dict[str, Any]:
         sid = f"{name}-{uuid.uuid4().hex[:8]}"
@@ -1134,7 +1144,7 @@ def own_places(world: dict[str, Any]) -> dict[str, Any]:
             "org": org,
             "namespace": namespace,
             "agent": "claude-code",
-            "memory_key": f"capture-{name}-{tag}",
+            "memory_key": keys[name],
             "value": f"The {name} capture {tag} waits for review.",
             "proposed": True,
             "session_id": sid,
@@ -1151,7 +1161,7 @@ def own_places(world: dict[str, Any]) -> dict[str, Any]:
         assert capture(n, "control", control).get("withheld") is None, n
     acl_change_adopted()  # the kept captures' label sets, new to every other server process
     token = _sign_in(org, person, (*names, ARCHIVE))
-    return {"places": places, "kept": kept, "token": token}
+    return {"places": places, "kept": kept, "keys": keys, "token": token}
 
 
 @pytest.mark.parametrize("peritem", ["own", "false", "true"])
@@ -1165,9 +1175,16 @@ def test_capture_reviews_count_names_the_setting_and_leaves_the_kept_capture_out
     `memory.proposals` of `mine`) without the setting as `include_per_item` or without the
     `X-Loom-Read` mark, when the server does not take it, or when it counts the kept
     capture at `false` or leaves it out at `own` or `true`, or leaves out the control
-    capture at any value."""
+    capture at any value; or when a listing of the same captures at that value lists
+    other captures than those the count counts."""
     place = own_places["places"][(plugin, peritem)]
     assert _kept_for(world, own_places["kept"][place], place), own_places["kept"][place]
+    served = ("control",) if peritem == "false" else ("control", "kept")
+    listing = {"org": world["org"], "namespace": place, "mine": True}
+    listing["include_per_item"] = SENT[peritem]
+    listed = _call(world, "memory.proposals", listing, own_places["token"])["proposals"]
+    keys = sorted(p["memory_key"] for p in listed)
+    assert keys == sorted(own_places["keys"][name] for name in served), keys
     session = _session(
         world,
         plugin,
@@ -1189,7 +1206,7 @@ def test_capture_reviews_count_names_the_setting_and_leaves_the_kept_capture_out
     assert count.get("status") == 200, count
     answer = json.loads(count["answer"])
     assert "include_per_item" not in answer.get("ignored_args", []), answer
-    assert answer["total"] == (1 if peritem == "false" else 2), answer
+    assert answer["total"] == len(served), answer
 
 
 class _Live(NamedTuple):

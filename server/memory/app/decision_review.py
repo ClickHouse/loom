@@ -74,7 +74,12 @@ from server.memory.api.models_decision import (
     DecisionReviewOutput,
 )
 from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOut
-from server.memory.app import decision_gates, decision_lineage_links, decision_people_resolve
+from server.memory.app import (
+    decision_gates,
+    decision_lineage_links,
+    decision_people_resolve,
+    labels,
+)
 from server.memory.app import decisions as svc
 from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
 from server.memory.app.decision_people_resolve import served_addresses
@@ -727,7 +732,8 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     path. The action runs under the decision's review lease, so two reviews of one
     decision are ordered, and decides on the head read under it. Accept and decline wait
     for every live server to keep one record per mined decision (503
-    `rollout_incomplete`)."""
+    `rollout_incomplete`). A correction per-item reads attribute is refused before the
+    lease (`labels.refuse_drawn_from_items`)."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
@@ -756,6 +762,10 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
+    if input.action == "correct":
+        # A correction rewrites the decision's text, served to every reader of its namespace.
+        ctx = labels.WriteContext.current(row.org, row.namespace, "decision.review")
+        await labels.refuse_drawn_from_items(ctx)
     async with review_lease(row.org, str(row.memory_id)):
         out = await _review(input, row, actor)
     if out.changed and input.action in ("correct", "accept"):

@@ -336,6 +336,11 @@ def env(monkeypatch):
         calls["resting"].append(list(keys))
         return ch.resting
 
+    async def no_item_reads(ctx):
+        return None
+
+    # The writer read no per-item document; `test_per_item_write` holds the refusal.
+    monkeypatch.setattr(h.labels, "refuse_drawn_from_items", no_item_reads)
     monkeypatch.setattr(h, "tombstone_kind_records", fake_tombstone)
     monkeypatch.setattr(h, "resting_documents", fake_resting)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)

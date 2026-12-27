@@ -2071,9 +2071,10 @@ async def filled(
     org: str,
     targets: Iterable[str] | None,
     per_item: Rows = Rows.ADMITTED,
+    table: str = "",
 ) -> str:
     """`fill` of the current request's `scope(org, targets)`."""
-    return fill(sql, await scope(org, targets), params, per_item=per_item)
+    return fill(sql, await scope(org, targets), params, per_item=per_item, table=table)
 
 
 async def where_pg(

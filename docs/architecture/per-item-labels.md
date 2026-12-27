@@ -57,9 +57,9 @@ alternatives not taken; [labels](labels.md) holds the mechanism.
   someone on every item's list who holds the declassify role on each item's collection,
   which a source can turn off ([disclosure](labels.md#disclosure)).
 - **Writes that carry no label.** A decision is stored in the namespace itself, served to
-  every reader and rendered into pull requests, so `decision.record` refuses one the
-  writer's per-item reads attribute and records nothing; `memory.set` saves the same text
-  kept or labelled. A user correction offer is its author's own words about their own
+  every reader and rendered into pull requests, so `decision.record`, `decision.outcome`
+  and a `decision.review` correction refuse decision text the writer's per-item reads
+  attribute and write nothing; `memory.set` saves the same text kept or labelled. A user correction offer is its author's own words about their own
   sessions, served to that author alone at every `include_per_item` value
   ([decisions and user corrections](labels.md#decisions-and-user-corrections)).
 
@@ -94,7 +94,8 @@ states each case.
 - A row whose label carries items is served only to a request every item's current list
   admits; a check that fails or cannot be verified admits nothing.
 - A surface that cannot run the check for each of its readers serves no such row.
-- A write that cannot carry a label, `decision.record`, is refused when per-item reads
+- A write of decision text, which cannot carry a label (`decision.record`,
+  `decision.outcome`, a `decision.review` correction), is refused when per-item reads
   attribute it.
 - `governance.declassify` never narrows a label that carries items; only a disclosure a
   person on every item's list confirms publishes such a row past those lists.

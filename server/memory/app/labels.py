@@ -199,6 +199,15 @@ UNCARRIED_ITEMS_TEXT: Final = (
     "This write draws on restricted items, each read through its own access list, which it "
     "cannot carry; nothing was stored."
 )
+# Decision text drawn from per-item reads (`refuse_drawn_from_items`): a decision is served
+# to every reader of its namespace and carries no item.
+DECISION_FROM_ITEMS_TEXT: Final = (
+    "This decision text draws on restricted documents this writer read, each served through "
+    "its own access list, and a decision is served to every reader of its namespace; nothing "
+    "was written. Save it with memory.set, which serves it only to readers those documents "
+    "admit, or send it from a run that read none once this writer's reads of them have left "
+    "labels_token_run_window_s."
+)
 LABEL_TOO_WIDE_TEXT: Final = (
     "This write's label names {n} namespaces after removals, past "
     "write_label_max_namespaces ({limit}): {names}."
@@ -892,14 +901,12 @@ async def _require_recorded(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
         raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=held_s)
 
 
-async def refuse_drawn_from_items(ctx: WriteContext, message: str) -> None:
-    """Refuse a write that stores its text for every reader of its namespace and cannot
-    carry items (a decision, whose record lives beside its row in the namespace itself)
-    when per-item reads attribute it (`_write_evidence`): 422 `derived_from_mirror`,
-    saying `message`, counted as a refused write drawn from a mirror unless it is a dry
-    run. Held as a write that carries them is while those reads were not all recorded
-    (`_require_recorded`), and refused as `_write_evidence` refuses. Nothing with no
-    writer."""
+async def refuse_drawn_from_items(ctx: WriteContext) -> None:
+    """Refuse decision text, served to every reader of its namespace with no item, when
+    per-item reads attribute it (`_write_evidence`): 422 `derived_from_mirror`, counted as
+    a refused write drawn from a mirror unless it is a dry run. 503 `derivation_pending`
+    while those reads are not all recorded (`_require_recorded`); `_write_evidence`'s own
+    refusals pass through. Nothing with no writer."""
     found = await _write_evidence(ctx)
     if found is None:
         return
@@ -908,7 +915,7 @@ async def refuse_drawn_from_items(ctx: WriteContext, message: str) -> None:
         return
     if not ctx.dry_run:
         metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(message, namespaces=())
+    raise DerivedFromMirrorError(DECISION_FROM_ITEMS_TEXT, namespaces=())
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:

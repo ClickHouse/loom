@@ -305,8 +305,9 @@ async def text_floors(
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
     params: dict[str, Any] = {"org": org, "idents": identities}
-    label = await label_scope.scope(org, [namespace])
-    sql = label_scope.fill(_TEXT_FLOORS_SQL, label, params, table="loom.memory")
+    sql = await label_scope.filled(
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
+    )
     rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]
 

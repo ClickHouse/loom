@@ -2713,17 +2713,18 @@ admit.
 
 ## Decisions and user corrections
 
-A decision and a user correction are stored in the namespace itself, never in its derived
-shadow, with no item set or line, so neither carries an item.
+A decision a writer records and a user correction are stored in the namespace itself,
+never in its derived shadow, with no item set or line, so neither carries an item.
 
-`decision.record` refuses a decision per-item reads attribute, 422 `derived_from_mirror`,
-and stores nothing (`labels.refuse_drawn_from_items`). A decision is served to every
-reader of its namespace, `memory.for_file` and `decision.precedents` among them, and
-`decision.pr_block` renders it into pull requests. Its record is kept only beside its
-row in the namespace itself ([mined decisions](#mined-decisions)), where no item's list
-is checked, so it can be neither kept nor labelled. The reads that attribute it are those
-that settle a line: the item entries of its run and of its token run
-(`labels._write_evidence`). While they are not all recorded the call is held 503
+`decision.record`, `decision.outcome` and a `decision.review` correction refuse decision
+text per-item reads attribute, 422 `derived_from_mirror`, and write nothing
+(`labels.refuse_drawn_from_items`). A decision, its outcome and its corrected fields are
+served to every reader of its namespace, `memory.for_file` and `decision.precedents`
+among them, and `decision.pr_block` renders them into pull requests. Its record is kept
+only beside its row in the namespace itself ([mined decisions](#mined-decisions)), where
+no item's list is checked, so it can be neither kept nor labelled. The reads that
+attribute the text are those that settle a line: the item entries of its run and of its
+token run (`labels._write_evidence`). While they are not all recorded the call is held 503
 `derivation_pending`, as a memory write is. The refusal counts as a refused write
 (`loom.write.derived_from_mirror`). Its message points at `memory.set`, whose write is
 kept or labelled for those items, and at a run that read none once the writer's reads
@@ -2999,8 +3000,9 @@ function under `server/` that calls `pair_of` without either.
 content without a computed label yet (the [derivation census](#derivation-census) lists
 them), so they compute no per-item outcome: each revises its row in place under that
 row's label, so a revision of a kept row stays kept and a revision of a shared row stays
-shared. `decision.record` computes none either, and refuses a decision per-item reads
-attribute ([decisions and user corrections](#decisions-and-user-corrections)).
+shared. `decision.record`, `decision.outcome` and `decision.review` compute none either,
+and refuse decision text per-item reads attribute ([decisions and user
+corrections](#decisions-and-user-corrections)).
 
 A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`
 (`server.memory.app.share`); `per_item_outcome` there takes `auto`, the default, which
