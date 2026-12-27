@@ -638,7 +638,7 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
         ]
     )
     # The list: the caller's own token and the one naming a namespace they administer.
-    listed = await me_service_accounts._listed_postgres(org, [person])
+    listed = await me_service_accounts._listed_postgres(org, [person], [person])
     assert {r["name"] for r in listed} == {"ci", "theirs"}
     # The name-in-use read holds a person whose only standing is an unrevoked token they
     # made, and passes one whose only token is revoked.
@@ -680,7 +680,7 @@ async def test_a_creator_is_folded_as_clickhouse_only_folds_it(admin: Any) -> No
     assert left == ([("docs", 3)], False)
     for spelling, token in (("josé@x.io", small), ("josÉ@x.io", capital)):
         assert await pg_service_accounts.unrevoked_of(org, [spelling]) == [token["sa_subject"]]
-        listed = await pg_service_accounts.listed_for(org, [spelling], 10)
+        listed = await pg_service_accounts.listed_for(org, [spelling], [spelling], 10)
         assert [r["name"] for r in listed] == [token["name"]]
         assert await pg.fetchval(self_signup._HEADS_HELD, org, spelling)
     await pg_service_accounts.revoke(org, "small", revoked_at=_now(), revoked_by="test")

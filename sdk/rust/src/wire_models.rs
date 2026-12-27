@@ -104127,6 +104127,10 @@ pub struct ChainNode {
     pub hop: Integer,
     pub direction: ChainNodeDirection,
     pub rows: Vec<ChainRow>,
+    #[serde(default = "default_chain_node_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_chain_node_version_id")]
+    pub version_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104135,6 +104139,14 @@ pub struct ChainEdge {
     pub from_key: String,
     pub to_key: String,
     pub relation: String,
+    #[serde(default = "default_chain_edge_from_namespace")]
+    pub from_namespace: String,
+    #[serde(default = "default_chain_edge_to_namespace")]
+    pub to_namespace: String,
+    #[serde(default = "default_chain_edge_from_version")]
+    pub from_version: String,
+    #[serde(default = "default_chain_edge_to_version")]
+    pub to_version: String,
     #[serde(default = "default_chain_edge_author")]
     pub author: String,
     pub at: String,
@@ -186262,6 +186274,24 @@ fn default_kind_assessment_by() -> String {
 }
 fn default_chain_row_assessments() -> Vec<KindAssessment> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_chain_node_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_node_version_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_from_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_to_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_from_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_edge_to_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_chain_edge_author() -> String {
     serde_json::from_str("\"\"").expect("schema default")

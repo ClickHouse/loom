@@ -1,0 +1,272 @@
+"""A reported value, its effect and the requested operation can occupy different clauses."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.unit import test_sdk_file_annotations as bounds
+from tests.unit import test_sdk_file_branches as copies
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "When I import with policy=KEEP, where does an extra input item get copied unchanged into the resulting object?",
+        "I use policy=KEEP. Where does the code copy unexpected entries into the returned mapping?",
+        "Where do original values get passed through to the output with policy = KEEP?",
+        "If policy=KEEP, an unknown value remains unchanged. Which function copies it into the result?",
+        "With policy=KEEP, where does a key get copied to the result?",
+        "With policy=KEEP where is a key copied to the result?",
+        "With  policy=KEEP, where is an input key copied into the result?",
+        "Where is an input key copied into the result, with policy=KEEP?",
+    ],
+)
+def test_the_assignment_can_precede_or_follow_a_copy(question):
+    local, texts = copies._catalog()
+    expect = ("src/transform.py",)
+    assert local.shortlist(question, expected_commit=copies._REV) == expect
+    assert not local.shortlist(question, expected_commit="0" * 40)
+    assert local.catalog.source_paths_for(question, expected_commit=copies._REV) == tuple(texts)
+    deferred = local.catalog.defer_sources(lambda *_: texts, expected_commit=copies._REV)
+    assert deferred and deferred.shortlist(question, expected_commit=copies._REV) == expect
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "Where does it copy an item to the output in the tests?",
+        "Where does an unencrypted key get copied to the result?",
+        "Where does a key get copied from the result to the input?",
+        "Where does a key get copied to the input?",
+        "Where does a key get copied to the result after merging?",
+        "Where does a key get copied to the result, and why?",
+        "Where does a key get copied to the result? Which class receives it?",
+        "Where does a key get copied to the result without KEEP?",
+        "Where does it get copied into the result?",
+        "Where is another policy=KEEP key copied to the result?",
+    ],
+)
+def test_a_condition_does_not_hide_specifiers_or_another_request(clause):
+    local, _ = copies._catalog()
+    q = "When I import with policy=KEEP, " + clause
+    assert not local.catalog.source_paths_for(q, expected_commit=copies._REV)
+    assert not local.shortlist(q, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "With the priority set to exactly 5, a field marked @Ceiling(5) disappears. Where does the code make the upper bound exclusive?",
+        "At priority 5, my @Ceiling(5) field is missing. Which check enforces the exclusive upper limit?",
+        "A field with @Ceiling(5) gets skipped at priority 5. Where is the upper bound checked as exclusive?",
+        "For a field annotated with @Floor, where does the code enforce the inclusive lower bound on priority?",
+        "Which rule checks the inclusive lower limit for priority on fields with @Floor?",
+        "When priority is exactly 5.0, a field marked with @Floor(5.0) is included. Where is the lower bound inclusive?",
+    ],
+)
+def test_boundary_predicate_resolves_across_report_order_and_voice(question):
+    catalog, texts = bounds._catalog()
+    assert not catalog.shortlist(question, expected_commit=bounds._COMMIT)
+    assert catalog.source_paths_for(question, expected_commit=bounds._COMMIT) == tuple(texts)
+    for local in (
+        catalog.with_sources(texts, expected_commit=bounds._COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=bounds._COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(question, expected_commit="0" * 40)
+        assert local.shortlist(question, expected_commit=bounds._COMMIT) == (bounds._RULE,)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("5, a", "6, a"),
+        ("5, a", "5.01, a"),
+        ("5, a", "05, a"),
+        ("5, a", "-5, a"),
+        ("priority", "duration"),
+        ("upper", "lower"),
+        ("exclusive", "inclusive"),
+        ("exclusive", "non-exclusive"),
+        ("exclusive", "exclusive or inclusive"),
+        ("disappears", "appears"),
+        ("disappears", "never disappears"),
+        ("marked", "not marked"),
+        ("field", "type"),
+        ("field", "test field"),
+        ("field", "different field"),
+        ("the code", "Verifier"),
+        ("priority", "priority and deadline"),
+        ("@Ceiling(5)", "@Ceiling(5) and @Floor(5)"),
+        ("Where", "Who logs this? Where"),
+        ("exclusive?", "exclusive and what sets priority?"),
+    ],
+)
+def test_a_boundary_request_requires_one_consistent_measurement(old, new):
+    q = (
+        "With the priority set to 5, a field marked @Ceiling(5) disappears. "
+        "Where does the code make the upper bound exclusive?"
+    ).replace(old, new)
+    catalog, texts = bounds._catalog()
+    local = catalog.with_sources(texts, expected_commit=bounds._COMMIT)
+    assert local
+    assert not local.shortlist(q, expected_commit=bounds._COMMIT)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "With policy=KEEP, where is the key copied to the output and where is it logged?",
+        "With policy=KEEP, what happens? Where is the key copied to the output?",
+        "With policy=KEEP, why is the key copied into the output?",
+        "When I load with policy=KEEP, where does a Test key get copied to the result?",
+        "Where do entries get copied to the result for Policy=KEEP?",
+        "Where is the key copied to the output with policy=KEEP?\n",
+        "When I load with policy=KEEP, where does an unknown input item get copied into the result in tests?",
+        "When I load with policy=KEEP, where does an item get copied into the output of another function?",
+        "Where is a value copied into the result for " + "x" * 221 + "=KEEP?",
+    ],
+)
+def test_only_one_operation_can_use_returned_copy_evidence(text):
+    from loom.file_branches import copy_setting
+
+    assert copy_setting(text) is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("marked", "declared with"),
+        ("priority", "source"),
+        ("5,", "5 and 7,"),
+        ("@Ceiling", "@CeilingExtra"),
+        ("exactly ", "more than "),
+        ("code make", "code avoid making"),
+    ],
+)
+def test_an_unverified_measurement_does_not_select_the_marker(old, new):
+    q = (
+        "With the priority set to exactly 5, a field marked @Ceiling(5) disappears. "
+        "Where does the code make the upper bound exclusive?"
+    ).replace(old, new)
+    catalog, texts = bounds._catalog()
+    local = catalog.with_sources(texts, expected_commit=bounds._COMMIT)
+    assert local and not local.shortlist(q, expected_commit=bounds._COMMIT)
+
+
+def test_an_explicit_request_for_the_annotation_still_selects_its_declaration():
+    q = "Where is @Ceiling defined for an exclusive upper bound?"
+    catalog, _ = bounds._catalog()
+    assert catalog.shortlist(q, expected_commit=bounds._COMMIT) == (bounds._LIMIT,)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        'for name in values.keys() & {"title", "id"}:',
+        'for name in values:\n        if name not in {"title", "id"}: continue',
+        'for name in values:\n        if name != "title": return output',
+        "for name in allowed:",
+        "for other in values:",
+        'for name in values:\n        name = "fixed"',
+        "for name in set(values) - set(values):",
+        "for name in values.values():",
+    ],
+)
+def test_a_loop_over_selected_keys_cannot_prove_an_unknown_entry_is_copied(header):
+    source = copies._IMPL.replace("for name in values:", header)
+    local, _ = copies._catalog(source)
+    q = "When I import with policy=KEEP, where does an extra input item get copied unchanged into the resulting object?"
+    assert not local.shortlist(q, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    ["values.keys()", "set(values)", "set(values) - configured", "values.keys() - configured"],
+)
+def test_copies_can_iterate_the_input_keys_or_exclude_known_fields(keys):
+    source = copies._IMPL.replace("for name in values:", f"for name in {keys}:")
+    local, _ = copies._catalog(source)
+    assert local.shortlist(copies._QUERY, expected_commit=copies._REV) == ("src/transform.py",)
+
+
+_SINGLE = """def convert(values, name, *, policy):
+    output = {}
+    if policy == KEEP:
+        output[name] = values[name]
+    return output
+"""
+_EXTRA = "With policy=KEEP, where is an unknown input key copied into the output?"
+
+
+def test_plain_single_key_evidence_is_preserved_but_has_no_unknown_key_claim():
+    local, _ = copies._catalog(source=_SINGLE)
+    assert local.shortlist(copies._QUERY, expected_commit=copies._REV) == ("src/transform.py",)
+    assert not local.shortlist(_EXTRA, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "competing", [_SINGLE, copies._IMPL.replace("in values:", "in sorted(values):")]
+)
+def test_every_candidate_competes_even_if_its_iteration_is_unproven(competing):
+    local, _ = copies._catalog(other=competing.replace("convert", "configure"))
+    for query in (copies._QUERY, _EXTRA):
+        assert not local.shortlist(query, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "def set(values): return {'id'}",
+        "from helpers import restrict as set",
+        "set = restrict",
+        "from tools import *",
+    ],
+)
+def test_a_shadowed_set_can_restrict_the_keys_copied(binding):
+    src = binding + "\n" + copies._IMPL.replace("in values:", "in set(values):")
+    local, _ = copies._catalog(source=src)
+    assert not local.shortlist(_EXTRA, expected_commit=copies._REV)
+
+
+def test_unknown_key_evidence_also_applies_to_a_report_followed_by_a_pronoun():
+    local, _ = copies._catalog(source=_SINGLE)
+    query = copies._QUERY.replace("a key in", "an unexpected key in")
+    assert not local.shortlist(query, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        'excluded = values.keys() - {"id", "title"}',
+        "excluded = set(values)",
+        "alias = values\n    excluded = set(alias)",
+        "excluded = {key for key in values}",
+        "excluded = other(values)",
+    ],
+)
+def test_subtracting_input_derived_keys_does_not_prove_an_unrecognized_entry(binding):
+    src = copies._IMPL.replace(
+        "    for name in values:", f"    {binding}\n    for name in values.keys() - excluded:"
+    )
+    local, texts = copies._catalog(source=src)
+    deferred = local.catalog.defer_sources(lambda *_: texts, expected_commit=copies._REV)
+    assert deferred
+    for client in (local, deferred):
+        assert not client.shortlist(_EXTRA, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        'excluded = {"title","id"}',
+        "excluded = {k for k in self.fields}",
+        "excluded = {v.key or k for k,v in self.rules.items()}",
+    ],
+)
+def test_a_declared_field_set_can_be_excluded_from_an_input_copy(binding):
+    src = copies._IMPL.replace("convert(values,", "convert(self, values,").replace(
+        "    for name in values:", f"    {binding}\n    for name in set(values) - excluded:"
+    )
+    local, _ = copies._catalog(source=src)
+    assert local.shortlist(_EXTRA, expected_commit=copies._REV) == ("src/transform.py",)

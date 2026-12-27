@@ -62,15 +62,15 @@ def said_time(quotes: Sequence[Quote], item_time: datetime | None) -> datetime |
     return quotes[0].said_at if quotes and quotes[0].said_at else item_time
 
 
-def speaker_keys(quotes: Sequence[Quote], turn_map: TurnMap | None) -> tuple[str, ...]:
+def speaker_person_keys(quotes: Sequence[Quote], turn_map: TurnMap | None) -> tuple[str, ...]:
     """The person keys of whoever said the outcome quote: those of the participant the
     map names as its turn's speaker; none without a turn, a map, a known speaker, or for
     a bot, app or integration account."""
     turn_id = quotes[0].turn_id if quotes else None
-    if turn_map is None or turn_id is None or not 0 < turn_id <= len(turn_map.turns):
+    if turn_map is None or turn_id is None:
         return ()
-    turn = turn_map.turns[turn_id - 1]  # a turn's id is its index + 1
-    ref = turn.speaker_ref if turn.turn_id == turn_id else -1
+    turn = next((t for t in turn_map.turns if t.turn_id == turn_id), None)
+    ref = turn.speaker_ref if turn is not None else -1
     who = turn_map.participants[ref] if 0 <= ref < len(turn_map.participants) else None
     return who.person_keys if who is not None and not who.non_human else ()
 
