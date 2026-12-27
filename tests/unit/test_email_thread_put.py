@@ -487,6 +487,15 @@ def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothin
             {"messages": [_message(0, ANA, "x", sent_at="2026-02-01T09:00:00")]},
             "messages.0.sent_at",
         ),
+        # Past the years a UTC time holds: composed, it would overflow and answer 500.
+        (
+            {"messages": [_message(0, ANA, "x", sent_at="0001-01-01T00:00:00+01:00")]},
+            "messages.0.sent_at",
+        ),
+        (
+            {"messages": [_message(0, ANA, "x", sent_at="9999-12-31T23:59:59-01:00")]},
+            "messages.0.sent_at",
+        ),
         ({"thread": "x"}, "thread"),
     ],
 )

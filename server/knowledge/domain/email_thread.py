@@ -13,27 +13,26 @@ the thread window, is written as parts, part 0 at the document's address and par
 `part_id(document_id, n)`, each citing the part before it.
 
 The format refuses what the sender controls: an unknown key, a value of another type, a
-missing required value, a time without an offset, a mailbox that is no address and a link
-of another scheme. A value the upstream holds never refuses the thread, so one a mail
-client wrote too long is not refused on every send: a text past its bound is cut, a list
-keeps its first items (its last for the references, of which the composer reads the
-newest), a person's email that is no address is left out, and of the headers only those
-that mark automated mail are read.
+missing required value, a time without an offset or past the range of a UTC time, a
+mailbox that is no address and a link of another scheme. A value the upstream holds
+never refuses the thread, so one a mail client wrote too long is not refused on every
+send: a text past its bound is cut, a list keeps its first items (its last for the
+references, of which the composer reads the newest), a person's email that is no address
+is left out, and of the headers only those that mark automated mail are read.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from datetime import UTC
 from typing import Annotated, Any, Final, NamedTuple
 
-from pydantic import AwareDatetime, BeforeValidator, ConfigDict, Field, StringConstraints
+from pydantic import BeforeValidator, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
-from server.knowledge.domain.thread_records import Address, cut, refusal
+from server.knowledge.domain.thread_records import Address, UtcTime, cut, refusal
 
 # The media type a put, or a put_batch entry, sends an email thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.email-thread+json"
@@ -110,7 +109,7 @@ class EmailThreadMessage(_Record):
     sender: MailPerson = MailPerson()
     to: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list, fail_fast=True)
     cc: Annotated[list[MailPerson], cut(500)] = Field(default_factory=list, fail_fast=True)
-    sent_at: AwareDatetime
+    sent_at: UtcTime
     url: _Url = ""
     body_text: str = ""
     headers: Annotated[dict[str, _Id], BeforeValidator(_automated)] = Field(default_factory=dict)
@@ -156,7 +155,7 @@ def messages_of(record: EmailThreadRecord, conversation: str) -> tuple[mail.Emai
             sender=_address(m.sender),
             to=tuple(map(_address, m.to)),
             cc=tuple(map(_address, m.cc)),
-            sent_at=m.sent_at.astimezone(UTC),
+            sent_at=m.sent_at,
             url=m.url,
             body_text=m.body_text,
             headers=dict(m.headers),

@@ -2261,8 +2261,8 @@ A value the upstream holds never refuses the thread, so a reply whose References
 no client trimmed is still stored: a text or a list past its bound is cut as above, each
 message id at 998 characters, and an `email` that is no address is left out, the person
 then known by name. A key the record does not name, a value of another type, a missing
-required value, a time without an offset, a `mailbox` that is no address and a link of
-another scheme refuse it.
+required value, a time without an offset or outside years 1 to 9999 once in UTC, a
+`mailbox` that is no address and a link of another scheme refuse it.
 
 Loom composes the record with the mail composer every mail source uses: a turn per
 message, the quoted history and signature of each reply left out (counted in the copy's

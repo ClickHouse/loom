@@ -2,14 +2,16 @@
 (`issue_thread`, `email_thread`): the refusal of a record the format refuses, which names
 the first field that breaks it and never a value, and the fitting of a value the upstream
 holds, which never refuses a record: a text or a list past its bound is cut (`cut`), and
-an email that is no address is left out (`Address`). Pure: no I/O."""
+an email that is no address is left out (`Address`). A time is read in UTC (`UtcTime`).
+Pure: no I/O."""
 
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Annotated, Any, Final
 
-from pydantic import AfterValidator, BeforeValidator
+from pydantic import AfterValidator, AwareDatetime, BeforeValidator
 from pydantic import ValidationError as PydanticValidationError
 
 # The characters of each key a refusal's path keeps: a key may be an upstream's own name,
@@ -41,6 +43,19 @@ def _address(email: str) -> str:
 Address = Annotated[str, AfterValidator(_address)]
 
 
+def _in_utc(at: datetime) -> datetime:
+    """`at` in UTC, as the composers read every time; refused when its UTC form is past
+    the years a time holds, as midnight of year 1 at a positive offset is."""
+    try:
+        return at.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("a time within years 1 to 9999 in UTC") from None
+
+
+# A time with an offset, read in UTC.
+UtcTime = Annotated[AwareDatetime, AfterValidator(_in_utc)]
+
+
 class RecordInvalid(ValueError):
     """A record the format refuses. `location` names the first field that breaks it, as a
     dotted path of keys each cut to `_PATH_KEY_CHARS`, never a value."""
@@ -57,4 +72,4 @@ def refusal(error: PydanticValidationError) -> RecordInvalid:
     return RecordInvalid(path or "record")
 
 
-__all__ = ["Address", "RecordInvalid", "cut", "refusal"]
+__all__ = ["Address", "RecordInvalid", "UtcTime", "cut", "refusal"]

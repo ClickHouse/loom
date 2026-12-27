@@ -19,10 +19,10 @@ the changes and each change's values (the event fold and the size bound).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Final, Literal, NamedTuple
 
-from pydantic import AfterValidator, AwareDatetime, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.input_bounds import ClosedModel
@@ -35,7 +35,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
 )
 from server.knowledge.domain.source_fields import stored_link
-from server.knowledge.domain.thread_records import Address, cut, refusal
+from server.knowledge.domain.thread_records import Address, UtcTime, cut, refusal
 
 # The media type a put, or a put_batch entry, sends an issue thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.issue-thread+json"
@@ -57,17 +57,7 @@ def _stored(link: str) -> str:
     return link
 
 
-def _in_utc(at: datetime) -> datetime:
-    """`at` in UTC, as the composer reads every time; refused when its UTC form is past
-    the years a time holds, as midnight of year 1 at a positive offset is."""
-    try:
-        return at.astimezone(UTC)
-    except OverflowError:
-        raise ValueError("a time within years 1 to 9999 in UTC") from None
-
-
 _Url = Annotated[str, AfterValidator(_stored)]
-_Time = Annotated[AwareDatetime, AfterValidator(_in_utc)]
 
 
 class _Record(ClosedModel):
@@ -90,7 +80,7 @@ class ThreadPerson(_Record):
 
 class IssueThreadComment(_Record):
     author: ThreadPerson = ThreadPerson()
-    created_at: _Time
+    created_at: UtcTime
     url: _Url = ""
     body: str = ""
     hidden: bool = False
@@ -105,7 +95,7 @@ class IssueThreadEvent(_Record):
     from_value: str = Field("", alias="from")
     to_value: str = Field("", alias="to")
     actor: ThreadPerson = ThreadPerson()
-    at: _Time
+    at: UtcTime
     url: _Url = ""
     id: Annotated[str, cut(128)] = ""
 
@@ -124,7 +114,7 @@ class IssueThreadRecord(_Record):
         default_factory=list, fail_fast=True
     )
     author: ThreadPerson = ThreadPerson()
-    opened_at: _Time
+    opened_at: UtcTime
     url: _Url = ""
     body: str = ""
     comments: list[IssueThreadComment] = Field(default_factory=list, fail_fast=True)
