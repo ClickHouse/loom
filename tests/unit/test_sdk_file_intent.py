@@ -187,3 +187,48 @@ def test_copies_can_iterate_the_input_keys_or_exclude_known_fields(keys):
     source = copies._IMPL.replace("for name in values:", f"for name in {keys}:")
     local, _ = copies._catalog(source)
     assert local.shortlist(copies._QUERY, expected_commit=copies._REV) == ("src/transform.py",)
+
+
+_SINGLE = """def convert(values, name, *, policy):
+    output = {}
+    if policy == KEEP:
+        output[name] = values[name]
+    return output
+"""
+_EXTRA = "With policy=KEEP, where is an unknown input key copied into the output?"
+
+
+def test_plain_single_key_evidence_is_preserved_but_has_no_unknown_key_claim():
+    local, _ = copies._catalog(source=_SINGLE)
+    assert local.shortlist(copies._QUERY, expected_commit=copies._REV) == ("src/transform.py",)
+    assert not local.shortlist(_EXTRA, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "competing", [_SINGLE, copies._IMPL.replace("in values:", "in sorted(values):")]
+)
+def test_every_candidate_competes_even_if_its_iteration_is_unproven(competing):
+    local, _ = copies._catalog(other=competing.replace("convert", "configure"))
+    for query in (copies._QUERY, _EXTRA):
+        assert not local.shortlist(query, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "def set(values): return {'id'}",
+        "from helpers import restrict as set",
+        "set = restrict",
+        "from tools import *",
+    ],
+)
+def test_a_shadowed_set_can_restrict_the_keys_copied(binding):
+    src = binding + "\n" + copies._IMPL.replace("in values:", "in set(values):")
+    local, _ = copies._catalog(source=src)
+    assert not local.shortlist(_EXTRA, expected_commit=copies._REV)
+
+
+def test_unknown_key_evidence_also_applies_to_a_report_followed_by_a_pronoun():
+    local, _ = copies._catalog(source=_SINGLE)
+    query = copies._QUERY.replace("a key in", "an unexpected key in")
+    assert not local.shortlist(query, expected_commit=copies._REV)

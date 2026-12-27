@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 from hashlib import sha256
+from typing import NamedTuple
 
 from loom.file_intent import location_request
 
@@ -37,6 +38,13 @@ _ACTIVE = re.compile(
     rf"({_INPUT}|it|them)"
 )
 _DESTINATION = re.compile(rf" (?:unchanged |verbatim )?(?:in|to|into) {_OUTPUT}$")
+
+
+_EXTRA = re.compile(r"\b(?:unknown|unrecognized|unexpected|extra|additional)\b")
+
+
+def _unrecognized(key: bytes) -> bytes:
+    return sha256(b"unrecognized:" + key).digest()
 
 
 def _setting(name: str, value: str) -> bytes:
@@ -70,7 +78,8 @@ def copy_setting(query: str) -> bytes | None:
     move = _PASSIVE.fullmatch(src) or _ACTIVE.fullmatch(src)
     if not move or (not observation and move[1] in ("it", "they", "them")):
         return None
-    return _setting(assignment[1], assignment[2])
+    key = _setting(assignment[1], assignment[2])
+    return _unrecognized(key) if _EXTRA.search(move[1]) or _EXTRA.search(observation) else key
 
 
 def _name(expr: ast.AST) -> str:
@@ -83,11 +92,23 @@ def _assignment(stmt: ast.stmt) -> tuple[ast.expr, ast.expr] | None:
     return None
 
 
-def _iterates_keys(loop: ast.For, source: str, key: str) -> bool:
-    # Intersection, an allowlist, or iterating another argument cannot
-    # establish that an unrecognized input entry reaches this write.
-    if not key or _name(loop.target) != key:
+class _Copy(NamedTuple):
+    name: str
+    option: str
+    source: str
+    key: str
+
+
+def _iterates_keys(loop: ast.For, copy: _Copy, builtin: bool) -> bool:
+    # Plain writes still compete. Only a loop over the input can prove
+    # a write for unrecognized keys, with no intervening filter or jump.
+    source, key = copy.source, copy.key
+    if _name(loop.target) != key or len(loop.body) > 2:
         return False
+    if len(loop.body) == 2:
+        prior = _assignment(loop.body[0])
+        if not prior or _name(prior[0]) in ("", key):
+            return False
     expr = loop.iter
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Sub):
         if not _name(expr.right) or _name(expr.right) == source:
@@ -99,34 +120,28 @@ def _iterates_keys(loop: ast.For, source: str, key: str) -> bool:
         return False
     if isinstance(expr.func, ast.Attribute):
         return expr.func.attr == "keys" and not expr.args and _name(expr.func.value) == source
-    return _name(expr.func) == "set" and len(expr.args) == 1 and _name(expr.args[0]) == source
-
-
-def _copies(loop: ast.For, value: ast.expr, result: str, key: str, args: set[str]) -> bool:
-    block = loop.body
-    # Follow at most the preceding local binding in the same straight-line block.
-    # No intervening filters or jumps may skip a subset of the input.
-    if len(block) == 2:
-        prior = _assignment(block[0])
-        if not prior or not (local := _name(prior[0])) or local in (key, result):
-            return False
-        if _name(value) == local:
-            value = prior[1]
-    elif len(block) != 1:
-        return False
     return (
-        isinstance(value, ast.Subscript)
-        and _name(value.value) in args
-        and _name(value.value) != result
-        and _iterates_keys(loop, _name(value.value), key)
-        and _name(value.slice) == key
+        builtin
+        and _name(expr.func) == "set"
+        and len(expr.args) == 1
+        and _name(expr.args[0]) == source
     )
 
 
-def _guard(loop: ast.For, result: str, args: set[str]) -> tuple[str, str] | None:
-    branch = loop.body[-1]
-    if not isinstance(branch, ast.If):
-        return None
+def _source(block: list[ast.stmt], value: ast.expr, result: str, key: str) -> str:
+    # Follow at most the preceding local binding in the same straight-line block.
+    if isinstance(value, ast.Name) and len(block) > 1:
+        prior = _assignment(block[-2])
+        if value.id in (key, result):
+            return ""
+        if prior and _name(prior[0]) == value.id:
+            value = prior[1]
+    if not isinstance(value, ast.Subscript) or not key or _name(value.slice) != key:
+        return ""
+    return _name(value.value)
+
+
+def _guard(branch: ast.If, block: list[ast.stmt], result: str, args: set[str]) -> _Copy | None:
     test = branch.test
     if not (
         isinstance(test, ast.Compare)
@@ -144,9 +159,11 @@ def _guard(loop: ast.For, result: str, args: set[str]) -> tuple[str, str] | None
     dest, value = write
     if not isinstance(dest, ast.Subscript) or _name(dest.value) != result:
         return None
-    return (
-        (name, option) if _copies(loop, value, result, _name(dest.slice), args - {name}) else None
-    )
+    key = _name(dest.slice)
+    source = _source(block, value, result, key)
+    if source not in args or source in (name, result):
+        return None
+    return _Copy(name, option, source, key)
 
 
 def _local_output(stmt: ast.stmt, result: str) -> bool:
@@ -166,7 +183,7 @@ def _local_output(stmt: ast.stmt, result: str) -> bool:
     )
 
 
-def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
+def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef, builtin: bool) -> list[tuple[bytes, bool]]:
     if len(fn.body) < 2 or not isinstance(ret := fn.body[-1], ast.Return) or not ret.value:
         return []
     result = _name(ret.value)
@@ -213,9 +230,9 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
         return []
     params = {n.arg for n in nodes if isinstance(n, ast.arg)}
     keys = []
-    pending = [fn.body[:-1]]
+    pending: list[tuple[list[ast.stmt], ast.For | None]] = [(fn.body[:-1], None)]
     while pending:
-        block = pending.pop()
+        block, loop = pending.pop()
         if any(
             isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break))
             for stmt in block[:-1]
@@ -223,17 +240,43 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
             continue
         last = block[-1]
         if isinstance(last, ast.If):
-            pending.append(last.body)
+            copy = _guard(last, block, result, args)
+            if (
+                copy
+                and copy.option not in params
+                and not writes[copy.option]
+                and uses[copy.option] == 1
+            ):
+                extra = loop is not None and _iterates_keys(loop, copy, builtin)
+                keys.append((_setting(copy.name, copy.option), extra))
+            pending.append((last.body, None))
             if last.orelse:
-                pending.append(last.orelse)
+                pending.append((last.orelse, None))
         elif isinstance(last, ast.For) and not last.orelse:
-            pair = _guard(last, result, args)
-            if pair and pair[1] not in params and not writes[pair[1]] and uses[pair[1]] == 1:
-                keys.append(_setting(*pair))
+            pending.append((last.body, last))
     return keys
 
 
-def _file_copies(source: str, names: set[str], tree: ast.Module | None) -> list[bytes] | None:
+def _builtin_set(tree: ast.Module) -> bool:
+    # A locally defined set() can discard arbitrary keys.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "set" and not isinstance(node.ctx, ast.Load):
+            return False
+        if isinstance(node, ast.arg) and node.arg == "set":
+            return False
+        if (
+            isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "set"
+        ):
+            return False
+        if isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) in ("set", "*"):
+            return False
+    return True
+
+
+def _file_copies(
+    source: str, names: set[str], tree: ast.Module | None
+) -> list[tuple[bytes, bool]] | None:
     """A parse failure could hide a competing copy. Drop this shortcut for the listing."""
     # Keep the filter necessary even for a multiline or parenthesized rival.
     if "==" not in source or source.count("[") < 2 or "return" not in source:
@@ -245,6 +288,7 @@ def _file_copies(source: str, names: set[str], tree: ast.Module | None) -> list[
         return None
     # Only module functions and direct methods qualify on their own. Other
     # indexed definitions can still compete with an otherwise unique site.
+    builtin = _builtin_set(tree)
     direct = set(tree.body)
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef):
@@ -254,7 +298,7 @@ def _file_copies(source: str, names: set[str], tree: ast.Module | None) -> list[
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
-            found = _tail(node)
+            found = _tail(node, builtin)
             if node not in direct and found:
                 return None
             keys.extend(found)
@@ -282,6 +326,13 @@ def returned_copies(
         keys = _file_copies(source, names[path], trees.get(path))
         if keys is None:
             return {}
-        for key in keys:
-            matches[key] = path if key not in matches else ""
+        for key, extra in keys:
+            # One unknown candidate vetoes either shortcut, regardless of order.
+            if key in matches:
+                matches[key] = ""
+                matches.pop(_unrecognized(key), None)
+            else:
+                matches[key] = path
+                if extra:
+                    matches[_unrecognized(key)] = path
     return matches
