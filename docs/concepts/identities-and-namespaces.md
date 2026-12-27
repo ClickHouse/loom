@@ -305,16 +305,15 @@ order is not searched, so a better match there is not returned. For anyone else 
 addressed namespace and the private ones are read first, and the public ones only when
 that first pass comes up short.
 
-A search whose vector search of the question ended at a tier says so on its memory
-coverage leg, in `memory.search` and in `search.query`: the leg is `partial` with reason
-`tier_stop`, and its `namespaces` names the namespaces that vector search ended before
+When the vector search of the question stops at a tier, the memory coverage leg of
+`memory.search` and of `search.query` says so: it is `partial` with reason `tier_stop`,
+and its `namespaces` names the readable namespaces that vector search ended before
 ([read envelope](../reference/read-envelope.md#legs)). Those stay in
-`namespaces_searched`, which lists the scope, and the search's other reads (its
-sub-queries, its set-expansion legs and the session digests among them) cover every
-namespace in scope, so a hit of one of them can still be served. When the cap also left
-namespaces out, the leg keeps the cap's reason and names both groups, the cap's first.
-Each page of a paged `memory.search` names them again. A search that read the private
-namespaces first and ended that vector search before the public ones reports no tier stop.
+`namespaces_searched`, which lists the scope, and a read of every namespace in scope may
+still return a match from one of them. When the cap also left namespaces out, the leg
+keeps the cap's reason and names both groups, the cap's first. Each page of a paged
+`memory.search` names them again. A search that read the private namespaces first and
+ended that vector search before the public ones reports no tier stop.
 
 Some namespaces a caller can read are not its own and are never swept: those reached
 through a `*` claim or an org or platform role, public namespaces it has not joined, and

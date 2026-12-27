@@ -663,17 +663,13 @@ read:
 }
 ```
 
-The memory section runs the vector search of the question over its names one at a time,
-in the request's order, and ends it at the first name whose best match reaches
-`LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`
-([reading several namespaces](../concepts/identities-and-namespaces.md#reading-several-namespaces)).
-Its leg is then `partial` with reason `tier_stop`, and `namespaces` holds the readable
-names that vector search ended before. The section's `namespaces_searched` still lists
-every name in its scope, and the section's other reads (its sub-queries, its
-set-expansion legs and the session digests among them) cover each of those names, so a
-hit of a name on the leg can still be served. When the section's limit also left names
-out, the leg keeps `fanout_limit` and holds both groups, the limit's first. Send one of
-the names alone to run the vector search of the question in it.
+When the memory section's vector search of the question stops at a name whose best match
+reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`, the memory leg is `partial` with
+reason `tier_stop` and `namespaces` holds the readable names that vector search ended
+before ([read envelope](../reference/read-envelope.md#legs)). The section's
+`namespaces_searched` still lists every name in its scope. When the section's limit also
+left names out, the leg keeps `fanout_limit` and holds both groups, the limit's first.
+Send one of the names alone to run the vector search of the question in it.
 
 ### Knowledge options
 
