@@ -317,3 +317,31 @@ def test_a_prior_optional_component_must_consume_its_own_input(extra, valid):
         edits={"src/lib.rs": _ROOT.replace("key: Key", "key: Key, copy: Option<String>")},
         answer=valid,
     )
+
+
+@pytest.mark.parametrize("variant", ["result", "record", "nested", "type", "direct"])
+def test_rival_parsers_cannot_disappear_behind_a_different_spelling(variant):
+    other = _READ.replace("parse_record", "other_record").replace("stamp_value", "other_value")
+    if variant == "result":
+        other = other.replace(
+            "fn other_record", "type Decoded<T> = Result<T, Fault>;\nfn other_record"
+        ).replace("Result<(Record, &str), Fault>", "Decoded<(Record, &str)>")
+    elif variant in ("record", "type"):
+        other = other.replace("fn other_record", "type Entry = Record;\nfn other_record").replace(
+            "Result<(Record,", "Result<(Entry,"
+        )
+        if variant == "type":
+            other = other.replace("Record { key }", "Entry { key }")
+    elif variant == "nested":
+        other = (
+            other.replace("fn other_record", "fn bridge(s:&str)->bool { fn other_record")
+            + "\nother_record(s).is_ok() }\n"
+        )
+    else:
+        other = "use crate::Record;\nfn other_record(s:&str)->Record { let key=key(s); Record { key } }\n"
+    _select(edits={"src/codec.rs": other})
+
+
+def test_an_unrelated_trait_output_is_not_a_parser_alias():
+    codec = "use crate::Record;\nimpl Codec for Output { type Value = Record; }\n"
+    _select(edits={"src/codec.rs": codec}, answer=True)

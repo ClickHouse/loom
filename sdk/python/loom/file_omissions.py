@@ -393,18 +393,36 @@ def _site(node: Node, mod: _Module, root: _Module) -> tuple[str, str, str] | Non
 
 
 def _sole_consumer(owner: str, load: ModuleLoader, sources: Mapping[str, str]) -> bool:
-    """Count tuple readers even in disabled functions and outside verified spans."""
-    found = False
+    """A second literal or type alias can hide a rival from the signature check."""
+    found = constructed = False
+    mentions = re.compile(rf"\b{owner}\b")
     for path, text in sources.items():
-        if owner not in text or "Result" not in text:
+        if owner not in text:
             continue
         if not (match := re.fullmatch(r"src/(\w+)\.rs", path)) or not (module := load(match[1])):
             return False
         nodes = [module.root]
         while nodes:
             node = nodes.pop()
+            nodes.extend(node.named_children)
+            if node.type == "type_item" and mentions.search(
+                _text(node.child_by_field_name("type"))
+            ):
+                # A trait implementation may name its output without parsing a suffix.
+                if (
+                    not node.parent
+                    or node.parent.type != "declaration_list"
+                    or "starts_with" in text
+                    or "is_empty" in text
+                ):
+                    return False
+            if node.type == "struct_expression" and mentions.search(
+                _text(node.child_by_field_name("name"))
+            ):
+                if constructed:
+                    return False
+                constructed = True
             if node.type != "function_item":
-                nodes.extend(node.named_children)
                 continue
             result = node.child_by_field_name("return_type")
             if (
@@ -417,11 +435,11 @@ def _sole_consumer(owner: str, load: ModuleLoader, sources: Mapping[str, str]) -
             if not args or args[0].type != "tuple_type":
                 continue
             parts = _steps(args[0])
-            if parts and re.search(rf"\b{owner}\b", _text(parts[0])):
+            if parts and mentions.search(_text(parts[0])):
                 if found:
                     return False
                 found = True
-    return found
+    return found and constructed
 
 
 def omission_sites(
