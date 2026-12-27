@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import class_timeout_s
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -13,6 +14,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store.predicates import STEWARD_OR_ACTOR, label_actors
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
@@ -25,9 +27,12 @@ class StubCH:
         # (needle, rows): the rows a read whose SQL holds the needle gets
         self.reads: list[tuple[str, list[dict[str, Any]]]] = []
         self.read_calls: list[tuple[str, dict[str, Any]]] = []
+        # The deadline each `query_one` read is sent under.
+        self.deadlines: list[float] = []
 
     async def query_one(self, sql, params=None):
         self.query_one_calls.append((sql, params or {}))
+        self.deadlines.append(class_timeout_s("read"))
         return self.query_one_returns.pop(0) if self.query_one_returns else None
 
     async def execute(self, sql, params=None):
@@ -102,14 +107,19 @@ async def test_tombstone_memory_by_user_filters_by_uid() -> None:
 
 
 @pytest.mark.asyncio
-async def test_scrub_events_by_user_no_final_clause() -> None:
+async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPatch) -> None:
     """agent_events is MergeTree (append-only) — must NOT use FINAL on
-    the count, that would be a syntax error."""
+    the count, that would be a syntax error. Each stream's count reads the `args` of
+    every row of the org, so it is sent under the DDL class's deadline, as the mutation
+    after it is."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
     ch = StubCH()
     # Each stream's count; the spend rollup holds no row of the user.
     ch.query_one_returns.extend([{"n": 7}, {"n": 3}])
     spellings = ["alice", "alice@example.com"]
     assert await memory_steps.scrub_events_by_user("clickhouse", "alice", spellings, ch=ch) == 10
+    assert ch.deadlines[:2] == [300.0, 300.0]
     *mutations, (wait, _) = ch.execute_calls
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
     audience = (

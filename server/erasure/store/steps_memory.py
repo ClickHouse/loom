@@ -349,16 +349,19 @@ async def scrub_events_by_user(
     ch = ch or _default_client()
     params = {"org": org, "uid": user_id, "p": "user:" + user_id, "spellings": list(spellings)}
     total = 0
-    for table in EVENT_TABLES:
-        total += await count_then_mutate(
-            table,
-            count_where=_USER_EVENTS,
-            mutation=_USER_EVENTS_SCRUB,
-            mutation_where=_USER_EVENTS,
-            params=params,
-            final=False,
-            ch=ch,
-        )
+    # Each count reads the `args` of every row of the org: the DDL class's deadline, as a
+    # delete's.
+    with statement_timeout(class_timeout_s("ddl")):
+        for table in EVENT_TABLES:
+            total += await count_then_mutate(
+                table,
+                count_where=_USER_EVENTS,
+                mutation=_USER_EVENTS_SCRUB,
+                mutation_where=_USER_EVENTS,
+                params=params,
+                final=False,
+                ch=ch,
+            )
     return total + await _delete_spend(ch, _USER_SPEND, {"org": org, "uid": user_id})
 
 
