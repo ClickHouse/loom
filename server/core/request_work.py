@@ -604,8 +604,10 @@ def note_served_row(
 
 def note_served_item(mirror: str, source_uri: str) -> None:
     """Note a mirrored document the running content read serves, by its mirror and source
-    URI; nothing outside `collect_served` or for an empty one. Only a served document is
-    noted: a read that counts or checks an item without serving it notes nothing."""
+    URI; nothing outside `collect_served` or for an empty one. Only a read that serves the
+    document notes it, and may note more than its reply keeps: a search notes each copy
+    it ranked for its page before the page is cut. A read that counts or checks an item
+    without serving it notes nothing."""
     served = _served.get()
     if served is not None and mirror and source_uri:
         served.items.add(ItemRef(mirror, source_uri))

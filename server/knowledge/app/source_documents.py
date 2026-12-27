@@ -87,10 +87,11 @@ async def get(
 ) -> CheckedDocument | None:
     """Admit metadata before text, then retain only an unchanged, freshly admitted copy.
     `copy`, a (mirror, source URI) pair, reads that copy alone. The mirror of the copy
-    answered counts as a namespace the reply serves from (`request_work.note_served`):
-    no item of the answer names it. The copy is a served item
+    answered counts as a namespace the reply serves from (`request_work.note_served`),
+    since the answer names only the original, and the copy as a served item
     (`request_work.note_served_item`) unless `serves` is False, for a caller that only
-    checks it, as a write's label or a report's target does."""
+    checks it, as a write's label or a report's target does. Both are noted once the copy
+    is read, before the caller's own checks of it."""
     # served: hidden_text.served
     pairs = sorted(
         (mirror, source_uri + "#" + source)

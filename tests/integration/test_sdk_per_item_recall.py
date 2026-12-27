@@ -251,10 +251,11 @@ async def _write_after(
     )
     assert response.status_code == 200, response.text[:400]
     withheld: dict[str, Any] | None = response.json()["withheld"]
-    user_id = withheld["kept_in"]["user_id"] if withheld else "-"
+    kept_in = withheld["kept_in"] if withheld else {"user_id": "-"}
+    assert kept_in is not None, withheld  # a labelled write is kept in no scope
     read = await client.post(
         "/v1/memory.get",
-        json={**body, "user_id": user_id},
+        json={**body, "user_id": kept_in["user_id"]},
         headers={"Authorization": "Bearer " + copy.outsider},
     )
     assert read.status_code == 200, read.text[:400]

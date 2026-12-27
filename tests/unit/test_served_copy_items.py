@@ -141,8 +141,8 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_get_records_the_copy_it_serves_and_a_check_of_it_none(
     serves: bool, items: set[ItemRef]
 ) -> None:
-    """knowledge.get, knowledge.outline, a download and a synthesis's corpus serve the copy
-    a get reads; a write's label and a report's target only check it."""
+    """knowledge.get, knowledge.outline and knowledge.synthesize's corpus serve the copy a
+    get reads; a write's label and a report's target only check it."""
     with request_work.collect_served() as served:
         checked = await source_documents.get(_plan(), NS, PUBLIC, serves=serves)
     assert checked is not None and checked.row.namespace == MIRROR

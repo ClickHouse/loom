@@ -2570,7 +2570,8 @@ def _as_search_hits(
         for h in hits:
             # The revision this search read, for a receipt of a hit the answer keeps, under
             # the namespace that stores it with its label (a shadow row records its set);
-            # a copy renamed to its original is the item its mirror row stores.
+            # a copy renamed to its original is the item its mirror row stores. Noted
+            # before the page is cut: the record may hold a copy the reply leaves out.
             note_document(
                 h.namespace or ns,
                 h.source_uri,

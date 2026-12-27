@@ -294,8 +294,10 @@ whichever client made it: the request's record takes the copy as an item read, s
 the reader makes after it is kept or labelled for that copy ([per-item
 reads](labels.md#per-item-reads-and-attribution)). A search hit and a knowledge passage of
 a pack or a stack name the copy by its original's namespace and address and are recorded
-by the mirror row that stores it; `knowledge.get`, `knowledge.outline`, a download and a
-synthesis record the copy they read. So an SDK's automatic read at `true`, or a previous
+by the mirror row that stores it; `knowledge.get`, `knowledge.outline` and
+`knowledge.synthesize` record the copy they read. A search records each copy it ranked
+for its page, before the page is cut, so the record holds every copy the answer serves
+and may hold one it leaves out. So an SDK's automatic read at `true`, or a previous
 release's read, records each copy it is served; a read under `"own"` or `false` serves no
 copy and records none.
 
