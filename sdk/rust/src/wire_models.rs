@@ -46818,10 +46818,6 @@ pub enum CredentialEntryRoot {
     Sealing,
     #[serde(rename = "sealing_previous")]
     SealingPrevious,
-    #[serde(rename = "jwt")]
-    Jwt,
-    #[serde(rename = "jwt_previous")]
-    JwtPrevious,
     #[serde(rename = "none")]
     None,
 }
