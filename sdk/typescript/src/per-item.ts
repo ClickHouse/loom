@@ -22,14 +22,14 @@
  * token wrote it. Of the rows other writers drew from per-item documents, a memory recall
  * serves those the check admits at `true` alone. A save that drew on per-item content can
  * be kept for the caller's person, filed under that person's user, as the write's answer
- * says (`withheld.kept_in`). A `memory.get`, `memory.list` or `memory.bulk_get` the client
- * makes on its own at `"own"` or `true` reads the caller's own kept rows of the namespace
- * back whatever user it names; at `false` it takes none filed under another user
- * (`readBackUser`). A row kept in another namespace than the store reads, or under another
- * user than a reader of one user reads (`memory.get` and the rest at `false`, a recall
- * through `memory.search` or `context.pack` under a named user, or a store that checks the
- * user of each row it reads), is never read back, so the writer warns of it (`warnKept`,
- * `LoomKeptWriteWarning`).
+ * says (`withheld.kept_in`). A kept row carries the items it was drawn from, so no read at
+ * `false` serves it. At `"own"` and `true` a `memory.get`, `memory.list` or `memory.bulk_get`
+ * the client makes on its own reads the caller's own kept rows of the namespace back
+ * whatever user it names, and a recall through `memory.search` or `context.pack` under a
+ * named user, or a store that checks the user of each row it reads, reads back those kept
+ * under that user. The writer warns of each row it does not read back (`keptElsewhere`,
+ * `warnKept`, `LoomKeptWriteWarning`): at `false` every kept row, and at `"own"` and `true`
+ * one kept in another namespace, or under another user than a reader of one user reads.
  */
 
 import { LoomError } from "./errors.js";
@@ -123,35 +123,31 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * The `withheld` of each row a write's answer kept where its writer does not read it back:
- * its `withheld.kept_in` names another namespace than `namespace` or, for a writer whose
- * reads are scoped to `userId`, another user. A writer that reads back through
- * `memory.get`, `memory.list` or `memory.bulk_get` passes `readBackUser`'s user. The answer
+ * The `withheld` of each row a write's answer kept where its writer, whose reads send
+ * `setting` as `automaticPerItem`, does not read it back. At `false` that is every kept row:
+ * a kept row carries the items it was drawn from, and no read at `false` serves one. At
+ * `"own"` and `true` it is a row whose `withheld.kept_in` names another namespace than
+ * `namespace` or, for a writer whose reads are scoped to `userId`, another user. A writer
+ * that reads back through `memory.get`, `memory.list` or `memory.bulk_get` passes no user:
+ * at those settings they serve the token's own kept rows whatever user they name. The answer
  * itself for a write of one row, each row of its `written` for a write of many.
  */
-export function keptElsewhere(answer: unknown, namespace: string, userId?: string): Kept[] {
+export function keptElsewhere(answer: unknown, namespace: string, setting: AutomaticPerItem, userId?: string): Kept[] {
   const written = record(answer)?.written;
   const rows = [answer, ...(Array.isArray(written) ? written : [])];
   const kept: Kept[] = [];
   for (const row of rows) {
     const withheld = record(record(row)?.withheld);
     const keptIn = record(withheld?.kept_in);
-    if (withheld && keptIn && (keptIn.namespace !== namespace || (userId !== undefined && keptIn.user_id !== userId))) {
+    if (
+      withheld &&
+      keptIn &&
+      (setting === false || keptIn.namespace !== namespace || (userId !== undefined && keptIn.user_id !== userId))
+    ) {
       kept.push(withheld as unknown as Kept);
     }
   }
   return kept;
-}
-
-/**
- * The user a writer that reads its rows back through `memory.get`, `memory.list` or
- * `memory.bulk_get` under `userId` passes to `keptElsewhere` and `warnKept`, given the
- * client's `automaticPerItem`: `userId` at `false`, where those reads take no row filed
- * under another user; none at `"own"` and `true`, where they serve the token's own kept
- * rows whatever user they name.
- */
-export function readBackUser(setting: AutomaticPerItem, userId: string): string | undefined {
-  return setting === false ? userId : undefined;
 }
 
 /**
@@ -179,12 +175,19 @@ export function keptMessage(writer: string, kept: Kept[]): string {
 }
 
 /**
- * Warn when `answer` kept rows of `writer`'s save where it does not read them back: outside
- * `namespace` or, for a writer whose reads are scoped to `userId` (`keptElsewhere`), under
- * another user (`keptMessage`). A `LoomKeptWriteWarning` process warning where the runtime has one, else
- * a line on `log`.
+ * Warn when `answer` kept rows of `writer`'s save where it does not read them back at
+ * `setting`: any at `false`, else outside `namespace` or, for a writer whose reads are scoped
+ * to `userId`, under another user (`keptElsewhere`, `keptMessage`). A `LoomKeptWriteWarning`
+ * process warning where the runtime has one, else a line on `log`.
  */
-export function warnKept(writer: object, answer: unknown, namespace: string, log: Logger, userId?: string): void {
-  const kept = keptElsewhere(answer, namespace, userId);
+export function warnKept(
+  writer: object,
+  answer: unknown,
+  namespace: string,
+  setting: AutomaticPerItem,
+  log: Logger,
+  userId?: string,
+): void {
+  const kept = keptElsewhere(answer, namespace, setting, userId);
   if (kept.length) emit(keptMessage(writer.constructor.name, kept), KEPT_WRITE_WARNING, log);
 }

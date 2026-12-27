@@ -428,14 +428,15 @@ Two request headers change how a call resolves:
   labelled and the check admits, and leave out every other one; under `false` they leave
   out every such row; under `true` they serve each one the check admits.
   `tests/integration/test_sdk_per_item_recall.py` checks the memory recalls the same
-  way. A store warns of a save the answer kept in another namespace, or under another
-  user than its reads take: under `"own"` and `true` a `memory.get`, `memory.list` or
-  `memory.bulk_get` takes the token's own kept rows under any user (below). The one
-  exception is the Haystack store's get of a document by its URI, which sends neither:
-  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
-  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
-  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
-  among them.
+  way. A store warns of a save the answer kept where its reads leave it out: under
+  `false`, which serves no kept row, every one, and under `"own"` and `true` one in
+  another namespace, or under another user than its reads take, where a `memory.get`,
+  `memory.list` or `memory.bulk_get` takes the token's own kept rows under any user
+  (below). The one exception is the Haystack store's get of a document by its URI, which
+  sends neither: `knowledge.get` is an op with a contract, so the SDKs raise when a
+  server a release behind names its `include_per_item` in `ignored_args`. Sent with
+  neither, a `knowledge.get` serves every row the caller's per-item check admits, its own
+  kept rows among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or
@@ -557,8 +558,9 @@ this rule ties the mark to the row served, and marks nothing for a principal's o
 or labelled rows. A read that serves the caller's own per-item rows alone, at `"own"` or
 as an earlier client's read that serves items and only its own rows, checks the items of
 the label sets holding them without marking its answer (`PerItemScope.checks_rows`); a
-mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads carries its row's `label`, as `memory.get`
-answers it ([labelled outputs](labels.md#labelled-outputs)).
+mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads
+carries its row's `label`, as `memory.get` answers it
+([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

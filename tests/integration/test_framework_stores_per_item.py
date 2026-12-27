@@ -10,7 +10,7 @@ On a server that requires sign-in, person x reads a mirrored copy whose list nam
 and saves through a store. Where person r, whom the list leaves out, reads the namespace,
 the save is kept for x: its answer names x's scope, the store reads it back at `"own"` and
 `True`, under another user than the one it is filed under, and not at `False`, a LangGraph
-save at `"own"` warns of nothing, and r reads it not at all. Where only x and z read the
+save warns at `False` alone, and r reads it not at all. Where only x and z read the
 namespace, the save is stored labelled, under the user the store names, and read back the
 same way. A row z saved after reading the copy is read by none of x's stores at `"own"` or
 `False` (the LangGraph store's get, list, bulk get and ranked search, the OpenAI Agents
@@ -60,6 +60,7 @@ from loom.integrations.strands import LoomMemoryStore
 from loom.session_protection import SessionProtection
 
 from tests.integration._eventually import acl_change_adopted_async, eventually
+from tests.integration._per_item_entry import per_item_entry
 from tests.integration._previous_release import previous_build
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
@@ -751,13 +752,6 @@ async def test_the_agno_database_reads_back_a_memory_kept_for_its_person(
 # ------------------------------------------------- collection limits and earlier releases
 
 
-def _per_item_entry(answer: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`; None when it has none."""
-    found = [e for e in answer.get("applied") or () if e.get("field") == "include_per_item"]
-    assert len(found) <= 1, found
-    return found[0] if found else None
-
-
 async def _limits(world: _World, **limits: str) -> None:
     """The curator sets per-item limits on the collection the copy is in."""
     on_copy = {"org": world.org, "namespace": world.copy}
@@ -806,7 +800,7 @@ async def test_a_collection_limit_leaves_another_writer_s_save_out_of_the_stores
         ops = {"memory.get", "memory.list", "memory.bulk_get", "memory.search"}
         assert {s.op for s in reads} == ops, reads
         for s in reads:
-            entry = _per_item_entry(s.answer) or {}
+            entry = per_item_entry(s.answer) or {}
             assert (entry.get("setting"), entry.get("reason")) == ("recall_per_item", "clamped"), s
 
         # x's own search, which the client did not make on its own, takes no recall limit.

@@ -957,13 +957,11 @@ def test_an_addition_warns_only_when_kept_where_the_session_does_not_read_it(
             asyncio.run(session.add_items([_msg("user", text)]))
         return [str(w.message) for w in caught if w.category is LoomKeptWriteWarning]
 
+    # In its namespace, under its user or the person's: at `False` the session's reads serve
+    # no kept row; at `"own"` and `True`, made on the client's own, they read its own kept
+    # rows back whatever user they name.
     kept_in.update(namespace="n", user_id="alice")
-    assert warned("hi") == []
-    assert asyncio.run(session.get_items()) == [_msg("user", "hi")]
-    assert agent.reads == ["memory.list"]
-    # Under the person's user: at `False` the session's reads, which name its user, do not
-    # find it; at `"own"` and `True`, made on the client's own, they read its own kept rows
-    # back whatever user they name.
+    assert len(warned("hi")) == (1 if setting is False else 0)
     kept_in.update(user_id="alice@example.com")
     assert len(warned("again")) == (1 if setting is False else 0)
     kept_in.update(namespace="personal")

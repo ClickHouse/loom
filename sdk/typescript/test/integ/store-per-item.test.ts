@@ -16,7 +16,7 @@
  * whose list leaves out another reader of the namespace, and passes the person's token
  * (`LOOM_KEPT_TOKEN`), the namespace (`LOOM_KEPT_NAMESPACE`) and the user Loom keeps the
  * person's saves under (`LOOM_KEPT_USER`): a save the server keeps for the person comes back
- * at `"own"` and `true`, not at `false`, and warns of nothing.
+ * at `"own"` and `true`, not at `false`, and warns at `false` alone.
  */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -178,6 +178,9 @@ describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
       const back: boolean[] = [];
       for (const setting of SETTINGS) back.push((await store(setting).get(ns, "kept-plan")) !== null);
       expect(back).toEqual([true, false, true]);
+      // No read at false serves a kept row, so a put at false warns of it.
+      const put = () => store(false).put(ns, "kept-false", { note: "partner discount" });
+      expect(await keptWarnings(put)).toHaveLength(1);
     });
 
     it("the Mastra storage reads a thread kept under its resource back at own and true, not at false", async () => {
@@ -198,6 +201,9 @@ describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
       const back: boolean[] = [];
       for (const setting of SETTINGS) back.push((await storage(setting).getThreadById({ threadId })) !== null);
       expect(back).toEqual([true, false, true]);
+      // Kept under its resource, a thread saved at false is still not read back, so it warns.
+      const later = { ...thread, id: `${threadId}-false` };
+      expect(await keptWarnings(() => storage(false).saveThread({ thread: later }))).toHaveLength(1);
     });
   },
 );

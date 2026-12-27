@@ -44,19 +44,20 @@ export const PROTECTED_MESSAGE =
   "so its turns are no longer read or saved";
 
 /**
- * What to report of a save whose answer kept the turn where the history does not read it
- * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
- * than `userId` when given); undefined when it did not. The history's reads are made on the
- * client's own: under Own Only and All Readable they serve the token's own kept turns
- * whatever user they name, so it passes a user under None alone. The SDK's `keptElsewhere`
- * and `keptMessage` make the same check and say the same, but the published SDK this node
- * bundles does not export them.
+ * What to report of a save whose answer kept the turn where the history, whose reads send
+ * `perItem`, does not read it back; undefined when it did not. Under None that is any kept
+ * turn: a kept turn carries the items it was drawn from, and no read under None serves one.
+ * Under Own Only and All Readable the history's reads, made on the client's own, serve the
+ * token's own kept turns whatever user they name, so it is one whose `withheld.kept_in`
+ * names another namespace than `namespace`. The SDK's `keptElsewhere` and `keptMessage`
+ * make the same check and say the same, but the published SDK this node bundles does not
+ * export them.
  */
-export function keptWarning(answer: unknown, namespace: string, userId?: string): string | undefined {
+export function keptWarning(answer: unknown, namespace: string, perItem: PerItem): string | undefined {
   const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;
   const keptIn = withheld?.kept_in;
   if (!keptIn || typeof keptIn !== "object") return undefined;
-  if (keptIn.namespace === namespace && (userId === undefined || keptIn.user_id === userId)) return undefined;
+  if (perItem !== false && keptIn.namespace === namespace) return undefined;
   const ways = (Array.isArray(withheld.ways_forward) ? withheld.ways_forward : [])
     .filter((way) => way?.route)
     .map((way) => (way.link || way.change ? `${way.route} (${way.link || way.change})` : String(way.route)));
@@ -171,8 +172,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       },
       this.scope,
     );
-    const user = this.reads.perItem === false ? (this.scope.userId ?? "-") : undefined;
-    const kept = keptWarning(answer, this.agent.namespace, user);
+    const kept = keptWarning(answer, this.agent.namespace, this.reads.perItem);
     if (kept) this.reads.warn(kept, "saveContext");
   }
 

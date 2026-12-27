@@ -316,18 +316,20 @@ under no user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row ba
 `delete`, Agno's `delete_user_memory`) removes it at every setting. The OpenAI Agents
 sessions' pop and clear, Agno's clear and the n8n chat memory's clear delete only the
 rows their reads serve, so they remove it at `"own"` and `True`, not at `False`. At
-`False` their reads take no row filed under another user than theirs, so they compare
-the user as well as the namespace; at `"own"` and `True` they compare the namespace
-alone. Those reads need a server of the SDK's release or later: an older server reads a
-kept row only under the person's user, and against it these stores at `"own"` or `True`
-neither read such a save back nor warn of it. The stores of an earlier release, which
-send neither the mark nor the setting, read such a row back the same way from a server
-of the SDK's release. A reader that recalls under one user reads back only the rows kept
-under that user, at every setting: the TypeScript Strands store searches under its
-scope's `userId` when it names one, `Session`'s `resume()` packs a flush's memories
-under the session's user when it names one, and Mastra reads only the rows of its
-resource's user, so it reads back a save kept for the person when its `resourceId` is
-the person's user. The Python Strands store and Haystack compare the namespace alone. A
+`"own"` and `True` these stores' kept warnings compare the namespace alone. Those reads
+need a server of the SDK's release or later: an older server reads a kept row only under
+the person's user, and against it these stores at `"own"` or `True` neither read such a
+save back nor warn of it. The stores of an earlier release, which send neither the mark nor the setting,
+read such a row back the same way from a server of the SDK's release. A reader that
+recalls under one user reads back at `"own"` and `True` only the rows kept under that
+user: the TypeScript Strands store searches under its scope's `userId` when it names
+one, `Session`'s `resume()` packs a flush's memories under the session's user when it
+names one, and Mastra reads only the rows of its resource's user, so it reads back a
+save kept for the person when its `resourceId` is the person's user. The Python Strands
+store compares the namespace alone. A kept row carries the items it was drawn from, so
+no read at `False` serves it, under any user, and every store and session but Haystack
+warns at `False` of each save Loom kept. Haystack reads a document back by its URI,
+which serves its kept documents at every setting, so it compares the namespace alone. A
 store warns of a save kept in another namespace, or under another user than it compares,
 naming how many rows were kept, each namespace and user they were kept under, and the
 ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
@@ -337,8 +339,8 @@ agent's own thread, so the thread that made the call raises the warning once it 
 The default `warnings` filter shows it once for each message and line. TypeScript emits
 a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
 there is no `process`. The n8n node writes it to the execution's memory log and the n8n
-log. A row kept where the store reads is not warned of: the store reads it back at
-`"own"` and `True`, as above. A session's transcript turns and the Java conversation
+log. At `"own"` and `True` a row kept where the store reads is not warned of: the store
+reads it back, as above. A session's transcript turns and the Java conversation
 window's turns (`conversation.append`) are stored in their thread, where `history()` and
 the window read them, so they warn of nothing.
 
