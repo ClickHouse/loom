@@ -3875,8 +3875,17 @@ permission list takes it, which is `gdrive`; another kind answers 422 `BAD_CONFI
 through its `private_teams` option instead. It needs sign-in and mirrored sources on
 (`mirrored_sources_off` otherwise), and until every Loom process runs the build that takes
 it the add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30);
-a dry run is answered. A connected or crawl source is always mirrored, and
-`access: "namespace"` on one is refused (422 `BAD_CONFIG`, `reason: access`).
+a dry run is answered. A connected or crawl source is always mirrored, and so is a
+source whose options read a private container's members or whose recording audience is
+`participants`: `access: "namespace"` on any of them is refused (422 `BAD_CONFIG`,
+`reason: access`).
+
+Drive tells only an account that may share a file who it is shared with, so the service
+account of a source read per item needs a role that may share the files it reads, such as
+Editor, where a source read by the namespace needs only Viewer; Loom's token still asks
+only to read. The add's probe reads the permission list of the newest file it lists,
+and an account the store tells none is refused (422 `BAD_CONFIG`,
+`reason: permissions_unread`), since each copy would be read by nobody.
 
 The choice holds for the source's life: `knowledge.source.update` takes no `access` and
 names one sent in `ignored_args`. To change it, remove the source with its documents and

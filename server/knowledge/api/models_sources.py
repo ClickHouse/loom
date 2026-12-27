@@ -3652,13 +3652,9 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     )
     access: Literal["namespace", "mirrored"] | None = Field(
         None,
-        description="Who reads the copies, chosen when the source is added and kept by every "
-        "update. `namespace`: every reader of the namespace. `mirrored`: each copy is read "
-        "only by the readers its upstream permission list admits, through the namespace's "
-        "mirror; with a shared credential only for a kind whose release proves it keeps each "
-        "item's permissions (422 capability_missing otherwise). Left out: `namespace`, or "
-        "what the credential mode or the kind's private options set. A connected or crawl "
-        "source is always `mirrored` (BAD_CONFIG for another value).",
+        description="Who reads the copies, fixed at add: `namespace` (the default), every "
+        "reader of the namespace, or `mirrored`, each copy only the readers its upstream "
+        "permission list admits (with a shared credential, gdrive only).",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
@@ -3670,7 +3666,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     credential: str = Field(
         "",
         description="The source's read-only credential (gdrive: a service account's JSON key, "
-        "with the folders shared to the account read-only; github: a GitHub App's "
+        "with the folders shared to the account read-only, or as Editor for `access: "
+        "mirrored`, which reads who each file is shared with; github: a GitHub App's "
         "{app_id, installation_id, private_key}, its installation reading issues and "
         "metadata and nothing more; linear: a read-only API key of an account that sees "
         "the projects, or an app's {client_id, client_secret}, whose token Loom mints with "

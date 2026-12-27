@@ -14491,11 +14491,11 @@ export interface KnowledgeSourceAddInput {
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
-  /** Who reads the copies, chosen when the source is added and kept by every update. `namespace`: every reader of the namespace. `mirrored`: each copy is read only b */
+  /** Who reads the copies, fixed at add: `namespace` (the default), every reader of the namespace, or `mirrored`, each copy only the readers its upstream permission  */
   access?: "namespace" | "mirrored" | null;
   /** Crawl only: delegation identity and explicit people or groups; default none. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
+  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
   credential?: string;
   /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. */
   mine_decisions?: boolean | null;

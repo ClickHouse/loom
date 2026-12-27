@@ -75,6 +75,10 @@ GITHUB_ATTESTED = "attested"
 # needed beyond the items the probe reads, for the source's board rules or for boards on
 # items the probe does not read.
 GITHUB_PROJECTS_READ = "projects_read"
+# A gdrive probe's config key: whether it reads the permission list of the newest file it
+# lists, as a per-item add's probe does: such a source reads each file's list, which the
+# store gives only to an account that may share the file.
+GDRIVE_PERMISSIONS = "permissions"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -124,6 +128,9 @@ class Probe:
     # What the credential says of the source's own config (slack: the workspace's
     # `team_id`).
     found_config: dict[str, Any] = field(default_factory=dict)
+    # gdrive asked for permissions (GDRIVE_PERMISSIONS): True when the store gave the
+    # account no permission list for the newest file listed.
+    permissions_unread: bool = False
     # Slack: each channel checked, by id, with the name and the status Slack answered.
     names: dict[str, str] = field(default_factory=dict)
     statuses: dict[str, str] = field(default_factory=dict)
@@ -305,13 +312,18 @@ async def _probe_gdrive(
         found, more = await _gdrive_first_pages(
             gdrive, token, checked, files, mime_types, prefixes, include
         )
+        found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
+        unread = bool(
+            config.get(GDRIVE_PERMISSIONS)
+            and found
+            and await gdrive.file_permissions(token, str(found[0]["id"])) is None
+        )
     except gdrive.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except gdrive.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the service account") from None
     except gdrive.VendorError as e:
         raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
-    found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
     titles = [str(f.get("name") or "") for f in found[:SAMPLE_TITLES]]
     # A trashed file, or one of a kind the source does not read, lists nothing: add and
     # update refuse it; check and rotate, which test the credential, do not.
@@ -331,6 +343,7 @@ async def _probe_gdrive(
         items=checked,
         foreign=foreign,
         trashed=trashed,
+        permissions_unread=unread,
     )
 
 

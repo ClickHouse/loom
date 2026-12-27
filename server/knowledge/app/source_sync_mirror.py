@@ -52,7 +52,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
@@ -388,23 +388,22 @@ async def _refresh_lists(
     # Half of what is left of the leg, so the new and changed files still get time.
     now = time.monotonic()
     lists_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
+    takes_comments = kinds.option(src, "include_comments") is True
     for start in range(0, len(copies), REWRITE_BATCH):
-        batch = copies[start : start + REWRITE_BATCH]
-        by_uri = {c["source_uri"]: c for c in batch}
-        held = {c["source_uri"]: c["access_json"] for c in batch}
-        revision = {c["source_uri"]: c["source_revision"] for c in batch}
+        by_uri = {c["source_uri"]: c for c in copies[start : start + REWRITE_BATCH]}
+        held = {uri: c["access_json"] for uri, c in by_uri.items()}
         held |= await documents.committed_lists(src.org, src.mirror, list(held))
-        # A copy whose newest commit ClickHouse has not published may hold parts its read
-        # does not show yet.
+        # A copy whose newest commit ClickHouse has not published may hold comments its
+        # read does not show yet.
         unpublished = (
             await documents.heads_owed_at(src.org, src.mirror, list(held))
-            if src.credential_mode == "shared"
+            if takes_comments
             else set()
         )
         changed: dict[str, access_list.AccessList] = {}
         try:
             for uri in held:
-                f = listed.get(uri)
+                copy, f = by_uri[uri], listed.get(uri)
                 if f is None and not whole:
                     continue  # an incomplete search may have missed it: it keeps its list
                 if f is not None and "permissions" not in f and lists_budget.exhausted():
@@ -417,20 +416,19 @@ async def _refresh_lists(
                 read = (
                     access_list.UNREAD if f is None else await _source_access(src, token, f, result)
                 )
-                stored, access = access_list.from_json(held[uri]), read
-                if f is not None and revision[uri] != str(f.get("modifiedTime") or ""):
+                stored = access_list.from_json(held[uri])
+                access = read
+                if f is not None and copy["source_revision"] != str(f.get("modifiedTime") or ""):
                     # The copy is behind the file: its text was shared under the old
                     # list, so only a narrowing reaches it; the content write widens.
                     access = access_list.common(stored, access)
-                if f is not None and (by_uri[uri].get("parts_inline") or uri in unpublished):
-                    # The copy may hold the file's comments, placed for the lists it was
-                    # written with: while some reader of the file may not read them, only
-                    # who reads both reads it, and the file is fetched again, whose write
-                    # places them for the new lists.
-                    comments = drive_access(src, f.get("permissions"), comments=True)
-                    if not access_list.same_readers(comments, read):
-                        access = access_list.common(access, comments)
-                        by_uri[uri][sync.REFETCH_KEY] = "1"
+                if f is not None and (copy.get("parts_inline") or uri in unpublished):
+                    narrowed = _comment_readers_only(src, f, read, access)
+                    if narrowed is not None:
+                        # The file is fetched again, whose write places the comments for
+                        # the new lists.
+                        access = narrowed
+                        copy[sync.REFETCH_KEY] = "1"
                 if stored != access:
                     changed[uri] = access
         except _Refused:
@@ -443,6 +441,21 @@ async def _refresh_lists(
     if stopped_at is not None:
         note(result, "permissions: the lists go on from a cursor next turn")
     return all_written, stopped_at
+
+
+def _comment_readers_only(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    read: access_list.AccessList,
+    access: access_list.AccessList,
+) -> access_list.AccessList | None:
+    """`access` kept to who also reads the file's comments, for a copy that may hold them,
+    placed for the lists it was written with; None while every reader of the file (`read`)
+    reads them, so the copy keeps `access`."""
+    comments = drive_access(src, f.get("permissions"), comments=True)
+    if access_list.same_readers(comments, read):
+        return None
+    return access_list.common(access, comments)
 
 
 async def _source_access(

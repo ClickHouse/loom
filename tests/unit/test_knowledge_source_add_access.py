@@ -5,8 +5,9 @@ connected or crawl source takes only mirrored, and an update keeps what the add 
 
 A defect these fail on: a shared tracker or chat source stored mirrored with no proof its
 lists are kept, a per-item add stored while an older build would keep it for every reader
-of the namespace, a per-item add taken with mirrored sources off or without sign-in, and
-an update that switches who reads a source's copies.
+of the namespace, a per-item add taken with mirrored sources off or without sign-in or
+whose account sees no permission list, an add stored otherwise than its `access` asked,
+and an update that switches who reads a source's copies.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 from server.auth import machines
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceAddInput, KnowledgeSourceUpdateInput
+from server.knowledge.app import source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import access_list
 from server.knowledge.domain import sources as domain
@@ -131,6 +133,69 @@ def test_a_per_item_add_needs_mirrored_sources_and_sign_in(
     refused = _refusal(app.handle_knowledge_source_add(_add(access="mirrored")))
     assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
     assert fake.rows == {} and fake.probes == []
+
+
+def _tracker_of_members(access: str | None) -> Any:
+    """A tracker add whose private teams are read by their members, sending `access`."""
+    return _add(
+        name="tracker",
+        kind="linear",
+        config=None,
+        items=[{"type": "team", "id": "4f6a2c1e-8b3d-4e5f-9a7b-1c2d3e4f5a6b"}],
+        credential="lin_api_unit-test-key",
+        kind_options={"private_teams": {"access": "members"}},
+        access=access,
+    )
+
+
+def test_an_add_whose_options_keep_copies_for_members_refuses_namespace_access(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    """Fails when an add that sends `access: namespace` is stored mirrored because its
+    private-team option reads members, the answer contradicting the request, or when the
+    refusal waits for a probe."""
+    refused = _refusal(app.handle_knowledge_source_add(_tracker_of_members("namespace")))
+    assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "access")
+    assert fake.rows == {} and fake.probes == []
+
+
+@pytest.mark.parametrize("access", [None, "mirrored"])
+def test_an_add_whose_options_keep_copies_for_members_takes_agreeing_access(
+    fake: _Store, fleet: dict[str, Any], per_item: None, access: str | None
+) -> None:
+    """Fails when `access: mirrored`, which the private-team option already gives, is
+    refused as a kind without proven lists, or waits for the build that reads a list's
+    origin."""
+    asyncio.run(app.handle_knowledge_source_add(_tracker_of_members(access)))
+    assert fake.rows[(ORG, NS, "tracker")].access == domain.MIRRORED_ACCESS
+    assert access_list.LIST_ORIGIN_MIGRATION not in fleet["asked"]
+
+
+def test_a_per_item_drive_probe_reads_a_permission_list(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    """Fails when a per-item Drive add does not ask its probe for a file's permission list,
+    or an add read by the namespace does."""
+    asyncio.run(app.handle_knowledge_source_add(_add(access="mirrored", dry_run=True)))
+    asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    asked = [config.get(source_probes.GDRIVE_PERMISSIONS) for _, config, _ in fake.probes]
+    assert asked == [True, None]
+
+
+def test_a_per_item_drive_add_whose_account_sees_no_permission_list_is_refused(
+    fake: _Store, fleet: dict[str, Any], per_item: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a per-item Drive source is stored though the store tells its account
+    nobody's permissions, so every copy would be read by no one."""
+
+    async def _unread(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=3, permissions_unread=True)
+
+    monkeypatch.setattr(source_probes, "probe", _unread)
+    refused = _refusal(app.handle_knowledge_source_add(_add(access="mirrored")))
+    assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "permissions_unread")
+    assert "Editor" in refused["message"]
+    assert fake.rows == {}
 
 
 def test_a_connected_source_takes_no_namespace_access(fake: _Store, fleet: dict[str, Any]) -> None:

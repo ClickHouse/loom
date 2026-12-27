@@ -24816,12 +24816,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      N also stamps a mirrored Drive copy that keeps its comments with the metadata key
      `source_parts_inline`, which N-1 ignores. A rollback leaves a source added per item
      mirrored on N-1, which runs it as any shared mirrored Drive source: with
-     `include_comments` its turns write a file's comments for every reader of the file
-     and its list refresh widens such a copy; a copy N-1 wrote carries no mark, so once
-     N runs again its refresh reads it as one without comments until its file changes.
-     `tests/unit/test_access_list.py`, `tests/unit/test_knowledge_source_add_access.py`
-     and `tests/unit/test_linear_teams_turn.py` check N's side; the mixed-version gate's
-     `list_origin_waits_for_the_fleet` checks the refusal.
+     `include_comments` its turns write a file's comments for every reader of the file,
+     a viewer included, and its list refresh widens such a copy. Before rolling back past
+     N, the operator turns `include_comments` off on each source added with
+     `access: mirrored` that takes it, or pauses the source. A copy N-1 wrote carries no
+     mark, so once N runs again its refresh reads it as one without comments until its
+     file changes. `tests/unit/test_access_list.py`,
+     `tests/unit/test_knowledge_source_add_access.py` and
+     `tests/unit/test_linear_teams_turn.py` check N's side. The mixed-version gate's
+     `list_origin_waits_for_the_fleet` runs its builds with mirrored sources off, so N
+     refuses the add `mirrored_sources_off` before the fleet gate: the case checks that
+     refusal over HTTP, then the fleet gate itself, head's `source_gates.gate_of` and
+     `machines.require_fleet` against the gate's ClickHouse, 503 while N-1 beats and open
+     once it stops; that N-1 answers the add with `access` as it answers it without; and
+     that an update sending `access` to a Drive, a connected and a Slack source is
+     answered with `access` in `ignored_args` and leaves each source's access as it was.
+     N-1's `ignored_args` on a stored add needs a Drive store the gate does not run.
 
 ## What checks them
 

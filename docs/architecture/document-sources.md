@@ -3046,7 +3046,13 @@ A source's `access`:
   (`document_permissions`, so `gdrive`) accepts: `mirror_capable` in
   `server/knowledge/domain/sources.py`. Another kind answers 422 `BAD_CONFIG`,
   `reason: capability_missing`. The tracker's per-item path stays its `private_teams`
-  option.
+  option. An add whose options read a private container's members, or whose recording
+  audience is `participants`, takes `access: "mirrored"` as it takes no `access`, and
+  refuses `access: "namespace"` (`reason: access`). Drive gives a file's permission list
+  only to an account that may share the file, so a `gdrive` add with
+  `access: "mirrored"` reads the list of the newest file its probe lists and refuses the
+  add (`reason: permissions_unread`) when the store gives none: each copy would be read
+  by nobody.
 
 The choice is made once, at add. `knowledge.source.update` takes no `access` and names
 one sent in `ignored_args`, since a switch would leave copies read under the other rule;
@@ -4145,18 +4151,19 @@ a `shared` source that takes `include_comments` keeps a part inline only when it
 are the file's readers (`split_parts` in `server/knowledge/domain/parts.py`). Any other
 part is cut from the text and stands as one placeholder line
 (`[An embedded part with its own access is not shown here.]`), so no reader the file's
-list admits reads a comment they could not open upstream. This build writes no part as an
-item of its own: a cut part is left out and counted in the sync status's
-`parts_left_out`, and a part with no list is cut too.
+list admits reads a comment they could not open upstream. A cut part is left out and
+counted in the sync status's `parts_left_out`; no part is stored as an item of its own.
+A section that is cut whole is read only to its first comment, which says whether there
+is one to count.
 
 A copy that keeps its comments names them in its metadata (`source_parts_inline`), and
 the list refresh reads that with the copy's revision. When a complete listing finds some
 reader of such a file who may not read its comments (a person added as a viewer, or a
 commenter made a viewer, which leaves the file's own list as it was), the copy takes only
 the entries both lists hold and is fetched again in the same turn, whose write places the
-comments for the new lists. Under the Postgres authority a copy whose newest commit
-ClickHouse has not published yet is treated as one that keeps its comments, since the
-read that names them may be older than the commit.
+comments for the new lists. Under the Postgres authority a copy of a source that takes
+comments whose newest commit ClickHouse has not published yet is treated as one that
+keeps them, since the read that names them may be older than the commit.
 
 ### Org identity evidence
 

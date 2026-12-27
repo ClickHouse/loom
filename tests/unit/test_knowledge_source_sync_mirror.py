@@ -1504,3 +1504,53 @@ def test_a_copy_whose_commit_is_unpublished_is_read_as_keeping_its_comments(
         "bob@example.com",
     )
     assert len(world.upserts) == 2
+
+
+def test_a_copy_of_a_source_without_comments_is_never_read_as_holding_them(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unpublished copy of a source that takes no comments is kept from a
+    viewer of its file, or fetched again for it, every turn the head stays owed."""
+    src = _mirrored(config={"folder_ids": [FOLDER], "include": ["docs"]})
+    world.files = [_file("doc1", DOCS, REV1, permissions=COMMENTERS)]
+    _turn(world, src)
+    for doc in world.docs.values():
+        doc["revision"] = 4
+    owed: list[Any] = []
+
+    async def _owed(org: str, namespace: str, uris: Any) -> set[str]:
+        owed.append(uris)
+        return set(uris)
+
+    monkeypatch.setattr(documents, "heads_owed_at", _owed)
+    world.files[0]["permissions"] = [*COMMENTERS, VIEWER]
+    _turn(world, src)
+    assert owed == [] and len(world.upserts) == 1
+    assert "vic@example.com" in _stored_list(world).emails
+
+
+def test_comments_a_viewer_may_not_read_are_counted_from_their_first_page(
+    world: Any, mirror: Any
+) -> None:
+    """Fails when a section that is cut whole is read past its first page, spending the
+    store's quota on comments no copy holds."""
+    many = [_comment("Ann Lee", REV1, f"Plan note {n}.") for n in range(150)]
+
+    def _pages(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params.get("pageToken") or 0)
+        more = {"nextPageToken": str(start + 100)} if start + 100 < len(many) else {}
+        return httpx.Response(200, json={"comments": many[start : start + 100], **more})
+
+    src = _mirrored(
+        config={"folder_ids": [FOLDER], "include": ["docs"]},
+        kind_options={**ATTESTED, "include_comments": True},
+    )
+    world.files = [_file("doc1", DOCS, REV1, permissions=[*COMMENTERS, VIEWER])]
+    world.comments["doc1"] = _pages
+    _turn(world, src)
+    reads = [r for r in world.requests if r.url.path.endswith("/comments")]
+    assert len(reads) == 1
+    [(written, _)] = world.upserts
+    assert "Plan note" not in written.content
+    assert written.content.endswith(f"\n\n{PLACEHOLDER}\n")
+    assert (_own(world)["parts_left_out"], _own(world)["comments_cut"]) == (1, 0)

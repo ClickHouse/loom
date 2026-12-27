@@ -279,7 +279,8 @@ class _Turn:
     owed: Literal["parked", "owed", ""] = ""
     # A team's copies in the mirror name the team as their list's origin: only once every
     # live process reads the key, since an older build reads a list holding it as unread.
-    origins: bool = False
+    # None while the fleet could not be read: a copy keeps the origin it holds.
+    origins: bool | None = False
 
     @property
     def mirrored(self) -> bool:
@@ -376,7 +377,7 @@ async def _read_copies(t: _Turn) -> None:
     if t.mirrored:
         suffix = mirror_uri_suffix(t.src.source_id)
         t.owed = await documents.publications_owed(t.src.org, t.src.mirror, suffix)
-        t.origins = await instances.fleet_at_cached(access_list.LIST_ORIGIN_MIGRATION)
+        t.origins = await instances.fleet_state_cached(access_list.LIST_ORIGIN_MIGRATION)
     if t.every:
         # A replica behind the last turn would hide a copy or show an older list.
         with sequential_reads():
@@ -884,21 +885,25 @@ def _placed(t: _Turn, doc: kinds.NativeDocument, container: str) -> kinds.Native
     )
 
 
-def _list_of(t: _Turn, container: str) -> access_list.AccessList:
+def _list_of(t: _Turn, container: str, held: str = "") -> access_list.AccessList:
     """The access list of a copy of `container` in the mirror: `anyone` for a copy of a
     visible public team or of another data set; a private team's members as this turn
     read them, unread when they could not be read or were not asked for; unread for a
     team the turn cannot see or no longer knows, which admits nobody. A team's list names
-    the team as its origin (`origins`)."""
+    the team as its origin (`origins`), and while the fleet could not be read, where the
+    copy's stored list (`held`) already names it, so a failed read rewrites no list."""
     if container in LINEAR_DATA_SETS:
         return access_list.AccessList(anyone=True)
     entry = t.teams.get(container)
     if entry is None or entry["status"] == TEAM_NOT_VISIBLE:
         return access_list.UNREAD
     access = kind.access_for(bool(entry["private"]), t.members.get(container))
-    if not t.origins or access.unread:
+    if access.unread or t.origins is False:
         return access
-    return replace(access, origin=kind.team_origin(t.org_id, container))
+    team = kind.team_origin(t.org_id, container)
+    if t.origins is None and access_list.from_json(held).origin != team:
+        return access
+    return replace(access, origin=team)
 
 
 def _fetch_failed(t: _Turn, f: dict[str, Any], e: linear.LinearError) -> str:
@@ -1492,7 +1497,7 @@ async def _refresh_lists(t: _Turn) -> None:
     def list_of(c: dict[str, str]) -> access_list.AccessList:
         if c["source_uri"] in t.left:
             return access_list.UNREAD
-        return _list_of(t, c["source_container"])
+        return _list_of(t, c["source_container"], c["access_json"])
 
     def narrows(c: dict[str, str]) -> bool:
         # A copy a hold deferred may hold the list of a team its issue left on any turn

@@ -3,7 +3,8 @@ file's comments, which some readers of the file cannot open. A composer gives an
 text as segments in order, each embedded block marked as a `Part` with the list its
 upstream reports for it, and `split_parts` decides what the item's own text may hold:
 only what every reader of the item's list may read (docs/architecture/document-sources.md,
-Embedded parts). Pure: no I/O."""
+Embedded parts). A cut part is left out; no part is stored as an item of its own. Pure: no
+I/O."""
 
 from __future__ import annotations
 
@@ -18,54 +19,44 @@ PLACEHOLDER = "[An embedded part with its own access is not shown here.]"
 
 @dataclass(frozen=True, slots=True)
 class Part:
-    """An embedded block of an item's text: `access` is the list its upstream reports for
-    it, None when the upstream reports none."""
+    """An embedded block of an item's text and the list its upstream reports for it."""
 
     part_id: str
     text: str
-    access: AccessList | None
+    access: AccessList
 
 
 @dataclass(frozen=True, slots=True)
 class Split:
-    """An item's text with its parts placed: `text` holds each part whose list admits the
-    item's readers exactly and a placeholder for every other; `parts` are those with a
-    list of their own, each its own item or left out by a writer that stores none, and
-    `without_list` counts those left out because their upstream reports no list."""
+    """An item's text with its parts placed: the ids of the parts it holds (`inline`), and
+    how many it leaves out, each in place of a placeholder."""
 
     text: str
-    parts: tuple[Part, ...] = ()
-    without_list: int = 0
-
-    @property
-    def left_out(self) -> int:
-        """The parts the item's text does not hold."""
-        return len(self.parts) + self.without_list
+    inline: tuple[str, ...] = ()
+    left_out: int = 0
 
 
 def split_parts(segments: Iterable[str | Part], parent: AccessList) -> Split:
     """The item's text from `segments`, its plain text and its parts in order, for an item
     read under `parent`. A part whose list admits exactly the parent's readers stays
-    inline; one with any other list, narrower or wider, is cut, and so is one with no list,
-    each leaving the placeholder on a line of its own after a blank line, so the text
-    before it keeps its offsets. A part with no text holds nothing to place."""
+    inline; one with any other list, narrower or wider, is cut, leaving the placeholder on
+    a line of its own after a blank line, so the text before it keeps its offsets. A part
+    with no text holds nothing to place."""
     text: list[str] = []
-    own: list[Part] = []
-    without_list = 0
+    inline: list[str] = []
+    left_out = 0
     for segment in segments:
         if isinstance(segment, str):
             text.append(segment)
         elif not segment.text:
             continue
-        elif segment.access is not None and same_readers(segment.access, parent):
+        elif same_readers(segment.access, parent):
             text.append(segment.text)
+            inline.append(segment.part_id)
         else:
             text.append(f"\n\n{PLACEHOLDER}\n")
-            if segment.access is None:
-                without_list += 1
-            else:
-                own.append(segment)
-    return Split("".join(text), tuple(own), without_list)
+            left_out += 1
+    return Split("".join(text), tuple(inline), left_out)
 
 
 __all__ = ["PLACEHOLDER", "Part", "Split", "split_parts"]

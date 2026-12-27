@@ -4047,8 +4047,13 @@ async def _fetch(
     fetched = await _converted(token, f)
     if not comments or fetched.ingested_format == "transcript":
         return fetched
+    # A section some reader of the file may not read is left out whole: its first comment
+    # says whether there is one to leave out and count.
+    cut = lists is not None and not access_list.same_readers(lists[1], lists[0])
     try:
-        found, more = await gdrive.comments(token, str(f["id"]))
+        found, more = await gdrive.comments(
+            token, str(f["id"]), limit=1 if cut else gdrive.COMMENTS_MAX
+        )
     except gdrive.RateLimited:
         raise
     except gdrive.VendorError:
@@ -4060,13 +4065,12 @@ async def _fetch(
     split = parts.split_parts(
         [fetched.content, parts.Part("comments", section, commenters)], readers
     )
-    # This build writes no part as an item of its own: a cut one is left out.
     return dataclasses.replace(
         fetched,
         content=split.text,
         comments_cut=more and not split.left_out,
         parts_left_out=split.left_out,
-        parts_inline="comments" if section and not split.left_out else "",
+        parts_inline=",".join(split.inline),
     )
 
 
