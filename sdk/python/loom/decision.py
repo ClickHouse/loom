@@ -261,10 +261,11 @@ class DecisionClient:
         is. Writers correct, mark wrong, accept and decline. `note`: up to 500
         characters, kept on the record.
 
-        Returns {changed, memory_id, namespace, version, content_sha256, status,
-        confirmation, review_id, actor, check_flags_reviewed, sha256_before,
-        participant, reopened, as_admin, people}; `changed` is false for a repeat, which
-        writes no record, `actor` is who the record names, and `people` the stored owner,
+        Returns {changed, memory_id, namespace, source_class, version, content_sha256,
+        status, confirmation, review_id, actor, check_flags_reviewed, sha256_before,
+        participant, reopened, as_admin, stored_people}; `changed` is false for a repeat,
+        which writes no record, `actor` is who the record names, `source_class` the
+        decision's class when it was copied, and `stored_people` the stored owner,
         decision maker and due date after a confirm, correct or accept."""
         if action not in REVIEW_ACTIONS:
             raise ValueError(f"action is one of {', '.join(REVIEW_ACTIONS)}, not {action!r}")

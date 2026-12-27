@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_endpoints import contextual_names
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
@@ -210,6 +211,8 @@ class FileCatalog:
             paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
+            if contextual_names(query, anchors):
+                return ()
             named = self._linked(anchors)
             choices = named or connected(query, anchors, self._owners, self._links)
             return () if names_annotation(query, choices) else _locations(query, choices)

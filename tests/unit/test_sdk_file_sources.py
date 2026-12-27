@@ -212,6 +212,21 @@ def test_a_limit_check_cannot_settle_another_operation_or_another_owner(query):
     assert not local.shortlist(query, expected_commit=_COMMIT)
 
 
+def test_a_go_file_does_not_suppress_a_supported_python_traversal():
+    sources = {
+        "src/walker.py": "def explore():\n    return recursive_traversal_tracks_parent_folders()\n",
+        "src/empty.py": "",
+    }
+    query = "Find the recursive traversal that tracks parent folders."
+    specific = "Which recursive walk tracks parent folders to a tree used as a handler?"
+    assert not _catalog(sources).source_paths_for(specific, expected_commit=_COMMIT)
+    sources["src/extra.go"] = ""
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/walker.py",)
+
+
 def test_local_source_answers_only_the_questions_that_names_leave_open():
     sources = dict(_SOURCES)
     catalog = _catalog(sources)

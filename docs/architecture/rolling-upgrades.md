@@ -213,6 +213,15 @@ in ClickHouse as before.
    the other as it is.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
+   The reconcile record (`reconcile` in `code_index_state`) holds in N-1 a capped map of the
+   paths its backfill refused (`unindexable`). N keeps them in `loom.code_ingest_refusals`
+   instead, and neither writes nor reads the map: N writes its record without the map at
+   once, an exception to this rule that is safe because N-1 reads a missing map as empty.
+   N-1 never reads the table. A path only N-1 refused is missing to N, which reads it once:
+   ingest refuses it again, the backfill owes it nothing and records the refusal, and N's
+   next reconciliation leaves the path out. N-1 reading N's record finds no map, so its
+   backfill reads those paths again, refuses them again and writes its map back, which N
+   ignores.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -436,11 +445,15 @@ in ClickHouse as before.
     entry N-1 drops both without naming them, so send them there once every server is on N.
     N stores them as tags N-1 already reads, so a rollback leaves nothing it cannot serve.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
-    fields `server/operations/applied_fields.py` names for the op: a field the request
-    sent that the answer names in `ignored_args`, or answers without its proof field,
-    raises the SDK's not-applied error. So does an answer with no `audience` echo, for an
-    op whose row names `audience`, when the body or an `X-Loom-Audience` header sent one.
-    A field no row names is the caller's to read in `ignored_args`.
+    fields their generated table names for the op: the rows of
+    `server/operations/applied_fields.py`, `reply_offset` on an op that continues a cut
+    reply and, for an op with a contract, every other input field but the identity and
+    transport keys, the fields marked deprecated and those `UNCHECKED_CONTRACT_FIELDS`
+    names. A field the request sent that the answer names in `ignored_args`, or answers
+    without its proof field, raises the SDK's not-applied error. So does an answer with no
+    `audience` echo, for an op whose row names `audience`, when the body or an
+    `X-Loom-Audience` header sent one. A field the table does not name is the caller's to
+    read in `ignored_args`.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -18205,19 +18218,23 @@ in ClickHouse as before.
      fleet cannot be read N derives no `github` item under either answer, and its record
      reads `pending`. Once the gate opens, the class digests of each `github` source
      move, so its stored items derive again, as after a profile change.
-     `knowledge.source.update` stores changed `backports`, and `knowledge.source.add` a
-     profile with them, only then too (503 `OVERLOADED`, `retry_after_s` 30; an update's
-     dry run that changes them is refused alike, since N would preview no backport link,
-     and any other dry run is answered while the fleet can be read): N-1 keeps the
-     profile row's `backports` key as a key it does not know but derives no backport
-     link. The field `backports` of the wire profile is additive: N-1 refuses it as an
-     unknown field (422), and the dashboard names it a key the server does not serve. A
-     profile without backport rules digests alike on both builds, since the key is left
-     out while empty. Rolled back to N-1: its derive retracts the default rules' links
-     and the backport links at each item's next derive, keeps the stored metadata, and N
-     writes them again once the fleet runs N. `tests/unit/test_backport_rules.py` and
-     `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
-     check this rule.
+     `knowledge.source.update` stores `backports` changed to a non-empty list, and
+     `knowledge.source.add` a profile with them, only then too (503 `OVERLOADED`,
+     `retry_after_s` 30; an update's dry run that changes them to a non-empty list is
+     refused alike, since N would preview no backport link, and any other dry run is
+     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
+     as a key it does not know but derives no backport link. The field `backports` of
+     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
+     dashboard names it a key the server does not serve. A profile without backport
+     rules digests alike on both builds, since the key is left out while empty. Rolled
+     back to N-1: its derive retracts the default rules' links and the backport links at
+     each item's next derive, keeps the stored metadata, and N writes them again once
+     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `tests/unit/test_github_links.py` check the gate. The mixed-version gate does not
+     check this rule: it syncs no `github` source, so neither build derives an item
+     there, and N's refusal of backport rules is the fleet check
+     (`machines.require_fleet`) that its case `link_target_checks_across` drives with
+     unresolvable schemes.
 
 766. **Agent findings: a record schema's link** (`389_memory_schema_link.sql`: the column
      `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
@@ -20534,9 +20551,11 @@ in ClickHouse as before.
      reads; before, a memory with a
      label, a removal or a cited run refuses the snapshot with 409 `labels_not_in_release`,
      as on N-1, since N-1 ignores both fields and restores every row into the target
-     unlabelled. N restores a payload N-1 wrote as plain rows, and answers a restore of a
-     labelled row 503 `OVERLOADED`, reason `rollout_incomplete`, until every live process
-     stores labelled rows. The instance bundle moves to version 4:
+     unlabelled. N restores a row of a payload N-1 wrote with the label of the stored
+     version it matches, and any other row as the restoring caller's content (rule 944),
+     and answers a restore of a labelled row 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until every live process stores labelled rows. The instance
+     bundle moves to version 4:
      N-1 refuses N's bundles, and N refuses N-1's, so no build lands a labelled row without
      its label; export with the target's build. N's export carries the labelled memories
      N-1's refused, and leaves a labelled document behind where N-1 refused it; a shadow's
@@ -20566,7 +20585,8 @@ in ClickHouse as before.
      `tests/unit/test_derived_tables.py`, `tests/unit/test_label_derivation.py`,
      `tests/unit/test_snapshot_labels.py`, `tests/unit/test_instance_label_map.py`,
      `tests/unit/test_label_reached_erase.py` and `tests/unit/test_doctor_rollback.py` check
-     N's side; the mixed-version gate does not check this rule.
+     N's side, and the mixed-version gate checks that a snapshot one build takes restores
+     on the other with a labelled row's entries (`snapshot_restore_across`).
 
 848. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
      `_idempotency_key`; no migration, no stored form, no wire field): a stored answer
@@ -23097,6 +23117,92 @@ in ClickHouse as before.
        `tests/integration/test_org_ontology.py` checks N's side. The mixed-version gate
        checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
        term N stores once N-1 stops, and that N-1 then lists no org term.
+
+944. **A snapshot holds its per-item rows apart and seals each row, and a restore and a
+     rollback reinstate each version with its label** (no migration; no stored form
+     changes; `labelled_memories`, `seal`, `version_text` and the restore's `counts` on
+     the wire). N's `namespace.snapshot` holds each row whose label set carries items, or
+     whose label holds a person's kept entry, in `labelled_memories`, and gives every row
+     a `seal` and a `version_text`. The payload models do not forbid an unknown field, so
+     N-1's restore ignores the three: it restores `memories` alone, answers
+     `counts.memories` for them, and records the snapshot as restored, so a second restore
+     of the file into that namespace answers `restored: false` and its per-item rows stay
+     out; restore it into a new namespace on N. N-1 never writes a per-item row without
+     its entries, since it reads none. N restores an N-1 file, which carries no seal and
+     no `version_text`, by the stored version each row matches in a namespace the caller
+     administers; a version a JavaScript client rounded to a double when it saved the file
+     matches the stored version of the row's text nearest it, within two units in the
+     double's last place. A row that matches none (a file of another org or deployment, or
+     one whose source namespace was deleted) is written as the caller's content, labelled
+     by the caller's reads as a write of content is and counted in
+     `counts.written_as_content`, where N-1 writes it as the file names it. N plans and
+     applies `namespace.rollback` over the namespace and its derived shadow; N-1 rolls
+     back the namespace alone, so a rollback an N-1 replica answers leaves the shadow's
+     keys as they are. A rollback needs no step: nothing is stored in another form.
+     `tests/unit/test_snapshot_per_item.py`, `tests/unit/test_rollback_plan.py` and
+     `tests/unit/test_copy_refusal_names_rows.py` check N's side, and the mixed-version
+     gate checks that each build restores a snapshot the other took by the versions its
+     rows hold in the source, writing none as the caller's content
+     (`snapshot_restore_across`).
+
+945. **The tables that refuse a reserved name refuse `_org`**
+     (`472_reserved_names_org_layer.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts`, `loom.answer_feedback` and
+     `loom.decision_strata` with one that refuses every reserved name of
+     `naming.not_reserved_sql`, the org layer's `_org` as well as a mirror's, a code
+     store's and a derived shadow's, so an insert that carries one is refused (code 469)
+     with every row it holds. N files an answer that carries an item under `_org` whole in
+     `loom.read_receipts_private` (`is_private_answer`), and no token, store or request of
+     N names `_org` (rule 943), so neither an answer's home nor a task's collection is
+     one. N-1 runs on N's schema with the constraint and meets it only on a deployment
+     whose rows sit under a namespace `_org` of their own, which `loom doctor` names
+     before the upgrade so that they move first (rule 943): a read N-1 serves from such a
+     namespace files its receipts in the process's shared receipt batch, one insert per
+     table per interval, so the constraint refuses that insert with every receipt the
+     replica queued in the interval, other orgs' included. ClickHouse checks a constraint
+     on an insert only, so the rows already stored, merges, and the erasure and retention
+     deletes of both builds run as before. A rollback keeps the constraint.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_answer_feedback_schema.py` and
+     `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+946. **An agent's mentor read under a label scope that is not plain is stored for the
+     deployment** (migration `473_scoped_advice.sql`; no wire field added or removed). N
+     stores such a read in `loom.scoped_advice` under the digest of the scope
+     (`LabelScope.digest`, the same in every process) and serves a reader only the row
+     stored under its own scope's digest; a read under a plain scope is in
+     `loom.stored_advice`, under the key and lease name N-1 uses, and N writes no other
+     row there. N-1's mentor neither reads nor writes the new table and reads
+     `loom.stored_advice` as before, so neither build serves a read counted under another
+     reader's scope, and no write waits for the fleet. During the upgrade an N-1 process
+     reads such a scope for itself, as before. A rollback below 473 needs no step and no
+     wait: N-1's mentor never reads the table, an org's deletion reaches it under either
+     build (`org_scope.org_tables` lists the live schema's org tables), and its rows,
+     counts with no memory content (`NO_MEMORY_CONTENT`), expire 7 days after they were
+     computed. `tests/unit/test_mentor.py`, `tests/unit/test_stored_advice.py` and
+     `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+947. **The SQL views leave the org layer's `_org` out**
+     (`474_sql_views_leave_out_org_layer.sql`): the migration replaces each `sql_v1_` view
+     with the same columns and sources, its reserved-name filter widened to the term of
+     `naming.not_reserved_sql`, so a view leaves out the namespace `_org` as it leaves out
+     mirrors, code stores and derived shadows. The views store nothing. N-1's server reads
+     them only in the Postgres authority's login check (`sql_surface_pg.view_counts`),
+     which counts each view's rows to prove that a SQL user can read it; that check and
+     every SQL user read N's views from the moment the migration applies, whichever build
+     serves. N-1 carries migration 470 and writes no row under `_org` to a table a view
+     reads: its gate refuses the name to every caller (rule 943), its event queue drops a
+     reserved namespace's event, and its org ops write only `loom.namespace_ontology`,
+     which no view reads. So the views lose only rows a build without the org layer wrote
+     under a namespace of that name, which `loom doctor` warns on before the upgrade. Under
+     the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
+     place (`mode_views`). N-1's variant is the same text, since both build the filter from
+     `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
+     ledger leaves the view as N made it. A rollback keeps N's views.
+     `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
+     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
+     not show; the mixed-version gate does not check this rule.
 
 ## What checks them
 

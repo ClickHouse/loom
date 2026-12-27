@@ -155,7 +155,8 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted reads its default answer set, [] the home namespace only."
+            "collection); omitted reads the home namespace's default answer set, [] the "
+            "home namespace only."
         ),
     )
     live: bool | None = Field(

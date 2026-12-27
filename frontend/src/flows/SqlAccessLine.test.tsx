@@ -74,7 +74,7 @@ const fetchMock = vi.fn(async (path: string) => {
   if (path !== "/v1/insights.sql_access")
     // The other reads of the dialog and the page, refused: their panels show nothing.
     return answer({ detail: { code: "AUTH_INSUFFICIENT", message: "refused" } }, 403);
-  if (served === "absent") return answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+  if (served === "absent") return answer({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (served === "down")
     return answer({ detail: { code: "BACKEND_UNAVAILABLE", message: "ClickHouse did not answer" } }, 503);
   return answer(served);

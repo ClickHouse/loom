@@ -328,15 +328,26 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
     assert [c.ref for c in alone.citations if c.verified] == [ref], "unscreened, it is cited"
     assert alone.support == "supported"
+    # The ticket holds the request's bag, as `open_answer` takes the bound one: the answer's
+    # ledger facts, its trail among them, go to it.
     bag = request_work.RequestWork()
+    ticket = runtime.Ticket(
+        ORG,
+        NAMESPACE,
+        "answer-token",
+        1,
+        "viewer",
+        AnswerSet(NAMESPACE, (NAMESPACE,), audience=GROUP),
+        reader_digest="reader",
+        answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(GROUP)),
+        work=bag,
+    )
     grades: list[str] = []
-    record = ledger_facts.record
-    monkeypatch.setattr(ledger_facts, "record", lambda _, state, **f: record(bag, state, **f))
     monkeypatch.setattr(
         metrics, "record_answer_support", lambda *, grade, **_: grades.append(grade)
     )
     with request_work.bind(bag):
-        answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+        answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer, ticket=ticket)
     assert answer.citations == [] and _citations(events) == []
     assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
     assert "falcon" not in json.dumps(events)

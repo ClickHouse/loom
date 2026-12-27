@@ -345,7 +345,10 @@ sending `include_per_item: true` is served from the collection:
   `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
   document, so this limit binds the memories derived from the collection's documents
   ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
-  `true` serves none of those memories.
+  `true` serves none of those memories. A snapshot sent `true` holds another writer's
+  memory that carries a document of the collection only when this limit admits the
+  caller; the caller's own are held either way
+  ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
 
 Each takes `any`, every caller; `people`, a call with a person behind its credential: a
 person's sign-in, such as a CLI login, a token that reads as the person who created it,
@@ -3178,18 +3181,18 @@ when it holds one, else the audience its request reads for (the `audience` it se
 person a bot reads for), so one token is told each audience's counts apart. When a claim
 does not resolve, neither is counted, and both are named in `skipped`. Callers share a read
 of the agent only when their scopes match whole (`LabelScope.cache_key`: the rows left out,
-the label holders let in, the org and the audience's admission), every scope that leaves out
-no row as one. The read under a scope that leaves out no row is the deployment's, stored in
-`loom.stored_advice` and made again once per `LOOM_MENTOR_TTL_SECONDS`; a server process
-reads the agent once for each other label scope its callers read the namespace under. When
-the caller's scope cannot be worked out, or rests on label state or a grant that could not
-be read, no labelled row is counted: those counts are left out and `skipped` names each one
-(`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
-that rests on them is told, and the profile is read again within five minutes. In an org
-past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries a removal is hidden from every
-reader, the rows are counted without those rows, and that profile is read again within five
-minutes too. A label or grant change shows in a token's profile within
-`LOOM_MENTOR_TTL_SECONDS`.
+the label holders let in, the org and the audience's admission), every plain scope as one: a
+plain scope leaves out no row and reads no derived shadow. The read is the deployment's,
+made again once per `LOOM_MENTOR_TTL_SECONDS` and stored for each scope: in
+`loom.stored_advice` under a plain scope, in `loom.scoped_advice` under a digest of any
+other scope. When the caller's scope cannot be worked out, or rests on label state or a
+grant that could not be read, no labelled row is counted: those counts are left out and
+`skipped` names each one (`namespace_rows: LabelScopeUnresolved`), the four planes'
+`available` is `null`, no hint that rests on them is told, and the read is not stored and is
+made again within five minutes. In an org past `LOOM_LABEL_REMOVALS_MAX`, where every row
+that carries a removal is hidden from every reader, the rows are counted without those rows,
+and that read is not stored and is made again within five minutes too. A label or grant
+change shows in a token's profile within `LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
@@ -3221,12 +3224,13 @@ value is not short (160 characters or more); `evidence.top_prefix` is absent whe
 shared prefix is empty or under its count, or when no live row has a numbered key under
 it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A hint
 whose key or prefix is not named keeps its counts and its text. A profile kept by a server
-process, like the agent's read stored for the deployment (`loom.stored_advice`, dropped 7
-days after it was made), holds counts, never a key. A process keeps a session's hint state
-for use during the six hours after the session's first call there, filed under the org,
-namespace, the subject the call acts as, user id and session id of its calls: the hint codes
-told, how many, and how often each key was set, counted under a digest of the key and never
-under the key. Two subjects that send the same user id and session id share no state.
+process, like the agent's read stored for the deployment (`loom.stored_advice` and
+`loom.scoped_advice`, dropped 7 days after it was made), holds counts, never a key. A
+process keeps a session's hint state for use during the six hours after the session's first
+call there, filed under the org, namespace, the subject the call acts as, user id and
+session id of its calls: the hint codes told, how many, and how often each key was set,
+counted under a digest of the key and never under the key. Two subjects that send the same
+user id and session id share no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

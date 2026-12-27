@@ -278,12 +278,26 @@ settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore
 table whose definition differs from the one in the backup, and its message names the
 table. The target is a fresh database, either on another ClickHouse whose Keeper or
 `keeper_map_path_prefix` is its own, or on the same server after
-`RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a
-`DROP TABLE` of each KeeperMap table of the renamed copy, whose Keeper paths the restored
-database takes. Keep the damaged copy until the reconcile and the census pass. The target
-server needs the named collection or backup disk that `backup_destination` names, defined
-as on the server the backups were taken on, and, where the source tiered its rows, a
-storage policy with the warm volume its TTLs move rows to (`LOOM_TIERING_WARM_VOLUME_NAME`):
+`RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a drop of
+each KeeperMap table and each materialized view of the renamed copy, by its full name:
+
+```sql
+SELECT name, engine FROM system.tables
+WHERE database = '<db>_damaged' AND engine IN ('KeeperMap', 'MaterializedView');
+DROP TABLE <db>_damaged.<name> SYNC;  -- once for each name listed
+```
+
+The restored database takes the tables' Keeper paths. Its views have the copy's view names,
+so a `DROP TABLE` that names no database can drop a view of the restored database.
+ClickHouse keeps the database name of a view's `TO` table and of its query across the
+rename, so each view of the copy works on the restored database. A refreshable one
+refreshes the restored tables past the restore's view stop, and one without `APPEND` holds
+its target against the restore's migrate. Once the server restarts, an incremental one also
+runs on each insert into the restored table it reads, so its target receives every row
+twice. Keep the damaged copy until the reconcile and the census pass. The target server
+needs the named collection or backup disk that `backup_destination` names, defined as on
+the server the backups were taken on, and, where the source tiered its rows, a storage
+policy with the warm volume its TTLs move rows to (`LOOM_TIERING_WARM_VOLUME_NAME`):
 ClickHouse refuses to create a table whose TTL names a volume its policy lacks, and the
 restore names that volume.
 

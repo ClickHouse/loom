@@ -79,8 +79,9 @@ class _SearchRun:
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
     identity_task: asyncio.Task[_Names] | None = None
     identity_prelaunched: bool = False
-    # Under `entity_type`, where it resolved and each namespace's entity names
-    # (`type_check.settle`), read beside the embed and settled with the namespaces.
+    # Under `entity_type`, the read of the type's entity names in each namespace it resolved
+    # in (`type_check.settle`): phase 9 resolves the type and narrows `namespaces` before
+    # the embed, the read overlaps the embed, and phase 11 awaits it into `type_scope`.
     type_task: asyncio.Task[type_check.TypeScope] | None = None
     type_scope: type_check.TypeScope | None = None
     # Set once the retrieval stages ran; read by the fallback, verdict and
