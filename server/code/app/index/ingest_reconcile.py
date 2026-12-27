@@ -11,6 +11,7 @@ from typing import Any, Literal
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.ingest_edges import _derive_edges, _with_deep_recursion
 from server.code.app.index.ingest_stats import FileIngestStats
+from server.code.app.risk import CALLER_KINDS
 from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG
@@ -25,7 +26,7 @@ from server.code.domain.extract.registrations import (
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo, build_row
+from server.code.store.index import CodeRepo, build_row, scip_site
 from server.core.numbers import float32
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -428,6 +429,7 @@ async def write_edge_diff(
 
     existing_edge_keys = {edge_key(r): r for r in existing_edges}
     new_edge_keys: set[tuple[str, str, str, str, int]] = set()
+    kept: set[tuple[str, str, str, str, int]] = set()
     edge_rows = []
     for e in edges:
         ekey = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
@@ -440,6 +442,7 @@ async def write_edge_diff(
             and float32(held["confidence"]) == float32(e.confidence)
             and (not snapshot or _edge_as_shipped(held, e))
         ):
+            kept.add(ekey)
             continue
         edge_rows.append(
             build_row(
@@ -466,11 +469,44 @@ async def write_edge_diff(
     ]
     stats.edges_new = len(edge_rows)
     stats.edges_tombstoned = len(edge_tombstones)
-    stats.callee_symbol_ids = sorted(
-        {e.to_symbol_id for e in edges if e.to_symbol_id}
-        | {str(r["to_symbol_id"]) for r in edge_tombstones if r.get("to_symbol_id")}
-    )
+    replaced = [row for ekey, row in existing_edge_keys.items() if ekey not in kept]
+    stored = edge_rows + [existing_edge_keys[ekey] for ekey in kept]
+    _note_amp_moves(stats, existing_edges, stored, edge_rows + replaced)
     await repo.insert_rows("code_edges", edge_rows + edge_tombstones)
+
+
+def _caller_pairs(rows: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
+    return {
+        (str(r["edge_kind"]), str(r["from_qualified_name"]), str(r["to_symbol_id"]))
+        for r in rows
+        if str(r["edge_kind"]) in CALLER_KINDS
+    }
+
+
+def _note_amp_moves(
+    stats: FileIngestStats,
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    moved: list[dict[str, Any]],
+) -> None:
+    """What the commit's risk refresh needs from this file's edge diff. A target's amp
+    counts the distinct names that call it, so it moves when a caller-kind (edge kind,
+    caller name, target) pair appears or goes: `callee_symbol_ids` are those pairs' targets.
+    A row that moves onto or off a compiler row's site moves it too with no pair changing,
+    since `prefer_scip_edges` drops a parser row that shares a compiler row's site:
+    `moved_callers` holds the site and target of each caller-kind row written or replaced,
+    which the refresh checks against the file's compiler rows
+    (`unit_risk.site_moved_targets`). `before` and `after` are the file's stored rows on
+    either side of the write."""
+    changed = _caller_pairs(before) ^ _caller_pairs(after)
+    stats.callee_symbol_ids = sorted({target for _, _, target in changed if target})
+    stats.moved_callers = sorted(
+        {
+            (scip_site(r), str(r["to_symbol_id"]))
+            for r in moved
+            if str(r["edge_kind"]) in CALLER_KINDS and r["to_symbol_id"]
+        }
+    )
 
 
 def _miss_as_shipped(row: dict[str, Any], m: Any) -> bool:

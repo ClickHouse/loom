@@ -75,6 +75,22 @@ def _separate_call(row: dict[str, Any], peers: list[dict[str, Any]]) -> bool:
     return not wanted.issubset(covered)
 
 
+# (edge_kind, bare caller name, bare target name, path, line)
+ScipSite = tuple[str, str, str, str, int]
+
+
+def scip_site(row: dict[str, Any]) -> ScipSite:
+    """The key `prefer_scip_edges` pairs a parser row with a compiler row on. The commit's
+    risk refresh reads it too (`unit_risk.site_moved_targets`), so both change together."""
+    return (
+        str(row.get("edge_kind", "")),
+        _bare_name(str(row["from_qualified_name"])),
+        _bare_name(str(row["to_qualified_name"])),
+        str(row["path"]),
+        int(row["line"]),
+    )
+
+
 def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prefer the compiler when the edge kind, source site and bare endpoint names agree.
 
@@ -82,27 +98,17 @@ def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Go's parser can report `a.b.util::Recv.Name` for `example.com/a/b::Recv::Name`
     in the compiler index.
     """
-
-    def key(r: dict[str, Any]) -> tuple[str, str, str, str, int]:
-        return (
-            str(r.get("edge_kind", "")),
-            _bare_name(str(r["from_qualified_name"])),
-            _bare_name(str(r["to_qualified_name"])),
-            str(r["path"]),
-            int(r["line"]),
-        )
-
-    compiler: dict[tuple[str, str, str, str, int], list[dict[str, Any]]] = {}
+    compiler: dict[ScipSite, list[dict[str, Any]]] = {}
     for row in rows:
         if str(row["tier"]) == "scip":
-            compiler.setdefault(key(row), []).append(row)
+            compiler.setdefault(scip_site(row), []).append(row)
     if not compiler:
         return rows
     return [
         row
         for row in rows
         if str(row["tier"]) == "scip"
-        or not (peers := compiler.get(key(row)))
+        or not (peers := compiler.get(scip_site(row)))
         or _separate_call(row, peers)
     ]
 
