@@ -285,8 +285,8 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. When only a pair of files could
-answer, the client waits for the live preview before it reads the checkout.
+The catalog checks declarations first. When a pair of files needs a live
+preview, the client waits for the preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
@@ -327,6 +327,15 @@ and the assignment. The same key must index an input argument and
 the local mapping returned by the function. A default parameter or a
 mention in a comment does not establish the copy. A suggestion still
 needs verification against the caller and its runtime arguments.
+
+For a Go caller with one indexed call to another file, `shortlist` can
+suggest both files locally with `include_links=True`. For example, “Where
+does `Stream.PublishFrames` delegate frame validation and which helper
+returns the decoding error?” needs both the call and a matching error
+return. The caller must assign the helper's error. The helper must check
+the named operation's error and return it directly. Inspect both files to
+confirm the behavior. A missing link or competing call leaves the choice
+to live search.
 
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.

@@ -18,6 +18,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_branches import copy_setting, returned_copies
+from loom.file_delegation import Evidence, delegated_error, error_operations
+from loom.file_links import Link
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_scopes import LocalFunction, leading_error
 from loom.file_selection import (
@@ -270,11 +272,15 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     )
 
 
+def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    return _can_use_single(query, paths, catalog) or delegated_error(catalog, query) is not None
+
+
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
         return True
-    return _can_use_single(query, paths, catalog)
+    return _can_use_local(query, paths, catalog)
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -414,6 +420,7 @@ def source_catalog(
     for site in catalog._orders:
         sites[site.path].append(site)
     orders: dict[OrderSite, frozenset[bytes]] = {}
+    scripts: dict[str, str] = {}
     for module in catalog._modules:
         source = sources[module.path]
         doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
@@ -424,6 +431,8 @@ def source_catalog(
                 orders[site] = frozenset(_terms(operands))
         if python_only:
             python_sources[module.path] = source
+        if catalog._links and module.path.endswith(".go"):
+            scripts[module.path] = source
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -449,6 +458,7 @@ def source_catalog(
         MappingProxyType(errors),
         MappingProxyType(orders),
         MappingProxyType(returned_copies(python_sources, names)),
+        MappingProxyType(error_operations(catalog, scripts, _digest)),
     )
 
 
@@ -606,7 +616,7 @@ class DeferredSources:
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_single(query, self._paths, self._catalog):
+        if paths or not _can_use_local(query, self._paths, self._catalog):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -640,6 +650,7 @@ class SourceCatalog:
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
+    _delegated: Mapping[Link, Evidence] = field(repr=False)
 
     def _match(
         self,
@@ -890,13 +901,15 @@ class SourceCatalog:
         return paths
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Use the original catalog first, then require agreement on one source path."""
+        """Check the original catalog, then a witnessed delegation or one source path."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
+        if self._delegated and (handoff := delegated_error(self.catalog, query)):
+            return handoff.paths(self._delegated, self._documents, _digest)
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
