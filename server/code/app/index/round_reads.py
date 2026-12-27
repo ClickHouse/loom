@@ -410,6 +410,7 @@ class RoundReads:
         the names the file collected, as its own read takes them from its own table; a
         read whose classes are not all here when the file asks is sent per file, as it
         was."""
+        from server.code.app.index.cpu_gate import off_loop
         from server.code.app.index.ingest_edges import (
             PY_BASES_DEPTH,
             PY_BASES_ROWS,
@@ -425,7 +426,7 @@ class RoundReads:
             if pf is not None and pf.lang == "python" and pf.inherits and path in file_names:
                 own = file_names[path] & self._names.keys()
                 table = {n: self._names[n] for n in py_base_names(pf) if n in own}
-                level[path] = py_base_ids(pf, gate_name_table(table, pf.lang))
+                level[path] = py_base_ids(pf, await off_loop(gate_name_table, table, pf.lang))
         seen: dict[str, set[str]] = {path: set() for path in level}
         for _ in range(PY_BASES_DEPTH):
             wanted = {p: w for p, ids in level.items() if (w := py_bases_level(ids, seen[p]))}
@@ -712,8 +713,8 @@ class RoundReads:
             ids = list(dict.fromkeys(str(s) for s in symbol_ids[:EDGE_READ_IDS_MAX]))
             if ids and all(i in self._bases for i in ids):
                 self.hits += 1
-                rows = [r for i in ids for r in self._bases[i]]
-                return [dict(r) for r in ordered_edges(rows, int(options["limit"]))]
+                cached = [r for i in ids for r in self._bases[i]]
+                return [dict(r) for r in ordered_edges(cached, int(options["limit"]))]
         if (org, ns) == (self._org, self._ns) and self._unsettled():
             wanted = {(k, str(s)) for k in edge_kinds or ["calls"] for s in symbol_ids}
             if direction != "callees" or self._buffers("callees", wanted):

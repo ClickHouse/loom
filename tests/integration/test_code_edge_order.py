@@ -39,7 +39,12 @@ def _rows(org: str) -> list[dict[str, object]]:
     rows = []
     for frm in ("a", "b", "c"):
         for n, to in enumerate(TARGETS):
-            for tier, confidence in (("treesitter", 1.0), ("scip", 1.0), ("treesitter", 0.6)):
+            # a weaker parser row on an earlier line sorts after the stronger ones
+            for tier, confidence, line in (
+                ("treesitter", 1.0, 3),
+                ("scip", 1.0, 3),
+                ("treesitter", 0.6, 2),
+            ):
                 rows.append(
                     build_row(
                         "code_edges",
@@ -50,7 +55,7 @@ def _rows(org: str) -> list[dict[str, object]]:
                         from_symbol_id=frm,
                         to_symbol_id=f"{to}-{frm}",
                         path="pkg/mod.py" if n % 2 else "pkg/base.py",
-                        line=3,
+                        line=line,
                         from_qualified_name=f"pkg.mod::{frm}",
                         to_qualified_name=f"pkg.mod::{to}",
                         confidence=confidence,
