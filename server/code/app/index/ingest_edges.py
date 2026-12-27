@@ -637,9 +637,11 @@ def _go_receiver_rows(
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Keep signatures by ID and only unambiguous receiver declarations by name."""
     from server.code.domain.extract.go_implementors import (
+        agreed_receiver_rows,
         declaration_signature,
         receiver_dependencies,
         receiver_owners,
+        type_element,
     )
     from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
 
@@ -664,52 +666,34 @@ def _go_receiver_rows(
             scoped.add(name)
     keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
     by_id = {}
-    named = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         kind, qn = row["kind"], row["qualified_name"]
         symbol_id = str(row["symbol_id"])
         signature = str(row.get("signature") or "")
         declaration = declaration_signature(signature)
         by_id[symbol_id] = declaration
-        if kind in ("struct", "type") and row["name"] in scoped:
+        # Only the promotion walk needs a single owner across packages.
+        # Element and field maps retain the actual package qualifier.
+        if kind in ("struct", "type") and row["name"] in scoped and not type_element(signature):
             required = needed.get(row["name"])
             if qn not in keep or (required and required != {qn}):
                 continue
-        if kind == "field" and declaration != signature:
-            if "." in declaration or qn.partition("::")[0] != own:
-                by_id[symbol_id] = UNRESOLVED_RECEIVER
-        if kind in ("struct", "type", "const", "var"):
+        if kind in ("struct", "type", "const", "var", "field"):
             # Preserve unrelated rows. A qualifier in a newly enabled chain
             # belongs to its declaring file, which may import another package.
             if qn in reached and "." in declaration:
-                row = {**row, "unverified_import": True}
-            named[qn] = row
-    # Package documentation shares the qualified name of a declaration
-    # spelled like the package, without binding that name.
-    for symbol in pf.symbols:
-        if symbol.kind != "module":
-            named.pop(symbol.qualified_name, None)
-    # The full candidate list includes other kinds and variants outside the
-    # bounded read. One joined compiler row can account for both tier IDs.
-    for name in {row["name"] for row in named.values()}:
-        for sid, qn, kind in name_table.get(name, []):
-            if kind == "module":
-                continue
-            candidate = named.get(qn)
-            if candidate is None or sid == candidate["symbol_id"]:
-                continue
-            twins = set(candidate.get("tier_ids", ()))
-            if candidate.get("parser_name") != qn or twins != {candidate["symbol_id"], sid}:
-                del named[qn]
-    return by_id, list(named.values())
-
-
-def _go_binding(row: dict[str, Any], read_type: Callable[[str], str]) -> str:
-    """Keep a binding even when its declaring file's imports are unknown."""
-    from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
-
-    target = read_type(str(row.get("signature") or ""))
-    return UNRESOLVED_RECEIVER if target and row.get("unverified_import") else target
+                row = {**row, "unresolved": True}
+            # The qualified field map checks the owner's package. The
+            # lookup by ID alone cannot prove a promoted field is local.
+            if (
+                kind == "field"
+                and qn in reached
+                and (row.get("unresolved") or qn.partition("::")[0] != own)
+            ):
+                by_id[symbol_id] = UNRESOLVED_RECEIVER
+            groups.setdefault(qn, []).append(row)
+    return by_id, agreed_receiver_rows(pf, name_table, groups)
 
 
 async def _go_rows(
@@ -790,10 +774,9 @@ async def _go_lane_context(
         candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
+        receiver_bindings,
         struct_embeds,
         type_alias_target,
-        type_element,
-        value_type,
     )
     from server.code.domain.extract.lang_go import go_package_context
 
@@ -819,41 +802,31 @@ async def _go_lane_context(
         lane_context["go_range_reads"] = reads
     if wanted:
         own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
+        packages = lane_context["go_clauses"] | lane_context["go_packages"]
         lane_context["go_method_sigs"], rows = await off_loop(
             _go_receiver_rows,
             pf,
             name_table,
             rows,
             own,
-            lane_context["go_clauses"] | lane_context["go_packages"],
+            packages,
         )
         # The types each bound struct embeds, from its row
         embeds = {
             str(r["qualified_name"]): struct_embeds(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "struct" and not r.get("unverified_import")
+            if r.get("kind") == "struct" and not r.get("unresolved")
         }
         lane_context["go_struct_embeds"] = {qn: e for qn, e in embeds.items() if e}
-        # This package's consts / vars by declared type, and the element type of every
-        # named container the file's types name
-        lane_context["go_value_types"] = {
-            str(r["name"]): value
-            for r in rows
-            if r.get("kind") in ("const", "var")
-            and str(r["qualified_name"]).partition("::")[0] == own
-            and (value := _go_binding(r, value_type))
-        }
-        lane_context["go_type_elems"] = {
-            str(r["name"]): elem
-            for r in rows
-            if r.get("kind") == "type" and (elem := _go_binding(r, type_element))
-        }
+        lane_context["go_value_types"], lane_context["go_type_elems"] = receiver_bindings(
+            rows, own, packages
+        )
         # `type Dynamic = Variant` — the typed rung follows it
         lane_context["go_type_aliases"] = {
             str(r["qualified_name"]): type_alias_target(str(r.get("signature") or ""))
             for r in rows
             if r.get("kind") == "type"
-            and not r.get("unverified_import")
+            and not r.get("unresolved")
             and type_alias_target(str(r.get("signature") or ""))
         }
     if sites:

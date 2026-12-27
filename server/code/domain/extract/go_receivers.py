@@ -619,8 +619,7 @@ class GoReceiverTyper:
                 return current
             if not current:
                 return ""
-            bare = current.rsplit(".", 1)[-1]
-            fields = self._fields.get(bare)
+            fields = self._fields.get(current)
             nxt = fields.get(fld, "") if fields else ""
             if not nxt and self.field_lookup is not None:
                 nxt = self.field_lookup(current, fld) or ""
@@ -635,7 +634,7 @@ class GoReceiverTyper:
         container is its own element — a binding already carries a slice's or map's
         element."""
         alias, _, bare = tname.rpartition(".")
-        elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(bare, "")
+        elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(tname, "")
         if not elem:
             return tname
         if alias and "." not in elem and elem[:1].isupper():
@@ -646,7 +645,10 @@ class GoReceiverTyper:
         """Package-level consts and vars declared in OTHER files of this package, typed
         from their rows (`const KindA Kind`); this file's own declarations win."""
         for name, tname in values.items():
-            if tname:
+            owner, _, member = name.rpartition(".")
+            if owner:
+                self._fields.setdefault(owner, {}).setdefault(member, tname)
+            elif tname:
                 self._module.bindings.setdefault(name, tname)
 
     def chain_fields(self) -> set[tuple[str, str]]:

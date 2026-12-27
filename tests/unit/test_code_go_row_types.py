@@ -793,3 +793,124 @@ func read(c Clock) { lib.Touch(); %s.Tick() }
     if not header:
         expected.append(("real.real::Detail::Tick", 0.9))
     assert calls == expected
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("both", [False, True])
+async def test_a_named_collection_keeps_its_own_element_type(monkeypatch, reverse, both):
+    foreign = b"""//go:build linux
+
+package other
+type ErrorList struct{}
+func (ErrorList) Error() string {return ""}
+"""
+    if both:
+        foreign = (
+            foreign.replace(b"struct{}", b"[]Fault")
+            + b"""
+type Fault struct{}
+func (Fault) Error() string {return ""}
+"""
+        )
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b"""package proto
+type ErrorList []Detail
+func (ErrorList) Error() string {return ""}
+""",
+        "other/other.go": foreign,
+        "proto/use_test.go": b"""package proto
+import "example.com/m/other"
+type Detail struct{}
+func (Detail) Error() string {return ""}
+func read(c ErrorList) string {return c[0].Error()}
+func imported(c other.ErrorList) string {return %s.Error()}
+"""
+        % (b"c[0]" if both else b"c"),
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    owner = "Fault" if both else "ErrorList"
+    assert [(e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"] == [
+        ("proto.proto::Detail::Error", 0.9),
+        (f"other.other::{owner}::Error", 0.9),
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("conflict", [False, True])
+@pytest.mark.parametrize(
+    ("declaration", "receiver", "arg"),
+    [
+        (b"var Main Detail", b"Main", b""),
+        (b"const Main Detail = 1", b"Main", b""),
+        (b"type Clock struct{item Detail}", b"c.item", b"c Clock"),
+        (b"type Clock []Detail", b"c[0]", b"c Clock"),
+    ],
+)
+async def test_competing_build_ids_preserve_only_a_proven_receiver(
+    monkeypatch, reverse, missing, conflict, declaration, receiver, arg
+):
+    second = declaration.replace(b"Detail", b"Timer") if conflict else declaration
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b"// +build linux\n\npackage proto\n" + declaration,
+        "proto/other.go": b"// +build !linux\n\npackage proto\n" + second,
+        "proto/detail.go": b"""package proto
+type Detail int
+func (Detail) Tick() {}
+type Timer int
+func (Timer) Tick() {}
+""",
+        "proto/use_test.go": b"""package proto
+type Wall int
+func (Wall) Tick() {}
+func read(%s) { %s.Tick() }
+"""
+        % (arg, receiver),
+    }
+    if receiver == b"c[0]":
+        files["proto/detail.go"] += b"func (Clock) Tick() {}\n"
+    omit = "proto/other.go" if missing else ""
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse, omit=omit)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    expected = [] if missing or conflict else [("proto.proto::Detail::Tick", 0.9)]
+    assert [
+        (e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"
+    ] == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_the_imported_fields_package_does_not_type_a_local_promoted_field(
+    monkeypatch, reverse
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/use_test.go": b"""package proto
+import "example.com/m/other"
+type Clock struct{Inner}
+type Inner struct{Item Wall}
+type Wall struct{}
+func (Wall) Tick() {}
+type Timer struct{}
+func (Timer) Tick() {}
+func read(c Clock) { c.Item.Tick() }
+func imported(c other.Clock) { c.Item.Tick() }
+""",
+        "other/other.go": b"""//go:build linux
+
+package other
+type Clock struct{Item Timer}
+type Timer struct{}
+func (Timer) Tick(){}
+""",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    calls = {(e.from_qualified_name, e.to_qualified_name) for e in edges if e.edge_kind == "calls"}
+    assert ("proto.proto::imported", "other.other::Timer::Tick") in calls
+    assert calls <= {
+        ("proto.proto::read", "proto.proto::Wall::Tick"),
+        ("proto.proto::imported", "other.other::Timer::Tick"),
+    }

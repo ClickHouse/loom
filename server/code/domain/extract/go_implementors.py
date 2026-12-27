@@ -560,6 +560,90 @@ def receiver_dependencies(
     return needed, reached
 
 
+def agreed_receiver_rows(
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    groups: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """A name can bind a type only if every candidate ID is accounted for.
+    A joined compiler row can provide both IDs. Package docs bind no names."""
+    local = {s.qualified_name for s in pf.symbols if s.kind != "module"}
+    expected: dict[str, set[str]] = {}
+    for name in {group[0]["name"] for group in groups.values()}:
+        for sid, qn, kind in table.get(name, ()):
+            if kind != "module" and qn in groups:
+                expected.setdefault(qn, set()).add(sid)
+    out = []
+    for qn, group in groups.items():
+        if qn in local:
+            continue
+        seen = set()
+        shapes = set()
+        binding = None
+        for row in group:
+            sid = row["symbol_id"]
+            seen.add(sid)
+            twins = set(row.get("tier_ids") or ())
+            if row.get("parser_name") == qn and sid in twins and len(twins) == 2:
+                seen.update(twins)
+            kind = row["kind"]
+            sig = declaration_signature(str(row.get("signature") or ""))
+            shapes.add((kind, sig))
+            if kind in ("field", "const", "var") or (kind == "type" and type_element(sig)):
+                binding = row
+        if len(shapes) == 1 and seen >= expected.get(qn, set()):
+            out.append(group[0])
+        elif binding is not None:
+            # Removing a binding would expose a same-file method or cause a
+            # container's own method to be mistaken for its element's.
+            out.append({**binding, "unresolved": True})
+    return out
+
+
+def receiver_bindings(
+    rows: list[dict[str, Any]], own: str, packages: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Value, field and element lookups use the caller's exact type spelling."""
+    from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
+
+    prefixes: dict[str, set[str]] = {}
+    for alias, directory in packages.items():
+        if directory:
+            prefixes.setdefault(directory, set()).add(alias + ".")
+    elements: dict[str, str] = {}
+    values: dict[str, str] = {}
+    for row in rows:
+        kind = row["kind"]
+        signature = str(row.get("signature") or "")
+        scope, _, name = row["qualified_name"].partition("::")
+        if kind in ("var", "const") and scope == own:
+            t = value_type(signature)
+            if t or row.get("unresolved"):
+                values[name] = UNRESOLVED_RECEIVER if row.get("unresolved") else t
+            continue
+        if kind == "type":
+            target = type_element(signature)
+            dest = elements
+        elif kind == "field":
+            name = name.replace("::", ".")
+            target = declaration_signature(signature)
+            dest = values
+        else:
+            continue
+        if not target:
+            continue
+        aliases = {""} if scope == own else prefixes.get(scope.rpartition(".")[0], set())
+        for prefix in aliases:
+            key = prefix + name
+            t = target
+            if row.get("unresolved") or key in dest:
+                t = UNRESOLVED_RECEIVER
+            elif prefix and kind == "field" and "." not in target:
+                t = prefix + target
+            dest[key] = t
+    return values, elements
+
+
 def implementor_edges(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
