@@ -7,6 +7,8 @@ implied type into the row; an indexed receiver is spelled `c[]`."""
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import pytest
 
 from server.code.app.index.ingest_parse import parse_file
@@ -23,6 +25,8 @@ from server.code.domain.extract.go_receivers import (
 )
 from server.code.domain.extract.lang_go import go_module_index, go_package_context
 from server.code.domain.extract.name_scope import gate_name_table
+from server.code.domain.extract.treesitter import symbol_id
+from server.code.store.index.symbol_rank import _prefer_scip
 
 
 def test_signature_readers() -> None:
@@ -185,39 +189,48 @@ def test_the_ingest_reads_const_and_type_rows_for_the_file() -> None:
     assert rows["proto.proto::ColumnTypeNone"] not in ids  # not named by this file
 
 
-async def _lane(monkeypatch, files, *, omit=""):
+async def _lane(monkeypatch, files, *, omit="", compiler="", reverse=False):
     from server.code.app.index import ingest_edges
 
     parsed, table, index = _module(files)
-    defined = {(s.qualified_name, s.id): s for f in parsed.values() for s in f.symbols}
+    defined = {
+        (s.qualified_name, s.id): dict(asdict(s), symbol_id=s.id, tier="treesitter")
+        for f in parsed.values()
+        for s in f.symbols
+    }
+    if compiler:
+        (s,) = (s for s in parsed[compiler].symbols if s.kind == "struct")
+        sid = symbol_id(s.qualified_name, "")
+        table[s.name].append((sid, s.qualified_name, s.kind))
+        defined[s.qualified_name, sid] = dict(asdict(s), symbol_id=sid, tier="scip", signature="")
     asked: list[list[tuple[str, str]]] = []
+    returned: set[str] = set()
 
     class Repo:  # no `symbols_by_ids`
+        async def name_candidates(self, org, ns, names):
+            return {n: sorted(table[n]) for n in names if n in table}
+
         async def symbols_by_keys(self, org: str, ns: str, keys: list[tuple[str, str]]):
             asked.append(list(keys))
-            return [
-                {
-                    "tier": "treesitter",
-                    "qualified_name": qn,
-                    "symbol_id": sid,
-                    "name": s.name,
-                    "kind": s.kind,
-                    "signature": s.signature,
-                }
-                for qn, sid in keys
-                if (s := defined.get((qn, sid))) and s.path != omit
-            ]
+            rows = [defined[k] for k in keys if defined[k]["path"] != omit]
+            merged = _prefer_scip(sorted(rows, key=lambda r: r["path"], reverse=reverse))
+            returned.update(r["symbol_id"] for r in merged)
+            return merged
 
     async def module_index(repo, org: str, ns: str):
         return index
 
     monkeypatch.setattr(ingest_edges, "_go_module_index", module_index)
     pf = parsed["proto/use_test.go"]
-    ctx = await ingest_edges._go_lane_context(Repo(), "o", "n", pf, table)
+    repo = Repo()
+    table = (await ingest_edges._edge_names(repo, "o", "n", pf, None)).calls
+    ctx = await ingest_edges._go_lane_context(repo, "o", "n", pf, table)
     assert ctx is not None
     # A read by bare ids would take the namespace's slice of the id-keyed side table.
     (keys,) = asked
     assert keys == candidate_method_keys(pf, table) and set(keys) <= set(defined)
+    assert set(ctx["go_method_sigs"]) == returned
+    assert all(isinstance(sig, str) for sig in ctx["go_method_sigs"].values())
     return pf, table, ctx
 
 
@@ -248,26 +261,170 @@ func read(t Stamp, c Clock, l Local) {
     ]
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("omit", ["", "proto/timer.go"])
-async def test_two_build_variants_cannot_choose_a_receiver_by_row_order(monkeypatch, reverse, omit):
-    files = {
-        "go.mod": _FILES["go.mod"],
-        "proto/clock.go": b"// +build linux\n\npackage proto\ntype Clock struct{Wall}\n",
-        "proto/timer.go": b"// +build !linux\n\npackage proto\ntype Clock struct{Timer}\n",
-        "proto/use_test.go": b"""package proto
+_CLOCKS = {
+    "go.mod": _FILES["go.mod"],
+    "proto/clock.go": b"package proto\ntype Clock struct{Wall}\n",
+    "proto/use_test.go": b"""package proto
 type Wall struct{}
 func (Wall) Tick() {}
 type Timer struct{}
 func (Timer) Tick() {}
 func read(c Clock) { c.Tick() }
 """,
+}
+
+
+@pytest.mark.parametrize("doc", ["proto/use_test.go", "proto/doc.go"])
+@pytest.mark.parametrize(
+    "declaration,parameter,receiver",
+    [
+        (b"type proto struct{Wall}", b"c proto", b"c"),
+        (b"const proto Wall = 0", b"", b"proto"),
+        (b"var proto Wall", b"", b"proto"),
+    ],
+)
+async def test_package_docs_do_not_shadow_receiver_rows(
+    monkeypatch, doc, declaration, parameter, receiver
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b"package proto\n" + declaration,
+        "proto/use_test.go": b"""package proto
+type Wall int
+func (Wall) Tick() {}
+type Timer int
+func (Timer) Tick() {}
+func read(%s) { %s.Tick() }
+"""
+        % (parameter, receiver),
     }
-    if reverse:
-        files = dict(reversed(files.items()))
-    pf, table, ctx = await _lane(monkeypatch, files, omit=omit)
+    files[doc] = b"// Package proto defines clocks.\n" + files.get(doc, b"package proto\n")
+    pf, table, ctx = await _lane(monkeypatch, files)
+    assert any(kind == "module" for _, _, kind in table["proto"])
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [(e.to_qualified_name, e.confidence) for e in edges] == [
+        ("proto.proto::Wall::Tick", 0.9)
+    ]
+
+
+@pytest.mark.parametrize("header", [b"", b"//go:build linux\n\n"])
+async def test_a_parser_and_compiler_row_for_one_clock_preserve_its_methods(monkeypatch, header):
+    files = {**_CLOCKS, "proto/clock.go": header + _CLOCKS["proto/clock.go"]}
+    pf, table, ctx = await _lane(monkeypatch, files, compiler="proto/clock.go")
+    assert len(table["Clock"]) == 2
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [(e.to_qualified_name, e.confidence) for e in edges] == [
+        ("proto.proto::Wall::Tick", 0.9)
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("omit", ["", "proto/timer.go"])
+@pytest.mark.parametrize("compiler", ["", "proto/clock.go"])
+async def test_two_build_variants_cannot_choose_a_receiver_by_row_order(
+    monkeypatch, reverse, omit, compiler
+):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"// +build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "proto/timer.go": b"// +build !linux\n\npackage proto\ntype Clock struct{Timer}\n",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, omit=omit, compiler=compiler, reverse=reverse)
     edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
     assert not [e for e in edges if e.edge_kind == "calls"]
+
+
+async def test_an_interface_variant_vetoes_a_struct_without_reading_its_signature(monkeypatch):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "proto/use_test.go": b"//go:build !linux\n\n" + _CLOCKS["proto/use_test.go"],
+        "proto/timer.go": b"""//go:build !linux
+
+package proto
+type Event interface{Tick()}
+type Clock interface{Event}
+""",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files)
+    assert {k for _, _, k in table["Clock"]} == {"struct", "interface"}
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert not [e for e in edges if e.edge_kind == "calls"]
+
+
+async def test_a_merged_sibling_cannot_replace_the_local_build_variant(monkeypatch):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "proto/use_test.go": b"//go:build !linux\n\n"
+        + _CLOCKS["proto/use_test.go"]
+        + b"type Clock struct{Timer}\n",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, compiler="proto/clock.go")
+    assert not ctx["go_struct_embeds"]
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == [
+        "proto.proto::Timer::Tick"
+    ]
+
+
+@pytest.mark.parametrize("container", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_tagged_foreign_namesake_cannot_supply_a_local_type(
+    monkeypatch, container, reverse
+):
+    files = {
+        "other/other.go": b"""//go:build linux
+
+package other
+type Clock struct{Timer}
+type Timer struct{}
+func (Timer) Tick() {}
+""",
+        **_CLOCKS,
+    }
+    if container:
+        files = {
+            path: src.replace(b"struct{Wall}", b"[]Wall")
+            .replace(b"struct{Timer}", b"[]Timer")
+            .replace(b"c.Tick()", b"c[0].Tick()")
+            for path, src in files.items()
+        }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [(e.to_qualified_name, e.confidence) for e in edges] == [
+        ("proto.proto::Wall::Tick", 0.9)
+    ]
+
+
+@pytest.mark.parametrize(
+    "declaration,receiver",
+    [
+        (b"type Clock = lib.Detail", b"c"),
+        (b"type Clock struct{lib.Detail}", b"c"),
+        (b"type Clock []lib.Detail", b"c[0]"),
+        (b"type Clock struct{item lib.Detail}", b"c.item"),
+        (b"type Clock struct{}\nvar Main lib.Detail", b"Main"),
+    ],
+)
+async def test_a_tagged_sibling_cannot_borrow_the_callers_import(
+    monkeypatch, declaration, receiver
+):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b'//go:build linux\n\npackage proto\nimport lib "example.com/m/real"\n'
+        + declaration,
+        "proto/use_test.go": b"""package proto
+import lib "example.com/m/wrong"
+func read(c Clock) { lib.Touch(); %s.Tick() }
+"""
+        % receiver,
+        "real/data.go": b"package real\ntype Detail struct{}\nfunc (Detail) Tick() {}",
+        "wrong/data.go": b"package wrong\ntype Detail struct{}\nfunc (Detail) Tick() {}\nfunc Touch() {}",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == ["wrong.wrong::Touch"]
 
 
 async def test_the_lane_reads_at_most_500_keys_a_file(monkeypatch) -> None:
