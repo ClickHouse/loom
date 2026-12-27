@@ -901,14 +901,14 @@ async def _edges_then_finish(
         stop_after=stop_after,
     )
     if edges.finished:
-        stage = await _finish(repo, org, ns, head, total)
+        index_stage = await _finish(repo, org, ns, head, total)
     else:
-        stage = "indexing"
+        index_stage = "indexing"
         await set_stage(
             repo,
             org,
             ns,
-            stage,
+            index_stage,
             done=total,
             total=total,
             edges_done=edges.done,
@@ -917,7 +917,7 @@ async def _edges_then_finish(
     return {
         "done": total,
         "total": total,
-        "stage": stage,
+        "stage": index_stage,
         "edges_done": edges.done,
         "edges_resolved": edges.resolved,
         **({"edge_errors": edges.errors} if edges.errors else {}),

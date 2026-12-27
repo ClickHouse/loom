@@ -821,14 +821,17 @@ async def test_the_ingest_pass_writes_its_outcomes_at_its_end(
     from server.code.app.index import ingest_pass
 
     repo = _StateRepo()
+    leased: list[bool] = []
 
-    async def run(result: Any, *_: Any) -> None:
+    async def run(result: Any, *_: Any, refresh_leased: bool) -> None:
+        leased.append(refresh_leased)
         result.tier_failed(_Cfg(), "fetch", "fetch x: Could not resolve host: x")
         result.tier_ok(_Cfg(), "ingest")
 
     monkeypatch.setattr(ingest_pass, "_run", run)
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         await ingest_pass.run_pass()
+    assert leased == [False]
     assert tier_health.parse("fetch", repo.state["tier_health:fetch"]).kind == "network"
     assert tier_health.parse("ingest", repo.state["tier_health:ingest"]).state == "ok"
 
