@@ -3,8 +3,8 @@ authority, ClickHouse migration 175): org.create writes the org's `loom.org_dire
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
-and removing an org admin ends only that org's org_admin tokens of the subject. Needs
-LOOM_CH_HOST."""
+removing an org admin ends only that org's org_admin tokens of the subject, and an absorb
+counts an org that holds only the row a start gave it as new here. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -324,6 +324,35 @@ async def test_the_hosts_claim_refuses_an_org_in_no_use(ch: Any) -> None:
         params={"org": org},
     )
     assert int(counted["n"]) == 0
+
+
+async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here(
+    ch_client: Any,
+) -> None:
+    """A start gives each configured org a directory row with no claim and its audit row,
+    which show no use of the org: an absorb's checks let the org in as new here. An org
+    admin row or a reissued claim is the org's own, and the checks refuse the org."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import instance_absorb as ia
+
+    with_admin, reissued = unique_org("started"), unique_org("started")
+    await local_orgs.configure({with_admin, reissued})
+    for org in (with_admin, reissued):
+        assert cc.held_rows(ch_client, "loom", [org]) == {
+            "audit_log": {org: 1},
+            "org_directory": {org: 1},
+        }
+    assert cc.held_orgs(ch_client, "loom", [with_admin, reissued]) == {}
+    ia._target_checks(ch_client, "loom", None, [with_admin, reissued])
+    await org_admins.grant(with_admin, "ann")
+    with pytest.raises(ia.AbsorbRefused, match=rf"holds rows of {with_admin} \(.*org_admins 1"):
+        ia._target_checks(ch_client, "loom", None, [with_admin])
+    with acting_as(ADMIN):
+        await handlers.handle_update(
+            OrgUpdateInput(name=reissued, version=1, reissue_owner_claim=True)
+        )
+    with pytest.raises(ia.AbsorbRefused, match=f"this deployment already holds {reissued}:"):
+        ia._target_checks(ch_client, "loom", None, [reissued])
 
 
 async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:

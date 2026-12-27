@@ -1481,7 +1481,7 @@ def _resumed_preflight(
         return {o: 1 for o in orgs if o in held_here}
 
     monkeypatch.setattr(cc, "held_orgs", held_orgs)
-    monkeypatch.setattr(cc, "held_rows", lambda client, database, orgs: {})
+    monkeypatch.setattr(cc, "held_rows", lambda client, database, orgs, started=True: {})
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
@@ -1723,7 +1723,9 @@ class _Here:
 
         monkeypatch.setattr(object_store, "delete_locations", delete)
 
-    def held_rows(self, client: Any, db: str, orgs: Any) -> dict[str, dict[str, int]]:
+    def held_rows(
+        self, client: Any, db: str, orgs: Any, *, started: bool = True
+    ) -> dict[str, dict[str, int]]:
         held = {o: n for o, n in self.rows[db].items() if o in orgs}
         return {"memory": held} if held else {}
 
@@ -2049,7 +2051,7 @@ def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
         records.begin("absorb:d:sandbox", ["sandbox"])
     held = {"sandbox"} if since == "rows this deployment's ClickHouse holds" else set()
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {o: 1 for o in orgs if o in held})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, started=True: {})
     side = _HeldSide({"sandbox"}) if "Postgres" in since else None
     checked = _checked(side, held=("acme", "sandbox"))
     landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
@@ -2085,7 +2087,7 @@ def test_a_check_that_fails_after_the_claim_puts_the_claim_back(
     own = "absorb:d:*"
     records = _Records(monkeypatch)
 
-    def timed_out(*args: Any) -> None:
+    def timed_out(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("Code: 159. TIMEOUT_EXCEEDED")
 
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {})
@@ -2114,7 +2116,7 @@ def test_a_claim_left_naming_unchecked_orgs_lets_no_pass_take_them_unchecked(
         records.begin(own, ["acme"])
     held = {"sandbox"}
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {o: 1 for o in orgs if o in held})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, started=True: {})
     landing = ia._Landing(  # type: ignore[arg-type]
         _checked(None, held=("acme", "sandbox")), ["acme", "sandbox"], own, None, None
     )

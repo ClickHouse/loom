@@ -75,6 +75,16 @@ IDENTITY_LAST: tuple[str, ...] = (
     "namespaces",
     "org_directory",
 )
+# The rows a start writes for each org its configuration names (`local_orgs.configure`):
+# version 1 of the org's directory row, which holds no owner claim, and its audit row. They
+# show no use of the org, so the checks that an org is new here leave them out (`held_orgs`,
+# `held_rows`). A pass deletes them in the units it copies, as its own copies: where the
+# source holds a directory row of the org, it lands in place of the start's.
+STARTED: Mapping[str, str] = {
+    "org_directory": "origin = 'config' AND version = 1",
+    "audit_log": "event_type = 'org.create' AND actor = '-' "
+    "AND JSONExtractString(subject, 'origin') = 'config'",
+}
 # The row of an absorb's record that lists, as JSON in `source_parts`, the orgs whose checks
 # its passes passed: those it copies rows of here, and whose copies a pass deletes once the
 # source let them go. Table '' names no table.
@@ -230,14 +240,16 @@ FRESH_READS: Mapping[str, Any] = {
 
 
 def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
-    """The orgs this side holds any account, namespace or memory of: an absorb lands only
-    orgs a deployment does not hold."""
+    """The orgs this side holds any account, namespace or memory of, or a directory row
+    other than the one a start writes (`STARTED`): an absorb lands only orgs a deployment
+    does not hold."""
     out: dict[str, int] = {}
     for table in ("namespaces", "memory", "org_directory"):
+        started = f" AND NOT ({STARTED[table]})" if table in STARTED else ""
         try:
             rows = client.query(
                 f"SELECT org, count() FROM {move_ch.quoted(database)}.{table} "
-                "WHERE org IN {orgs:Array(String)} GROUP BY org",
+                f"WHERE org IN {{orgs:Array(String)}}{started} GROUP BY org",
                 parameters={"orgs": list(orgs)},
                 settings=dict(FRESH_READS),
             ).result_rows
@@ -250,15 +262,21 @@ def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]
     return out
 
 
-def held_rows(client: Any, database: str, orgs: Sequence[str]) -> dict[str, dict[str, int]]:
-    """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows.
-    Until the Postgres copy commits, a pass deletes the orgs' rows in each unit it copies,
-    and every row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those
-    are the absorb's own copies only when none were here as each org's check passed, once
-    its claim named the org."""
-    where, params = _where(orgs, None)
+def held_rows(
+    client: Any, database: str, orgs: Sequence[str], *, started: bool = True
+) -> dict[str, dict[str, int]]:
+    """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows;
+    with `started` False, not counting the rows a start writes (`STARTED`). Until the
+    Postgres copy commits, a pass deletes the orgs' rows in each unit it copies, and every
+    row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those are the
+    absorb's own copies only when none but a start's were here as each org's check passed,
+    once its claim named the org."""
     out = {}
     for name in sorted(org_tables(client, database)):
+        extra = NO_FILTER
+        if not started and name in STARTED:
+            extra = (f"NOT ({STARTED[name]})", {})
+        where, params = _where(orgs, None, extra)
         rows = client.query(
             f"SELECT org, count() FROM {move_ch.quoted(database)}.{move_ch.quoted(name)} "
             f"WHERE {where} GROUP BY org ORDER BY org",
@@ -700,8 +718,9 @@ class _Unit:
 
     def _drop_ours(self, pid: str | None) -> None:
         """Delete the orgs' rows an earlier pass attached to this unit: each org held no
-        row here when it joined the absorb's record, and no other absorb takes it while that
-        record names it, so every such row is the absorb's own copy."""
+        row here but those a start writes (`STARTED`) when it joined the absorb's record,
+        and no other absorb takes it while that record names it, so every other such row is
+        the absorb's own copy."""
         n, _ = org_tally(self.dst, self.a.target.database, self.table, self.a.orgs, pid)
         if n:
             _delete_orgs(self.dst, self.a.target.database, self.table.name, self.a.orgs, pid)
@@ -950,8 +969,9 @@ def drop_orgs(dst: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
     """Delete every row of `orgs` from this deployment's tables an absorb copies: what an
     absorb's earlier passes copied of orgs the source no longer holds, or, for an abandon,
     of every org its record names. None of it landed here, and no one but the absorb wrote
-    it: each org was new here when it joined the absorb's record, and nothing of theirs is
-    served before the last pass lands them. Table -> rows."""
+    it but a start's rows (`STARTED`), which the next start writes again: each org was new
+    here when it joined the absorb's record, and nothing of theirs is served before the last
+    pass lands them. Table -> rows."""
     out = {}
     for name, table in org_tables(dst, database).items():
         n, _ = org_tally(dst, database, table, orgs, None)

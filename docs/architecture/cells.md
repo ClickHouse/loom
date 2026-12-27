@@ -2280,11 +2280,12 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   writes a row for each org its configuration names and for `LOOM_SELF_SIGNUP_ORG` that has
   none (`local_orgs.configure`): origin `config`, active, with no claim, under the org's
   lease, keeping a row that exists, so replicas starting together write one, and writing
-  none for an org that an absorb begun here and not landed brings, whose own row lands last
-  ([deployment moves](deployment-moves.md)). Such an org's claim comes from a reissue or the
-  host's step below, which also writes rows with no claim (origin `backfill`); `org.create`
-  of an org whose row no request made answers `ORG_EXISTS`, naming the reissue. `org.create`
-  of another org already in use (a table the first attach would scan holds a row of it,
+  none for an org that an absorb begun here and not landed brings, whose own row lands last;
+  an absorb counts an org that holds only this row as new here ([deployment
+  moves](deployment-moves.md)). Such an org's claim comes from a reissue or the host's step
+  below, which also writes rows with no claim (origin `backfill`); `org.create` of an org
+  whose row no request made answers `ORG_EXISTS`, naming the reissue. `org.create` of
+  another org already in use (a table the first attach would scan holds a row of it,
   registered or not) registers it, which is how such an org gets its owner claim; a sign-up
   answers `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing
   holds no row, so a sign-up can take its name: a platform admin's `org.create` registers it

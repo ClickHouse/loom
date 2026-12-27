@@ -1963,10 +1963,11 @@ def _target_checks(
     dst: Any, database: str, sli: str | None, orgs: list[str], *, stuck: str = ""
 ) -> None:
     """Refuse orgs new to the absorb that this deployment's ClickHouse holds rows of, in
-    its database or in the SLI roll-up's beside it (`sli`): every pass, the first included,
-    deletes the orgs' rows in each unit it copies as its own copies. The refusal advises a
-    merge, or says `stuck`: a resumed pass under the Postgres authority, whose absorb still
-    brings the orgs, which a merge leaves held here (`_postgres_stuck`)."""
+    its database or in the SLI roll-up's beside it (`sli`), but those a start writes
+    (`consolidate_ch.STARTED`): every pass, the first included, deletes the orgs' rows in
+    each unit it copies as its own copies. The refusal advises a merge, or says `stuck`: a
+    resumed pass under the Postgres authority, whose absorb still brings the orgs, which a
+    merge leaves held here (`_postgres_stuck`)."""
     from server.cli import consolidate_ch as cc
 
     if not orgs:
@@ -1985,7 +1986,7 @@ def _target_checks(
     rows = {
         (name if db == database else f"{db}.{name}"): by_org
         for db in filter(None, (database, sli))
-        for name, by_org in cc.held_rows(dst, db, orgs).items()
+        for name, by_org in cc.held_rows(dst, db, orgs, started=False).items()
     }
     if rows:
         named = sorted({org for by_org in rows.values() for org in by_org})

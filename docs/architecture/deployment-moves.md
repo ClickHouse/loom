@@ -322,17 +322,19 @@ instead of replacing:
 - **Appending.** The orgs are new here: a first pass refuses one this deployment holds an
   account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
-  here for it), as the Postgres side refuses its rows (`consolidate_pg.held`). A later
-  pass refuses the same of each org new to the absorb's record, one the source took on
-  since, before the claim names it, and one another absorb of the source began here
-  (`_refuse_beside_named`): each pass deletes the orgs' rows in the units it copies as its
-  own (`instance_absorb._preflight`). Every pass also refuses an org new to its record
-  that an absorb from another deployment claims here and has not landed
-  (`_refuse_begun_elsewhere`): that absorb claims an org before its first rows land, and
-  until it lands each of its passes deletes the org's rows here, those of an org of the
-  same name another absorb landed meanwhile included. Once it landed, the org's rows are
-  held here, refused as above. The refusal names that absorb's source. Under the
-  ClickHouse authority it offers
+  here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
+  directory row a start gives each org its configuration names, at version 1 with no claim,
+  and its audit row (`consolidate_ch.STARTED`): they show no use of the org, and a pass
+  deletes them with the org's rows in the units it copies. A later pass refuses the same of
+  each org new to the absorb's record, one the source took on since, before the claim names
+  it, and one another absorb of the source began here (`_refuse_beside_named`): each pass
+  deletes the orgs' rows in the units it copies as its own (`instance_absorb._preflight`).
+  Every pass also refuses an org new to its record that an absorb from another deployment
+  claims here and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org
+  before its first rows land, and until it lands each of its passes deletes the org's rows
+  here, those of an org of the same name another absorb landed meanwhile included. Once it
+  landed, the org's rows are held here, refused as above. The refusal names that absorb's
+  source. Under the ClickHouse authority it offers
   `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
   which keeps two teams' orgs of one name apart, with the source's other orgs by `--org`;
   an org the source took on after a `*` absorb began is merged so and deleted on the
