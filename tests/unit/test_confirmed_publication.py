@@ -304,24 +304,30 @@ async def test_a_help_or_one_server_sends_no_confirm(
     assert replicas.statements == 0 and lane["confirms"] == []
 
 
-async def test_a_document_held_is_marked_by_its_model_and_one_not_built_is_not(
+async def test_a_held_document_is_confirmed_with_the_send_and_one_not_built_is_not_marked(
     replicas: _Replicas, lane: dict[str, Any]
 ) -> None:
-    """A document ClickHouse already held was read on one replica: marked, under the model
-    of the copy it holds. One whose key's head moved on was never sent: no marker. With
-    nothing sent there is no confirm, and no confirm time is recorded."""
+    """A document ClickHouse already held, such as one a `memory.set` stored after its
+    answer, was read on one replica. A lane's confirm looks for it under the model of the
+    copy found, and clears it unmarked once every replica shows it, marked before; a help
+    sends no confirm and marks it. One whose key's head moved on was never sent: no
+    marker."""
     held, moved = _row("held", 3), _row("moved", 4)
     lane["held"] = {pg_publish.document_key(held): "older-model"}
     lane["moved"] = {2}
     claims = [_claim(held, 1, pg_memory.SEARCH_DOC), _claim(moved, 2, pg_memory.SEARCH_DOC)]
-    for confirm in (False, True):
+    replicas.land(0, "memory_embeddings", {**held, "embedding_model": "older-model"})
+    for confirm, shown_on_both in ((False, False), (True, False), (True, True)):
+        if shown_on_both:
+            replicas.land(1, "memory_embeddings", {**held, "embedding_model": "older-model"})
         lane["cleared"].clear()
         assert await pg_delivery._publish(claims, confirm=confirm) == 2
+        held_confirmed = pg_memory.SEARCH_DOC if shown_on_both else 0
         assert lane["cleared"] == [
-            pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, 0, "older-model"),
+            pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, held_confirmed, "older-model"),
             pg_memory.Clear(("o", "n", 2), pg_memory.SEARCH_DOC, 7, pg_memory.SEARCH_DOC, ""),
         ]
-    assert lane["confirms"] == [] and replicas.statements == 0
+    assert lane["confirms"] == ["marked", "confirmed"]
 
 
 # Settling markers: a lane's sweep

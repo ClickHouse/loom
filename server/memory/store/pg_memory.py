@@ -282,12 +282,11 @@ _POINTED = (
 # vectors staged and left to the lanes: a memory.set that answered before its embed inserts
 # that document itself (`set_after_answer`). Until then ClickHouse holds at most a stub of
 # it, which no search ranks, and a peer check measures its row out of reach, so no wait
-# waits for it.
+# waits for it. A search's overlay still reads it once parked, to report it
+# (`writes_parked`).
 _VECTORS_FOLLOW = f"(d.vectors_follow AND d.targets & {SEARCHED} = {SEARCH_DOC})"
-# An owed delivery a check reading ClickHouse waits for, and a parked one a search's overlay
-# reads.
+# An owed delivery a check reading ClickHouse waits for.
 _OWED_SEARCHABLE = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}"
-_PARKED_SEARCHABLE = f"{_PARKED_DELIVERY} AND NOT {_VECTORS_FOLLOW}"
 
 
 def _floor(org: str, namespace: str) -> str:
@@ -2390,7 +2389,7 @@ class Gap:
 
 def _gap_leg(which: str) -> str:
     """The deliveries of namespace `g` through its generation owing a target of $3, oldest
-    first, at most $4, of one kind (`which`: `_OWED_SEARCHABLE` or `_PARKED_SEARCHABLE`), so
+    first, at most $4, of one kind (`which`: `_OWED_SEARCHABLE` or `_PARKED_DELIVERY`), so
     the planner reads them through that kind's partial index."""
     return (
         "SELECT d.seq, d.committed_at, d.targets, d.lease_until = 'infinity' AS parked "
@@ -2419,7 +2418,7 @@ FROM unnest($2::text[]) AS n(namespace)
 LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace
 LEFT JOIN LATERAL (
     SELECT u.seq, u.committed_at, u.targets, u.parked, bool_or(NOT u.parked) OVER () AS owing
-    FROM (({_gap_leg(_OWED_SEARCHABLE)}) UNION ALL ({_gap_leg(_PARKED_SEARCHABLE)})) u
+    FROM (({_gap_leg(_OWED_SEARCHABLE)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
     ORDER BY u.seq LIMIT $4
 ) due ON true
 {{markers}}ORDER BY namespace, seq

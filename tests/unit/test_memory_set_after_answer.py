@@ -20,6 +20,7 @@ from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
 from server.memory.app import (
     after_write,
+    edge_links,
     embed_queue,
     learnings,
     pg_admission,
@@ -49,9 +50,11 @@ from tests.unit.test_memory_set_verdict import (
     _wire,
 )
 
-# `_wire` replaces each: the check with a fixed verdict, the mark with a record of its call.
+# `_wire` replaces each: the check with a fixed verdict, the mark with a record of its call,
+# the projection with nothing.
 _CHECK = cf.check_on_commit
 _MARK_PEERS = cf.mark_peers_conflicted
+_PROJECT = set_commit._project_set_entities_fail_open
 
 
 def _new(**kw: Any):
@@ -1526,19 +1529,28 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
 @pytest.mark.asyncio
 async def test_under_postgres_the_graph_projection_waits_for_the_publication(monkeypatch) -> None:
     """Every edge close judges a pair by the rows in `loom.memory`, which the lanes fill
-    after the answer."""
+    after the answer: the projection waits for its memory row's publication first."""
     _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     _under_postgres(monkeypatch)
-    projected: list[dict[str, Any]] = []
+    seen: list[tuple[Any, Any]] = []
 
-    def project(_input: Any, **kw: Any) -> list[Any]:
-        projected.append(kw)
-        return []
+    async def published(targets: int = pg_publish.WAITED) -> None:
+        seen.append((asyncio.current_task(), targets))
 
-    monkeypatch.setattr(set_after_answer, "_entity_projection_tail", project)
-    await write_mod.handle_memory_set(_new())
-    [kw] = projected
-    assert kw["answered_at_commit"] is True
+    async def project(_input: Any, **_: Any) -> int:
+        seen.append((asyncio.current_task(), "projected"))
+        return 0
+
+    monkeypatch.setattr(set_commit, "_project_set_entities_fail_open", _PROJECT)
+    monkeypatch.setattr(pg_publish, "own_write_published", published)
+    monkeypatch.setattr(edge_links, "project_memory_set_entities", project)
+    await write_mod.handle_memory_set(_new(entities=["deploys", "thursday"]))
+    await _steps_ran()
+    [projection] = {task for task, what in seen if what == "projected"}
+    assert [what for task, what in seen if task is projection] == [
+        pg_memory.MEMORY_ROW,
+        "projected",
+    ]
 
 
 @pytest.mark.asyncio

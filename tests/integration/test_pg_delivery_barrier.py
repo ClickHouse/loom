@@ -681,8 +681,8 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # markers other than through their primary key, overlays a namespace that holds a
     # direct write's marker without confirming it, or probes a revision's search-document
     # marker other than through memory_unconfirmed_documents. Under any ClickHouse, fails
-    # when it reads an owed or a parked delivery whose vectors follow its answer, which the
-    # overlay has no vector to score by.
+    # when it reads an owed delivery whose vectors follow its answer, which the overlay has
+    # no vector to score by, or leaves out a parked one, which a search reports.
     import asyncpg
 
     from server.core import hourly_partitions
@@ -788,8 +788,8 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await owe(ORG, "n1", 25, row, leased)
             await owe(ORG, "n1", 26, doc, parked)
             await owe(ORG, "n1", 27, doc, leased)
-            # Their vectors follow their answers, one owed and one parked: the overlay has
-            # none to score them by.
+            # Their vectors follow their answers: the owed one is left to its step, and the
+            # parked one is read, for a search to report (`writes_parked`).
             await owe(ORG, "n1", 29, doc, leased)
             await owe(ORG, "n1", 32, doc, parked)
             await conn.execute(
@@ -844,7 +844,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *args)
             committed = {hourly_partitions.partition_name(pg_journal.TABLE, t) for t in args[3]}
             assert _journal_partitions(plan[0]["Plan"]) == committed
-            assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27]
+            assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27, 32]
             assert [
                 g.head and (g.head["memory_key"], g.head["version"]) for g in gap.rows["n1"]
             ] == [
@@ -853,6 +853,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 ("k25", 30),
                 ("k26", 26),
                 None,
+                None,
             ]
             assert [g.row["memory_key"] for g in gap.rows["n1"]] == [
                 "k21",
@@ -860,6 +861,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 "k25",
                 "k26",
                 "k27",
+                "k32",
             ]
             assert gap.rows["n1"][2].head["value"] == json.dumps("value k25")
             # On a replicated ClickHouse the same statement reads the newest unconfirmed
@@ -927,7 +929,10 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             assert first.staged is not None and first.head["memory_key"] == "k21"
             assert revisions.unread == {"n1"} and set(revisions.markers) == {"n1", "n6"}
             (sql, args, _), (journal, journal_args, _) = sent
-            assert journal_args[1:3] == (["n1"] * 5 + ["n6", "n6"], [21, 22, 25, 26, 27, 21, 22])
+            assert journal_args[1:3] == (
+                ["n1"] * 6 + ["n6", "n6"],
+                [21, 22, 25, 26, 27, 32, 21, 22],
+            )
             # The journal's statement probes each revision's search-document marker by seq.
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *journal_args)
             assert _through(plan[0]["Plan"], "memory_unconfirmed", "memory_unconfirmed_documents")

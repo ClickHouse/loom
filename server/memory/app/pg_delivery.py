@@ -318,14 +318,19 @@ async def _clear_published(
     docs: _Documents,
     listing: unconfirmed.Listing | None,
 ) -> None:
-    """Clear the memory rows `publish_rows` held back for a lane's confirm and the
-    settled documents, one Clear a delivery. With `listing`, what was sent is confirmed
-    first (`_confirmed`); on a replicated ClickHouse what no confirm saw leaves its
-    markers. A document ClickHouse already held was read on one replica, so it is marked;
-    one not built (its key's head moved on) sent nothing and leaves no marker."""
+    """Clear the memory rows `publish_rows` held back for a lane's confirm and the settled
+    documents, one Clear a delivery. With `listing`, what was sent is confirmed first
+    (`_confirmed`), with the documents ClickHouse already held, which were read on one
+    replica (such as the one a `memory.set` stores after its answer); on a replicated
+    ClickHouse what no confirm saw leaves its markers. A document not built (its key's head
+    moved on) sent nothing and leaves no marker."""
+    held = [_held_document(c, docs.held[_key(c)]) for c in settled if _key(c) in docs.held]
     confirmed = False
-    if listing is not None and (held_rows or docs.admitted):
-        sends = [("memory", [c.row for c in held_rows]), ("memory_embeddings", docs.admitted)]
+    if listing is not None and (held_rows or docs.admitted or held):
+        sends = [
+            ("memory", [c.row for c in held_rows]),
+            ("memory_embeddings", [*docs.admitted, *held]),
+        ]
         confirmed = await _confirmed(sends, listing)
     clears: dict[tuple[str, str, int], pg_memory.Clear] = {}
     for c in held_rows:
@@ -335,7 +340,7 @@ async def _clear_published(
         )
     for c in settled:
         key = _key(c)
-        unmarked = key not in docs.held and (confirmed or key not in docs.sent)
+        unmarked = confirmed or (key not in docs.held and key not in docs.sent)
         clear = clears.get(key, pg_memory.Clear(key, 0, c.lease_token))
         clears[key] = clear._replace(
             done=clear.done | pg_memory.SEARCH_DOC,
@@ -343,6 +348,13 @@ async def _clear_published(
             model=docs.held.get(key) or docs.sent.get(key, ""),
         )
     await pg_memory.complete_each(list(clears.values()))
+
+
+def _held_document(c: Claimed, model: str) -> dict[str, Any]:
+    """The search document ClickHouse held for `c` (`held_document_keys`), as a confirm
+    looks for it: at the version of the claim's row, in the scope a search document takes
+    and under the model of the copy found."""
+    return {**c.row, "scope": "private", "embedding_model": model}
 
 
 # not a setting: how often a lane asks again whether every replica shows its send

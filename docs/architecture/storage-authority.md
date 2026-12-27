@@ -118,13 +118,15 @@ waves and keep the earliest send deadline. Under the Postgres authority a delive
 take none: the publication lanes' memory rows, search documents and old vectors' retirement
 hold only the refusal locks and checks in Postgres, and a verified session digest's send
 goes through a delivery row of its own ([publication](#publication)). Nor does a content
-send (evidence, chunks, user corrections, change requests, and the search documents and
-vector retirements no delivery owes): it commits a content delivery row instead
-([content deliveries](#content-deliveries)). Every other sender keeps its fence there
-(`tests/unit/test_refusal_fence_census.py` lists them), shared promotion and retirement
-among them until `shared` has a Postgres head ([storage layout](storage-layout.md#waves)),
-and so does every sender under the ClickHouse authority. Memory rows commit before their
-embedding rows are inserted, so a refused value write publishes no searchable text.
+send (evidence, chunks, user corrections, change requests, the search documents and vector
+retirements no delivery owes, and the search document a `memory.set` stores after its
+answer, which its `vectors_follow` delivery leaves to it): it commits a content delivery row
+instead ([content deliveries](#content-deliveries)). Every other sender keeps its fence
+there (`tests/unit/test_refusal_fence_census.py` lists them), shared promotion and
+retirement among them until `shared` has a Postgres head ([storage
+layout](storage-layout.md#waves)), and so does every sender under the ClickHouse authority.
+Memory rows commit before their embedding rows are inserted, so a refused value write
+publishes no searchable text.
 The timeout and send guard use absolute deadlines sampled before the remaining
 holder budget is read, so a process suspension cannot extend its ownership window.
 Contending writers wait within the effective write timeout's admission budget. A
@@ -235,7 +237,7 @@ that moves it.
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, and whether its writer inserts its search document after the answer (`vectors_follow`, migration 179); deleted when the last target lands                                                                                                                                                                                                                           |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                              |
-| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request, a search document no delivery owes or one a `vectors_follow` delivery leaves to its writer, that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                           |
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081); an authority migration's copy writes it at the namespace's copied heads' count and its newest version's time ([authority migration](authority-migration.md#table-classification))  |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -1425,7 +1427,7 @@ embeds it, stores its search document once the lanes published the row, then jud
 `memory.get` by key serves the committed head at once, and `memory.search` finds the row
 once its document is stored. Until then the delivery owes that document with no vectors
 staged, which its commit marks on the delivery (`vectors_follow`). No wait waits for it:
-until the step ClickHouse holds at most a stub of the document, which no search ranks, and
+until the step, ClickHouse holds at most a stub of the document, which no search ranks, and
 no wait brings a vector of the row sooner than the step. A check that measures peers by
 their vectors (a waiting write's admission, `memory.update_by_id`'s check) measures the row
 out of reach, as a check reading ClickHouse alone finds it, and a commit on the step's own
@@ -1531,20 +1533,21 @@ the three under this authority, and the boot refuses the two settings.
 A ClickHouse send of memory content that no memory delivery publishes (an evidence row, a
 long value's chunks, a user correction, a change request, and a search document or vector
 retirement: an embedding fill, a fence, an entity copy, a retirement of a key's older
-vectors) takes no refusal fence under this authority. Before its checked transaction it
-commits one row of `loom.content_deliveries` per (org, namespace) of its rows, in one
-autocommitted statement, leased for `LOOM_PG_DELIVERY_LEASE_SECONDS`
-(`server/core/content_deliveries.py`). The checked transaction takes the refusal locks
-(and for search documents the heads' locks), checks the refusals and the open erasures,
-runs the insert, which starts only within the row's lease, and deletes the row as its last
-statement. A send refused before it sent anything (a held lock, an open erasure, a refused
-value, checks that outlasted the lease) deletes its row at once, through a cancellation
-too. So does a search document send whose orphan vector delete, which is synchronous,
-answered before a later check refused it: nothing it sent can still land. One whose insert
-or delete may still be running (a timeout, a cancel) leaves it, and the retention sweep
-deletes it once its lease and the insert bound have passed. So a send costs two round
-trips where a fence took three, an org has no cap on its sends in flight, and an uncertain
-send holds back no other writer.
+vectors, or the document a `memory.set` stores after its answer, which its `vectors_follow`
+delivery leaves to it) takes no refusal fence under this authority. Before its checked
+transaction it commits one row of `loom.content_deliveries` per (org, namespace) of its
+rows, in one autocommitted statement, leased for `LOOM_PG_DELIVERY_LEASE_SECONDS`
+(`server/core/content_deliveries.py`). The checked transaction takes the refusal locks (and
+for search documents the heads' locks), checks the refusals and the open erasures, runs the
+insert, which starts only within the row's lease, and deletes the row as its last statement.
+A send refused before it sent anything (a held lock, an open erasure, a refused value,
+checks that outlasted the lease) deletes its row at once, through a cancellation too. So
+does a search document send whose orphan vector delete, which is synchronous, answered
+before a later check refused it: nothing it sent can still land. One whose insert or delete
+may still be running (a timeout, a cancel) leaves it, and the retention sweep deletes it
+once its lease and the insert bound have passed. So a send costs two round trips where a
+fence took three, an org has no cap on its sends in flight, and an uncertain send holds back
+no other writer.
 
 An erasure's Postgres step reads its scope's rows after its ledger row committed and waits
 until each is gone or past its lease and the insert bound ([erasure](#erasure)). A row it
@@ -1633,7 +1636,7 @@ copy is served by the newest earlier stage row of its memory with its content ha
 (`pg_memory.staged_vectors`). A key with no stage row to read waits until ClickHouse holds
 every search document its gap revisions owe, then is measured on ClickHouse's copy, but for
 a revision whose commit marked its delivery `vectors_follow` (`pg_memory._VECTORS_FOLLOW`),
-an ordinary new memory's: until its step's document is in ClickHouse holds no vector of it,
+an ordinary new memory's: until its step's document is in, ClickHouse holds no vector of it,
 so it is not waited for and is measured out of reach, and the namespace's watermark passes
 it (`pg_memory.capture`). The delivery that publishes a document deletes its stage row, so a
 key whose document is published finds nothing to wait for and is read at once; a key whose
@@ -2050,14 +2053,16 @@ confirm is sent and no marker is written.
   columns that pick it (`unconfirmed.spec`: a carried table's sort key after org and
   namespace, so a search document's scope and embedding model too) at its version or newer.
 - **A lane's send** holds back its memory rows' clear, sends its documents, then asks the
-  confirm at once and every 25 ms. When every replica shows the send it clears the memory
-  rows and the documents together with no marker, one clear a delivery; past
-  `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS` (1000) it clears them with a marker each, in the same
-  transaction. A send with nothing sent asks no confirm. A search document's marker keeps
-  its revision's staged vectors: the clear that empties the delivery and the retention sweep
-  leave them, each finding the marker by `seq` (`085_memory_unconfirmed_documents.sql`), and
-  the marker's deletion takes them in its statement, through the journal row its `seq` and
-  `committed_at` name (`086_memory_unconfirmed_committed_at.sql`).
+  confirm at once and every 25 ms, for what it sent and for each document ClickHouse already
+  held, which was read on one replica (such as the one a `memory.set` stores after its
+  answer). When every replica shows them it clears the memory rows and the documents
+  together with no marker, one clear a delivery; past `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`
+  (1000) it clears them with a marker each, in the same transaction. A send with nothing
+  sent or held asks no confirm. A search document's marker keeps its revision's staged
+  vectors: the clear that empties the delivery and the retention sweep leave them, each
+  finding the marker by `seq` (`085_memory_unconfirmed_documents.sql`), and the marker's
+  deletion takes them in its statement, through the journal row its `seq` and `committed_at`
+  name (`086_memory_unconfirmed_committed_at.sql`).
 - **Every other clear** (an admission's help, a reconcile, a copy's document settle)
   inserts a marker per cleared delivery and searched table in its own transaction. A search
   document's marker names the model it was built with; one ClickHouse already held was read
