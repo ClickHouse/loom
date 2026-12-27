@@ -28,6 +28,7 @@ from server.code.app import risk as code_risk
 from server.code.app import unit_risk as code_unit_risk
 from server.code.app.risk import RiskPrefetch, annotate_units, reserve_for
 from server.code.domain.units import CodeUnit
+from server.code.store.index.graph_stats import BuiltPath
 from server.settings import settings
 
 # ---- a stub repo: files, chunks, symbols, tests, edges, and the table ----------
@@ -181,15 +182,19 @@ class _Repo:
     async def live_file_hashes(self, org, ns):
         return {c["path"]: "h" for c in self.chunks}
 
-    async def unit_risk_path_stamps(self, org, ns):
+    async def all_state(self, org, ns):
+        return {}
+
+    async def set_state(self, org, ns, key, value, detail="", at=None):
+        self.calls.append(("set_state", key))
+
+    async def unit_risk_paths(self, org, ns):
         # The weekly leg's resume read, from the rows written
-        self.calls.append(("path_stamps", None))
-        out: dict[str, Any] = {}
-        for r in self.table.values():
-            p = str(r["path"])
-            if p not in out or r["computed_at"] > out[p]:
-                out[p] = r["computed_at"]
-        return out
+        self.calls.append(("built_paths", None))
+        return {
+            str(r["path"]): BuiltPath(r["computed_at"], r["churn"], bool(r["tested"]))
+            for r in self.table.values()
+        }
 
     async def symbol_stats(self, org, ns, ids):
         self.calls.append(("stand_in", sorted(ids)))

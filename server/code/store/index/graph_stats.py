@@ -8,13 +8,22 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
-from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.base import CodeRepoBase, _fenced
 from server.code.store.index.sql import _gather_batched
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 
 logger = logging.getLogger(__name__)
+
+
+class BuiltPath(NamedTuple):
+    """A path's newest precomputed risk rows: when they were computed, and the churn
+    and tested flag they hold, which every row of one build shares."""
+
+    at: datetime
+    churn: int
+    tested: bool
 
 
 def summary_stamp(at: datetime | None) -> str:
@@ -494,28 +503,59 @@ class GraphStatsMixin(CodeRepoBase):
             out[key] = (int(n), stamp)
         return out
 
-    async def unit_risk_path_stamps(self, org: str, ns: str) -> dict[str, datetime]:
-        """Path -> newest `computed_at` of its precomputed risk
-        rows, in one statement on the (org, namespace) prefix — what the
-        weekly leg reads first so a pass cut by its budget resumes with the
-        paths it has not written and a healthy pass rewrites only the rows
-        that would go stale before the next one. No FINAL: the newest stamp
-        over every version is the same row FINAL would keep."""
+    async def unit_risk_paths(self, org: str, ns: str) -> dict[str, BuiltPath]:
+        """Path -> its newest precomputed risk rows (`BuiltPath`), in one statement on
+        the (org, namespace) prefix: what the weekly leg reads first, so a pass cut by
+        its budget resumes with the paths it has not written, a pass rewrites only the
+        rows that would go stale before the next one, and a pass over unchanged inputs
+        can tell a path whose churn or tests moved. No FINAL: the row of the newest
+        version is the one FINAL would keep."""
         rows = await self._ch.query_all(
             """
-            SELECT path, max(computed_at) AS newest_at
+            SELECT path, argMax(computed_at, version) AS newest_at,
+                   argMax(churn, version) AS churn, argMax(tested, version) AS tested
             FROM loom.code_unit_risk
             WHERE org = {org:String} AND namespace = {ns:String}
             GROUP BY path
             """,
             {"org": org, "ns": ns},
         )
-        out: dict[str, datetime] = {}
+        out: dict[str, BuiltPath] = {}
         for r in rows:
             at = r.get("newest_at")
             if isinstance(at, datetime):
-                out[str(r["path"])] = at.replace(tzinfo=None) if at.tzinfo else at
+                out[str(r["path"])] = BuiltPath(
+                    at.replace(tzinfo=None) if at.tzinfo else at,
+                    int(r.get("churn") or 0),
+                    bool(int(r.get("tested") or 0)),
+                )
         return out
+
+    async def carry_unit_risk(
+        self, org: str, ns: str, *, since: datetime, before: datetime, at: datetime
+    ) -> int:
+        """Stamp the namespace's precomputed risk rows computed in [`since`, `before`)
+        `at`, every other column as stored: the weekly leg's write for rows whose
+        inputs have not moved. Each copy's version is one above its row's, so a row a
+        build writes meanwhile, on the clock, still wins. Returns the rows written. The
+        window is filtered in the inner query: a REPLACE alias would shadow
+        `computed_at` in its own WHERE."""
+        with _fenced():
+            return await self._ch.execute(
+                """
+                INSERT INTO loom.code_unit_risk
+                SELECT * REPLACE (toDateTime({at:DateTime}) AS computed_at,
+                                  version + 1 AS version)
+                FROM (
+                    SELECT * FROM loom.code_unit_risk FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND computed_at >= {since:DateTime} AND computed_at < {before:DateTime}
+                )
+                """,
+                {"org": org, "ns": ns, "since": since, "before": before, "at": at},
+                # A retry selects only what a cut attempt left in the window.
+                dedup=False,
+            )
 
     async def related_tests_for_paths(self, org: str, ns: str, paths: list[str]) -> list[str]:
         """The tests the test map ties to `paths`, structural evidence (path convention,

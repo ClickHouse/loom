@@ -31,6 +31,9 @@ table that removes it:
   stale before the next weekly pass are built (`rewrite_threshold_s`), and
   a monotonic `deadline` checked between rounds stops the leg cleanly with
   the resume point named — a pass cut short continues where it stopped.
+  A due path whose rows were computed since the namespace's graph stamp
+  last moved, with the same churn and tested flag, is not built again: its
+  rows are stamped anew in one statement (`INPUTS_KEY`).
   The two edge reads run once per round over the round's symbol ids, not
   once per file (per file, a large namespace's pass would issue three
   statements for every file).
@@ -56,8 +59,10 @@ from server.core.datetimes import naive_utc_now as _now
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.code.domain.index.state import StateEntry
     from server.code.domain.units import CodeUnit
     from server.code.store.index import CodeRepo
+    from server.code.store.index.graph_stats import BuiltPath
 
 logger = logging.getLogger("loom.code_unit_risk")
 
@@ -517,6 +522,19 @@ def paths_to_build(
     return out
 
 
+# The inputs the weekly leg builds a namespace's rows from, one state row: value = the
+# namespace's graph stamp (`graph_stamp`), detail = JSON of the embedding model,
+# `ROWS_VERSION`, `since` (when a leg first saw that stamp) and `done` (a leg has since
+# built every due path). While the stamp, the model and `ROWS_VERSION` hold, a row
+# computed at or after `since` is what a build would write again but for its churn and
+# tested flag, which follow the PR history and the test map; and once `done`, a live path
+# without a row has no unit to build.
+INPUTS_KEY = "unit_risk_inputs"
+# What a row holds: raised by a change to `build_rows` or the staging it calls, so the
+# next pass builds every namespace's due rows again.
+ROWS_VERSION = 1
+
+
 @dataclass
 class NamespaceRefresh:
     """What one weekly refresh did for a namespace."""
@@ -525,9 +543,43 @@ class NamespaceRefresh:
     paths_due: int = 0
     paths_built: int = 0
     rows_written: int = 0
+    rows_carried: int = 0  # rows stamped anew, their inputs unchanged
     partial: bool = False  # the budget cut the leg before every due path was built
     resume_at: str = ""  # the first path the next pass builds, when partial
     skipped: list[str] = field(default_factory=list)
+
+
+def recorded_inputs(
+    entry: StateEntry | None, stamp: str, model: str
+) -> tuple[datetime, bool] | None:
+    """`since` and `done` of the `INPUTS_KEY` row `entry` when it was written for graph
+    stamp `stamp`, `model` and this `ROWS_VERSION`; None otherwise (no row, other
+    inputs, a detail that does not parse)."""
+    if not entry or str(entry.get("value") or "") != stamp:
+        return None
+    try:
+        held = json.loads(str(entry.get("detail") or ""))
+    except ValueError:
+        return None
+    if not isinstance(held, dict):
+        return None
+    if held.get("model") != model or held.get("rows") != ROWS_VERSION:
+        return None
+    since = _as_datetime(held.get("since"))
+    return (since, held.get("done") is True) if since else None
+
+
+async def _record_inputs(
+    repo: CodeRepo, org: str, ns: str, stamp: str, model: str, since: datetime, *, done: bool
+) -> None:
+    detail = {"model": model, "rows": ROWS_VERSION, "since": since.isoformat(), "done": done}
+    await repo.set_state(org, ns, INPUTS_KEY, stamp, detail=json.dumps(detail))
+
+
+def _moved(built: BuiltPath, since: datetime, churn: int, tested: bool) -> bool:
+    """Rows of a path a build would not write the same: computed before the inputs were
+    first seen, or holding another churn or tested flag than today's."""
+    return built.at < since or built.churn != churn or built.tested != tested
 
 
 async def refresh_namespace(
@@ -542,35 +594,85 @@ async def refresh_namespace(
     """The weekly pass's write: the live files' units, churn and the tested set read
     once for the namespace, files built and inserted in rounds so memory stays bounded.
     Every row of a pass carries one version and computed_at. One statement reads the
-    newest stamp per path already written, and only paths without a row — or with one
+    newest rows per path already written, and only paths without a row — or with one
     older than `threshold_s` (default `rewrite_threshold_s` of the settings) — are
-    built, sorted, so a pass cut short resumes where it stopped; `deadline`
+    due, sorted, so a pass cut short resumes where it stopped; `deadline`
     (time.monotonic) is checked between rounds, and when it has passed the leg returns
-    `partial` with the resume point named instead of raising."""
+    `partial` with the resume point named instead of raising.
+
+    A due path is built only when its rows are `_moved` (`INPUTS_KEY`); the other due
+    rows are stamped anew in one statement. So a pass over a namespace whose graph stamp
+    has not moved since a leg finished it reads no edge, symbol or chunk, and one after
+    a move builds what a pass did before."""
     from server.code.app import risk as code_risk
-    from server.code.store.index import version_now
+    from server.code.domain.index.graph_stamp import graph_stamp
 
     out = NamespaceRefresh()
+    now = _now().replace(microsecond=0)
+    state = await repo.all_state(org, ns)
+    stamp = graph_stamp(state)
+    held = recorded_inputs(state.get(INPUTS_KEY), stamp, model)
+    since, done = held or (now, False)
     paths = sorted(await repo.live_file_hashes(org, ns))
     out.paths_live = len(paths)
     if not paths:
         return out
+    if held is None:
+        # recorded before any row is built, so a leg the budget cuts keeps `since`
+        await _record_inputs(repo, org, ns, stamp, model, since, done=False)
     if threshold_s is None:
         threshold_s = rewrite_threshold_s(
             int(settings.code_unit_risk_max_age_s), int(settings.code_graph_stats_interval_seconds)
         )
-    stamps = await repo.unit_risk_path_stamps(org, ns)
-    due = paths_to_build(paths, stamps, threshold_s=threshold_s, now=_now())
+    built = await repo.unit_risk_paths(org, ns)
+    due = paths_to_build(
+        paths, {p: b.at for p, b in built.items()}, threshold_s=threshold_s, now=now
+    )
+    if done:
+        due = [p for p in due if p in built]
     out.paths_due = len(due)
-    if not due:
+    build: list[str] = []
+    if due:
+        churn = {
+            p: n
+            for p, n in await repo.pr_churn_ranked(
+                org, ns, days=code_risk.CHURN_WINDOW_DAYS, limit=1_000_000
+            )
+        }
+        tested = await repo.tested_paths(org, ns)
+        build = [
+            p
+            for p in due
+            if p not in built or _moved(built[p], since, churn.get(p, 0), p in tested)
+        ]
+        await _build_due(repo, org, ns, model, build, churn, tested, out, deadline=deadline)
+    if out.partial:
         return out
-    churn = {
-        p: n
-        for p, n in await repo.pr_churn_ranked(
-            org, ns, days=code_risk.CHURN_WINDOW_DAYS, limit=1_000_000
-        )
-    }
-    tested = await repo.tested_paths(org, ns)
+    if len(build) < len(due):
+        before = now - timedelta(seconds=max(0, int(threshold_s)))
+        out.rows_carried = await repo.carry_unit_risk(org, ns, since=since, before=before, at=now)
+    if not done:
+        await _record_inputs(repo, org, ns, stamp, model, since, done=True)
+    return out
+
+
+async def _build_due(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    due: list[str],
+    churn: dict[str, int],
+    tested: set[str],
+    out: NamespaceRefresh,
+    *,
+    deadline: float | None,
+) -> None:
+    """`due`'s rows, `BUILD_PATHS_PER_ROUND` paths a round at one version and stamp,
+    stopping between rounds once `deadline` has passed: `out.partial`, the resume point
+    named."""
+    from server.code.store.index import version_now
+
     stamp, ver = _now(), version_now()
     for start in range(0, len(due), BUILD_PATHS_PER_ROUND):
         if deadline is not None and time.monotonic() >= deadline:
@@ -582,10 +684,10 @@ async def refresh_namespace(
                 ns,
                 out.paths_built,
                 len(due),
-                len(paths),
+                out.paths_live,
                 due[start],
             )
-            break
+            return
         batch = due[start : start + BUILD_PATHS_PER_ROUND]
         rows = await build_rows(
             repo,
@@ -600,4 +702,3 @@ async def refresh_namespace(
         )
         out.rows_written += await _insert(repo, rows)
         out.paths_built += len(batch)
-    return out

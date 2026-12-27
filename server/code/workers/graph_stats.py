@@ -35,7 +35,10 @@ rounds and between namespaces), resumable from the table's own stamps. A
 leg cut by the budget is `unit_risk_partial` on the outcome, not a failed
 pass. Running every leg per namespace in order instead would hit the
 deadline partway through, leave later namespaces owed their symbol stats, and
-restart from namespace one on every retry.
+restart from namespace one on every retry. A namespace whose graph stamp has
+not moved since a leg finished it reads no edge, symbol or chunk: its due rows
+are stamped anew (`unit_risk_carried`), so a new process's first pass reads
+little.
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ class CodeGraphStatsResult:
     test_map_rows: int = 0
     symbol_stats_rows: int = 0
     unit_risk_rows: int = 0  # Precomputed risk rows rewritten
+    unit_risk_carried: int = 0  # Rows stamped anew, their inputs unchanged
     # The unit-risk leg stopped at its budget; `unit_risk_resume`
     # names where the next pass continues ("<namespace>:<path>" or the
     # namespaces not reached, comma-separated).
@@ -89,7 +93,13 @@ class CodeGraphStatsResult:
     errors: list[str] = field(default_factory=list)
 
     def rows_written(self) -> int:
-        return self.files_ranked + self.test_map_rows + self.symbol_stats_rows + self.unit_risk_rows
+        return (
+            self.files_ranked
+            + self.test_map_rows
+            + self.symbol_stats_rows
+            + self.unit_risk_rows
+            + self.unit_risk_carried
+        )
 
 
 def pass_due(
@@ -199,6 +209,7 @@ async def run_pass() -> CodeGraphStatsResult:
             "test_map_rows": result.test_map_rows,
             "symbol_stats_rows": result.symbol_stats_rows,
             "unit_risk_rows": result.unit_risk_rows,
+            "unit_risk_carried": result.unit_risk_carried,
             "unit_risk_partial": result.unit_risk_partial,
             "unit_risk_resume": result.unit_risk_resume,
             "namespaces_refreshed": result.namespaces_refreshed,
@@ -371,23 +382,26 @@ async def _write_unit_risk(
     """Every live unit's precomputed risk row, rewritten once
     a week with churn and the tested set read once for the namespace — the
     refresh for the facts that move without the unit (churn with the PR
-    backfill, callers with other files' edits). Resumable
+    backfill, callers with other files' edits), or stamped anew when the
+    namespace's graph has not moved since the last finished leg. Resumable
     (only paths without a row, or with one that would go stale before the
     next pass) and cut cleanly at `deadline` with the resume point noted."""
     from server.code.app import unit_risk as code_unit_risk
 
     done = await code_unit_risk.refresh_namespace(repo, org, ns, model, deadline=deadline)
     result.unit_risk_rows += done.rows_written
+    result.unit_risk_carried += done.rows_carried
     if done.partial:
         result.unit_risk_partial = True
         result.unit_risk_resume = f"{ns}:{done.resume_at}"
     logger.info(
-        "code_graph_stats: unit risk %s — %d live paths, %d due, %d built, %d rows%s",
+        "code_graph_stats: unit risk %s — %d live paths, %d due, %d built, %d rows, %d carried%s",
         ns,
         done.paths_live,
         done.paths_due,
         done.paths_built,
         done.rows_written,
+        done.rows_carried,
         f", partial (resume at {done.resume_at})" if done.partial else "",
     )
 
@@ -489,12 +503,12 @@ async def _run_unit_risk(org: str, ns: str, result: CodeGraphStatsResult, deadli
     from server.embedding.embedder import get_embedder
 
     repo = CodeRepo()
-    before = result.unit_risk_rows
+    before = result.unit_risk_rows + result.unit_risk_carried
     await _write_unit_risk(repo, org, ns, get_embedder().model_name, result, deadline=deadline)
-    # This leg writes no stats row, and a leg that wrote no risk row
-    # leaves the published risk summary true: neither is recounted.
+    # This leg writes no stats row, and a leg that wrote or carried no risk
+    # row leaves the published risk summary true: neither is recounted.
     unchanged = {"symbol_stats_summary"}
-    if result.unit_risk_rows == before:
+    if result.unit_risk_rows + result.unit_risk_carried == before:
         unchanged.add("unit_risk_summary")
     await _publish_summaries(repo, org, ns, unchanged=frozenset(unchanged))
 
