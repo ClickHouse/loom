@@ -1660,6 +1660,8 @@ jobs:
           tests/integration/test_compliance_export.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed
+          tests/integration/test_source_extractors.py::test_a_mirrored_dry_run_tells_nothing_of_hidden_copies_or_other_scopes
           tests/integration/test_compliance_sections.py
           tests/integration/test_compliance_residency.py
           tests/integration/test_compliance_scale.py
@@ -2814,6 +2816,10 @@ jobs:
       # A person's wrong label on an answer files its review drafts as knowledge reports,
       # Postgres heads under this authority, with the server's actor in place of the
       # caller's.
+      # Under this authority a mirrored copy's head and access list are Postgres rows, and
+      # a profile dry run of a mirrored source selects its sample from them, so the
+      # mirrored cases of tests/integration/test_source_profile.py that need an auth-on
+      # server run here and in the ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2855,6 +2861,9 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
+          tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as ModelError
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.errors import PreconditionFailedError
 from server.core.naming import shadow_of, target_of
 from server.memory.api.models_records import MemoryRecordWriteInput
@@ -269,7 +269,7 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
             "created_at": datetime(2030, 1, 1),
             "source_class": "asserted",
         }
-        written = build(pg_records.Prior(head, []), 13)
+        written = build(pg_records.Prior(head, []), 13, label_scope.head_defaults())
         committed.append(written)
         return None, written, False
 
@@ -315,7 +315,7 @@ def _under_postgres(
 
     committed: list[Any] = []
 
-    async def write(build: Any, **_kw: Any) -> tuple[None, Any, bool]:
+    async def write(build: Any, **kw: Any) -> tuple[None, Any, bool]:
         head = {
             "namespace": "notes",
             "version": 12,
@@ -328,7 +328,9 @@ def _under_postgres(
             "user_id": "-",
             "session_id": "-",
         }
-        written = build(pg_records.Prior(head, [], label), 13)
+        # The writer's own row at the key: the head's writer's, or none.
+        own = label if label and kw["writer"][0] == _HEAD_WRITER else None
+        written = build(pg_records.Prior(head, [], label), 13, own or label_scope.head_defaults())
         committed.append(written)
         return None, written, False
 

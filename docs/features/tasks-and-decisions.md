@@ -1397,7 +1397,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
   ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
   default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
-  Postgres memory authority a record read judges the record by its row, and the record history carries no removals).
+  Postgres memory authority a live record read judges the record by its row).
   A decision the document still states whose row lacks one of them is revised with it the next time the document is
   mined: a new revision the source sync mines, or a run of this command. The sync does not mine a document again for
   this alone, so a decision mined before its document passed the removals on, from a document unchanged since, gains

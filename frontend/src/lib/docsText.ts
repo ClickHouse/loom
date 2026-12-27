@@ -1168,7 +1168,8 @@ export const DOCS_TEXT = {
   "ui.structure.reach_title_one": "Save {name} for 1 namespace?",
   "ui.structure.reach_none": "No namespace keeps a copy of it, hides it or holds one of its spellings.",
   "ui.structure.reach_save": "Save for the org",
-  // The org scope's Show reach: each row counts the namespaces its term does not reach as it is.
+  // The org scope's Show reach: each term the org layer holds a row of then counts the
+  // namespaces that copy, hide or shadow it.
   "ui.structure.reach_show": "Show reach",
   "ui.structure.reach_copied": "{n} copied",
   "ui.structure.reach_hidden": "{n} hidden",

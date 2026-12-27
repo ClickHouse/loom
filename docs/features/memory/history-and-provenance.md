@@ -1731,12 +1731,13 @@ hash of a `high` row). A removal's row names its caller, which no memory row sto
 
 ## Labels: `governance.declassify`
 
-A row written from reads of other namespaces is labelled with them and hidden from
-readers who do not read them ([labels](../../architecture/labels.md)). A read that serves
-a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
+A row written from reads of other namespaces is labelled with them and hidden from readers
+who do not read them ([labels](../../architecture/labels.md)). A read that serves a
+labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
 `knowledge.get`) answers its `label`: the label namespaces, whether the label holds a
 person's entry, and the removals that lapsed whose namespace the reader reads, each with
-why. A holder of a label namespace's declassify role removes it from the labels of
+why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
+name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
 answers for ([declassify](../../architecture/labels.md#declassify)).
 

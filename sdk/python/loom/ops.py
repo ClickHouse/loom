@@ -31782,7 +31782,7 @@ class ReadsAsTarget(TypedDict, total=False):
 
 
 class ProfilePreview(TypedDict, total=False):
-    "What a profile change would do to the source's stored items: a stable sample of"
+    "What a profile change would do to the source's stored items: a sample of them,"
 
     sampled: Required[int]
     items: NotRequired[list["PreviewItem"]]
