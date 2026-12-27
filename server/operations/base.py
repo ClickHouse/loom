@@ -219,6 +219,9 @@ class Operation:
         stores_content: the op's wire handler computes the label of each entry it
             stores from the caller's reads and declarations
             (`server.memory.app.labels`), and refuses a write whose label it cannot.
+        stores_lines: the op stores a task or run board line, which takes the per-item
+            outcome of the item reads that attribute it (`labels.line_label`) and
+            answers it as an op that stores content does.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
             token's run recorded no read. An op sets at most one of the two.
@@ -281,6 +284,7 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     stores_content: bool = False
+    stores_lines: bool = False
     ingest: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and

@@ -407,6 +407,23 @@ async def test_a_moved_row_keeps_the_names_its_new_text_keeps(
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
 
+async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the settle that finishes a move an earlier settle's row write left
+    undone (v2 already tombstoned, v1 already active) takes the names to drop from the
+    active record rather than from what the row states: the row keeps a name only the
+    retired version's text wrote."""
+    from server.memory.domain.decision_statement import memory_value
+
+    _Reads(monkeypatch, [_held("v1", 1, "active")], ordinal=2)
+    v2 = memory_value(json.loads(reads_record("v2")))
+    writes = _row_writes(monkeypatch, _row(v2, ["hash join memory", "v2", "acme"]))
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    (w,) = writes
+    assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
+
+
 async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -621,6 +638,34 @@ async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_f
     # The owner's tag leaves the extractor's row, and nothing is deleted.
     assert cleared == [["decision:owner:pk-dana"]]
     assert steps == []
+
+
+async def test_a_kept_version_with_a_live_source_loses_its_source_gone_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan that keeps a version a live source supports leaves its
+    `source_gone` mark, or takes it off by a scrub, which loses its record-time history."""
+    from server.memory.app import decision_purge
+
+    held = [_with(_held("v1", 1, to=2), source_gone=True), _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep", True, frozen="pinned", source_back=True),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        proposals=(),
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    ((changes, kw),) = restamps
+    assert kw == {"scrub": False, "conflict_keys": None}
+    unmarked = {k: v for k, v in json.loads(held[0].record_json).items() if k != "source_gone"}
+    assert list(changes) == ["v1"] and changes["v1"].record_json == unmarked
 
 
 async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(

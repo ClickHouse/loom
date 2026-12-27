@@ -229,14 +229,14 @@ def reads(monkeypatch):
     async def no_records(org, ns, keys):
         return []
 
-    async def stored_of(org, ns, keys):
+    async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
         if state.proposal_error:
             raise state.proposal_error
         return {
-            k: [SimpleNamespace(key=key, proposal_id=pid) for pid in ids]
+            key: frozenset(ids)
             for key, ids in state.proposals.items()
-            if key[0] == ns and (k := key[4]) in keys
+            if key[0] == ns and key[4] in keys
         }
 
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
@@ -245,7 +245,7 @@ def reads(monkeypatch):
     # The people read, which `records` scripts: here no decision record is found.
     monkeypatch.setattr(decision_trust, "active_decision_records", no_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
-    monkeypatch.setattr(decision_trust.decision_proposals, "stored_of", stored_of)
+    monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
     return state
 
 
@@ -857,7 +857,7 @@ async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
 
     pages: list[list[Any]] = []
 
-    async def served_addresses(org, people):
+    async def served_addresses(org, people, *, timeout_s):
         pages.append(list(people))
         return [PeopleAddresses(owner=f"entity:person/{i}") for i, _ in enumerate(people)]
 
@@ -888,7 +888,7 @@ async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
     """Fails when a page read of every trust field leaves the people out, or pays for the
     persons' address lookup that only a read naming an address field serves."""
 
-    async def served_addresses(org, people):
+    async def served_addresses(org, people, *, timeout_s):
         raise AssertionError("no address field was asked for")
 
     monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)

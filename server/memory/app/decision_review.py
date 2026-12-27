@@ -69,6 +69,7 @@ from server.memory.api.models_decision import (
     DecisionReviewInput,
     DecisionReviewOutput,
 )
+from server.memory.app import decision_lineage_links
 from server.memory.app import decisions as svc
 from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
 from server.memory.app.decision_trust import (
@@ -714,7 +715,12 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     if input.reason and input.action != "reject":
         raise ValidationError(ERROR_COPY[REASON], reason=REASON, field="reason")
     async with review_lease(row.org, str(row.memory_id)):
-        return await _review(input, row, actor)
+        out = await _review(input, row, actor)
+    if input.action == "correct":
+        # Once the lease is released: the set is sent under it.
+        identity = (row.agent, row.user_id, row.session_id)
+        await decision_lineage_links.after_rewrite(row.org, row.namespace, row.memory_key, identity)
+    return out
 
 
 def _not_found(memory_id: str) -> NotFoundError:

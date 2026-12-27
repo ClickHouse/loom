@@ -137,6 +137,25 @@ def test_a_version_a_person_stood_behind_stays_with_its_source_gone() -> None:
     assert plan.stale_tags == SOURCED_PEOPLE_TAGS and plan.restamped == (step,)
 
 
+def test_a_marked_version_that_stays_live_loses_its_source_gone_mark() -> None:
+    """Fails when a version marked `source_gone` keeps the mark while a live source supports
+    it, one it got back outside the cascade (a placement, an older build's release): its
+    history would read "source removed" for a version that has a source."""
+    versions, edges = _two_versions()
+    versions = [replace(v, source_gone=True) for v in versions]
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    plan = decide_versions(versions, edges, {CHAT: PRIVACY}, frozen={"v2": "pinned"})
+    v1, v2 = plan.steps
+    assert (v1.action, v1.source_back) == ("purge", False)
+    assert (v2.action, v2.source_gone, v2.source_back) == ("keep", False, True)
+    assert plan.restamped == (v2,) and not plan.idle
+    unfrozen = decide_versions(versions, edges, {CHAT: PRIVACY}, frozen={})
+    assert [(s.action, s.source_back) for s in unfrozen.steps] == [
+        ("purge", False),
+        ("keep", True),
+    ]
+
+
 def test_a_frozen_version_another_source_supports_is_kept_never_re_derived() -> None:
     versions, edges = _two_versions(people=SOURCED)
     edges.append(_edge(ISSUE, "restates", ("v2",)))

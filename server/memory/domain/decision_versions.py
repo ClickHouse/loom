@@ -134,13 +134,17 @@ def fold(edges: Sequence[LineageEdge], cap: int) -> tuple[list[LineageEdge], lis
     return [e for e in unfolded if id(e) not in gone], folded
 
 
+def tagged(edge: LineageEdge) -> set[str]:
+    """The versions `edge` names, in its record ids or on a quote; none for an edge written
+    before versions were tagged, which supports whichever version is active."""
+    return {*edge.record_ids, *(q.record_id for q in edge.quotes if q.record_id)}
+
+
 def supports(edge: LineageEdge, record_id: str, *, active_id: str | None) -> bool:
-    """Whether `edge` supports the version `record_id`: it names it in its record ids or on
-    a quote, or names none at all (an edge written before versions were tagged) and the
-    version is the key's active one."""
-    tagged = {*edge.record_ids, *(q.record_id for q in edge.quotes if q.record_id)}
-    if tagged:
-        return record_id in tagged
+    """Whether `edge` supports the version `record_id`: it names it (`tagged`), or names
+    none at all and the version is the key's active one."""
+    if names := tagged(edge):
+        return record_id in names
     return record_id == active_id
 
 

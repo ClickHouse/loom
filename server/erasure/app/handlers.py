@@ -780,8 +780,9 @@ async def _as_the_caller_reads(
     labelled row only when the caller's label scope admits its label
     (`audit_label.served`), an erasure failure an older build wrote with the driver's text
     is cut, a copy's source is named only to a caller who reads it, with one check per
-    source of both sections, and a repository group edit's members, or a trunk access
-    change's branches, only to one `code.repos` lists them to."""
+    source of both sections, the namespaces of a changed default label only to one who
+    reads them, and a repository group edit's members, or a trunk access change's
+    branches, only to one `code.repos` lists them to."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
     aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
