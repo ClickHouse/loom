@@ -23,7 +23,6 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent
 from loom.push_session import PushDocument, PushSession
 
 from server.auth import alias_rows, scim
@@ -34,7 +33,7 @@ from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
 from tests.integration._resources import register_rows, seed_namespaces, unique_org
-from tests.integration.test_push_contract import PUSH, _copies, _sync
+from tests.integration.test_push_contract import PUSH, _agent, _copies, _sync
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
     HOME,
@@ -450,9 +449,7 @@ async def test_a_pushed_thread_from_a_mailbox_the_guard_does_not_admit_is_refuse
     shared, unnamed = _box("help"), _box("sales")
     made = _post(base, host, "knowledge.source.worker_assign", {**_assignment(org, shared), **PUSH})
     assert made.status_code == 200, made.text[:400]
-    async with Agent(
-        org=org, namespace=HOME, agent="scout", base_url=base, api_key=worker
-    ) as agent:
+    async with _agent(base, org, worker) as agent:
         async with PushSession(agent, namespace=HOME, source=NAME) as push:
             await push.put(_pushed(shared, "conv-1"))
             await push.put(_pushed(unnamed, "conv-2"))

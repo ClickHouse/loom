@@ -280,6 +280,7 @@ async def _write_part(
     if part.names(thread.mailbox):
         # Only on a part that names its owner: a person erasure finds a copy by its turn
         # map alone, and takes the mailbox with the owner when it turns out to be theirs.
+        # A thread received only by Bcc or through an alias holds it on no part.
         metadata[MAILBOX_KEY] = thread.mailbox
     meta = ItemMeta(
         item_id=own_id,

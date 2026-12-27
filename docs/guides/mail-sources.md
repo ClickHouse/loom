@@ -150,7 +150,9 @@ person erasure by address takes their messages' words, their name and address on
 thread's head line, and, when the mailbox turns out to be theirs, the copy's `mailbox`
 ([speaker erasure](../architecture/speaker-erasure.md)). A copy holds the `mailbox` only
 when a participant has that address, and a later part of a long thread is by the sender
-of its own first message, so no copy names a person its turn map does not.
+of its own first message, so no copy names a person its turn map does not. A thread that
+reached the mailbox only by Bcc, a redirect, or a group or alias that includes it holds no
+`mailbox` on any part.
 
 Each put checks the thread's mailbox before anything of it is composed, as the claim
 decides it, on the evidence the source holds and on the person stores read again: a
