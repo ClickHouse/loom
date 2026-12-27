@@ -635,8 +635,9 @@ session protection ([mirrored sources](../architecture/document-sources.md#the-s
 Member access serves once mirror readiness is green as well, which `loom doctor` prints
 ([mirror readiness](../architecture/document-sources.md#mirror-readiness)). Off, or while
 readiness is not green, a members add is refused with `mirrored_sources_off`
-(`members_need_auth` without sign-in), and `knowledge.source.list` answers `slack_private_channel_members: false`, so
-the dashboard offers namespace access alone. A source added before keeps its turns.
+(`members_need_auth` without sign-in), and `knowledge.source.list` answers
+`slack_private_channel_members: false`, so the dashboard offers namespace access alone.
+A source added before keeps its turns.
 
 ```bash
 loom knowledge source add --namespace research --name research-chat --kind slack \

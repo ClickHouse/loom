@@ -288,6 +288,12 @@ const READINESS_STATE: Record<MirrorReadiness["state"], "success" | "danger" | "
   unknown: "warning",
 };
 
+/** The tone of readiness as a whole: with the switch off nothing waits on it, which `loom
+ *  doctor` passes, so a state that is not green is neutral there. */
+export function readinessTone(readiness: MirrorReadiness): "success" | "danger" | "warning" | "neutral" {
+  return readiness.switch || readiness.state === "green" ? READINESS_STATE[readiness.state] : "neutral";
+}
+
 /** Mirror readiness beside the mirrored sources switch: its state, each prerequisite and the
  *  line `loom doctor` prints for it, whose words name the switch and how it is set. */
 function MirrorReadinessLine({ readiness }: { readiness: MirrorReadiness }) {
@@ -295,7 +301,7 @@ function MirrorReadinessLine({ readiness }: { readiness: MirrorReadiness }) {
     <section aria-label="Mirror readiness" className="mb-4 max-w-2xl space-y-1 text-sm">
       <div className="flex items-center gap-2">
         <span className="font-medium">Mirror readiness</span>
-        <Badge text={readiness.state} state={READINESS_STATE[readiness.state]} size="sm" />
+        <Badge text={readiness.state} state={readinessTone(readiness)} size="sm" />
         <span className="font-mono text-text-muted">knowledge_mirrored_sources_enabled</span>
       </div>
       <ul className="space-y-0.5">

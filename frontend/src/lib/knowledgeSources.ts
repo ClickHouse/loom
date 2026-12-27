@@ -1589,12 +1589,12 @@ export interface KnowledgeSourceList {
    *  older server. */
   slack_private_channels?: boolean;
   /** Whether a slack source of private channels may keep them for each channel's members
-   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
-   *  server. */
+   *  here: the deployment also runs sign-in and mirrored sources, on and ready. Absent from
+   *  an older server. */
   slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
-   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
-   *  Absent from an older server. */
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources, on
+   *  and ready. Absent from an older server. */
   linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
@@ -3627,8 +3627,8 @@ export const SLACK_PRIVATE_WORDS = {
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
-   *  deployment has mirrored sources off. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+   *  deployment has mirrored sources off or not ready on every server yet. */
+  membersOff: "Members of each channel needs mirrored sources, which this deployment has off or not ready yet.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -6922,7 +6922,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off",
+  mirroredOff: "Needs mirrored sources, which this deployment has off or not ready yet",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

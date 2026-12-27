@@ -3988,24 +3988,28 @@ process with its switch on sets it again at its boot
 
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` asks for per-item paths; a replica serves them
 only while mirror readiness is green as well (`server/knowledge/app/mirror_readiness.py`).
-The paths are every one that reads, adds or assigns a source whose copies live in a
-namespace's mirror: a mirrored or member-access add, update and assignment
-(`sources.mirror_refusal`), a live or connected mirror read, a crawl and a worker's
-protected source, the source sync's mirrored turns, `access.explain`, and the
-`mirrored_sources` answer of `ops.capabilities`. Readiness is green while every
-prerequisite holds:
+They are the paths that read under a person's or a registrant's authority, and the adds
+and assignments that need a namespace's mirror: a connected or crawl source's reads and
+sync turns, a live read, a worker's protected reads and its setup, a connected or crawl
+add, a member-access add, a recording add for its attendees and a worker's mirrored
+assignment (`sources.mirror_refusal`), what `access.explain` answers of a connected or
+crawl source's copies, and the `mirrored_sources` answer of `ops.capabilities`. A
+shared-credential mirror's copies are read through their lists, and its sync turns run,
+whatever readiness says. Readiness is green while every prerequisite holds:
 
-| Prerequisite        | Holds while                                                                                                                      |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `census_complete`   | every op that answers content has a per-item census class                                                                        |
-| `sinks_checked`     | every cache, receipt and record a content read writes is in this build's sink census (`per_item_sinks.SINKS`)                    |
-| `sessions_checked`  | every session store is in this build's session census (`per_item_sinks.SESSIONS`)                                                |
-| `write_attribution` | every live replica records per-item reads and attributes the writes drawn from them (`labels.per_item_ready`)                    |
-| `fleet_mark`        | every live replica runs the per-item migration (`label_scope.PER_ITEM_MIGRATION`), so no replica of the release before it serves |
+| Prerequisite        | Holds while                                                                                                                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `census_complete`   | every op that answers content has a per-item census class                                                                                                                                 |
+| `sinks_checked`     | each cache, receipt and record in this build's sink census checks the mirror mark before it writes (`per_item_sinks.SINKS`)                                                               |
+| `sessions_checked`  | each assistant store in this build's session census checks the mirror mark (`per_item_sinks.SESSIONS`), and each op that stores a conversation's turns is session content (`SESSION_OPS`) |
+| `write_attribution` | every live replica records per-item reads and attributes the writes drawn from them (`labels.per_item_ready`)                                                                             |
+| `fleet_mark`        | every live replica runs the per-item migration (`label_scope.PER_ITEM_MIGRATION`), so no replica of the release before it serves                                                          |
 
 The two censuses are build facts: `tests/unit/test_per_item_sinks.py` fails a build in
-which a listed store does not check the mark, and at run time each check finds every listed
-function in the build. A prerequisite that does not hold reads `red`. One whose check
+which a listed store does not check the mark or a listed op is not session content, and at
+run time each check finds every listed function in the build and reads each listed op's
+mark. No test finds a store the census leaves out, so `sinks_checked` says only that the
+listed stores check the mark. A prerequisite that does not hold reads `red`. One whose check
 raises, cannot read the fleet or runs past `readiness_check_timeout_s` reads `unknown`, and
 `unknown` wins over `red`; either serves nothing. Readiness is evaluated where the switch is
 read, not only at startup, because the fleet mark turns true only once the last replica of
@@ -4027,8 +4031,11 @@ With the switch on, readiness that is not green is a wait, never a refusal of wh
 stands on. The sync leaves the connected and crawl sources for its next pass with their
 sync state as it was, as it leaves a source whose upstream is held, and a connected
 source's media job waits (`source_busy`) with its transcript kept. Requests are refused as
-with the switch off: a source's access rule answers `unavailable` with
-`mirrored_sources_off`, and an add of a mirrored source is refused with that reason.
+with the switch off: a connected or crawl source's access rule answers `unavailable` with
+`mirrored_sources_off`; a member-access add, a recording add for its attendees and a
+worker's mirrored assignment are refused with that reason; and a connected add answers as
+for an unavailable connection (`CONNECTION_UNAVAILABLE`), a crawl add as for a refused
+crawl authority (`CREDENTIAL_REFUSED`).
 
 What a request that served a per-item item stores after its reads consults its mirror mark
 (`request_work.mirror_marked`), and the transports answer a marked MCP call alone, so no
@@ -4039,8 +4046,10 @@ mirror is private to its session, keeps no proven query and is never recorded. T
 of a session arrive in later calls, each session content, which a client stops sending
 once it saw `mirrored: true` ([the session rule](#the-session-rule)); a later write drawn
 from per-item reads, such as a run's outputs, takes them through its label
-([labels](labels.md)). A conversation turn carries no write label yet, so a turn of a
-conversation others read is kept from them by the session rule alone. No export op reads a
+([labels](labels.md)). A conversation turn carries no write label yet, so a turn drawn
+from a per-item read is kept from the conversation's other readers by the session rule
+alone: no server check stores it under its reader's kept entry, and `sessions_checked`
+checks only that each op that stores a turn is session content. No export op reads a
 mirror, and none stores what it reads inside its own request (`per_item_sinks.EXPORTS`).
 `tests/unit/test_per_item_sinks.py` reads each store's function and fails on one that does
 not consult the mark, and on an export op whose handler module marks a request or reads
@@ -7107,10 +7116,10 @@ statements and census keys against these, and its tests pin each one:
   (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has rolled out the
   plugins, CLI, SDKs and hooks that honour the flag.
 - **Mirror readiness.** N serves per-item paths only once readiness is green, which needs
-  every live replica past the per-item migration; N-1 serves mirrored sources by the
-  switch alone, so during a roll with the switch on they are served from N-1's replicas
-  and not from N's until the fleet mark ([mirror readiness](#mirror-readiness), rule 925
-  of [rolling upgrades](rolling-upgrades.md)).
+  every live replica past the per-item migration; N-1 serves them by the switch alone, so
+  during a roll with the switch on they are served from N-1's replicas and not from N's
+  until the fleet mark, while both read and turn a shared-credential mirror ([mirror
+  readiness](#mirror-readiness), rule 925 of [rolling upgrades](rolling-upgrades.md)).
 - **N-1 cannot operate on a source it must not.** N-1 reads `kind`, unseals
   `credential_enc` and reads `config_json`, and knows none of the new columns. A source
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
@@ -7245,10 +7254,11 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
   `namespace.validate`), refuses a client that does not declare `mirrored: true` in
   every org: an SDK app that has not opted in, and a third-party MCP client, which
   cannot.
-- With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on, mirrored sources stay off until
-  [mirror readiness](#mirror-readiness) is green, and a `settings.set` of the setting
-  while it is not is refused 409 `mirror_readiness_red` in place of the refusal of a
-  setting read at startup.
+- With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on, the per-item paths stay off until
+  [mirror readiness](#mirror-readiness) is green, while a shared-credential mirror's
+  copies are read and turned as before. A `settings.set` that turns the setting on while
+  readiness is not green is refused 409 `mirror_readiness_red`; any other write meets the
+  refusal of a setting read at startup.
 - `recording` sources lose the `meet` provider.
 - The gate of `add`, `update`, `check`, `sync_now` and `remove` takes `writer`, with
   `admin` checked by the handler for shared and crawl sources; `rotate` is refused for a

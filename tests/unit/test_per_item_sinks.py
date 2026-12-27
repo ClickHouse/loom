@@ -30,6 +30,15 @@ _MARK_READS = {"mirror_marked", "mirrored", "marked"}
 _SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
 
 
+def _resolve(where: str) -> Any:
+    """The function a `Store.where` names (`module:function` or `module:Class.method`)."""
+    module, _, path = where.partition(":")
+    target: Any = importlib.import_module(module)
+    for part in path.split("."):
+        target = getattr(target, part)
+    return target
+
+
 def _reads_the_mark(fn: Any) -> bool:
     tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     for node in ast.walk(tree):
@@ -86,7 +95,7 @@ def _imported(tree: ast.AST) -> set[str]:
     ids=lambda s: s.name,
 )
 def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> None:
-    fn = per_item_sinks.resolve(store.where)
+    fn = _resolve(store.where)
     assert callable(fn), store.where
     assert _reads_the_mark(fn), f"{store.where} writes without consulting the mirror mark"
 

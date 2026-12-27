@@ -1,30 +1,31 @@
-"""The stores a content read can reach, each of which keeps per-item content to the reader
-it was served to.
+"""The stores of a content read's request that keep nothing of a request that served a
+per-item item, and the session stores, as mirror readiness counts them.
 
 A request that served a per-item item carries the mirror mark (`request_work.mark_mirrored`),
 and the transports answer such a call alone, so no other call of its batch writes after it.
-What its own handler stores after its reads consults the mark first (`SINKS`, `SESSIONS`):
-a cache entry, a miss record, the table its read receipts go to, an answer's precedent, an
-assistant answer's record. A session's turns arrive in later calls (`SESSION_OPS`): each is
-session content, which a client sends only while it keeps the session rule, so a session
-that saw a mirrored answer sends nothing more (docs/architecture/document-sources.md, The
-session rule). The stores of a later write (a run's outputs) take its per-item reads
-through the write's label, which keeps what it stores to the readers every item admits or
-to its writer (docs/architecture/labels.md). An export op reads no mirror, and stores
-nothing of what it reads inside its own request (`EXPORTS`). Mirror readiness counts the
-two censuses (`mirror_readiness`), and `tests/unit/test_per_item_sinks.py` reads each
-function named here and fails on one whose body does not consult the mark, and on an
-export op's handler module that marks a request or reads through a module that does.
+Each store listed here consults the mark before it writes (`SINKS`, `SESSIONS`): a cache
+entry, a miss record, the table its read receipts go to, an answer's precedent, an
+assistant answer's record. A conversation's turns arrive in later calls (`SESSION_OPS`):
+each is session content, which a client sends only while it keeps the session rule, so a
+session that saw a mirrored answer sends nothing more (docs/architecture/document-sources.md,
+The session rule). A turn carries no write label yet, so that rule alone keeps a turn drawn
+from a per-item read from a shared conversation's other readers. The stores of a later
+write (a run's outputs) take its per-item reads through the write's label, which keeps
+what it stores to the readers every item admits or to its writer
+(docs/architecture/labels.md). An export op reads no mirror, and stores nothing of what it
+reads inside its own request (`EXPORTS`). `tests/unit/test_per_item_sinks.py` reads each
+function named here and fails on one whose body does not consult the mark, and on an export
+op's handler module that marks a request or reads through a module that does;
+`mirror_readiness` finds each in the build.
 
-No store I/O: `resolve` imports the module a store names.
+Data only: no import of the stores it names.
 """
 
 from __future__ import annotations
 
-import importlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Final
 
 
 @dataclass(frozen=True)
@@ -100,21 +101,3 @@ EXPORTS: Final[Mapping[str, str]] = {
     "namespace.export_ontology": "answers the namespace's ontology and stores nothing",
     "namespace.snapshot": "stores the snapshot's counts; its rows go to the caller alone",
 }
-
-
-def resolve(where: str) -> Any:
-    """The function a `Store.where` names, imported."""
-    module, _, path = where.partition(":")
-    target: Any = importlib.import_module(module)
-    for part in path.split("."):
-        target = getattr(target, part)
-    return target
-
-
-def present(stores: Iterable[Store]) -> bool:
-    """Whether every store's function is in this build: a census that names one renamed or
-    removed is no longer the build's."""
-    try:
-        return all(callable(resolve(s.where)) for s in stores)
-    except (ImportError, AttributeError):
-        return False

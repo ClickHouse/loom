@@ -25,6 +25,7 @@ import {
   gapWords,
   matching,
   parsed,
+  readinessTone,
   standing,
   undoIsReset,
   warningSentence,
@@ -152,6 +153,21 @@ describe("DeploymentSettings", () => {
     expect(line).toHaveTextContent("fleet_mark");
     expect(line).toHaveTextContent("every replica runs this release");
     expect(line).toHaveTextContent("red: fleet_mark not green; per-item paths stay off");
+  });
+
+  it("tones readiness by what waits on it: nothing while the switch is off", () => {
+    const at = (state: MirrorReadiness["state"], on: boolean): MirrorReadiness => ({
+      state,
+      switch: on,
+      prerequisites: [],
+      summary: "",
+    });
+    expect(readinessTone(at("red", true))).toBe("danger");
+    expect(readinessTone(at("unknown", true))).toBe("warning");
+    expect(readinessTone(at("green", true))).toBe("success");
+    expect(readinessTone(at("red", false))).toBe("neutral");
+    expect(readinessTone(at("unknown", false))).toBe("neutral");
+    expect(readinessTone(at("green", false))).toBe("success");
   });
 
   it("shows no mirror readiness line for a server that does not report it", async () => {

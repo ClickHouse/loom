@@ -24667,24 +24667,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      not check this rule.
 
 994. **Per-item paths serve only while mirror readiness is green** (no migration;
-     `mirror_readiness`). N serves a mirrored source, a member-access source, a live or
-     connected mirror read and a worker's mirrored assignment only while
-     `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is on and every readiness prerequisite
-     holds, one of which is the fleet mark: `instances.fleet_state` says every live
-     process runs migration 435 (rule 873). Each replica evaluates readiness where it reads
-     the switch and keeps the answer 15 seconds, over a fleet answer it keeps 30 seconds
-     (`FLEET_CACHE_S`), so it turns green within about 45 seconds of the last replica of
-     the roll starting, with no restart; a check that cannot read what it needs reads
-     `unknown`, which serves nothing. N-1 serves mirrored sources by the switch alone, so
-     during the roll a deployment with the switch on serves them from N-1's replicas and
-     not from N's until the fleet mark: the break this rule names. Meanwhile N's sync
-     leaves its connected and crawl sources for a later pass and their media jobs wait,
-     none of them failed. N refuses a `settings.set` that turns the switch on 409
-     `mirror_readiness_red` while readiness is not green; N-1 refuses it as a setting read
-     at startup. Session admission reads the switch itself on both builds, so session
-     protection never waits for readiness. A rollback needs no step: nothing is stored.
-     `tests/unit/test_mirror_readiness.py` and `tests/unit/test_per_item_sinks.py` check
-     N's side; the mixed-version gate does not check this rule.
+     `mirror_readiness`). N serves a connected or crawl source's reads and turns, a live
+     read and a worker's protected reads and setup, and takes a connected, crawl or
+     member-access add, a recording add for its attendees and a worker's mirrored
+     assignment, only while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is on and every
+     readiness prerequisite holds, one of which is the fleet mark: `instances.fleet_state`
+     says every live process runs migration 435 (rule 873). A shared-credential mirror's
+     copies are read and turned whatever readiness says, on both builds. Each replica
+     evaluates readiness where it reads the switch and keeps the answer 15 seconds, over a
+     fleet answer it keeps 30 seconds (`FLEET_CACHE_S`), so it turns green within about 45
+     seconds of the last replica of the roll starting, with no restart; a check that
+     cannot read what it needs reads `unknown`, which serves nothing. N-1 serves those
+     paths by the switch alone, so during the roll a deployment with the switch on serves
+     them from N-1's replicas and not from N's until the fleet mark: the break this rule
+     names. Meanwhile N's sync leaves its connected and crawl sources for a later pass and
+     their media jobs wait, none of them failed. N refuses a `settings.set` that turns the
+     switch on 409 `mirror_readiness_red` while readiness is not green; N-1 refuses it as
+     a setting read at startup. Session admission reads the switch itself on both builds,
+     so session protection never waits for readiness. A rollback needs no step: nothing is
+     stored. `tests/unit/test_mirror_readiness.py` and `tests/unit/test_per_item_sinks.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

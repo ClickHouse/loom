@@ -1695,6 +1695,7 @@ def _readiness(*states: str) -> Any:
     ("switch", "states", "grade", "starts", "rolling"),
     [
         (True, ("green",) * 5, "PASS", "green: every prerequisite holds; ", False),
+        (False, ("green",) * 5, "PASS", "green: every prerequisite holds; ", False),
         (False, ("green",) * 4 + ("red",), "PASS", "red: fleet_mark not green", False),
         (True, ("green",) * 4 + ("red",), "WARN", "red: fleet_mark not green", True),
         (
@@ -1732,7 +1733,11 @@ def test_mirror_readiness_names_what_is_not_green_and_the_switch(
     assert detail.startswith(starts)
     assert (mirror_readiness.ROLLING_WINDOW in detail) is rolling
     if not switch:
-        assert detail.endswith(mirror_readiness.RESTART_LINE)
+        assert detail.endswith(
+            mirror_readiness.TURN_ON
+            if starts.startswith("green")
+            else mirror_readiness.RESTART_LINE
+        )
 
 
 def test_unread_mirror_readiness_is_a_warning_naming_why(

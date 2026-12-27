@@ -236,7 +236,7 @@ async def test_describe_names_what_is_not_green_and_the_restart_step(
     assert mirror_readiness.ROLLING_WINDOW not in line
     assert "per-item paths stay off" in line
     assert line.endswith(
-        "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off: " + mirror_readiness.RESTART_LINE
+        "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off, and " + mirror_readiness.RESTART_LINE
     )
 
 
@@ -256,6 +256,18 @@ async def test_describe_green_with_the_switch_on(held: dict[str, bool | None]) -
     line = mirror_readiness.describe(await mirror_readiness.state())
     assert line == (
         "green: every prerequisite holds; LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is on"
+    )
+
+
+async def test_describe_green_with_the_switch_off_names_the_step_alone(
+    held: dict[str, bool | None], settings_override
+) -> None:
+    """Readiness already holds, so the line waits for nothing."""
+    settings_override(knowledge_mirrored_sources_enabled=False)
+    line = mirror_readiness.describe(await mirror_readiness.state())
+    assert line == (
+        "green: every prerequisite holds; LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off: "
+        "set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and restart"
     )
 
 
@@ -333,10 +345,69 @@ async def test_the_built_in_checks_of_this_build() -> None:
 
 def test_a_census_naming_a_store_this_build_lacks_reads_red() -> None:
     gone = per_item_sinks.Store("gone", "kept nothing", "server.llm.cache:CachedLLMClient._gone")
-    assert per_item_sinks.present(per_item_sinks.SINKS) is True
-    assert per_item_sinks.present((*per_item_sinks.SINKS, gone)) is False
+    assert mirror_readiness.present(per_item_sinks.SINKS) is True
+    assert mirror_readiness.present((*per_item_sinks.SINKS, gone)) is False
     missing = per_item_sinks.Store("gone", "kept nothing", "server.no_such_module:f")
-    assert per_item_sinks.present((missing,)) is False
+    assert mirror_readiness.present((missing,)) is False
+
+
+async def test_a_session_op_that_is_not_session_content_reads_red(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client keeps no session rule for an op it may send without protection, so the
+    rule would keep nothing of that op's turns from a conversation's other readers."""
+    ops = {**per_item_sinks.SESSION_OPS, "knowledge.upsert": "a document"}
+    monkeypatch.setattr(per_item_sinks, "SESSION_OPS", ops)
+    assert await mirror_readiness._sessions_checked() is False
+    monkeypatch.setattr(per_item_sinks, "SESSION_OPS", {"no.such_op": "nothing"})
+    assert await mirror_readiness._sessions_checked() is False
+
+
+@pytest.mark.parametrize(("fleet", "expected"), [(True, True), (False, False), (None, None)])
+async def test_the_fleet_mark_reads_the_per_item_migration_and_an_unread_fleet_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, fleet: bool | None, expected: bool | None
+) -> None:
+    from server.core import instances
+    from server.core.label_scope import PER_ITEM_MIGRATION
+
+    asked: list[int] = []
+
+    async def fleet_state_cached(migration: int) -> bool | None:
+        asked.append(migration)
+        return fleet
+
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
+    assert await mirror_readiness._fleet_mark() is expected
+    assert asked == [PER_ITEM_MIGRATION]
+    result = await mirror_readiness._run("fleet_mark")
+    assert result.state is {True: State.GREEN, False: State.RED, None: State.UNKNOWN}[fleet]
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_write_attribution_reads_whether_every_replica_attributes_per_item_writes(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    from server.memory.app import labels
+
+    async def per_item_ready() -> bool:
+        return ready
+
+    monkeypatch.setattr(labels, "per_item_ready", per_item_ready)
+    assert await mirror_readiness._write_attribution() is ready
+    result = await mirror_readiness._run("write_attribution")
+    assert result.state is (State.GREEN if ready else State.RED)
+
+
+async def test_write_attribution_that_cannot_read_reads_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import labels
+
+    async def per_item_ready() -> bool:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(labels, "per_item_ready", per_item_ready)
+    assert (await mirror_readiness._run("write_attribution")).state is State.UNKNOWN
 
 
 @pytest.mark.parametrize(("switch", "level"), [(True, logging.WARNING), (False, logging.INFO)])

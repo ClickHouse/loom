@@ -400,26 +400,6 @@ def test_a_pass_reads_the_repository_registry_only_when_a_marker_waits(
     assert setup.turns.ran == ["decks"] and setup.pending()
 
 
-def test_a_pass_refreshes_mirror_readiness_only_when_a_marker_waits(
-    setup: _Setup, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A turn's synchronous checks read the readiness answer the pass refreshed.
-    from server.knowledge.app import mirror_readiness
-
-    refreshed: list[str] = []
-
-    async def serving() -> bool:
-        refreshed.append("readiness")
-        return True
-
-    monkeypatch.setattr(mirror_readiness, "serving", serving)
-    _pass()
-    assert refreshed == [] and setup.turns.ran == []
-    setup.ask()
-    _pass()
-    assert refreshed == ["readiness"] and setup.turns.ran == ["decks"]
-
-
 def test_the_pass_after_a_cut_resumes_after_the_last_key_walked(setup: _Setup) -> None:
     # A pass that started over would serve the first sources again and never the last.
     setup.world.sources = []

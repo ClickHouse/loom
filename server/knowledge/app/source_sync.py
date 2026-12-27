@@ -894,9 +894,8 @@ async def run_sync(
     longest hold (`failures.HOLD_MAX_S`). A pass over every source publishes their
     freshness from the states it read (`source_freshness.publish`). The pass first
     refreshes the mirror readiness answer under its period (`mirror_readiness.serving`),
-    which its turns' own synchronous checks read; while the switch is on and it is not
-    green, the connected and crawl sources wait as an upstream-held one does
-    (`_readiness_held`)."""
+    which its hold reads: while the switch is on and it is not green, the connected and
+    crawl sources wait as an upstream-held one does (`_readiness_held`)."""
     await mirror_readiness.serving()
     result = PassResult()
     run = Pass(

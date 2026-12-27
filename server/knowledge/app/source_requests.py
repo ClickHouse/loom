@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from server.code.app.index import repo_registry
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_registry
-from server.knowledge.app import dependency_holds, mirror_readiness, source_sync
+from server.knowledge.app import dependency_holds, source_sync
 from server.knowledge.domain.sources import CUT_TIME, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as markers
 from server.settings import settings
@@ -103,11 +103,9 @@ async def run_once() -> source_sync.PassResult:
     result.sources = len(page)
     if page:
         # A turn tags its documents from the repository registry, as the sync pass's
-        # turns do: refreshed when stale, and no turn runs while it was never read. Its
-        # checks read the mirror readiness answer the sync pass refreshes, here too.
+        # turns do: refreshed when stale, and no turn runs while it was never read.
         await repo_registry.refresh_db_repos()
         require_registry_read()
-        await mirror_readiness.serving()
     try:
         for marker in page:
             if run.budget.exhausted():

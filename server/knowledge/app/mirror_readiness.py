@@ -1,15 +1,22 @@
 """Whether this replica serves per-item paths: the restart switch
-`knowledge_mirrored_sources_enabled` and a green mirror readiness.
+`knowledge_mirrored_sources_enabled` and a green mirror readiness. They are the paths that
+read under a person's or a registrant's authority (a connected or crawl source's reads and
+turns, a live read, a worker's protected read), each add or assignment that needs a mirror,
+and what `access.explain` and `ops.capabilities` answer of them. A shared-credential mirror's
+copies are read through their lists, and turned, whatever readiness says.
 
 Readiness is green while every required prerequisite holds:
 
 - `census_complete`: every registered op that answers content has a census class
   (`per_item_census.complete`).
-- `sinks_checked`: the stores a content read's own request writes consult its mirror mark
-  (`per_item_sinks.SINKS`). The census test holds that each does; at run time the check
-  finds each listed function in this build.
-- `sessions_checked`: the session stores keep a session's per-item content to its reader
-  (`per_item_sinks.SESSIONS`), held and checked the same way.
+- `sinks_checked`: each store of the sink census checks a request's mirror mark before it
+  writes (`per_item_sinks.SINKS`). The census test holds that each does; at run time the
+  check finds each listed function in this build.
+- `sessions_checked`: each assistant store of the session census checks the mark
+  (`per_item_sinks.SESSIONS`), held and found the same way, and each op that stores a
+  conversation's turns is session content (`per_item_sinks.SESSION_OPS`), which a client
+  stops sending once it saw a mirrored answer: a turn carries no write label yet, so the
+  client's session rule alone keeps it from the conversation's other readers.
 - `write_attribution`: every live replica records per-item reads and attributes the writes
   drawn from them (`labels.per_item_ready`).
 - `fleet_mark`: every live replica runs the per-item migration
@@ -41,9 +48,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import importlib
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final
@@ -51,6 +59,7 @@ from typing import Any, Final
 from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
+from server.operations import per_item_sinks
 from server.settings import Settings, settings
 from server.settings._live import coerce
 
@@ -62,10 +71,10 @@ SWITCH_ENV: Final = f"LOOM_{SWITCH.upper()}"
 # every replica turns green within the sum of the two after the last replica of a roll
 # reaches the fleet mark, with no restart.
 MIRROR_READINESS_TTL_S: Final = 15.0  # not a setting: how long a replica may lag the fleet
-# The switch's own step, the last words of every answer that names it.
-RESTART_LINE: Final = (
-    f"it is read at startup: once readiness is green, set {SWITCH_ENV} and restart"
-)
+# The switch's own step, the last words of every answer that names it: the step alone once
+# readiness is green, and before that what it waits for too.
+TURN_ON: Final = f"set {SWITCH_ENV} and restart"
+RESTART_LINE: Final = f"it is read at startup: once readiness is green, {TURN_ON}"
 # What doctor and Deployment settings say while the switch is on and the fleet mark is red.
 ROLLING_WINDOW: Final = (
     "replicas of the previous release serve mirrored sources until the fleet mark"
@@ -218,8 +227,8 @@ def why_off() -> str:
 def describe(readiness: Readiness) -> str:
     """One line on `readiness` under the switch: its state, what is not green, the rolling
     window while the switch is on and the fleet mark is red (a previous release is live)
-    and, while the switch is off, its restart step. `loom doctor` prints it and Deployment
-    settings shows it."""
+    and, while the switch is off, its step (`TURN_ON` once green, `RESTART_LINE` before).
+    `loom doctor` prints it and Deployment settings shows it."""
     if readiness.state is State.GREEN:
         head = "green: every prerequisite holds"
     else:
@@ -237,7 +246,9 @@ def describe(readiness: Readiness) -> str:
         head = f"{head}; per-item paths stay off"
     if asked():
         return f"{head}; {SWITCH_ENV} is on"
-    return f"{head}; {SWITCH_ENV} is off: {RESTART_LINE}"
+    if readiness.state is State.GREEN:
+        return f"{head}; {SWITCH_ENV} is off: {TURN_ON}"
+    return f"{head}; {SWITCH_ENV} is off, and {RESTART_LINE}"
 
 
 def _turns_on(value: Any) -> bool:
@@ -272,16 +283,35 @@ async def _census_complete() -> bool:
     return per_item_census.complete()
 
 
-async def _sinks_checked() -> bool:
-    from server.operations import per_item_sinks
+def resolve(where: str) -> Any:
+    """The function a `per_item_sinks.Store.where` names, imported."""
+    module, _, path = where.partition(":")
+    target: Any = importlib.import_module(module)
+    for part in path.split("."):
+        target = getattr(target, part)
+    return target
 
-    return per_item_sinks.present(per_item_sinks.SINKS)
+
+def present(stores: Iterable[per_item_sinks.Store]) -> bool:
+    """Whether every store's function is in this build: a census that names one renamed or
+    removed is no longer the build's."""
+    try:
+        return all(callable(resolve(s.where)) for s in stores)
+    except (ImportError, AttributeError):
+        return False
+
+
+async def _sinks_checked() -> bool:
+    return present(per_item_sinks.SINKS)
 
 
 async def _sessions_checked() -> bool:
-    from server.operations import per_item_sinks
+    from server.operations.registry import OPERATIONS_BY_NAME
 
-    return per_item_sinks.present(per_item_sinks.SESSIONS)
+    ops = (OPERATIONS_BY_NAME.get(name) for name in per_item_sinks.SESSION_OPS)
+    return present(per_item_sinks.SESSIONS) and all(
+        op is not None and op.session_content for op in ops
+    )
 
 
 async def _write_attribution() -> bool:
@@ -302,14 +332,15 @@ register(
 )
 register(
     "sinks_checked",
-    "every cache, receipt and record a content read writes is in this build's sink census, "
-    "whose test holds that each checks the mirror mark",
+    "each cache, receipt and record in this build's sink census checks the mirror mark "
+    "before it writes, as the census test holds",
     _sinks_checked,
 )
 register(
     "sessions_checked",
-    "every session store is in this build's session census, whose test holds that each "
-    "keeps per-item content to the session's reader",
+    "each assistant store in this build's session census checks the mirror mark, and each "
+    "op that stores a conversation's turns is session content, which a client stops "
+    "sending once it saw a mirrored answer",
     _sessions_checked,
 )
 register(
