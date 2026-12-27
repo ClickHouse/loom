@@ -69,6 +69,9 @@ export function keptWarning(answer: unknown, namespace: string, userId?: string)
 export class LoomChatHistory extends BaseListChatMessageHistory {
   lc_namespace = ["loom", "n8n", "history"];
   private readonly scope: { userId?: string; sessionId: string };
+  // The memory saves a turn's messages one at a time, so the history reports its refused saves
+  // once rather than once for each message.
+  private saveRefused = false;
 
   constructor(
     private readonly agent: Agent,
@@ -90,6 +93,15 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   private observed<T>(answer: T): T {
     if (mirrored(answer)) this.reads.protection.protect(this.scope.sessionId);
     return answer;
+  }
+
+  // Whether the conversation is protected, so its turns are neither read nor saved; the refusal
+  // is a use, which is recorded.
+  private refused(): boolean {
+    const { protection } = this.reads;
+    if (!protection.isProtected(this.scope.sessionId)) return false;
+    protection.recordUse(this.scope.sessionId);
+    return true;
   }
 
   private async rows(): Promise<Row[]> {
@@ -123,7 +135,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   async getMessages(): Promise<BaseMessage[]> {
     // A protected conversation's turns are read no more, as they are saved no more; the read
     // that protected it returned what it read, once its mark was recorded.
-    if (this.reads.protection.isProtected(this.scope.sessionId)) {
+    if (this.refused()) {
       this.reads.warn(PROTECTED_MESSAGE, "loadMemoryVariables");
       return [];
     }
@@ -143,8 +155,9 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   }
 
   async addMessage(message: BaseMessage): Promise<void> {
-    if (this.reads.protection.isProtected(this.scope.sessionId)) {
-      this.reads.warn(PROTECTED_MESSAGE, "saveContext");
+    if (this.refused()) {
+      if (!this.saveRefused) this.reads.warn(PROTECTED_MESSAGE, "saveContext");
+      this.saveRefused = true;
       return;
     }
     const stamp = BigInt(Date.now()) * 1_000_000n;

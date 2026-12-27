@@ -932,14 +932,12 @@ async def served_answers[K](
 ) -> dict[K, KeyAnswer]:
     """`answers` of a read of `namespace` at `instants`, once the request's answer is
     marked when one of them serves another principal's per-item row, as a read of the
-    present marks it (`per_item_marks.served`). Where no request holds the mark, such a key
+    present marks it (`per_item_marks.serves`). Where no request holds the mark, such a key
     answers as one that never existed."""
-    rows = [row for a in answers.values() if a.found and (row := a.row) is not None]
-    kept = {id(row) for row in await per_item_marks.served(org, namespace, rows)}
-    return {
-        key: a if not a.found or id(a.row) in kept else _never(instants)
-        for key, a in answers.items()
-    }
+    found = {key: a.row for key, a in answers.items() if a.found}
+    served = await per_item_marks.serves(org, namespace, list(found.values()))
+    hidden = {key for key, keep in zip(found, served, strict=True) if not keep}
+    return {key: _never(instants) if key in hidden else a for key, a in answers.items()}
 
 
 # How a statement of what a namespace can answer for asks for less.

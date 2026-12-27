@@ -244,18 +244,17 @@ test("a conversation whose history read per-item content reads and saves no more
   await memory.loadMemoryVariables({});
   await memory.saveContext({ input: "first" }, { output: "one" });
   assert.equal(calls.filter((call) => call.op === "memory.set").length, 0);
-  assert.deepEqual(warnings, [PROTECTED_MESSAGE, PROTECTED_MESSAGE]);
-  assert.deepEqual(executionLog[1], [
-    "output",
-    "ai_memory",
-    0,
-    [[{ json: { action: "saveContext", warning: PROTECTED_MESSAGE } }]],
+  // The save's human and AI messages are both refused, and the save is reported once.
+  assert.deepEqual(warnings, [PROTECTED_MESSAGE]);
+  assert.deepEqual(executionLog, [
+    ["input", "ai_memory", [[{ json: { action: "saveContext" } }]]],
+    ["output", "ai_memory", 0, [[{ json: { action: "saveContext", warning: PROTECTED_MESSAGE } }]]],
   ]);
   // Loading its history again reads nothing, and says why in the load's log.
   const lists = calls.filter((call) => call.op === "memory.list").length;
   assert.deepEqual((await memory.loadMemoryVariables({})).chat_history, []);
   assert.equal(calls.filter((call) => call.op === "memory.list").length, lists);
-  assert.deepEqual(warnings.slice(2), [PROTECTED_MESSAGE]);
+  assert.deepEqual(warnings.slice(1), [PROTECTED_MESSAGE]);
   const load = [{ json: { action: "loadMemoryVariables", warning: PROTECTED_MESSAGE } }];
   assert.deepEqual(executionLog.slice(-2), [
     ["input", "ai_memory", [[{ json: { action: "loadMemoryVariables" } }]]],
@@ -278,11 +277,15 @@ test("a protected conversation idle past the retention is dropped, and one in us
   const protection = workflowProtection({ getWorkflowStaticData: () => staticData }, () => at);
   protection.protect("a");
   protection.protect("b");
-  // A refused turn of "a" starts its retention again.
+  // A refused turn of "a" records its use, which starts its retention again.
   at = PROTECTION_RETENTION_MS - 1;
   assert.equal(protection.isProtected("a"), true);
+  protection.recordUse("a");
   at = PROTECTION_RETENTION_MS;
   assert.deepEqual([protection.isProtected("a"), protection.isProtected("b")], [true, false]);
+  // A use of a conversation no longer protected protects it no more.
+  protection.recordUse("b");
+  assert.equal(protection.isProtected("b"), false);
   at += PROTECTION_REFRESH_MS;
   protection.protect("a");
   assert.deepEqual(staticData.loomProtectedConversations, { a: at });
@@ -304,10 +307,14 @@ test("a conversation's use is recorded at most once a day, so an execution that 
   });
   const protection = workflowProtection({ getWorkflowStaticData: () => staticData }, () => at);
   assert.equal(protection.isProtected("a"), true);
+  protection.recordUse("a");
   protection.protect("a");
   assert.equal(changed, false);
+  // Asking whether it is protected records nothing.
   at = PROTECTION_REFRESH_MS;
   assert.equal(protection.isProtected("a"), true);
+  assert.equal(changed, false);
+  protection.recordUse("a");
   assert.deepEqual([changed, stored.loomProtectedConversations], [true, { a: at }]);
 });
 

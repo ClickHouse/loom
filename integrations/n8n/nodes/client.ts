@@ -113,9 +113,12 @@ export function mirrored(answer: unknown): boolean {
  * carried `mirrored`: the Loom Chat Memory reads and saves no more turns of one.
  */
 export interface Protection {
-  /** Whether `session` is protected; a protected one is in use, so its use is recorded. */
+  /** Whether `session` is protected. It changes nothing. */
   isProtected(session: string): boolean;
+  /** Protects `session`, where an answer carried `mirrored`; the mark of a protected one is a use. */
   protect(session: string): void;
+  /** Records a use of `session`, a refused read or turn, when it is protected, so it stays protected. */
+  recordUse(session: string): void;
 }
 
 // The workflow's static data key that holds the protected conversations, each with when its use
@@ -161,13 +164,12 @@ export function workflowProtection(
     data[PROTECTED] = { ...current, [session]: at };
   };
   return {
-    isProtected: (session) => {
+    isProtected: (session) => held(now())[session] !== undefined,
+    protect: (session) => hold(session, now()),
+    recordUse: (session) => {
       const at = now();
       const current = held(at);
-      if (current[session] === undefined) return false;
-      hold(session, at, current);
-      return true;
+      if (current[session] !== undefined) hold(session, at, current);
     },
-    protect: (session) => hold(session, now()),
   };
 }

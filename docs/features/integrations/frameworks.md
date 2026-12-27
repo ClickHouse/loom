@@ -287,24 +287,27 @@ user, than the store reads; the write's answer then names where in its
 `user_id`, so an erasure of that user reaches it. An automatic `memory.get`,
 `memory.list` or `memory.bulk_get` at `True` by a token that reads as a person also
 reads the rows that token kept for the person in the namespace, whatever user it names.
-A key held both by the user it names and in a row kept for the person answers once,
-with the named user's row: `memory.get` serves that row whenever it finds one, and
+A key held both by the user it names and in a row kept for the person answers once, with
+the named user's row: `memory.get` serves that row whenever it finds one, and
 `memory.list` lists and counts the key once. A `memory.delete` of the key by that token,
 automatic or not, removes the token's kept row of the key under the same agent and
 session as well as the named user's row. So the LangGraph stores, which read under no
-user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row back at `True` and
-delete it at every setting. Below `True` their reads take no row filed under another
-user than theirs, so they compare the user as well as the namespace; at `True` they
-compare the namespace alone. Those reads need a server of the SDK's release or later: an
-older server reads a kept row only under the person's user, and against it these stores
-at `True` neither read such a save back nor warn of it. A reader that recalls under one
-user reads back only the rows kept under that user, at every setting: the TypeScript
-Strands store searches under its scope's `userId` when it names one, `Session`'s
-`resume()` packs a flush's memories under the session's user when it names one, and
-Mastra reads only the rows of its resource's user. The Python Strands store and Haystack
-compare the namespace alone. A store warns of a save kept in another namespace, or under
-another user than it compares, naming how many rows were kept, each namespace and user
-they were kept under, and the ways forward the answer offers. Python issues
+user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row back at `True`. A
+delete of one key with no read first (the LangGraph stores' `delete`, Agno's
+`delete_user_memory`) removes it at every setting. The OpenAI Agents sessions' pop and
+clear, Agno's clear and the n8n chat memory's clear delete only the rows their reads
+serve, so they remove it at `True` alone. Below `True` their reads take no row filed
+under another user than theirs, so they compare the user as well as the namespace; at
+`True` they compare the namespace alone. Those reads need a server of the SDK's release
+or later: an older server reads a kept row only under the person's user, and against it
+these stores at `True` neither read such a save back nor warn of it. A reader that
+recalls under one user reads back only the rows kept under that user, at every setting:
+the TypeScript Strands store searches under its scope's `userId` when it names one,
+`Session`'s `resume()` packs a flush's memories under the session's user when it names
+one, and Mastra reads only the rows of its resource's user. The Python Strands store and
+Haystack compare the namespace alone. A store warns of a save kept in another namespace,
+or under another user than it compares, naming how many rows were kept, each namespace
+and user they were kept under, and the ways forward the answer offers. Python issues
 `loom.LoomKeptWriteWarning`, a `UserWarning` that names the first line outside the SDK
 that led to the save: yours, or the framework's where the framework calls the store. A
 `SyncAgent` call runs on the agent's own thread, so the thread that made the call raises

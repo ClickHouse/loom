@@ -428,19 +428,23 @@ process, such as the forget step of `memory.set_from_messages`, reaches no kept 
 That get and that delete look the kept row up alone (`get_by_key`'s `own_kept_only`), so
 a row of the user they name never hides it. The term adds only rows the caller wrote,
 filed under its own person, inside the label scope and the token's read scope, so it
-crosses no tenant or user boundary, and it stores nothing: a build without it reads such
-a row only under the person's user, and a store at `true` against it neither reads such a
-save back under another user nor warns of it.
+crosses no tenant or user boundary, and it stores nothing: a build without it reads and
+deletes such a row only under the person's user. A store at `true` against such a build
+neither reads such a save back under another user nor warns of it. During a rolling
+upgrade, a store's delete that such a build serves leaves the kept row, so the store
+reads the row back from a replica that runs the term until it deletes the key again.
 
 A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
 that serves a row of a derived shadow written by another principal, whose label set
 carries items or whose label holds a person's kept entry, marks its answer `mirrored` as
 a read of a mirror does (`label_scope.foreign_per_item`, `per_item_marks.served`,
 `past_time.served_answers`), so a client's session protection stops its automatic
-capture; where no request holds the mark, those rows are left out. That rule marks nothing for a principal's own kept or labelled rows; a read at
-`true` that checks their per-item entries against the mirrors that hold their items is
-marked by that check all the same. Each entry of those reads carries its row's `label`,
-as `memory.get` answers it ([labelled outputs](labels.md#labelled-outputs)).
+capture; where no request holds the mark, those rows are left out. A read at `true` that
+checks a row's per-item entries against the mirrors that hold its items is marked by
+that check, whoever wrote the row; this rule ties the mark to the row served, and marks
+nothing for a principal's own kept or labelled rows. Each entry of those reads carries
+its row's `label`, as `memory.get` answers it ([labelled
+outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

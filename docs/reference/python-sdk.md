@@ -1031,14 +1031,16 @@ documents the caller may read warns once per process with `loom.LoomPerItemWarni
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
 store and `Session`) read back their own rows through it too, but for Haystack's get of
-a document by its URI, at `True` a row kept for the token's person under any user
-included, and warn with `loom.LoomKeptWriteWarning` of a save the answer kept where they
-do not read it back: in another namespace, or under another user than they read under,
-below `True` for the LangGraph, OpenAI Agents and Agno stores and at every setting for
-`Session`'s `resume()`, which packs under the session's user. The warning names the
-first line outside the SDK that led to the save, which a `SyncAgent` raises in the thread
-that made the call once it returns, and the default `warnings` filter shows it once for
-each message and line
+a document by its URI. At `True` the LangGraph store, the OpenAI Agents session and Agno
+also read back a row kept for the token's person under any user.
+
+A store or session warns with `loom.LoomKeptWriteWarning` of a save the answer kept where
+it does not read it back: in another namespace, or under another user than it reads
+under. The LangGraph store, the OpenAI Agents session and Agno compare the user only
+below `True`. `Session` compares the session's user at every setting, since `resume()`
+packs a flush's memories under it. The warning names the first line outside the SDK that
+led to the save, which a `SyncAgent` raises in the thread that made the call once it
+returns, and the default `warnings` filter shows it once for each message and line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each

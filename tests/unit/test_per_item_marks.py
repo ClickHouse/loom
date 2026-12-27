@@ -107,6 +107,8 @@ async def test_a_read_that_cannot_mark_its_answer_leaves_those_rows_out(
     marks.bag = False
     own, foreign = _row(actor=ME), _row()
     assert await per_item_marks.served(ORG, NS, [own, foreign]) == [own]
+    # Which rows stay, by position, for a caller that serves answers rather than the rows.
+    assert await per_item_marks.serves(ORG, NS, [own, foreign]) == [True, False]
 
 
 def _answers(**rows: Any) -> dict[str, KeyAnswer]:
