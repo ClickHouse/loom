@@ -1027,6 +1027,8 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
 class KnowledgeSourceWorkerStoredInput(BaseModel):
     """Read one page of what a claimed source holds: for each copy the host's document
     id, the revision it was uploaded at, its stored hash and whether it is searchable.
+    An email thread written in parts is one item, its first part's, searchable only
+    while every part is, so a page may hold fewer items than the copies it passed.
     With `document_ids` the pages hold the source's copies of those documents and no
     other: a document the source holds no copy of is left out. No document text is
     answered. The claim must be current: 409 CLAIM_LOST otherwise, and for any caller

@@ -15,16 +15,16 @@ the thread window, is written as parts, part 0 at the document's address and par
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import UTC, datetime
+from collections.abc import Collection, Mapping
+from datetime import UTC
 from typing import Annotated, Any, Final, NamedTuple
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
-from server.knowledge.domain.issue_thread import RecordInvalid
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
+from server.knowledge.domain.thread_records import refusal
 
 # The media type a put, or a put_batch entry, sends an email thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.email-thread+json"
@@ -100,8 +100,7 @@ def parse(text: str) -> EmailThreadRecord:
     try:
         return EmailThreadRecord.model_validate_json(text)
     except PydanticValidationError as e:
-        first = e.errors(include_input=False, include_url=False)[0]
-        raise RecordInvalid(".".join(map(str, first["loc"])) or "record") from None
+        raise refusal(e) from None
 
 
 def mailbox_of(record: EmailThreadRecord) -> str:
@@ -157,6 +156,23 @@ def parts_of(metadata: Mapping[str, Any]) -> int:
     return parts if first and type(parts) is int and parts > 0 else 0
 
 
+def later_part(metadata: Mapping[str, Any]) -> bool:
+    """Whether the copy whose metadata is `metadata` holds a part of a thread after its
+    first."""
+    part = metadata.get(PART_KEY)
+    return metadata.get(ITEM_TYPE_KEY) == FORMAT and type(part) is int and part > 0
+
+
+def mailbox_kept(metadata: Mapping[str, Any], removed: Collection[str]) -> dict[str, Any]:
+    """A thread copy's metadata once the participants at the addresses `removed` left it:
+    without its mailbox when that is one of them, as a person erasure of the owner of a
+    mailbox later found to be theirs takes its address with their turns."""
+    mailbox = metadata.get(MAILBOX_KEY)
+    if not (isinstance(mailbox, str) and mailbox and mailbox in removed):
+        return dict(metadata)
+    return {k: v for k, v in metadata.items() if k != MAILBOX_KEY}
+
+
 class Part(NamedTuple):
     """One part of a thread as its copy is written: its record and its composed text."""
 
@@ -165,17 +181,11 @@ class Part(NamedTuple):
 
 
 class Thread(NamedTuple):
-    """A record as its copies are written: the mailbox it names, its parts in order (none
-    when every message is automated mail the composer leaves out), and the automated
-    messages left out."""
+    """A record as its copies are written: the mailbox it names and its parts in order,
+    none when every message is automated mail the composer leaves out."""
 
     mailbox: str
     parts: tuple[Part, ...]
-    automated_left_out: int
-
-    def updated_at(self) -> datetime | None:
-        """When the thread's last message was sent; None for a thread with no part."""
-        return self.parts[-1].composed.item_time if self.parts else None
 
 
 def compose(
@@ -195,7 +205,6 @@ def compose(
     return Thread(
         mailbox=mailbox_of(record),
         parts=tuple(Part(r, mail.compose_thread(r)) for r in threads.records),
-        automated_left_out=threads.automated_left_out,
     )
 
 
@@ -214,9 +223,10 @@ __all__ = [
     "EmailThreadRecord",
     "MailPerson",
     "Part",
-    "RecordInvalid",
     "Thread",
     "compose",
+    "later_part",
+    "mailbox_kept",
     "mailbox_of",
     "messages_of",
     "parse",

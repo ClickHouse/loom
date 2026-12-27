@@ -245,8 +245,9 @@ revision Loom does not hold or whose copy is not searchable, and on a mirrored s
 also one whose `access_checked_at` is older than half the claim's
 `permission_lag_bound_s`: a list older than the bound admits nobody, so an unchanged
 document is put again with its list read anew. Without `document_ids` it pages every
-copy (send each answer's `next` back as `after` until it is empty), which a full turn
-does once to find the copies its listing no longer named.
+copy (send each answer's `next` back as `after` until it is empty, as a page may hold
+no item), which a full turn does once to find the copies its listing no longer named. An
+email thread written in parts is one item, its first part's.
 Skipping what Loom holds saves calls: `put` and `commit` share one bucket per namespace,
 40 calls refilled at one every two seconds by default.
 

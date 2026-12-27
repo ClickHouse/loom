@@ -6,7 +6,8 @@ the next turn uploads it again. The list is the refusal. It is one state row a s
 (`domain.source_exclusions`, `store.source_exclusions`), written under the namespace's
 sources lease like every other write of a source. A document is named by the address of
 the source's copy, so nobody types an upstream id: the op reads the copy, keeps the
-upstream's id and the title beside the address, and retires the copy before it answers.
+upstream's id and the title beside the address, and retires the copy before it answers,
+with the later parts of an email thread whose first part it is.
 
 It serves a source whose copies live in the namespace itself: one assigned to a worker
 subject, and one every reader of the namespace reads; and a mirrored source the sync
@@ -107,11 +108,24 @@ async def retire_held(src: KnowledgeSource, listed: tuple[Exclusion, ...]) -> in
     decided = source_retirements.decided_of(item, src)
     retired = 0
     for page in itertools.batched(uris, source_retirements.ASSIGNED_PAGE):
-        live = await source_retirements.copies_at(item, list(page))
-        if live:
-            await source_retirements.retire_listed(item, live, decided=decided)
-            retired += len(live)
+        live = await _with_parts(src, item, await source_retirements.copies_at(item, list(page)))
+        for held in itertools.batched(live, source_retirements.ASSIGNED_PAGE):
+            await source_retirements.retire_listed(item, list(held), decided=decided)
+            retired += len(held)
     return retired
+
+
+async def _with_parts(src: KnowledgeSource, item: queue.Retirement, live: list[str]) -> list[str]:
+    """`live`, live copies of `src` where `item` retires them, then the live copies of the
+    later parts of each email thread whose first part is among them: an excluded thread
+    is retired whole, as the worker reads none of its document again. Only an assigned
+    source writes a thread."""
+    if not live or not domain.is_assigned(src):
+        return live
+    parts = await source_retirements.later_parts(src, item.home, live)
+    named = set(live)
+    held = await source_retirements.copies_at(item, parts) if parts else []
+    return [*live, *(uri for uri in held if uri not in named)]
 
 
 def _addresses(
@@ -220,11 +234,12 @@ async def handle_knowledge_source_exclude(
             )
         after = exclusions.changed(before or (), copies.values(), remove)
         detail = _encoded(src, after)  # a list past a bound is refused before any write
-        # An excluded copy is deleted: one under legal hold refuses the call, which
-        # writes nothing.
+        # An excluded copy is deleted, an email thread's later parts with it: one under
+        # legal hold refuses the call, which writes nothing.
         item = _retirement(src, domain.home(src)[0]) if copies else None
+        retired = await _with_parts(src, item, list(copies)) if item is not None else []
         if item is not None:
-            await legal_holds.assert_not_held(src.org, item.home, list(copies), verb="delete")
+            await legal_holds.assert_not_held(src.org, item.home, retired, verb="delete")
         if listed.intersection(remove):
             # Before the list is written: a call that fails between the two writes is
             # sent again, and only a list that still holds the entries asks for the
@@ -237,11 +252,10 @@ async def handle_knowledge_source_exclude(
             await store.write(
                 src.org, src.namespace, src.name, source_id=src.source_id, detail=detail
             )
-        retired = list(copies)
-        if item is not None:  # one bulk delete: at most MAX_ADDRESSES copies
-            await source_retirements.retire_listed(
-                item, retired, decided=source_retirements.decided_of(item, src)
-            )
+        if item is not None:
+            decided = source_retirements.decided_of(item, src)
+            for page in itertools.batched(retired, source_retirements.ASSIGNED_PAGE):
+                await source_retirements.retire_listed(item, list(page), decided=decided)
     # A mirrored source's list size is withheld, as list and inspect withhold it.
     shown = source_ops._shown_exclusions(src, after)
     return KnowledgeSourceExcludeOutput(name=src.name, excluded=len(shown), retired=retired)

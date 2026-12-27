@@ -12,16 +12,15 @@ worker would count its document failed.
 
 Part 0 is the copy of the put's document, at its address; part n is at
 `email_thread.part_id(document_id, n)`, declares a `continues` link to the part before
-it, which its derive writes and its retirement retracts, and keeps the document's id, so
-the source's stored copies name the document once for every part. Part 0 records how
-many parts there are: a thread sent again in fewer parts retires the rest, and a first
-part retired as gone or absent takes the later ones with it
-(`source_worker_turns.retire_uris`). The record is never stored, only the composed text
-and its turn map, each part written as a transcript put's is
+it, which its derive writes and its retirement retracts, and keeps the document's id:
+`stored` lists the thread once, searchable only while every part is. Part 0 records how
+many parts there are: a thread sent again in fewer parts retires the rest before any part
+is written, and a first part retired as gone, absent or excluded takes the later ones
+with it (`source_retirements.later_parts`). The record is never stored, only the
+composed text and its turn map, each part written as a transcript put's is
 (`worker_originals.write_discussion`): after the speaker suppression and a person
 erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`. Each
-put counts its outcome in
-`loom.knowledge.mail_threads_total`, never a mailbox.
+put's answer is counted in `loom.knowledge.mail_threads` by its status, never a mailbox.
 """
 
 from __future__ import annotations
@@ -47,12 +46,12 @@ from server.knowledge.domain.email_thread import (
     PART_KEY,
     PARTS_KEY,
     THREAD_KEY,
-    RecordInvalid,
 )
 from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
+from server.knowledge.domain.thread_records import RecordInvalid
 from server.memory.app import labels as write_labels
 from server.observability import metrics
 from server.observability.budget_shape import note_costlier_budget_shape
@@ -85,27 +84,25 @@ async def put(
     derive_counts: dict[str, WriteCounts] = {}
     with turns.derive_counted(turn, derive_counts):
         answer = await _admitted(turn, input, checked, declared, now)
+    # Past a mirror's private scope, which drops every public metric.
+    metrics.record_mail_thread(outcome=answer.status)
     return turns.counted_answer(answer, checked, derive_counts)
 
 
 async def thread_of(
     gate: mail_guard.ThreadGate, text: str, document_id: str
 ) -> email_thread.Thread | Answer:
-    """The record `text` holds, the thread `document_id`, composed once `gate` admits its
-    mailbox; else the answer, counted: `invalid_format` naming the first field the format
-    refuses, or `mailbox_refused` with the rule, before anything of it is composed."""
+    """The record `text` holds, the thread `document_id`, read and composed off the event
+    loop once `gate` admits its mailbox; else the answer: `invalid_format` naming the first
+    field the format refuses, or `mailbox_refused` with the rule, before anything of it is
+    composed."""
     try:
-        record = email_thread.parse(text)
+        record = await asyncio.to_thread(email_thread.parse, text)
     except RecordInvalid as e:
-        return _answered(Answer(status="invalid_format", reason=e.location))
+        return Answer(status="invalid_format", reason=e.location)
     if rule := await gate.rule(email_thread.mailbox_of(record)):
-        return _answered(Answer(status="mailbox_refused", reason=rule))
+        return Answer(status="mailbox_refused", reason=rule)
     return await composed(record, document_id)
-
-
-def _answered(answer: Answer) -> Answer:
-    metrics.record_mail_thread(outcome=answer.status)
-    return answer
 
 
 async def _admitted(
@@ -176,43 +173,48 @@ async def write(
     *,
     op: str = turns.WORKER_PUT,
     unfurl_by: Callable[[], float] | None = None,
+    excluded: frozenset[str] | None = None,
 ) -> Answer:
     """The composed `thread` written by `op` as the copies of `document_id`, part 0 as
-    `copy`, in order, their pages fetched under a put batch's deadline (`unfurl_by`), then
-    the parts an earlier write of it held past its new last retired. The request is held
-    to the op's `email_thread` budget. The answer is the first part's that was neither
-    stored nor unchanged, else `stored` when any part was written and `unchanged` when
-    none was; a thread every message of which is automated mail writes nothing and
-    answers `unchanged`."""
+    `copy`, in order, their pages fetched under a put batch's deadline (`unfurl_by`). The
+    parts an earlier write of it held past its new last are retired first: part 0 then
+    records the new count, so a write cut after it leaves no part the count does not
+    reach. A later part is checked against the source's exclusion list, `excluded` when
+    the caller read it, else read once here. The request is held to the op's
+    `email_thread` budget. The answer is the first part's that was neither stored nor
+    unchanged, else `stored` when any part was written and `unchanged` when none was; a
+    thread every message of which is automated mail writes nothing, retires every part
+    held, and answers `unchanged`."""
     note_costlier_budget_shape(op, EMAIL_THREAD_SHAPE)
     src = turn.src
     before = await _parts_held(src.org, copy.home, copy.uri)
-    discussion: _Write = functools.partial(
-        worker_originals.write_discussion, declared=declared, now=now, op=op, unfurl_by=unfurl_by
-    )
-    statuses = [
-        await _write_part(turn, copy, document_id, thread, n, discussion)
-        for n in range(len(thread.parts))
-    ]
     if len(thread.parts) < before:
         gone = range(len(thread.parts), before)
         await turns.retire_uris(
             turn, [copy_uri(src, email_thread.part_id(document_id, n)) for n in gone]
         )
+    if excluded is None:
+        excluded = await turns.excluded_addresses(turn) if len(thread.parts) > 1 else frozenset()
+    discussion: _Write = functools.partial(
+        worker_originals.write_discussion, declared=declared, now=now, op=op, unfurl_by=unfurl_by
+    )
+    statuses = [
+        await _write_part(turn, copy, document_id, thread, n, discussion, excluded)
+        for n in range(len(thread.parts))
+    ]
     status = next((s for s in statuses if s not in _HELD), None)
     if status is None:
         status = "stored" if "stored" in statuses else "unchanged"
     held = status in _HELD and bool(thread.parts)
-    return _answered(Answer(status=status, source_uri=copy.uri if held else ""))
+    return Answer(status=status, source_uri=copy.uri if held else "")
 
 
 async def _parts_held(org: str, home: str, uri: str) -> int:
-    """How many parts the live first part at `uri` says its thread was written as; 0 for
-    none."""
+    """How many parts the first part at `uri` says its thread was written as, live or
+    deleted: a build that writes no thread retires a first part alone, and its later
+    parts are still the thread's. 0 for none."""
     head = (await document_state.head_facts(org, home, [uri])).get(uri)
-    if head is None or head.deleted:
-        return 0
-    return email_thread.parts_of(head.metadata)
+    return 0 if head is None else email_thread.parts_of(head.metadata)
 
 
 async def _write_part(
@@ -222,17 +224,18 @@ async def _write_part(
     thread: email_thread.Thread,
     n: int,
     discussion: _Write,
+    excluded: frozenset[str],
 ) -> str:
     """Part `n` of `thread` written as its copy, with its turn map: `unchanged` for a later
-    part the exclusion list names, then as `discussion` (`worker_originals.write_discussion`
-    under the thread's write) answers."""
+    part whose address is among `excluded`, then as `discussion`
+    (`worker_originals.write_discussion` under the thread's write) answers."""
     src = turn.src
     part = thread.parts[n]
     composed = part.composed
     own_id = email_thread.part_id(document_id, n)
     address = assigned_uri(src.source_id, own_id)
     uri = copy.uri if n == 0 else copy_uri(src, own_id)
-    if n and await turns.excluded(turn, address):
+    if n and address in excluded:
         await turns.admitted(turn, uri)
         return "unchanged"
     metadata: dict[str, Any] = {

@@ -5,9 +5,11 @@ row whose body column holds the thread's messages. The engine sends it under MED
 only to a server whose claim answer lists FEATURE among its `server_features`, and counts
 it `withheld_n1` otherwise. Nor does it send a thread from a mailbox the claim names
 withheld: it counts that one MAILBOX_REFUSED, as a put the server refuses for its mailbox
-is. The worker composes nothing: the server's mail composer writes the text, a turn per
-message. Of a message's headers only those that mark automated mail leave the worker,
-the ones the composer reads. The record's format:
+is. A table reader asks no directory about a mailbox, so its turn reports each one the
+claim names with no type and no credential reach (`unreported`). The worker composes
+nothing: the server's mail composer writes the text, a turn per message. Of a message's
+headers only those that mark automated mail leave the worker, the ones the composer
+reads. The record's format:
 docs/guides/document-worker-as-a-service.md#shapes.
 """
 
@@ -69,6 +71,20 @@ def text_of(record: dict[str, Any]) -> str:
     return canonical(record).decode()
 
 
+def unreported(mailboxes: Any) -> list[dict[str, str]] | None:
+    """The mailbox evidence of a reader with no directory to ask, a table profile's: each
+    mailbox a claim answer's `mailboxes` names, with neither a type nor a credential's
+    reach, so the source's guard admits one only on a person admin's attestation and
+    acknowledgement. None when the answer names none."""
+    if not isinstance(mailboxes, list):
+        return None
+    return [
+        {"address": one["address"]}
+        for one in mailboxes
+        if isinstance(one, dict) and isinstance(one.get("address"), str)
+    ]
+
+
 def admitted(mailboxes: Any) -> frozenset[str] | None:
     """The mailboxes a claim answer's `mailboxes` names admitted, those it withholds for
     no rule; None when the answer names none, as a source that is no mail source."""
@@ -92,4 +108,5 @@ __all__ = [
     "person",
     "record",
     "text_of",
+    "unreported",
 ]

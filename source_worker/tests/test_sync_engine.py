@@ -537,6 +537,12 @@ class _Upstream:
         # The documents each page says the listing names, when it says.
         self.estimate: int | None = None
 
+    @property
+    def thread_type(self) -> str:
+        """The media type of its documents when they are thread records, as a reader of
+        threads names it (`sync_types.ReadsThreads`)."""
+        return "" if self.mime_type.startswith("text/") else self.mime_type
+
     def revision(self, document_id: str) -> str:
         text = self.documents[document_id].encode(errors="backslashreplace")
         return "r-" + hashlib.sha256(text).hexdigest()[:12]

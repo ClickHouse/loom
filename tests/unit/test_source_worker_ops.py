@@ -2289,6 +2289,9 @@ class _Library:
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
             "content_sha256": row["content_sha256"],
+            # As JSONExtractString and JSONExtractUInt read them: '' and 0 for none.
+            "item_type": str(metadata.get("source_item_type", "")),
+            **{k: v if type(v := metadata.get(k)) is int else 0 for k in ("part", "parts")},
             # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
             # its revision, so a row written alone keeps its chunks.
             "searchable": any(

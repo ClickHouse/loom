@@ -65,7 +65,7 @@ import hashlib
 import logging
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any, Final
@@ -93,6 +93,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerBatchResult,
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
+    KnowledgeSourceWorkerPutOutput,
 )
 from server.knowledge.app import (
     catalog_tags,
@@ -125,6 +126,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocumen
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
+from server.knowledge.domain.thread_records import RecordInvalid
 from server.knowledge.domain.unfurl import Sections, UnfurlConfig
 from server.knowledge.store import sources as store
 from server.memory.app import labels as write_labels
@@ -335,9 +337,13 @@ class _Lane:
         return self._unfurl_by
 
     async def excluded(self, address: str) -> bool:
+        return address in await self.excluded_addresses()
+
+    async def excluded_addresses(self) -> frozenset[str]:
+        """The source's exclusion list, read once for the call."""
         if self._excluded is None:
             self._excluded = await turns.excluded_addresses(self.turn)
-        return address in self._excluded
+        return self._excluded
 
     async def wanted(self) -> card_tags.Wanted:
         if self._wanted is None:
@@ -383,6 +389,9 @@ async def handle_knowledge_source_worker_put_batch(
     for reason, n in lane.withheld_counts().items():
         metrics.record_access_withheld(reason, n)
     answer = lane.output()
+    for entry, result in zip(input.entries, answer.results, strict=True):
+        if entry.mime_type == email_thread.MEDIA_TYPE and result.status != "not_attempted":
+            metrics.record_mail_thread(outcome=result.status)
     statuses = Counter(r.status for r in answer.results)
     failed = [i for i, r in enumerate(answer.results) if r.status == "failed"]
     log.info(
@@ -475,31 +484,21 @@ async def _write_thread(lane: _Lane, p: Planned) -> None:
         access=p.permissions,
     )
     document_id = lane.entries[p.place].document_id
-    op, by = turns.WORKER_PUT_BATCH, lane.unfurl_deadline
+    write: Callable[..., Awaitable[KnowledgeSourceWorkerPutOutput]] = worker_threads.write
     try:
+        if isinstance(p.thread, email_thread.Thread):
+            write = functools.partial(worker_mail.write, excluded=await lane.excluded_addresses())
         with turns.derive_counted(lane.turn, lane.derive_counts):
-            if isinstance(p.thread, email_thread.Thread):
-                answer = await worker_mail.write(
-                    lane.turn,
-                    copy,
-                    document_id,
-                    p.thread,
-                    p.declared,
-                    lane.now,
-                    op=op,
-                    unfurl_by=by,
-                )
-            else:
-                answer = await worker_threads.write(
-                    lane.turn,
-                    copy,
-                    document_id,
-                    p.thread,
-                    p.declared,
-                    lane.now,
-                    op=op,
-                    unfurl_by=by,
-                )
+            answer = await write(
+                lane.turn,
+                copy,
+                document_id,
+                p.thread,
+                p.declared,
+                lane.now,
+                op=turns.WORKER_PUT_BATCH,
+                unfurl_by=lane.unfurl_deadline,
+            )
     except unfurl_app.UnfurlDeferred:
         lane.defer(p.place)
         return
@@ -647,7 +646,7 @@ async def _thread_of(text: str) -> issue_thread.Thread:
     first key the format refused, for one it refuses."""
     try:
         return await worker_threads.composed(text)
-    except issue_thread.RecordInvalid as e:
+    except RecordInvalid as e:
         raise Answered("invalid_format", reason=e.location) from None
 
 

@@ -30,7 +30,10 @@ claim answer does not list `issue_thread_put`, is sent nothing of it, and it cou
 `thread` names the mailbox it was read from, the conversation id and the messages, which
 the server composes a turn per message, only to a server that lists `email_thread_put`.
 A thread from a mailbox the source's guard does not admit is stored nothing of and counts
-`refused["mailbox_refused"]`.
+`refused["mailbox_refused"]`. A push asks no directory about a mailbox, so each session's
+last commit reports every mailbox the source names with neither a type nor a credential's
+reach: the guard admits one once a person admin attests its purpose and owner and
+acknowledges the credential, from the session after the first that reported it.
 
 A turn lasts `turn_ends_in_s` seconds, the server's
 `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
@@ -110,6 +113,9 @@ _ONE_ENTRY = frozenset(
 _COUNTED = frozenset(
     {"too_large", "over_cap", "over_budget", "access_missing", "withheld_n1", "mailbox_refused"}
 )
+# The word of the claim answer that says the server decides a mail source's mailboxes on
+# the evidence a last commit reports.
+_MAIL_SOURCES = "mail_sources"
 # Each shape's media type, and the word of the claim answer that says the server takes it.
 _SHAPES: Mapping[str, tuple[str, str]] = {
     "issue_thread": (ISSUE_THREAD_MEDIA_TYPE, ISSUE_THREAD_PUT),
@@ -285,6 +291,9 @@ class PushSession:
         self._refused: Counter[str] = Counter()
         # The claim answer's `server_features`: the shapes whose records the server takes.
         self._features: frozenset[str] = frozenset()
+        # A mail source's mailboxes, whose evidence the last commit reports; None for a
+        # source that is no mail source, or a server that reads no evidence.
+        self._mailboxes: list[str] | None = None
         self._written = self._unchanged = self._retired = self._absent_held = 0
         self._result: PushResult | None = None
 
@@ -377,6 +386,11 @@ class PushSession:
         self._turn = (str(turn.get("namespace") or ""), str(turn.get("name") or ""))
         self._turn_full = bool(turn.get("full"))
         self._features = frozenset(answer.get("server_features") or ())
+        mailboxes = turn.get("mailboxes")
+        if _MAIL_SOURCES in self._features and isinstance(mailboxes, list):
+            self._mailboxes = [
+                m["address"] for m in mailboxes if isinstance(m, dict) and m.get("address")
+            ]
         if turn.get("access") == "mirrored":
             self._refresh_after_s = int(turn.get("permission_lag_bound_s") or 0) // 2
 
@@ -567,7 +581,8 @@ class PushSession:
         guarded: bool = False,
     ) -> dict[str, Any]:
         """A commit records what was sent, so it is not guarded unless it carries
-        observations that retire copies."""
+        observations that retire copies. The last one reports a mail source's mailboxes,
+        each with neither a type nor a credential's reach: a push reads no directory."""
         self._seq += 1
         body = self._turn_body(
             seq=self._seq,
@@ -579,6 +594,8 @@ class PushSession:
         )
         if absence_checked:
             body["absence_checked"] = True
+        if done and self._mailboxes is not None:
+            body["mailbox_evidence"] = [{"address": a} for a in self._mailboxes]
         answer = await self._call("knowledge.source.worker.commit", body, guarded=guarded)
         self._retired += int(answer.get("retired") or 0)
         self._absent_held = max(self._absent_held, int(answer.get("absent_held") or 0))

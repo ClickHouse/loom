@@ -32,7 +32,10 @@
  * names the mailbox it was read from, the conversation id and the messages, which the server
  * composes a turn per message, only to a server that lists `email_thread_put`. A thread from
  * a mailbox the source's guard does not admit is stored nothing of and counts
- * `refused.mailbox_refused`.
+ * `refused.mailbox_refused`. A push asks no directory about a mailbox, so each session's last
+ * commit reports every mailbox the source names with neither a type nor a credential's reach:
+ * the guard admits one once a person admin attests its purpose and owner and acknowledges the
+ * credential, from the session after the first that reported it.
  *
  * A turn lasts `turn_ends_in_s` seconds, the server's
  * `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
@@ -88,6 +91,9 @@ const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRES
 // none of its kind; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing", "withheld_n1", "mailbox_refused"]);
 // Each shape's media type, and the word of the claim answer that says the server takes it.
+// The word of the claim answer that says the server decides a mail source's mailboxes on the
+// evidence a last commit reports.
+const MAIL_SOURCES = "mail_sources";
 const SHAPES: Record<"issue_thread" | "email_thread", [string, string]> = {
   issue_thread: [ISSUE_THREAD_MEDIA_TYPE, ISSUE_THREAD_PUT],
   email_thread: [EMAIL_THREAD_MEDIA_TYPE, EMAIL_THREAD_PUT],
@@ -272,6 +278,9 @@ export class PushSession {
   private refreshAfterS = 0;
   // The claim answer's `server_features`: the shapes whose records the server takes.
   private features: string[] = [];
+  // A mail source's mailboxes, whose evidence the last commit reports; null for a source that
+  // is no mail source, or a server that reads no evidence.
+  private mailboxes: string[] | null = null;
   private claim = "";
   private keyPrefix = "";
   private turnEndsInS = 0;
@@ -418,6 +427,11 @@ export class PushSession {
     this.turn = [String(turn.namespace ?? ""), String(turn.name ?? "")];
     this.turnFull = Boolean(turn.full);
     this.features = Array.isArray(answer.server_features) ? answer.server_features.map(String) : [];
+    if (this.features.includes(MAIL_SOURCES) && Array.isArray(turn.mailboxes)) {
+      this.mailboxes = (turn.mailboxes as unknown[]).flatMap((m) =>
+        m && typeof m === "object" && (m as Json).address ? [String((m as Json).address)] : [],
+      );
+    }
     if (turn.access === "mirrored") this.refreshAfterS = Math.floor(Number(turn.permission_lag_bound_s ?? 0) / 2);
   }
 
@@ -616,7 +630,8 @@ export class PushSession {
   }
 
   /** A commit records what was sent, so it is not guarded unless it carries observations
-   *  that retire copies. */
+   *  that retire copies. The last one reports a mail source's mailboxes, each with neither a
+   *  type nor a credential's reach: a push reads no directory. */
   private async commit(opts: CommitOptions): Promise<Json> {
     this.seq += 1;
     const body: Json = {
@@ -628,6 +643,9 @@ export class PushSession {
       observations: (opts.observations ?? []).map((id) => ({ document_id: id, kind: "absent" })),
     };
     if (opts.absenceChecked) body.absence_checked = true;
+    if (opts.done && this.mailboxes !== null) {
+      body.mailbox_evidence = this.mailboxes.map((address) => ({ address }));
+    }
     const answer = await this.turnCall("knowledge.source.worker.commit", body, { guarded: opts.guarded ?? false });
     this.retired += Number(answer.retired ?? 0);
     this.absentHeld = Math.max(this.absentHeld, Number(answer.absent_held ?? 0));

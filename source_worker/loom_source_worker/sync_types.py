@@ -43,8 +43,9 @@ ReaderCode = Literal[
     # The row names an object outside the buckets and prefixes its profile allows: no
     # request was made for it.
     "object_outside",
-    # An issue thread's record could not be built: a value it needs is missing, or a
-    # column of its comments or changes is no JSON array of objects (`issue_thread`).
+    # A thread's record could not be built: a value it needs is missing, or a column of
+    # an issue's comments or changes, or of an email thread's messages, is no JSON array
+    # of objects (`issue_thread`, `email_thread`).
     "shape_record_incomplete",
     "shape_column_invalid",
 ]
@@ -524,6 +525,15 @@ class ReadsMailboxes(Protocol):
     source may read."""
 
     async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class ReadsThreads(Protocol):
+    """A reader whose documents are thread records the server composes: `thread_type` is
+    their media type (`issue_thread.MEDIA_TYPE` or `email_thread.MEDIA_TYPE`), '' for a
+    reader of other documents."""
+
+    thread_type: str
 
 
 @runtime_checkable

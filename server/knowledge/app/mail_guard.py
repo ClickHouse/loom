@@ -427,7 +427,8 @@ class ThreadGate:
     def __init__(self, src: KnowledgeSource, detail: Mapping[str, Any]) -> None:
         self._src = src
         self._entries = stored_entries(detail)
-        self._config: tuple[MailConfig | None] | None = None
+        self._card_read = False
+        self._config: MailConfig | None = None  # None too for a source with no mail fields
         self._rules: dict[str, str] = {}
 
     async def rule(self, mailbox: str) -> str:
@@ -437,9 +438,9 @@ class ThreadGate:
         card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
         if (known := self._rules.get(mailbox)) is not None:
             return known
-        if self._config is None:
-            self._config = (stored_config(await _card_mail(self._src)),)
-        (config,) = self._config
+        if not self._card_read:
+            self._config, self._card_read = stored_config(await _card_mail(self._src)), True
+        config = self._config
         if config is None or mailbox not in config.mailboxes:
             rule = rules.MAILBOX_UNNAMED
         else:

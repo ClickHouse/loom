@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loom_source_worker import email_thread, sync
+from loom_source_worker import email_thread, issue_thread, sync
 from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.mapping import definition_digest, load
 from loom_source_worker.mapping_budget import MappingRefused
@@ -20,7 +20,13 @@ from loom_source_worker.readers.mapped import MappedReader
 from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.service_backend import parse_profile
-from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import (
+    ReaderError,
+    ReadsMailboxes,
+    ReadsThreads,
+    ToolDefinition,
+    ToolResult,
+)
 from table_fakes import START_MS, Row, Table, document, secret
 from test_sync_engine import _NO_COUNTS, _ok, _Server, _turn, _Upstream
 from test_table_reader import _pages, _refused, _soon
@@ -499,3 +505,38 @@ async def test_a_batch_carries_at_most_its_bound_of_email_threads() -> None:
     sizes = [len(sent["entries"]) for sent in server.sent("put_batch")]
     assert sizes == [sync.BATCH_THREADS, 1]
     assert report.counts == {**_NO_COUNTS, "listed": many, "uploaded": many}
+
+
+async def test_a_reader_with_no_directory_reports_each_mailbox_unreported(password: Path) -> None:
+    """Fails when a turn of a table profile of email threads, which asks no directory about
+    a mailbox, reports none of the mailboxes its claim names, so the guard would hold each
+    pending for good, or states a type or a credential's reach for one; or when a server
+    that does not read mail sources is sent the evidence."""
+    table = Table([_row()]).reader(parse_profile(json.dumps(_threads(password)).encode()))
+    assert isinstance(table, ReadsThreads) and table.thread_type == email_thread.MEDIA_TYPE
+    assert not isinstance(table, ReadsMailboxes)
+    server, upstream = _mail_turn([email_thread.FEATURE, sync.MAIL_SOURCES])
+
+    await _turn(server, upstream)
+
+    *earlier, last = server.sent("commit")
+    assert last["mailbox_evidence"] == [{"address": HELP}, {"address": SALES}]
+    assert not any("mailbox_evidence" in commit for commit in earlier)
+    server, upstream = _mail_turn([email_thread.FEATURE])
+    await _turn(server, upstream)
+    assert "mailbox_evidence" not in server.sent("commit")[-1]
+
+
+@pytest.mark.parametrize("code", ["shape_record_incomplete", "shape_column_invalid"])
+async def test_a_thread_the_reader_could_not_build_is_withheld_by_its_own_shape(code: str) -> None:
+    """Fails when an email thread the reader could not build is counted `failed` by a
+    server that composes issue threads alone, which reads no reason of an email thread's
+    record."""
+    server, upstream = _mail_turn([issue_thread.FEATURE])
+    upstream.fails["a"] = code
+
+    report = await _turn(server, upstream)
+
+    assert server.sent("put") == []
+    assert report.counts == {**_NO_COUNTS, "listed": 3, "withheld_n1": 3}
+    assert report.failed_reasons == {}

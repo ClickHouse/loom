@@ -3415,13 +3415,17 @@ async def sync_copies(
 
 
 # What a turn reads of a copy: its address, the host's document id and revision its
-# metadata names, and its document hash.
+# metadata names, its document hash, and its item type with the part of a thread it holds
+# and, on a thread's first part, how many parts there are.
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
     "JSONExtractString(metadata, 'source_revision') AS source_revision, "
     "content_sha256, "
-    "JSONExtractString(access_json, 'checked_at') AS access_checked_at"
+    "JSONExtractString(access_json, 'checked_at') AS access_checked_at, "
+    "JSONExtractString(metadata, 'source_item_type') AS item_type, "
+    "JSONExtractUInt(metadata, 'part') AS part, "
+    "JSONExtractUInt(metadata, 'parts') AS parts"
 )
 
 
@@ -3433,6 +3437,9 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
         "access_checked_at": str(row.get("access_checked_at") or ""),
+        "item_type": str(row.get("item_type") or ""),
+        "part": int(row.get("part") or 0),
+        "parts": int(row.get("parts") or 0),
     }
 
 

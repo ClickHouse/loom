@@ -35,13 +35,15 @@ from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.kinds import mail
-from server.knowledge.domain.mail_guard import Facts, MailConfig
+from server.knowledge.domain.mail_guard import Attestation, Facts, MailConfig
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit import test_source_exclusions as exclusions
 from tests.unit import test_source_worker_ops as ops
 from tests.unit import test_source_worker_put_batch as batches
+from tests.unit.test_source_exclusions import copies as copies  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
@@ -162,13 +164,23 @@ def maps(monkeypatch: pytest.MonkeyPatch) -> dict[str, TurnMap]:
 
 
 @pytest.fixture
-def heads(library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The heads of the copies, read from the library as the statement reads them."""
+def heads(library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """The heads of the copies, read from the library as the statement reads them, and
+    the deleted heads a case puts in the dict answered, which the library no longer
+    holds."""
+    deleted: dict[str, dict[str, Any]] = {}
 
     async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, dict[str, Any]]:
-        return {uri: library.docs[uri] for uri in uris if uri in library.docs}
+        live = {uri: library.docs[uri] for uri in uris if uri in library.docs}
+        gone = {
+            uri: {**deleted[uri], "superseded_at": "2026-02-02T00:00:00+00:00"}
+            for uri in uris
+            if uri in deleted
+        }
+        return gone | live
 
     monkeypatch.setattr(documents_repo, "head_facts", head_facts)
+    return deleted
 
 
 def _open(world: ops._World) -> None:
@@ -191,7 +203,7 @@ def test_a_thread_is_composed_a_turn_per_message_with_its_quotes_and_automated_m
     world: ops._World,
     library: ops._Library,
     maps: dict[str, TurnMap],
-    heads: None,
+    heads: dict[str, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a worker's email thread is stored as its JSON, keeps a reply's quote of
@@ -327,7 +339,7 @@ def test_a_mapped_walk_a_table_row_and_a_push_of_one_thread_compose_the_same_cop
     world: ops._World,
     library: ops._Library,
     maps: dict[str, TurnMap],
-    heads: None,
+    heads: dict[str, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the record a mapped reader or a table reader builds of a thread, or the
@@ -364,7 +376,7 @@ def test_a_thread_past_the_message_bound_is_written_in_parts_each_continuing_the
     world: ops._World,
     library: ops._Library,
     maps: dict[str, TurnMap],
-    heads: None,
+    heads: dict[str, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a long thread is cut, its later parts are written at addresses a thread
@@ -412,7 +424,7 @@ def test_a_thread_past_the_message_bound_is_written_in_parts_each_continuing_the
 def test_a_thread_from_a_mailbox_the_guard_does_not_admit_is_refused_and_writes_nothing(
     world: ops._World,
     lane: ops._Library,
-    heads: None,
+    heads: dict[str, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
     boxes: tuple[str, ...],
     persons: set[str],
@@ -429,6 +441,7 @@ def test_a_thread_from_a_mailbox_the_guard_does_not_admit_is_refused_and_writes_
     assert email_thread.PUT_FEATURE in claim.server_features
     answer = ops._put(claim.claim, _thread())
     assert (answer.status, answer.reason, answer.source_uri) == ("mailbox_refused", rule, "")
+    assert rule in rules.PUT_RULES  # the rules the put's `reason` is described by
     answer = batches._batch(claim.claim, _thread(document_id="conv-3"), batches._entry("page-1"))
     assert [(r.status, r.reason) for r in answer.results] == [
         ("mailbox_refused", rule),
@@ -495,7 +508,7 @@ def test_a_put_or_a_batch_that_writes_a_thread_is_held_to_its_budget(
     world: ops._World,
     lane: ops._Library,
     maps: dict[str, TurnMap],
-    heads: None,
+    heads: dict[str, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a put or a batch that writes an email thread is held to a budget that
@@ -542,3 +555,199 @@ def test_the_worker_keeps_the_headers_the_composer_reads(monkeypatch: pytest.Mon
     assert worker.MEDIA_TYPE == email_thread.MEDIA_TYPE
     assert worker.FEATURE == email_thread.PUT_FEATURE
     assert push_session.EMAIL_THREAD_MEDIA_TYPE == email_thread.MEDIA_TYPE
+
+
+def _parts(src: Any, document_id: str, count: int) -> list[str]:
+    """The addresses of the `count` parts of the thread `document_id`."""
+    return [assigned_uri(src.source_id, email_thread.part_id(document_id, n)) for n in range(count)]
+
+
+def test_a_thread_sent_again_shorter_retires_its_extra_parts_before_any_part_is_written(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread sent again in fewer parts, whose write is cut after its first
+    part records the new count, leaves a part past that count that no retirement of the
+    thread reaches."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(45), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 5)
+    assert library.copies(src.source_id) == sorted(uris)
+    write = worker_mail.worker_originals.write_discussion
+
+    async def cut_at_the_second_part(turn: Any, copy: Any, item: Any, **kw: Any) -> Any:
+        if copy.uri == uris[1]:
+            raise RuntimeError("the write was cut")
+        return await write(turn, copy, item, **kw)
+
+    monkeypatch.setattr(worker_mail.worker_originals, "write_discussion", cut_at_the_second_part)
+    with pytest.raises(RuntimeError):
+        ops._put(claim, _thread(_long(25), "conv-2", revision="r2"))
+    assert library.copies(src.source_id) == sorted(uris[:3])
+    assert json.loads(library.docs[uris[0]]["metadata"])["parts"] == 3
+    ops._done(claim, observations=[{"document_id": "conv-2", "kind": "gone"}])
+    assert library.copies(src.source_id) == []
+
+
+def test_a_first_part_already_deleted_still_takes_its_later_parts_when_reported_gone(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread whose first part a build that writes no thread retired alone
+    keeps its later parts once the document is reported gone again."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    first, *later = _parts(src, "conv-2", 3)
+    heads[first] = library.docs.pop(first)  # retired alone
+    assert library.copies(src.source_id) == sorted(later)
+    ops._done(claim, observations=[{"document_id": "conv-2", "kind": "gone"}])
+    assert library.copies(src.source_id) == []
+
+
+def test_a_thread_whose_every_message_is_automated_mail_retires_the_copy_it_held(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread sent again with every message automated mail, which the
+    composer leaves out, writes a copy, answers other than `unchanged` with no address,
+    or keeps the copy an earlier send stored."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread()).status == "stored"
+    automated = {
+        **RECORD,
+        "messages": [
+            {**m, "headers": {"Auto-Submitted": "auto-replied"}} for m in RECORD["messages"]
+        ],
+    }
+    answer = ops._put(claim, _thread(automated, revision="r2"))
+    assert (answer.status, answer.source_uri) == ("unchanged", "")
+    assert library.copies(src.source_id) == []
+
+
+def test_stored_lists_a_thread_once_and_searchable_only_while_every_part_is(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `stored` lists a thread once a part, or lists it searchable while a cut
+    write left a part's chunks unwritten, so the worker would never send it again."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    assert ops._put(claim, _thread(document_id="conv-1")).status == "stored"
+
+    def listed(**fields: Any) -> list[tuple[str, bool]]:
+        return sorted((i.document_id, i.searchable) for i in ops._stored(claim, **fields).items)
+
+    assert listed() == [("conv-1", True), ("conv-2", True)]
+    second = _parts(src, "conv-2", 3)[1]
+    library.chunked = {c for c in library.chunked if c[0] != second}
+    assert listed() == [("conv-1", True), ("conv-2", False)]
+    assert listed(document_ids=["conv-2"]) == [("conv-2", False)]
+    # A page of later parts alone still names where the next page starts.
+    pages, after = [], ""
+    while True:
+        page = ops._stored(claim, after=after, limit=1)
+        pages.extend(i.document_id for i in page.items)
+        if not (after := page.next):
+            break
+    assert sorted(pages) == ["conv-1", "conv-2"]
+
+
+def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    copies: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when excluding a thread by its first part's address leaves a later part live
+    or listed, or when a put or a batch entry of the thread answered before its record is
+    read, as an excluded document's is, is not counted in the thread metric."""
+    src = world.assign()
+    box = _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 3)
+    answer = exclusions._exclude(add=[uris[0]])
+    assert sorted(answer.retired) == sorted(uris)
+    assert lane.copies(src.source_id) == []
+    assert ops._stored(claim).items == []
+    assert ops._put(claim, _thread(_long(23), "conv-2", revision="r2")).status == "unchanged"
+    entry = _thread(_long(23), "conv-2", revision="r3")
+    assert batches._statuses(batches._batch(claim, entry)) == ["unchanged"]
+    assert lane.copies(src.source_id) == []
+    assert box.outcomes == ["stored", "unchanged", "unchanged"]
+
+
+@pytest.mark.parametrize(
+    ("attested", "acknowledged", "rule"),
+    [
+        (True, True, ""),
+        (True, False, "credential_too_wide"),
+        (False, True, "mailbox_evidence_missing"),
+    ],
+)
+def test_a_mailbox_no_directory_reports_is_admitted_on_an_attestation_and_acknowledgement(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    attested: bool,
+    acknowledged: bool,
+    rule: str,
+) -> None:
+    """Fails when a mailbox a table profile's turn or a push session reports as each reads
+    no directory, with neither a type nor a credential's reach, stays pending for good, or
+    is admitted without a person admin's attestation of its purpose and owner and the
+    acknowledgement of the credential."""
+    world.assign()
+    box = _Mail(monkeypatch, HELP)
+    attestation = Attestation("Support desk", "Support team", "2026-01-01T00:00:00+00:00")
+    box.mail = MailConfig(
+        rules.SHAPE,
+        (HELP,),
+        attestations={HELP: attestation} if attested else {},
+        credential_ack=acknowledged,
+    ).as_json()
+    _open(world)
+    first = ops._claim()
+    named = [m.model_dump() for m in first.source.mailboxes]
+    reported = _worker(monkeypatch, "email_thread").unreported(named)
+    assert reported == [{"address": HELP}]  # as a push session's last commit reports it
+    ops._done(first.claim, mailbox_evidence=reported)
+    world.now += timedelta(days=1)
+    answer = ops._put(ops._claim().claim, _thread())
+    if rule:
+        assert (answer.status, answer.reason) == ("mailbox_refused", rule)
+    else:
+        assert answer.status == "stored"

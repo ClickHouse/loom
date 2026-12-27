@@ -106,7 +106,10 @@ its first turn is taken as the body only when that author wrote it: a first comm
 someone else never makes them the issue's author. A participant marked as
 the last editor of a passage another author created (`Participant.edits_unattributed`) has
 no unit of their own there: the source credits the edit to the passage's author, so the
-document is not listed for that edit and is counted under `edits_unattributed`.
+document is not listed for that edit and is counted under `edits_unattributed`. A
+rewrite takes each removed participant off a mail thread's head line of participants,
+name and address, and the copy's `mailbox` metadata with them when the mailbox is their
+address (`email_thread.mailbox_kept`).
 
 The Slack member ids of an email come from the workspaces the namespaces' Slack sources
 read: one `auth.test` a token and one `users.lookupByEmail` a workspace and email, with

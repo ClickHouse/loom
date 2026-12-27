@@ -865,6 +865,33 @@ describe("PushSession", () => {
     expect(result.refused).toEqual({ withheld_n1: 1 });
   });
 
+  // Fails when a session of a mail source, which asks no directory about a mailbox, reports
+  // none of the mailboxes its claim names, states a type or a credential's reach for one,
+  // reports them before its last commit, or sends the evidence to a server that does not
+  // read mail sources.
+  it.each([true, false])("reports each mailbox with no type or reach on its last commit (%s)", async (reads) => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT, ...(reads ? ["mail_sources"] : [])];
+    fake.source = {
+      mailboxes: [
+        { address: "help@example.com", withheld: "" },
+        { address: "sales@example.com", withheld: "mailbox_pending" },
+      ],
+    };
+    await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      return push.finish();
+    });
+    const commits = fake.ops("knowledge.source.worker.commit");
+    const last = commits.at(-1) as Json;
+    expect(commits.slice(0, -1).some((c) => "mailbox_evidence" in c)).toBe(false);
+    if (reads) {
+      expect(last.mailbox_evidence).toEqual([{ address: "help@example.com" }, { address: "sales@example.com" }]);
+    } else {
+      expect("mailbox_evidence" in last).toBe(false);
+    }
+  });
+
   it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {
     const { fake, bot } = harness();
     const text = "x".repeat(70 * 1024);

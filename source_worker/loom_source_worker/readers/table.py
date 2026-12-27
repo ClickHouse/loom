@@ -323,7 +323,22 @@ class _Columns(Strict):
     participants: _Name | None = None
 
 
-class _ThreadColumns(Strict):
+class _ShapeColumns(Strict):
+    """What a profile's `thread` block of either shape holds: the columns its rows' records
+    read besides the document's own, each read as `thread_<key>`, and the media type of
+    the records."""
+
+    # The keys of the block that name no column.
+    _settings: ClassVar[frozenset[str]] = frozenset({"shape"})
+    media_type: ClassVar[str]
+
+    def mapped(self) -> dict[str, str]:
+        """Each mapped column by the name a statement reads it as (`thread_<key>`)."""
+        found = self.model_dump(exclude_none=True, exclude=set(self._settings))
+        return {f"thread_{key}": column for key, column in found.items()}
+
+
+class _ThreadColumns(_ShapeColumns):
     """A profile's `thread` block: each row is an issue thread (`shape: issue_thread`),
     sent as one record the server composes (`issue_thread`), with these columns besides
     the document's own, each read as `thread_<key>`: the issue's number, state and
@@ -331,6 +346,9 @@ class _ThreadColumns(Strict):
     field changes, each a JSON array of the record's objects as text. `event_fields`
     names the fields whose changes the record carries; the others never leave the
     worker."""
+
+    _settings: ClassVar[frozenset[str]] = frozenset({"shape", "event_fields"})
+    media_type: ClassVar[str] = issue_thread.MEDIA_TYPE
 
     shape: Shape
     number: _Name | None = None
@@ -343,27 +361,19 @@ class _ThreadColumns(Strict):
         DEFAULT_EVENT_FIELDS
     )
 
-    def mapped(self) -> dict[str, str]:
-        """Each mapped column by the name a statement reads it as (`thread_<key>`)."""
-        found = self.model_dump(exclude_none=True, exclude={"shape", "event_fields"})
-        return {f"thread_{key}": column for key, column in found.items()}
 
-
-class _EmailThreadColumns(Strict):
+class _EmailThreadColumns(_ShapeColumns):
     """A profile's `thread` block for email threads (`shape: email_thread`): each row is
     one, sent as one record the server composes (`email_thread`), its messages the body
     column's, with these columns besides the document's own, each read as
     `thread_<key>`: the mailbox it was read from and the upstream's conversation id
     (strings)."""
 
+    media_type: ClassVar[str] = email_thread.MEDIA_TYPE
+
     shape: email_thread.Shape
     mailbox: _Name
     conversation_id: _Name | None = None
-
-    def mapped(self) -> dict[str, str]:
-        """Each mapped column by the name a statement reads it as (`thread_<key>`)."""
-        found = self.model_dump(exclude_none=True, exclude={"shape"})
-        return {f"thread_{key}": column for key, column in found.items()}
 
 
 class _Config(Strict):
@@ -1480,6 +1490,8 @@ class TableReader:
         # turn's fetches (`sync_types.Profiled`).
         self.fields_digest = self._profile.digest if self._profile is not None else ""
         self.field_counts = FieldCounts()
+        # The media type of the thread records its rows build (`sync_types.ReadsThreads`).
+        self.thread_type = config.thread.media_type if config.thread is not None else ""
 
     @property
     def kit(self) -> KitResult | None:

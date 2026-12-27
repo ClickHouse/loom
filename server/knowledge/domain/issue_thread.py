@@ -36,6 +36,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
 )
 from server.knowledge.domain.source_fields import stored_link
+from server.knowledge.domain.thread_records import refusal
 
 # The media type a put, or a put_batch entry, sends an issue thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.issue-thread+json"
@@ -48,8 +49,6 @@ PUT_FEATURE: Final = "issue_thread_put"
 # once every live process runs it, as an older build refuses the record as invalid input.
 ISSUE_THREAD_SHAPE_MIGRATION: Final = 481
 
-# The characters of each key a refusal's dotted path names: a key is the sender's.
-_PATH_KEY_CHARS: Final = 64
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+")
 _EMAIL_CHARS: Final = 320
 
@@ -148,23 +147,12 @@ class IssueThreadRecord(_Record):
     events: list[IssueThreadEvent] = Field(default_factory=list, fail_fast=True)
 
 
-class RecordInvalid(ValueError):
-    """A record the format refuses. `location` names the first field that breaks it, as a
-    dotted path of keys each cut to `_PATH_KEY_CHARS`, never a value."""
-
-    def __init__(self, location: str) -> None:
-        super().__init__(location)
-        self.location = location
-
-
 def parse(text: str) -> IssueThreadRecord:
     """The record `text` holds; RecordInvalid naming the first field the format refuses."""
     try:
         return IssueThreadRecord.model_validate_json(text)
     except PydanticValidationError as e:
-        first = e.errors(include_input=False, include_url=False)[0]
-        path = ".".join(str(key)[:_PATH_KEY_CHARS] for key in first["loc"])
-        raise RecordInvalid(path or "record") from None
+        raise refusal(e) from None
 
 
 def record_of(model: IssueThreadRecord) -> IssueRecord:
@@ -260,7 +248,6 @@ __all__ = [
     "IssueThreadComment",
     "IssueThreadEvent",
     "IssueThreadRecord",
-    "RecordInvalid",
     "Thread",
     "ThreadPerson",
     "compose",

@@ -984,6 +984,39 @@ async def test_an_email_thread_is_withheld_from_a_server_that_composes_issues_al
     assert sent == ["eng-7"] and result.refused == {"withheld_n1": 1}
 
 
+@pytest.mark.parametrize("reads_evidence", [True, False])
+async def test_the_last_commit_reports_each_mailbox_with_no_type_or_reach(
+    reads_evidence: bool,
+) -> None:
+    """Fails when a session of a mail source, which asks no directory about a mailbox,
+    reports none of the mailboxes its claim names, so the guard would hold each pending
+    for good, states a type or a credential's reach for one, reports them before its last
+    commit, or sends the evidence to a server that does not read mail sources."""
+    fake = FakeTurn()
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT]
+    if reads_evidence:
+        fake.features.append("mail_sources")
+    fake.source = {
+        "mailboxes": [
+            {"address": "help@example.com", "withheld": ""},
+            {"address": "sales@example.com", "withheld": "mailbox_pending"},
+        ]
+    }
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="mail") as push:
+        await push.put(_email("conv-1"))
+        await push.finish()
+    *earlier, last = fake.ops("knowledge.source.worker.commit")
+    assert not any("mailbox_evidence" in commit for commit in earlier)
+    if reads_evidence:
+        assert last["mailbox_evidence"] == [
+            {"address": "help@example.com"},
+            {"address": "sales@example.com"},
+        ]
+    else:
+        assert "mailbox_evidence" not in last
+
+
 async def test_a_document_is_put_once_a_session() -> None:
     agent = await _agent(FakeTurn())
     async with PushSession(agent, namespace="docs", source="pages") as push:

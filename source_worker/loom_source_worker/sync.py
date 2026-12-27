@@ -286,6 +286,7 @@ from .sync_types import (
     ReaderCode,
     ReaderError,
     ReadsMailboxes,
+    ReadsThreads,
     RemovalNeedsProof,
     ReportsContract,
     ReportsOptions,
@@ -376,7 +377,7 @@ CONSECUTIVE_TRANSIENT_MAX = 3
 FOLLOW_UP_FAILED = "follow_up_failed"
 # The reason of a document whose text is not UTF-8.
 INVALID_TEXT = "invalid_text"
-# The codes of an issue thread's record the reader could not build.
+# The codes of a thread's record the reader could not build.
 _SHAPE_CODES: Final[frozenset[ReaderCode]] = frozenset(
     {"shape_record_incomplete", "shape_column_invalid"}
 )
@@ -1207,11 +1208,16 @@ class _Turn(_Paced):
         self._dates = PUT_DATES in features
         # Whether the server takes a put of a file.
         self._originals = ORIGINALS in features
-        # Whether the server composes an issue thread's record, and an email thread's;
-        # and the mailboxes whose threads it may store.
-        self._threads = issue_thread.FEATURE in features
-        self._email_threads = email_thread.FEATURE in features
-        self._admitted = email_thread.admitted(source.get("mailboxes")) or frozenset()
+        # Whether the server composes each shape's record, by its media type; the media
+        # type of the bound reader's records; and the mailboxes the claim names, and of
+        # them those whose threads the server may store.
+        self._composes = {
+            issue_thread.MEDIA_TYPE: issue_thread.FEATURE in features,
+            email_thread.MEDIA_TYPE: email_thread.FEATURE in features,
+        }
+        self._thread_type = ""
+        self._mailboxes_named = source.get("mailboxes")
+        self._admitted = email_thread.admitted(self._mailboxes_named) or frozenset()
         # Whether the uploads go in batches: true until a server answers put_batch as an
         # op it does not serve, or the turn binds a reader of files.
         self._batching = PUT_BATCH in features
@@ -1256,9 +1262,9 @@ class _Turn(_Paced):
         # Whether the server stores a declared contract, and the one the last commit sends.
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
-        # A mail source's turn names its mailboxes; the last commit carries what a reader
-        # of mailbox evidence reports of each.
-        self._mail = MAIL_SOURCES in features and isinstance(source.get("mailboxes"), list)
+        # A mail source's turn names its mailboxes; the last commit carries what the
+        # reader reports of each.
+        self._mail = MAIL_SOURCES in features and isinstance(self._mailboxes_named, list)
         self._mailbox_evidence: list[dict[str, Any]] | None = None
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
@@ -1412,6 +1418,8 @@ class _Turn(_Paced):
         self._absence_retires = reader.absence_retires and self._removes(COMPLETE_ENUMERATION)
         if isinstance(reader, FollowsMoves) and reader.follows_moves():
             self._mover = reader
+        if isinstance(reader, ReadsThreads):
+            self._thread_type = reader.thread_type
         if self._absence_retires and isinstance(reader, ConfirmsAbsence):
             self._confirms = reader
         self._paced = reader if isinstance(reader, Paced) else None
@@ -1443,12 +1451,16 @@ class _Turn(_Paced):
         return await self._sync(reader)
 
     async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
-        """The evidence of a mail source's mailboxes, as the reader reports it. A reader
-        that cannot read mailbox evidence reports none, so the server keeps each mailbox
-        pending rather than unmapped by a mapping it does not have. The turn's deadline
-        reached while the share holds a call back fails the read as a `timeout`, which
-        ends the turn."""
+        """The evidence of a mail source's mailboxes, as the reader reports it. A reader of
+        email threads with no directory to ask, a table profile's, reports each mailbox the
+        claim names with neither a type nor a credential's reach (`email_thread.unreported`).
+        Any other reader that cannot read mailbox evidence reports none, so the server keeps
+        each mailbox pending rather than unmapped by a mapping it does not have. The turn's
+        deadline reached while the share holds a call back fails the read as a `timeout`,
+        which ends the turn."""
         if not isinstance(reader, ReadsMailboxes):
+            if self._thread_type == email_thread.MEDIA_TYPE:
+                return email_thread.unreported(self._mailboxes_named)
             return None
         try:
             return await reader.mailbox_evidence(deadline=self._deadline)
@@ -2139,8 +2151,9 @@ class _Turn(_Paced):
                 # Nothing of the record leaves: the copy it holds stays as it is.
                 self._profile_refused += 1
                 return "", moved
-            if e.code in _SHAPE_CODES and not self._threads:
-                # A server that composes no record takes no reason of one either.
+            if e.code in _SHAPE_CODES and not self._composes.get(self._thread_type, False):
+                # A server that composes no record of the reader's shape takes no reason of
+                # one either.
                 counts["withheld_n1"] += 1
                 return "", moved
             # A follow-up's failure says nothing of the document itself.
@@ -2211,10 +2224,8 @@ class _Turn(_Paced):
             counts["unchanged"] += 1
             self._moved(retires, "unchanged")
             return
-        if (
-            (document.access is not None and not self._lists)
-            or (document.mime_type == issue_thread.MEDIA_TYPE and not self._threads)
-            or (document.mime_type == email_thread.MEDIA_TYPE and not self._email_threads)
+        if (document.access is not None and not self._lists) or not self._composes.get(
+            document.mime_type, True
         ):
             counts["withheld_n1"] += 1
             return

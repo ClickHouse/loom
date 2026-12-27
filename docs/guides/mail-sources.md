@@ -117,8 +117,14 @@ mailbox the mapping names at every pass, withheld or not, so a pending mailbox's
 arrives, and sends no thread from a mailbox the claim withholds. The turn's last commit
 reports the evidence
 (`mailbox_evidence`). A mapped reader whose mapping has no `mailboxes` block reports none
-of them, so each is `mailbox_unmapped`; a reader that reads no mailbox evidence, such as a
-table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence
+of them, so each is `mailbox_unmapped`. A table profile and a push session read no
+directory: each reports every mailbox the claim names with no type and no credential
+reach, so the guard admits one only once a person holding admin on the namespace
+acknowledges the credential and attests the mailbox
+([Attestations and the acknowledgement](#attestations-and-the-acknowledgement)); until
+then it is withheld `mailbox_refused:credential_too_wide`, then
+`mailbox_refused:mailbox_evidence_missing`. A push session reports them on its last
+commit, so its threads are taken from the session after. An evidence
 read that fails for every mailbox at once (a timeout, a rate limit, a tool whose
 definition changed) ends the turn with its error before any document is read, and the
 server keeps the evidence it holds. A turn that ends `access_revoked` stores no evidence:
@@ -139,6 +145,11 @@ a row whose body column holds the messages, and a push session takes it as
 message, quoted history and signatures left out, automated mail left out and counted, and
 a long thread continued in parts, each citing the part before it.
 
+Each sender and visible recipient is a participant of the thread's turn map by email, so a
+person erasure by address takes their messages' words, their name and address on the
+thread's head line, and, when the mailbox turns out to be theirs, the copy's `mailbox`
+([speaker erasure](../architecture/speaker-erasure.md)).
+
 Each put checks the thread's mailbox before anything of it is composed, as the claim
 decides it, on the evidence the source holds and on the person stores read again: a
 thread from a mailbox the source does not name answers `mailbox_refused` with the rule
@@ -149,7 +160,8 @@ every live process composes email threads: until then the claim does not list
 `email_thread_put`, the worker counts each thread `withheld_n1`, and a put of one answers
 503 `OVERLOADED` (`rollout_incomplete`).
 
-The metric `loom.knowledge.mail_threads` counts each thread put by `outcome`: `written`,
+The metric `loom.knowledge.mail_threads` counts each thread put, and each `put_batch`
+entry of one, by `outcome`: `written`,
 `unchanged`, `mailbox_refused`, `invalid_format` or another put status. It names no
 mailbox, org or namespace.
 

@@ -2266,18 +2266,22 @@ none. A thread of more messages than `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MA
 messages span more than `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS`, is written in parts:
 part 0 is the document's copy and part n is the copy of `<document_id>#part-<n>`, titled
 `<title> (part <n+1>)`, which declares a `continues` link to the part before it. Every
-part keeps the document's id, so `stored` lists the document once. A thread sent again
-in fewer parts retires the parts past its end, and a document reported gone or absent
-retires every part. A thread whose every message is automated mail writes nothing and
-answers `unchanged`.
+part keeps the document's id, and `stored` lists the thread once, as its first part,
+searchable only while every part is. A thread sent again in fewer parts retires the parts
+past its end before it writes any part, and a document reported gone or absent, or
+excluded, retires every part. A thread whose every message is automated mail writes
+nothing, retires every part an earlier put wrote, and answers `unchanged`.
 
 The mailbox is checked before the thread is composed. A thread from a
 mailbox the source does not name, or one the [personal-mailbox guard](mail-sources.md#the-rules)
 holds pending or refuses, answers `mailbox_refused` with the rule as `reason`
 (`mailbox_unnamed`, `mailbox_pending`, `mailbox_unmapped` or a refused rule) and writes
 nothing; the turn and a push session count it `mailbox_refused`. A turn sends no thread
-from a mailbox its claim names withheld, and counts it so. A record the format refuses
-answers `invalid_format` as an issue thread's does.
+from a mailbox its claim names withheld, and counts it so. A table profile and a push
+session ask no directory, so they report each mailbox with no type and no credential
+reach, and their threads are taken only once a person attests the mailbox and
+acknowledges the credential ([evidence from the worker](mail-sources.md#evidence-from-the-worker)).
+A record the format refuses answers `invalid_format` as an issue thread's does.
 
 A mapping's `fetch.thread` block of `shape: email_thread` names the mailbox, as a literal
 `mailbox` or a `mailbox_path`, the `conversation_id_path`, and the `messages` list:

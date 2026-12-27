@@ -40,6 +40,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
     document_removals,
+    document_state,
     legal_holds,
     mirrors,
     org_identity,
@@ -50,10 +51,12 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import RESTORE_WINDOW
+from server.knowledge.domain import email_thread
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
     assigned_prefix,
+    copy_uri,
     decode_assigned_source,
     stated_bound_s,
 )
@@ -67,6 +70,7 @@ from server.knowledge.domain.removals import (
     record_doc_id,
 )
 from server.knowledge.domain.source_controls import Change, decode_change, new_pass_id
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -889,7 +893,7 @@ async def retire_listed(
     deferral. True once every copy is settled, retired or kept under a hold this call
     read; False when the holds cannot be read or a hold refuses the delete, which keeps
     copies with no deferral: a caller whose copies have no queue entry refuses its own
-    call then, so that it is sent again (`source_worker_turns._retire_uris`)."""
+    call then, so that it is sent again (`source_worker_turns.retire_uris`)."""
     try:
         held = await legal_holds.held_documents(item.org, item.home, uris)
     except HoldsUnreadable as e:
@@ -1075,6 +1079,22 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
     with sequential_reads():  # a replica behind an upload would say not held
         held = await store.assigned_held(item.org, item.home, item.source_id, uris)
     return sorted({*owed, *held})
+
+
+async def later_parts(src: KnowledgeSource, home: str, uris: Sequence[str]) -> list[str]:
+    """The addresses of the later parts of each email thread of the assigned source `src`
+    whose first part's copy, live or deleted, is at one of `uris` in `home`
+    (`email_thread.parts_of`): a build that writes no thread retires a first part alone,
+    and its later parts are still the thread's. One read of the heads at `uris`."""
+    parts: list[str] = []
+    for head in (await document_state.head_facts(src.org, home, uris)).values():
+        document_id = head.metadata.get(DOCUMENT_ID_KEY)
+        if isinstance(document_id, str):
+            parts.extend(
+                copy_uri(src, email_thread.part_id(document_id, n))
+                for n in range(1, email_thread.parts_of(head.metadata))
+            )
+    return parts
 
 
 def _aged(item: queue.Retirement) -> bool:

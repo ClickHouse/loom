@@ -56,8 +56,12 @@ _READ, _WRITE = exclusion_store.read, exclusion_store.write
 
 @pytest.fixture
 def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one read of the op that the turn ops' fakes lack: the live copies at named
-    addresses that are one source's own, each with its title and the upstream's id."""
+    """The reads of the op that the turn ops' fakes lack: the live copies at named
+    addresses that are one source's own, each with its title and the upstream's id, and
+    their heads, where an email thread's first part says how many parts it has."""
+
+    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, dict[str, Any]]:
+        return {uri: library.docs[uri] for uri in uris if uri in library.docs}
 
     async def copies_named(
         org: str, namespace: str, uris: list[str], *, tag: str = "", prefix: str = ""
@@ -78,6 +82,7 @@ def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyP
     world.copies_named = copies_named  # type: ignore[attr-defined]
     monkeypatch.setattr(app, "source_store", world)
     monkeypatch.setattr(mirrors, "live_mirror", no_mirror)
+    monkeypatch.setattr(documents_repo, "head_facts", head_facts)
 
 
 def _host(*roles: str) -> Any:

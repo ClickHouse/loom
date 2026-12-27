@@ -671,6 +671,15 @@ class MappedReader:
         # the turn's fetches (`sync_types.Profiled`).
         self.fields_digest = self._profile.digest if self._profile is not None else ""
         self.field_counts = FieldCounts()
+        # The media type of the thread records its fetch builds (`sync_types.ReadsThreads`).
+        thread = mapping.fetch.thread
+        self.thread_type = (
+            ""
+            if thread is None
+            else email_thread.MEDIA_TYPE
+            if isinstance(thread, EmailThread)
+            else issue_thread.MEDIA_TYPE
+        )
 
     async def _call(
         self,
