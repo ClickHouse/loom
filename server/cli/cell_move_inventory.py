@@ -1,41 +1,13 @@
-"""Every table of a cell's two stores, classed for `loom cell move`
-(docs/architecture/cells.md, "Moving an org"): how the move treats an org X's rows there,
-and how it finds them. `tests/unit/test_cell_move_inventory.py` holds the lists to the
-Postgres migrations and to `schemas/schema.sql`, so a new table fails until it is classed
-here.
+"""Every table of a cell's two stores, classed for `loom cell move`: how the move treats
+an org X's rows there and how it finds them. docs/architecture/cells.md, "Precopy", says
+what a move does in each class and why. `tests/unit/test_cell_move_inventory.py` holds the
+lists to the Postgres migrations and to `schemas/schema.sql`, so a new table fails until
+it is classed here.
 
-The classes, and what a move does with X's rows in each:
-
-- `fenced`: copied by every precopy pass and by the delta (Postgres: every org table the
-  move's fence guards; ClickHouse: every org table whose writers wait for their insert).
-- `revocation`: a narrowing write's table, copied by precopy and merged at the last pass.
-- `window`: replay and erasure ledgers, copied in the delta alone, by org unit.
-- `predicate`: revoked tokens, found by subject and key, copied at the last pass.
-- `unfenced`: a ClickHouse table some writer sends without waiting for the insert, or a
-  log; no constraint can guard it, so precopy and the last pass copy it.
-- `mv` and `refresh`: a ClickHouse view's target, copied with its source (`refresh`: by
-  the clock rule).
-- `drained`: deliveries and outboxes, drained at C1 before the delta, never copied.
-- `kept`: what each cell keeps for itself (`audit_log`), never copied or deleted by a move.
-- `scim`, `coord`, `cache`, `cell`, `move`, `rebuilt`, `derived`, `empty`: never copied:
-  a cell's own SCIM people, leases and claims, caches, its own state, the move's own
-  records, a target C2 rebuilds, counts C2's triggers keep, and tables that hold no row
-  wherever a move opens.
-- `registry`: `loom.orgs`, never copied: the mover writes X's row at C2 under C2's own
-  change_seq after the flip begins, and a copy would land C1's seq there.
-- `refused`: tables whose rows stop a move at `plan`.
-
-A table's `rule` names how its copy differs from a plain one. `staged`: a view's source
-or target, copied into a staging table and moved into place by partition, so the target's
-views do not fire again. The rest name a rule this build does not carry yet: re-sealing
-values sealed under a cell's root, object locations, the journal's partitions, and the
-clock rule of a refreshable view's target (`refresh`), whose `APPEND` refresh folds only
-rows past a high-water mark the target keeps, which the copied sources' rows, written
-earlier at the source, fall below, and a security mirror's rows (`mirror`), which only its
-head's deliveries write: the mirror guard refuses any other writer. `plan` and `precopy`
-refuse an org with rows there, naming the table, so nothing is copied that the target
-could not serve, and a move's clear deletes the org's rows there as in every copied table
-but a mirror.
+A table's `rule` names how its copy differs from a plain one: `staged`, a view's source or
+target, moves into place by partition so the target's views do not fire again. The other
+rules are not carried by this build, so `plan` and `precopy` refuse an org with rows
+there, naming the table.
 """
 
 from __future__ import annotations

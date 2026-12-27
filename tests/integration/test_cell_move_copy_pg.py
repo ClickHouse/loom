@@ -22,12 +22,12 @@ from typing import Any
 
 import pytest
 
-from server.cli import cell_move_copy as copy
+from server.cli import cell_move_copy
 from server.core import cell_triggers, pg
 from server.core.schema import pg_migrate
 from tests.integration._pg_database import create_database, drop_database
 
-MOVE = copy.Move("a" * 32, "b" * 32, "x")
+MOVE = cell_move_copy.Move("a" * 32, "b" * 32, "x")
 _LOOM = {"loom.tenancy_checked": "on", "default_transaction_isolation": "read committed"}
 _PROBES = (
     'CREATE TABLE loom.move_probe (org text COLLATE "C" NOT NULL, namespace text '
@@ -65,7 +65,7 @@ async def _database(
                 await conn.close()
 
         await pg_migrate.migrate(connect=_connect)
-        conn = await asyncpg.connect(dsn, server_settings={**_LOOM, **copy.TEXT_SETTINGS})
+        conn = await asyncpg.connect(dsn, server_settings={**_LOOM, **cell_move_copy.TEXT_SETTINGS})
         await pg.init_connection(conn)
         try:
             for sql in _PROBES:
@@ -137,19 +137,21 @@ async def _rows(conn: Any, table: str, org: str) -> list[tuple[Any, ...]]:
 
 
 async def _copy_all(source: Any, target: Any, fmt: str) -> int:
-    probe = await copy.pg_table(source, target, "move_probe")
-    parent = await copy.pg_table(source, target, "move_parent", ["move_child"])
+    probe = await cell_move_copy.pg_table(source, target, "move_probe")
+    parent = await cell_move_copy.pg_table(source, target, "move_parent", ["move_child"])
     assert probe.by_namespace and not parent.by_namespace
     assert probe.order == ('"org" COLLATE "C"', '"namespace" COLLATE "C"', '"id"')
-    units = await copy.copy_pg_table(source, target, MOVE, probe, fmt=fmt)
-    return units + await copy.copy_pg_table(source, target, MOVE, parent, fmt=fmt)
+    units = await cell_move_copy.copy_pg_table(source, target, MOVE, probe, fmt=fmt)
+    return units + await cell_move_copy.copy_pg_table(source, target, MOVE, parent, fmt=fmt)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fmt", ["binary", "text"])
 async def test_a_unit_lands_as_the_source_holds_it_and_is_recorded(fmt: str) -> None:
     async with _cells() as (source, target):
-        if fmt == "binary" and await copy.pg_major(source) != await copy.pg_major(target):
+        if fmt == "binary" and await cell_move_copy.pg_major(
+            source
+        ) != await cell_move_copy.pg_major(target):
             pytest.skip("the binary format is for equal majors")
         await _fill(source)
         assert await _copy_all(source, target, fmt) == 3
@@ -194,8 +196,8 @@ async def test_a_unit_lands_as_the_source_holds_it_and_is_recorded(fmt: str) -> 
 async def test_a_value_the_target_writes_back_differently_fails_the_unit_closed() -> None:
     async with _cells() as (source, target):
         await _fill(source)
-        probe = await copy.pg_table(source, target, "move_probe")
-        first = await copy.copy_pg_unit(source, target, MOVE, probe, "a", fmt="text")
+        probe = await cell_move_copy.pg_table(source, target, "move_probe")
+        first = await cell_move_copy.copy_pg_unit(source, target, MOVE, probe, "a", fmt="text")
         before = await _rows(target, "move_probe", "x")
         await target.execute(
             "CREATE FUNCTION loom.move_probe_skew() RETURNS trigger LANGUAGE plpgsql AS "
@@ -206,8 +208,8 @@ async def test_a_value_the_target_writes_back_differently_fails_the_unit_closed(
             "FOR EACH ROW EXECUTE FUNCTION loom.move_probe_skew()"
         )
         await source.execute("UPDATE loom.move_probe SET ratio = 7 WHERE org = 'x'")
-        with pytest.raises(copy.CopyFailed, match="loom.move_probe"):
-            await copy.copy_pg_unit(source, target, MOVE, probe, "a", fmt="text")
+        with pytest.raises(cell_move_copy.CopyFailed, match="loom.move_probe"):
+            await cell_move_copy.copy_pg_unit(source, target, MOVE, probe, "a", fmt="text")
         # Every attempt rolled back: the rows and the record are the first copy's.
         assert await _rows(target, "move_probe", "x") == before
         recorded = await target.fetchval(
@@ -221,9 +223,9 @@ async def test_cells_of_two_default_collations_stream_a_text_key_in_one_order() 
     async with _cells(("en_US.utf8", "C")) as (source, target):
         for k in ("a", "B", "b", "_z"):
             await source.execute("INSERT INTO loom.move_keyed VALUES ('x', $1)", k)
-        keyed = await copy.pg_table(source, target, "move_keyed")
+        keyed = await cell_move_copy.pg_table(source, target, "move_keyed")
         assert keyed.order == ('"org" COLLATE "C"', '"k" COLLATE "C"')
-        await copy.copy_pg_unit(source, target, MOVE, keyed, "", fmt="text")
+        await cell_move_copy.copy_pg_unit(source, target, MOVE, keyed, "", fmt="text")
         both = [
             await c.fetch("SELECT k FROM loom.move_keyed WHERE org = 'x' ORDER BY k COLLATE \"C\"")
             for c in (source, target)
@@ -232,8 +234,8 @@ async def test_cells_of_two_default_collations_stream_a_text_key_in_one_order() 
         # Each database's own order streams the rows differently, and the unit never
         # verifies.
         own = dataclasses.replace(keyed, order=('"org"', '"k"'))
-        with pytest.raises(copy.CopyFailed, match="loom.move_keyed"):
-            await copy.copy_pg_unit(source, target, MOVE, own, "", fmt="text")
+        with pytest.raises(cell_move_copy.CopyFailed, match="loom.move_keyed"):
+            await cell_move_copy.copy_pg_unit(source, target, MOVE, own, "", fmt="text")
 
 
 @pytest.mark.asyncio
@@ -256,8 +258,8 @@ async def test_the_first_pass_clear_deletes_the_orgs_rows_in_batches() -> None:
         await target.execute(
             "INSERT INTO loom.move_probe (org, namespace, id) VALUES ('y', 'a', 1)"
         )
-        assert await copy.clear_pg(target, MOVE, "move_probe", batch=2) == 6
-        assert await copy.clear_pg(target, MOVE, "move_parent", batch=1) == 2
+        assert await cell_move_copy.clear_pg(target, MOVE, "move_probe", batch=2) == 6
+        assert await cell_move_copy.clear_pg(target, MOVE, "move_parent", batch=1) == 2
         for table in ("move_probe", "move_parent", "move_child"):
             assert await _rows(target, table, "x") == []
         assert len(await _rows(target, "move_probe", "y")) == 1

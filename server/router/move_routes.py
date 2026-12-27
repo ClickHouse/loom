@@ -5,16 +5,16 @@ router's operator credential, which `loom cell move` holds:
 - `GET /cells/v1/operator/moves?org=`: the moves, newest first;
 - `GET /cells/v1/operator/moves/check?org=&from_cell=&to_cell=`: what a move of the org
   between the two cells finds (`moves.check`): the org's state and cell, each cell's state
-  and deployment id, and the org's move that has not ended;
+  and deployment id, the org's move that has not ended, and what an open would refuse;
 - `GET /cells/v1/operator/moves/<move>`: one move's row;
 - `POST .../moves/<move>/owner`: a takeover (`expected_owner`, `owner`);
 - `POST .../moves/<move>/waited`: the owners the current one outlasted (`owner`, `handled`);
 - `POST .../moves/<move>/abort` and `.../release`: an open move aborted, then its cells
   freed (`owner`).
 
-`owner` is `{"owner": <32 hex>, "kind": "run" | "abort", "process": <identity>}`. A refusal
-answers 409 `MOVE_REFUSED` with the reason, a move the directory does not hold 404
-`NO_SUCH_MOVE`, and an unreadable directory 503.
+`owner` is `{"owner": <32 hex>, "kind": "run" | "abort", "process": <participant tag>}`.
+A refusal answers 409 `MOVE_REFUSED` with the reason, a move the directory does not hold
+404 `NO_SUCH_MOVE`, and an unreadable directory 503.
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ class MoveRoutes:
             raise _BadRequest("a move id is 32 lower-case hex digits")
         return move_id
 
-    async def open(self, request: Request) -> JSONResponse:
+    async def open_move(self, request: Request) -> JSONResponse:
         async def work(body: dict[str, Any]) -> dict[str, Any]:
             if set(body) != {"org", "from_cell", "to_cell", "owner"}:
                 raise _BadRequest("an open names org, from_cell, to_cell and owner")
@@ -113,7 +113,7 @@ class MoveRoutes:
 
         return await self._call(request, work)
 
-    async def list(self, request: Request) -> JSONResponse:
+    async def list_moves(self, request: Request) -> JSONResponse:
         async def work(_body: dict[str, Any]) -> dict[str, Any]:
             org = request.query_params.get("org")
             if org is not None and cell_state.named_org(org) is None:

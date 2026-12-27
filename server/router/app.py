@@ -1947,8 +1947,8 @@ def build_app(router: Router | None = None) -> Starlette:
                 methods=["GET"],
             ),
             Route("/cells/v1/operator/cells", router.administration_cells, methods=["GET"]),
-            Route(moves_at, move_routes.open, methods=["POST"]),
-            Route(moves_at, move_routes.list, methods=["GET"]),
+            Route(moves_at, move_routes.open_move, methods=["POST"]),
+            Route(moves_at, move_routes.list_moves, methods=["GET"]),
             # Before `{move}`, which would take `check` for a move's id.
             Route(f"{moves_at}/check", move_routes.check, methods=["GET"]),
             Route(f"{moves_at}/{{move}}", move_routes.get, methods=["GET"]),

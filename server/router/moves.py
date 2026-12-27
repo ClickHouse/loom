@@ -7,7 +7,8 @@ The open takes X's name lock, its directory row's lock and both cells' row locks
 order), refuses unless X is placed on the source and active, neither cell takes part in
 another unfinished move (`move_cells`) and the target has room under its quota, then writes
 the move `open`, both `move_cells` rows and one more org in the target's `placed`, so no
-create can fill the target before the flip, which cannot be refused. An abort before the
+create can fill the target before the flip, which cannot be refused. `check` names the
+same refusals, so `loom cell move plan` refuses what the open would. An abort before the
 flip writes the move `aborted` and takes that org back; a later call frees `move_cells`.
 """
 
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.listed_names import quoted_name
+from server.core.provider_process import PARTICIPANT_TAG
 from server.router import directory
 from server.router.directory import ACTIVE
 
@@ -36,8 +38,6 @@ UNFINISHED = (OPEN, FLIPPING, FLIPPED)
 # The kinds of owner a move's row records (docs/architecture/cells.md, "Moving an org").
 OWNER_KINDS = ("run", "abort")
 _ID = re.compile(r"^[0-9a-f]{32}$")
-# The longest process identity an owner records.
-PROCESS_MAX = 256  # not a setting: a participant tag is far shorter
 # The most moves one list answers, the newest.
 LIST_MAX = 1000  # not a setting: one org moves a handful of times
 
@@ -101,8 +101,8 @@ def _move(row: Any) -> Move:
 
 @dataclass(frozen=True)
 class Owner:
-    """A run that claims a move: its id (a random UUID's hex), its kind and the process
-    identity its sessions carry, which a takeover finds them by."""
+    """A run that claims a move: its id (a random UUID's hex), its kind and the
+    participant tag its sessions carry, which a takeover ends them by."""
 
     owner: str
     kind: str
@@ -113,8 +113,10 @@ class Owner:
             return "owner is 32 lower-case hex digits"
         if self.kind not in OWNER_KINDS:
             return f"owner kind is one of {', '.join(OWNER_KINDS)}"
-        if not self.process or len(self.process) > PROCESS_MAX:
-            return f"owner process is 1 to {PROCESS_MAX} characters"
+        # A takeover kills every statement whose user agent contains it: a shorter value
+        # would match other processes' statements.
+        if not PARTICIPANT_TAG.fullmatch(self.process):
+            return "owner process is a participant tag: loom-participant/ and 32 hex digits"
         return ""
 
     def record(self) -> dict[str, Any]:
@@ -155,6 +157,19 @@ def _open_refusal(
     return ""
 
 
+# The cells' rows that take part in a move that has not ended.
+_BUSY = (
+    "SELECT cell, move_id FROM loom_router.move_cells WHERE cell = ANY($1::text[]) ORDER BY cell"
+)
+
+
+def _busy_refusal(busy: list[Any]) -> str:
+    if not busy:
+        return ""
+    taken = ", ".join(f"{r['cell']!r} (move {r['move_id']})" for r in busy)
+    return f"a cell takes part in one move at a time: {taken}"
+
+
 def _cells_refusal(rows: dict[str, Any], from_cell: str, to_cell: str) -> str:
     for name in (from_cell, to_cell):
         if name not in rows:
@@ -183,16 +198,9 @@ async def open_move(org: str, from_cell: str, to_cell: str, owner: Owner) -> Mov
         if reason := _open_refusal(org, from_cell, to_cell, placed_on, directory_state):
             raise MoveRefused(reason)
         rows = await _locked_cells(conn, [from_cell, to_cell])
-        if reason := _cells_refusal(rows, from_cell, to_cell):
+        busy = await conn.fetch(_BUSY, [from_cell, to_cell])
+        if reason := _cells_refusal(rows, from_cell, to_cell) or _busy_refusal(busy):
             raise MoveRefused(reason)
-        busy = await conn.fetch(
-            "SELECT cell, move_id FROM loom_router.move_cells WHERE cell = ANY($1::text[]) "
-            "ORDER BY cell",
-            [from_cell, to_cell],
-        )
-        if busy:
-            taken = ", ".join(f"{r['cell']!r} (move {r['move_id']})" for r in busy)
-            raise MoveRefused(f"a cell takes part in one move at a time: {taken}")
         move_id = secrets.token_hex(16)
         row = await conn.fetchrow(
             "INSERT INTO loom_router.moves (move_id, org, from_cell, to_cell, state, owner, "
@@ -250,8 +258,9 @@ async def moves_of(org: str | None) -> list[Move]:
 async def check(org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
     """What a move of `org` from `from_cell` to `to_cell` finds in the directory, read in
     one snapshot: the org's directory state and its cell (None where there is none), each
-    named cell's state and the deployment id its stores record, and the org's move that
-    has not ended (`unfinished`). `loom cell move` judges each of its runs by it."""
+    named cell's state and the deployment id its stores record, the org's move that has
+    not ended (`unfinished`), and while it has none, what `open_move` would refuse now
+    (`refusal`, '' for nothing). `loom cell move` judges each of its runs by it."""
     async with (
         directory.session() as conn,
         conn.transaction(isolation="repeatable_read", readonly=True),
@@ -263,20 +272,30 @@ async def check(org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
             "SELECT cell FROM loom_router.placements WHERE org = $1", org
         )
         cells = await conn.fetch(
-            "SELECT cell, state, deployment_id FROM loom_router.cells "
-            "WHERE cell = ANY($1::text[]) ORDER BY cell",
+            "SELECT cell, state, closed, placements_max, placed, deployment_id "
+            "FROM loom_router.cells WHERE cell = ANY($1::text[]) ORDER BY cell",
             [from_cell, to_cell],
         )
+        busy = await conn.fetch(_BUSY, [from_cell, to_cell])
         move = await unfinished(conn, org)
+    rows = {str(r["cell"]): r for r in cells}
+    refusal = ""
+    if move is None:
+        refusal = (
+            _open_refusal(org, from_cell, to_cell, placed_on, state)
+            or _cells_refusal(rows, from_cell, to_cell)
+            or _busy_refusal(busy)
+        )
     return {
         "org": org,
         "state": state,
         "cell": placed_on,
         "cells": {
-            str(r["cell"]): {"state": r["state"], "deployment_id": r["deployment_id"]}
-            for r in cells
+            name: {"state": r["state"], "deployment_id": r["deployment_id"]}
+            for name, r in rows.items()
         },
         "move": move.answer() if move is not None else None,
+        "refusal": refusal,
     }
 
 
@@ -328,15 +347,19 @@ async def take_over(move_id: str, expected_owner: str, owner: Owner) -> Move:
 
 
 async def waited(move_id: str, owner: str, handled: list[str]) -> Move:
-    """Take `handled`, the owners whose statements `owner` has outlasted, off the list."""
+    """Take `handled`, the owners whose statements `owner` has outlasted, off the list,
+    audited; a call that takes none off answers the row as it is."""
     async with directory.session() as conn, conn.transaction():
         row = await _for_change(conn, move_id, owner)
-        unwaited = [o for o in row["unwaited"] if o not in set(handled)]
+        gone = [o for o in row["unwaited"] if o in handled]
+        if not gone:
+            return _move(row)
         changed = await conn.fetchrow(
             f"UPDATE loom_router.moves SET unwaited = $2 WHERE move_id = $1 RETURNING {_COLUMNS}",
             move_id,
-            unwaited,
+            [o for o in row["unwaited"] if o not in gone],
         )
+        await _audit(conn, "move_waited", {"move_id": move_id, "owner": owner, "waited": gone})
         return _move(changed)
 
 

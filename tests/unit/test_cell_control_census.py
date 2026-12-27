@@ -233,8 +233,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_pg_unit", "DELETE FROM", "loom.{_pg_ident(table.name)}"): 1,
         ("drop_pg_unit", "DELETE FROM", "loom.{_pg_ident(table.name)}"): 1,
         ("clear_pg", "DELETE FROM", "loom.{_pg_ident(name)}"): 1,
-        ("copy_ch_unit", "CREATE TABLE IF NOT EXISTS", "{staging}"): 1,
-        ("copy_ch_unit", "ALTER TABLE", "{staging}"): 2,
+        ("_write", "ALTER TABLE", "{staging}"): 2,
         ("drop_staging", "DROP TABLE IF EXISTS", "{physical}"): 1,
         ("clear_ch", "ALTER TABLE", "{table.physical}"): 1,
         ("clear_ch", "DELETE FROM", "{table.physical}"): 1,
@@ -327,11 +326,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_copy_over", "INSERT INTO", "{move_pg._qualified(table.name)}"): 1,
         ("drop_worker_state", "DELETE FROM", "{move_pg._qualified(table)}"): 1,
     },
-    # A restore's, a deployment move's and an absorb's staging table, built from the target
-    # table's own DDL.
+    # A restore's, a deployment move's, an absorb's and a cell move's staging table, built
+    # from the target table's own DDL.
     "server/core/schema/staging_tables.py": {
         ("staging_engine_ddl", "CREATE TABLE", "{staging}"): 1,
-        ("staging_ddl", "CREATE TABLE", "{staging}"): 1,
+        ("staging_statement", "CREATE TABLE", "{staging}"): 1,
     },
     # The vector index's ALTER over a fixed list of index tables, and the state rows of
     # an index spec's state table.

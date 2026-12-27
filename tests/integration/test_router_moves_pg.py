@@ -2,8 +2,9 @@
 schemas/router_migrations/013_org_moves.sql): opening counts the org on the target and
 refuses what the target cannot take, one move per cell at a time, a takeover by the
 current owner only, an abort that gives the count back, the release of both cells, the
-check a move's runs read, the list newest first, and a placement that changes only under a
-`flipping` move whose owner the transaction names.
+check a move's runs read, which names what an open would refuse, the list newest first,
+each change audited, and a placement that changes only under a `flipping` move whose
+owner the transaction names.
 
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
@@ -83,17 +84,21 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
 
         with pytest.raises(moves.MoveRefused, match="placed on"):
             await moves.open_move("x", b, c, _owner())
-        with pytest.raises(moves.MoveRefused):
+        with pytest.raises(moves.MoveRefused, match="quota") as full_refused:
             await moves.open_move("x", a, full, _owner())
         assert await conn.fetchval("SELECT count(*) FROM loom_router.moves") == 0
+        # The check names what the open refuses, before any move opens.
+        assert (await moves.check("x", a, full))["refusal"] == full_refused.value.reason
+        assert (await moves.check("x", a, b))["refusal"] == ""
 
         first = _owner()
         move = await moves.open_move("x", a, b, first)
         assert (move.state, move.owner, move.from_cell, move.to_cell) == ("open", first.owner, a, b)
         assert await _placed(conn, b) == 1
         # One move per cell at a time, and one unfinished move per org.
-        with pytest.raises(moves.MoveRefused, match="one move at a time"):
+        with pytest.raises(moves.MoveRefused, match="one move at a time") as busy:
             await moves.open_move("y", a, c, _owner())
+        assert (await moves.check("y", a, c))["refusal"] == busy.value.reason
         found = await moves.check("x", a, b)
         assert (found["state"], found["cell"], found["move"]["move_id"]) == (
             "active",
@@ -117,6 +122,8 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
         assert set(taken.owners) == {first.owner, second.owner}
         waited = await moves.waited(move.move_id, second.owner, [first.owner])
         assert list(waited.unwaited) == []
+        # A second report takes nothing off and writes no audit row.
+        assert (await moves.waited(move.move_id, second.owner, [first.owner])) == waited
 
         # A run's owner cannot abort; an abort's owner takes over and aborts.
         with pytest.raises(moves.MoveRefused):
@@ -151,6 +158,7 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
         assert actions == [
             "move_open",
             "move_owner",
+            "move_waited",
             "move_owner",
             "move_abort",
             "move_release",

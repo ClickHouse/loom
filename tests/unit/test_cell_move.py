@@ -1,13 +1,15 @@
 """`loom cell move` without stores (server/cli/cell_move.py, server/cli/cell_move_copy.py,
-server/auth/tenancy.py): a ClickHouse unit's steps in order, with a fresh token per attempt,
-the rows streamed whole and the rows written judged before C2's fingerprint; a unit whose
-source keeps changing fails with nothing deleted; a unit C1 no longer lists deleted at C2
-with its record; a delete sent only where a read finds the org; the statements a copy
-builds; the directory's and the stores' refusals; a security mirror read in its head; the
-router's check route; a replaced run's statements ended, a KILL that finds none passing; an
-abort that reads C2 until nothing of X is left; a store that does not open; the source
-settings a move refuses; the command tree; and a cell's answer to the router's refusals of
-a moving org."""
+server/auth/tenancy.py): a ClickHouse unit's steps in order, with a fresh token per attempt
+sent with deduplication on, the rows streamed whole and C2's count judged before anything
+else; a unit whose source changes during the read left unrecorded without failing, and one
+C2 keeps differing on failing after its attempts; a staged unit's staging table built as
+`staging_tables` builds one; a unit C1 no longer lists deleted at C2 with its record; a
+delete sent only where a read finds the org; the statements a copy builds; the directory's
+and the stores' refusals, and the router's answers a step tells apart; a security mirror
+read in its head; the router's check route; a replaced run's statements ended, a KILL that
+finds none passing; an abort that reads C2 until nothing of X is left; a store that does
+not open; the source settings a move refuses; the command tree; and a cell's answer to the
+router's refusals of a moving org."""
 
 from __future__ import annotations
 
@@ -22,12 +24,13 @@ from typing import Any
 import pytest
 
 from server.auth import tenancy
-from server.cli import cell_move
-from server.cli import cell_move_copy as copy
+from server.cli import cell_move, cell_move_copy
 from server.core.errors import OrgMovingError, PreconditionFailedError
+from server.core.schema.staging_tables import SOURCE_SQL
+from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL
 
-MOVE = copy.Move("m" * 32, "o" * 32, "x")
-TABLE = copy.ChTable(
+MOVE = cell_move_copy.Move("m" * 32, "o" * 32, "x")
+TABLE = cell_move_copy.ChTable(
     name="loom.t",
     source="src.t",
     target="dst.t",
@@ -42,7 +45,8 @@ STAGING = "dst._cell_move_oooooooooooo_t"
 
 class _CH:
     """A client that answers fingerprints, probes, partitions and insert counts from lists,
-    logging each call; a probe finds the org unless told otherwise."""
+    logging each call; a probe finds the org unless told otherwise. Its tables are created
+    from `ddl` in a database of `database_engine`, under the codec settings `codec`."""
 
     def __init__(
         self,
@@ -52,12 +56,21 @@ class _CH:
         *,
         found: Any = (),
         partitions: Any = (),
+        ddl: str = "CREATE TABLE dst.t (org String) ENGINE = MergeTree ORDER BY org",
+        codec: Any = (),
     ) -> None:
         self.log, self.fps, self.written = log, iter(fps), iter(written)
         self.found, self.partitions = iter(found), list(partitions)
+        self.ddl, self.codec = ddl, list(codec)
         self.blocks: list[bytes] = []
+        self.tables: set[str] = set()
+        self.sent: dict[str, Any] = {}
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        if sql == SOURCE_SQL:
+            return {"database_engine": "Atomic", "create_query": self.ddl}
+        if "FROM system.tables WHERE" in sql:
+            return {"n": int(params["t"] in self.tables)}
         if sql.startswith("SELECT count() AS n "):
             self.log.append(("probe", sql.split(" FROM ")[2].split()[0]))
             return {"n": next(self.found, 1)}
@@ -65,7 +78,9 @@ class _CH:
         n, h = next(self.fps).split(":")
         return {"_cell_move_rows": n, "_cell_move_hash": h}
 
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if sql == CODEC_SETTINGS_SQL:
+            return self.codec
         return [{"_cell_move_partition": p} for p in self.partitions]
 
     @contextlib.asynccontextmanager
@@ -80,10 +95,13 @@ class _CH:
 
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
         self.log.append(("execute", sql.split(" WHERE ")[0]))
+        if sql.startswith("CREATE TABLE "):
+            self.tables.add(sql.split()[2].split(".", 1)[1])
+            self.sent[sql] = settings
         return 0
 
-    async def insert_native(self, table: str, columns: Any, block: Any, *, settings: Any) -> int:
-        self.log.append(("insert", settings["insert_deduplication_token"]))
+    async def insert_native(self, table: str, columns: Any, block: Any, *, token: str) -> int:
+        self.log.append(("insert", token))
         block.seek(0)
         self.blocks.append(block.read())
         return next(self.written)
@@ -113,61 +131,106 @@ class _PG:
         return [{"namespace": n, "partition_id": p} for n, p in self.units]
 
 
+READ = [("fingerprint", "src.t"), ("read", "src.t"), ("fingerprint", "src.t")]
+TOKEN = f"{MOVE.move_id}/{MOVE.owner}/loom.t/all"
+
+
 @pytest.mark.asyncio
-async def test_a_clickhouse_unit_judges_the_rows_written_first_and_retries_under_a_new_token() -> (
-    None
-):
+async def test_a_clickhouse_unit_judges_c2s_count_first_and_retries_under_a_new_token() -> None:
     log: list[tuple[str, str]] = []
-    # Attempt 1: F1 and F3 agree, C2 holds none of the partition, but the insert writes
-    # nothing (its token was already spent). Attempt 2: C2 holds the first attempt's rows,
-    # deleted; F1, F3, then F2 at the target.
-    source = _CH(log, ["2:7", "2:7", "2:7", "2:7"])
-    target = _CH(log, ["2:7"], [0, 2], found=[0, 1])
-    got = await copy.copy_ch_unit(source, target, _PG(log), MOVE, TABLE, "all", threads=1)
-    assert got == "f1:2:7"
-    read = [("fingerprint", "src.t"), ("read", "src.t"), ("fingerprint", "src.t")]
-    token = f"{MOVE.move_id}/{MOVE.owner}/loom.t/all"
+    # Attempt 1: C1 changes during the read, and C2 counts 4 rows where the insert sent 3: a
+    # C2 difference, whatever C1 did. Attempt 2: C2 holds the first attempt's rows, deleted;
+    # F1 = F3 = F2 and C2's count is the rows sent.
+    source = _CH(log, ["2:7", "3:8", "3:8", "3:8"])
+    target = _CH(log, ["4:9", "3:8"], [3, 3], found=[1, 1])
+    got = await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, TABLE, "all", threads=1)
+    assert got == "f1:3:8"
     assert log == [
-        *read,
-        ("record", "forgotten"),
-        ("probe", "dst.t"),
-        ("insert", f"{token}/1"),
-        *read,
+        *READ,
         ("record", "forgotten"),
         ("probe", "dst.t"),
         ("execute", "DELETE FROM dst.t"),
-        ("insert", f"{token}/2"),
+        ("insert", f"{TOKEN}/1"),
         ("fingerprint", "dst.t"),
-        ("record", "f1:2:7"),
+        *READ,
+        ("record", "forgotten"),
+        ("probe", "dst.t"),
+        ("execute", "DELETE FROM dst.t"),
+        ("insert", f"{TOKEN}/2"),
+        ("fingerprint", "dst.t"),
+        ("record", "f1:3:8"),
     ]
     # Every attempt sends the whole stream it read.
     assert target.blocks == [b"rows", b"rows"]
 
 
 @pytest.mark.asyncio
-async def test_a_unit_whose_source_changes_during_each_read_fails_with_nothing_deleted() -> None:
+async def test_a_unit_whose_source_changes_during_the_read_lands_and_stays_unrecorded() -> None:
+    # An org in use writes its current partitions on almost every request: such a unit
+    # fails nothing, and the next pass or the delta after the hold copies it again.
     log: list[tuple[str, str]] = []
-    source = _CH(log, ["1:1", "2:2"] * copy.ATTEMPTS)
-    with pytest.raises(copy.CopyFailed, match="loom.t"):
-        await copy.copy_ch_unit(source, _CH(log), _PG(log), MOVE, TABLE, "all", threads=1)
-    assert {kind for kind, _ in log} == {"fingerprint", "read"}
+    source = _CH(log, ["1:1", "2:2"])
+    target = _CH(log, ["2:2"], [2], found=[0])
+    got = await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, TABLE, "all", threads=1)
+    assert got is None
+    assert log == [
+        *READ,
+        ("record", "forgotten"),
+        ("probe", "dst.t"),
+        ("insert", f"{TOKEN}/1"),
+        ("fingerprint", "dst.t"),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_staged_unit_is_checked_in_its_owners_staging_table_and_moved_into_place() -> None:
+async def test_a_unit_c2_keeps_differing_on_fails_after_its_attempts() -> None:
+    log: list[tuple[str, str]] = []
+    source = _CH(log, ["1:1"] * 2 * cell_move_copy.ATTEMPTS)
+    target = _CH(log, ["1:2"] * cell_move_copy.ATTEMPTS, [1] * cell_move_copy.ATTEMPTS)
+    with pytest.raises(cell_move_copy.CopyFailed, match="loom.t"):
+        await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, TABLE, "all", threads=1)
+    assert ("record", "f1:1:1") not in log
+    assert [token for kind, token in log if kind == "insert"] == [
+        f"{TOKEN}/{n}" for n in range(1, cell_move_copy.ATTEMPTS + 1)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_staged_unit_goes_through_its_owners_staging_table_built_from_c2s_table() -> None:
     log: list[tuple[str, str]] = []
     staged = dataclasses.replace(TABLE, staged=True, projected=True)
-    source = _CH(log, ["3:9", "3:9"])
-    target = _CH(log, ["3:9", "3:9"], [3])
-    await copy.copy_ch_unit(source, target, _PG(log), MOVE, staged, "202601", threads=1)
+    # A coded table: ClickHouse refuses its copy unless the CREATE turns the codec on.
+    coded = (
+        "CREATE TABLE dst.t (org String, v Array(BFloat16) CODEC(Quantized('rabitq', 8, 0))) "
+        "ENGINE = MergeTree ORDER BY org"
+    )
+    codec = [
+        {
+            "name": "enable_quantized_codec",
+            "value": "0",
+            "readonly": 0,
+            "min": None,
+            "max": None,
+            "disallowed_values": [],
+        }
+    ]
+    source = _CH(log, ["3:9", "3:9", "3:9", "3:9"])
+    target = _CH(log, ["3:9", "3:9"], [3, 3], ddl=coded, codec=codec)
+    for p in ("202601", "202602"):
+        await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, staged, p, threads=1)
     executed = [sql for kind, sql in log if kind == "execute"]
     assert executed == [
         "ALTER TABLE dst.t DELETE",
-        f"CREATE TABLE IF NOT EXISTS {STAGING} AS dst.t",
+        f"CREATE TABLE {STAGING} AS dst.t",
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202601'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202601' TO TABLE dst.t",
+        # The run's staging table serves its next unit as it stands.
+        "ALTER TABLE dst.t DELETE",
+        f"ALTER TABLE {STAGING} DROP PARTITION ID '202602'",
+        f"ALTER TABLE {STAGING} MOVE PARTITION ID '202602' TO TABLE dst.t",
     ]
-    assert ("fingerprint", STAGING) in log
+    assert target.sent == {f"CREATE TABLE {STAGING} AS dst.t": {"enable_quantized_codec": 1}}
+    assert [table for kind, table in log if kind == "fingerprint"].count("dst.t") == 2
     # Another run of the move stages elsewhere.
     assert staged.staging("p" * 32) != STAGING
 
@@ -177,7 +240,9 @@ async def test_a_clickhouse_unit_the_source_no_longer_lists_is_deleted_with_its_
     log: list[tuple[str, str]] = []
     staged = dataclasses.replace(TABLE, staged=True)
     target_pg = _PG(log, units=[("", "202512")])
-    copied = await copy.copy_ch_table(_CH(log), _CH(log), target_pg, MOVE, staged, threads=1)
+    copied = await cell_move_copy.copy_ch_table(
+        _CH(log), _CH(log), target_pg, MOVE, staged, threads=1
+    )
     assert copied == 0
     # Unrecorded before the rows go, so a stop between the two leaves no record of them.
     assert log == [
@@ -192,9 +257,9 @@ async def test_a_clickhouse_unit_the_source_no_longer_lists_is_deleted_with_its_
 @pytest.mark.asyncio
 async def test_a_postgres_unit_the_source_no_longer_lists_is_deleted_with_its_record() -> None:
     log: list[tuple[str, str]] = []
-    table = copy.PgTable("t", ("org", "namespace", "v"), ('"org"',), True)
+    table = cell_move_copy.PgTable("t", ("org", "namespace", "v"), ('"org"',), True)
     target = _PG(log, units=[("gone", "")])
-    copied = await copy.copy_pg_table(_PG(log), target, MOVE, table, fmt="binary")
+    copied = await cell_move_copy.copy_pg_table(_PG(log), target, MOVE, table, fmt="binary")
     assert copied == 0
     assert log == [("delete", 'DELETE FROM loom."t"'), ("unrecord", "")]
 
@@ -203,9 +268,11 @@ async def test_a_postgres_unit_the_source_no_longer_lists_is_deleted_with_its_re
 async def test_a_clear_deletes_only_where_a_read_finds_the_org() -> None:
     log: list[tuple[str, str]] = []
     target = _CH(log, found=[0, 1, 1])
-    assert not await copy.clear_ch(target, copy.ChTarget("dst.t", False), "x")
-    assert await copy.clear_ch(target, copy.ChTarget("dst.t", False), "x", "202601")
-    assert await copy.clear_ch(target, copy.ChTarget("dst.t", True), "x")
+    assert not await cell_move_copy.clear_ch(target, cell_move_copy.ChTarget("dst.t", False), "x")
+    assert await cell_move_copy.clear_ch(
+        target, cell_move_copy.ChTarget("dst.t", False), "x", "202601"
+    )
+    assert await cell_move_copy.clear_ch(target, cell_move_copy.ChTarget("dst.t", True), "x")
     assert log == [
         ("probe", "dst.t"),
         ("probe", "dst.t"),
@@ -217,8 +284,8 @@ async def test_a_clear_deletes_only_where_a_read_finds_the_org() -> None:
 
 @pytest.mark.asyncio
 async def test_a_partition_id_that_is_not_clickhouses_is_refused() -> None:
-    with pytest.raises(copy.NotCopyable):
-        await copy.copy_ch_unit(None, None, None, MOVE, TABLE, "x' OR 1", threads=1)
+    with pytest.raises(cell_move_copy.NotCopyable):
+        await cell_move_copy.copy_ch_unit(None, None, None, MOVE, TABLE, "x' OR 1", threads=1)
 
 
 class _Catalog:
@@ -236,32 +303,32 @@ class _Catalog:
 @pytest.mark.asyncio
 async def test_a_postgres_unit_reads_its_text_key_in_one_order_on_both_cells() -> None:
     cell = _Catalog(["org", "namespace", "n"], [("org", True), ("namespace", True), ("n", False)])
-    table = await copy.pg_table(cell, cell, "t")
+    table = await cell_move_copy.pg_table(cell, cell, "t")
     assert table.select() == (
         'SELECT "org", "namespace", "n" FROM loom."t" r WHERE org = $1 AND namespace = $2 '
         'ORDER BY "org" COLLATE "C", "namespace" COLLATE "C", "n"'
     )
-    with pytest.raises(copy.NotCopyable, match="the target lacks n"):
-        await copy.pg_table(cell, _Catalog(["org", "namespace"], []), "t")
+    with pytest.raises(cell_move_copy.NotCopyable, match="the target lacks n"):
+        await cell_move_copy.pg_table(cell, _Catalog(["org", "namespace"], []), "t")
 
 
 def test_the_statements_a_copy_builds() -> None:
     assert TABLE.fingerprint_sql("src.t", True) == (
         "SELECT count() AS _cell_move_rows, toString(sum(cityHash64(tuple(org, id)))) "
         "AS _cell_move_hash FROM src.t FINAL WHERE org = {org:String} "
-        f"AND _partition_id = {{p:String}} SETTINGS {copy.READ_SETTINGS}"
+        f"AND _partition_id = {{p:String}} SETTINGS {cell_move_copy.READ_SETTINGS}"
     )
     assert " FINAL " not in TABLE.fingerprint_sql("dst.t", False)
-    assert TABLE.read_sql().endswith(f"SETTINGS {copy.READ_SETTINGS} FORMAT Native")
-    assert "select_sequential_consistency = 1" in copy.READ_SETTINGS
-    whole = copy.PgTable("t", ("org", "v"), (), False)
+    assert TABLE.read_sql().endswith(f"SETTINGS {cell_move_copy.READ_SETTINGS} FORMAT Native")
+    assert "select_sequential_consistency = 1" in cell_move_copy.READ_SETTINGS
+    whole = cell_move_copy.PgTable("t", ("org", "v"), (), False)
     assert whole.select().endswith('WHERE org = $1 ORDER BY r::text COLLATE "C"')
     assert MOVE.token("loom.t/all", 3) == f"{'m' * 32}/{'o' * 32}/loom.t/all/3"
 
 
 def _found(**over: Any) -> dict[str, Any]:
     move = {"move_id": "m" * 32, "from_cell": "eu-1", "to_cell": "eu-2", "state": "open"}
-    found = {"state": "active", "cell": "eu-1", "move": move, "cells": {}}
+    found = {"state": "active", "cell": "eu-1", "move": move, "cells": {}, "refusal": ""}
     return {**found, **over}
 
 
@@ -281,6 +348,8 @@ def test_the_directory_refuses_a_move_of_an_org_that_is_not_active_and_placed_on
         (_found(move={**move, "to_cell": "eu-3"}), "goes elsewhere"),
         (_found(move={**move, "state": "aborted"}), "loom cell move abort"),
         (_found(cell="eu-3"), "placed on 'eu-3'"),
+        # Before the first precopy, what the router's open would refuse.
+        (_found(move=None, refusal="cell 'eu-2' is closed to new orgs"), "closed to new"),
     ):
         assert refused in cell_move._directory_refusal(cells, "x", found)
 
@@ -417,7 +486,7 @@ async def test_an_abort_reads_the_target_again_until_nothing_of_the_org_is_left(
         return ["loom.memory"]
 
     monkeypatch.setattr(cell_move, "clear", still)
-    with pytest.raises(copy.CopyFailed, match="still holds rows of 'x' in loom.memory"):
+    with pytest.raises(cell_move_copy.CopyFailed, match="still holds rows of 'x' in loom.memory"):
         await cell_move._empty_target(None, MOVE)  # type: ignore[arg-type]
 
 
@@ -469,14 +538,14 @@ def test_a_failed_step_prints_no_address_of_the_source(
             "DB::Exception: Unknown table (for url https://ch.source.example:8443)"
         )
 
-    monkeypatch.setattr(cell_move, "_args_problem", lambda _: "")
+    monkeypatch.setattr(cell_move, "_args_problem", lambda *_: "")
     monkeypatch.setattr(cell_move.cell_cli, "operator_router", lambda _: object())
     monkeypatch.setattr(cell_move, "read_source", lambda _: object())
     monkeypatch.setattr(cell_move, "_open_cells", opened)
     monkeypatch.setattr(cell_move, "_close_cells", close)
     monkeypatch.setattr(cell_move, "run_connected", lambda run, **_: asyncio.run(run(None)))
-    args = argparse.Namespace(move_cmd="abort", source_env="source.env", statement_timeout=1.0)
-    assert cell_move._run(args, step) == 4
+    args = argparse.Namespace(move_cmd="abort", org="x", to="eu-2", source_env="source.env")
+    assert cell_move._run(args, step, statement_timeout=1.0) == 4
     err = capsys.readouterr().err
     assert "Unknown table" in err and "source.example" not in err
     assert closed == ["cells"]
@@ -515,11 +584,92 @@ def test_the_routers_check_answers_the_operator_alone_and_is_no_move_id(
     assert len(asked) == 1
 
 
+def test_a_move_owner_names_its_process_by_a_whole_participant_tag() -> None:
+    # A takeover kills every statement whose user agent contains the replaced owner's
+    # process: a shorter value would end other processes' statements too.
+    from server.router import moves
+
+    tag = "loom-participant/" + "b" * 32
+    assert moves.Owner("a" * 32, "run", tag).problem() == ""
+    for process in ("loom", "loom-participant/", tag[:-1], f"{tag} ", f"x{tag}"):
+        assert "participant tag" in moves.Owner("a" * 32, "run", process).problem()
+
+
 def test_precopy_refuses_until_an_erasure_receipt_waits_for_the_move(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert cell_move.cmd_precopy(argparse.Namespace()) == 2
     assert cell_move.RECEIPT_HOLD in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_a_step_tells_a_refusal_from_a_router_that_serves_no_move_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "router_operator_token", "lco_" + "7" * 128)
+    answers = {
+        "/cells/v1/operator/moves/m/release": (404, {"error": "no such path"}),
+        "/cells/v1/operator/moves/m/abort": (404, {"error": "gone", "code": "NO_SUCH_MOVE"}),
+        "/cells/v1/operator/moves/m/owner": (409, {"error": "taken", "code": "MOVE_REFUSED"}),
+    }
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        status, body = answers[request.url.path]
+        return httpx.Response(status, json=body)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        cell_move.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    directory = cell_move.Directory(httpx.URL("https://router.example"))
+    # An earlier build's replica: what the step did is unknown, so it is run again.
+    with pytest.raises(RuntimeError, match="not upgraded"):
+        await directory.call("POST", "/m/release", {"owner": "o"})
+    for path in ("/m/abort", "/m/owner"):
+        with pytest.raises(cell_move.Refused):
+            await directory.call("POST", path, {"owner": "o"})
+
+
+@pytest.mark.asyncio
+async def test_a_copied_block_is_sent_whole_with_deduplication_on_under_its_token() -> None:
+    """The deployment's client turns `insert_deduplicate` off for every statement: a block
+    sent again after a lost answer would land twice without it. The driver closes a file it
+    is handed once its request ends, so a block sent again would find it closed."""
+    import io
+
+    from server.core import ch as ch_mod
+
+    sent: list[tuple[dict[str, Any], bytes]] = []
+
+    class _Driver:
+        async def raw_insert(self, table: str, **kw: Any) -> Any:
+            body = kw["insert_block"]
+            if hasattr(body, "read"):
+                data = body.read()
+                body.close()
+            else:
+                data = b"".join([chunk async for chunk in body])
+            sent.append((kw["settings"], data))
+            return SimpleNamespace(summary={"written_rows": "2"})
+
+    client = ch_mod.CHClient()
+    client._client = _Driver()  # type: ignore[assignment]
+    block = io.BytesIO(b"rows")
+    block.read()
+    for _ in range(2):
+        assert await client.insert_native("dst.t", ["org"], block, token="m/o/t/1") == 2
+    assert [data for _, data in sent] == [b"rows", b"rows"]
+    settings = sent[0][0]
+    assert settings["insert_deduplication_token"] == "m/o/t/1"
+    assert (settings["insert_deduplicate"], settings["async_insert"]) == (1, 0)
+    with pytest.raises(ValueError, match="insert_deduplication_token"):
+        await client.insert_native("dst.t", ["org"], io.BytesIO(b"rows"), token="")
 
 
 def _env_file(tmp_path: Path, **values: str) -> Path:

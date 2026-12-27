@@ -4,18 +4,20 @@ end, again by a later pass, while C1 keeps taking X's writes or deletes the unit
 
 The copier's steps follow `copy_ch_unit`: C1's fingerprint (F1), the rows, F1 again (F3),
 the unit marked unrecorded at C2, C2's copy deleted, the rows inserted under a token of
-the owner and the attempt, the rows written and C2's fingerprint (F2) judged, the unit
-recorded. A Postgres unit (`copy_pg_unit`) deletes, copies, reads back and records in one
-transaction. Before a run records its first unit, the move's first pass clears X at C2,
-where an earlier move's copy may have left a row in a unit C1 no longer has. A pass that
-finds a recorded unit C1 no longer lists deletes it at C2 (`drop_ch_unit`: marked
-unrecorded, deleted, then its record; `drop_pg_unit`: one transaction).
+the owner and the attempt, then C2's count judged against the rows written, F3 against F1
+(C1 changed during the read: the unit stays unrecorded and nothing failed) and C2's
+fingerprint (F2) against F1, the unit recorded. A Postgres unit (`copy_pg_unit`) deletes,
+copies, reads back and records in one transaction. Before a run records its first unit,
+the move's first pass clears X at C2, where an earlier move's copy may have left a row in
+a unit C1 no longer has. A pass that finds a recorded unit C1 no longer lists deletes it
+at C2 (`drop_ch_unit`: marked unrecorded, deleted, then its record; `drop_pg_unit`: one
+transaction).
 
 Guarantees: a unit C2 records is the rows C2 holds (I7), C2 holds no row of X outside the
 recorded units once the copy is done (I7), a pass that began after C1 deleted rows of X
-leaves C2 holding none of them (I2), and a run with one change at C1, one lost answer and
-one crash still records the unit (I5). Each BROKEN variant removes one rule and reaches
-the violation it names.
+leaves C2 holding none of them (I2), and a run with one lost answer, one crash and C1
+changing the unit during every read still finishes its pass (I5). Each BROKEN variant
+removes one rule and reaches the violation it names.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ class Rules:
     verify: bool = True  # the rows written and F2
     attempt_in_token: bool = True
     clear_first: bool = True
+    moving_fails: bool = False  # a change at C1 during the read counts as a failed attempt
     one_transaction: bool = True  # Postgres
     drop_vanished: bool = True
 
@@ -62,11 +65,12 @@ class S(NamedTuple):
     owner: int
     attempt: int
     f1: str
+    f3: str
     block: frozenset[int]
     written: int
     changes: int  # C1 writes or deletes left
     erased: frozenset[int]  # X's rows C1 deleted
-    fresh: bool  # this pass began after C1 deleted rows
+    fresh: frozenset[int]  # X's rows C1 had deleted when this pass began
     lost: int  # lost answers left
     crashes: int
     passes: int  # precopy passes left after this one
@@ -86,11 +90,12 @@ INIT = S(
     owner=1,
     attempt=1,
     f1="",
+    f3="",
     block=frozenset(),
     written=0,
     changes=1,
     erased=frozenset(),
-    fresh=False,
+    fresh=frozenset(),
     lost=1,
     crashes=1,
     passes=1,
@@ -133,9 +138,7 @@ def _clickhouse(s: S, rules: Rules) -> S:
         case "read":
             return s._replace(pc="f3", block=s.c1)
         case "f3":
-            if rules.reread and fp(s.c1) != s.f1:
-                return _retry(s)
-            return s._replace(pc="mark")
+            return s._replace(pc="mark", f3=fp(s.c1))
         case "mark":
             record = FORGOTTEN if rules.mark_before_delete else s.record
             return s._replace(pc="delete", record=record)
@@ -152,8 +155,12 @@ def _clickhouse(s: S, rules: Rules) -> S:
                 written=len(s.block),
             )
         case "judge":
-            expected = 0 if s.f1 == "-" else len(s.f1.split(","))
-            if rules.verify and (s.written != expected or fp(s.c2) != s.f1):
+            if rules.verify and len(s.c2) != s.written:
+                return _retry(s)  # C2 holds other rows than the insert sent
+            if rules.reread and s.f3 != s.f1:
+                # C1 changed during the read: C2 holds this pass's read, unrecorded.
+                return _retry(s) if rules.moving_fails else s._replace(pc="done")
+            if rules.verify and fp(s.c2) != s.f1:
                 return _retry(s)
             return s._replace(pc="done", record=s.f1)
     raise AssertionError(s.pc)
@@ -178,7 +185,7 @@ def _postgres(s: S, rules: Rules) -> S:
     raise AssertionError(s.pc)
 
 
-def model(store: str, rules: Rules) -> tuple:
+def model(store: str, rules: Rules, changes: int = 1) -> tuple:
     copier = _clickhouse if store == "clickhouse" else _postgres
 
     def steps(s: S) -> list[tuple[str, S]]:
@@ -194,7 +201,7 @@ def model(store: str, rules: Rules) -> tuple:
                     owner=s.owner + 1,
                     attempt=1,
                     passes=s.passes - 1,
-                    fresh=bool(s.erased),
+                    fresh=s.erased,
                 ),
             )
         if s.changes:
@@ -214,7 +221,7 @@ def model(store: str, rules: Rules) -> tuple:
                     owner=s.owner + 1,
                     attempt=1,
                     crashes=s.crashes - 1,
-                    fresh=bool(s.erased),
+                    fresh=s.erased,
                 ),
             )
         return out
@@ -224,16 +231,26 @@ def model(store: str, rules: Rules) -> tuple:
             raise Violation(I7_SERVED)
         if s.pc == "done" and s.stray:
             raise Violation(STRAY)
-        if s.pc == "done" and s.fresh and s.c2 & s.erased:
+        if s.pc == "done" and s.c2 & s.fresh:
             raise Violation(VANISHED)
 
-    return INIT, steps, check
+    return INIT._replace(changes=changes), steps, check
 
 
 @pytest.mark.parametrize("store", ["clickhouse", "postgres"])
 def test_the_copy_rules_hold(store: str) -> None:
     init, steps, check = model(store, Rules())
     assert_holds(explore(init, steps, check, lambda s: s.pc == "done"))
+
+
+def test_a_unit_c1_changes_during_every_read_finishes_its_pass() -> None:
+    # An org in use writes its current partitions on almost every request: a pass whose
+    # every attempt C1 changes still finishes, which it does not when such a read counts
+    # as a failed attempt.
+    init, steps, check = model("clickhouse", Rules(), changes=ATTEMPTS)
+    assert_holds(explore(init, steps, check, lambda s: s.pc == "done"))
+    init, steps, check = model("clickhouse", Rules(moving_fails=True), changes=ATTEMPTS)
+    assert_breaks(explore(init, steps, check, lambda s: s.pc == "done"), I5)
 
 
 @pytest.mark.parametrize("dropped", ["reread", "verify"])

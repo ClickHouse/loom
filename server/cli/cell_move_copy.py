@@ -1,27 +1,9 @@
-"""The copy engines of `loom cell move precopy` (docs/architecture/cells.md, "Moving an
-org"): an org's rows of one table at a time, unit by unit, from the source cell C1 to the
-target cell C2, each unit verified at C2 and recorded in C2's `loom.cell_move_units`.
-
-A Postgres unit is a table's rows of the org (of one namespace, when the table has a
-`namespace` column and no cascading child), with its children's rows. C1 reads it in one
-`REPEATABLE READ READ ONLY` transaction; C2 deletes its copy, writes the rows with `COPY
-FROM`, reads them back in the same format, compares the SHA-256 of both streams and
-records the unit, all in one transaction. Equal majors copy in the binary format; a newer
-C2 reads the text format, with both sessions on `TEXT_SETTINGS`.
-
-A ClickHouse unit is a table's rows of the org in one of C1's partitions. Its fingerprint
-is the count and the sum of `cityHash64` over every stored column, read with `FINAL` on an
-engine that merges rows; C1's is read before and after the rows, which must agree. The
-rows stream into a spool file, which keeps them on disk past `_SPOOL_BYTES`. C2 marks the
-unit unrecorded, deletes its copy, writes the rows with an insert token of the move, its
-owner, the unit and the attempt, and records the unit once the rows written and C2's
-fingerprint match C1's. A view's source or target (`staged`) is written to a staging table
-of the run's owner and moved into place by partition, so C2's views do not fire on the
-copy. Every read of a unit sees each committed insert and its whole result
-(`copy_units.READ_SETTINGS`).
-
-A unit C2 records that C1 no longer lists (its rows deleted there since) is deleted at C2
-with its record by the next pass (`drop_pg_unit`, `drop_ch_unit`).
+"""The copy engines of `loom cell move precopy`: an org's rows of one table at a time,
+unit by unit, from the source cell C1 to the target cell C2, each unit verified at C2 and
+recorded in C2's `loom.cell_move_units`. A Postgres unit is read in one snapshot and
+checked by digest; a ClickHouse unit is checked by its fingerprint at C1 before and after
+the read and at C2 after the write. docs/architecture/cells.md, "Precopy", gives the units,
+the order of each step and why.
 """
 
 from __future__ import annotations
@@ -35,6 +17,8 @@ from typing import Any, NamedTuple
 
 from server.cli.copy_units import FORM, READ_SETTINGS
 from server.core import authority_copy, ch_names
+from server.core.schema.staging_tables import SOURCE_SQL, staging_statement
+from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL, NO_CODEC, CodecSettings
 
 # A unit's attempts before the move stops (exit 5).
 ATTEMPTS = 3  # not a setting: a unit that fails three verifications in a row has a cause
@@ -321,6 +305,14 @@ async def pg_major(conn: Any) -> int:
 # --- ClickHouse -------------------------------------------------------------------------
 
 
+class Databases(NamedTuple):
+    """Each cell's ClickHouse databases, by the alias a table name starts with
+    (`ch_names.SCHEMA`, `ch_names.TELEMETRY`)."""
+
+    source: dict[str, str]
+    target: dict[str, str]
+
+
 class ChTarget(NamedTuple):
     """A ClickHouse table at C2 as a delete names it: its physical name and whether it
     carries a projection, which a lightweight delete refuses (deleted by mutation)."""
@@ -402,17 +394,12 @@ async def _engine(client: Any, database: str, table: str) -> tuple[bool, bool] |
 
 
 async def ch_table(
-    source: Any,
-    target: Any,
-    name: str,
-    databases: tuple[dict[str, str], dict[str, str]],
-    *,
-    staged: bool,
+    source: Any, target: Any, name: str, databases: Databases, *, staged: bool
 ) -> ChTable:
-    """`name` (`loom.x`) as both cells store it; `databases` map each cell's aliases to its
-    databases. Refuses (`NotCopyable`) a table C2 lacks or lacking one of C1's columns."""
+    """`name` (`loom.x`) as both cells store it. Refuses (`NotCopyable`) a table C2 lacks
+    or lacking one of C1's columns."""
     alias, table = name.split(".", 1)
-    c1_db, c2_db = databases[0][alias], databases[1][alias]
+    c1_db, c2_db = databases.source[alias], databases.target[alias]
     columns = tuple(
         str(r["name"])
         for r in await _ch_columns(source, c1_db, table)
@@ -476,48 +463,36 @@ async def copy_ch_unit(
     p: str,
     *,
     threads: int,
-) -> str:
-    """Copy the org's rows of partition `p`, verified, and record the unit at C2; returns
-    its fingerprint."""
+) -> str | None:
+    """Copy the org's rows of partition `p` and record the unit at C2 once it verifies;
+    returns its fingerprint. A unit C1 changed during its read lands as read and stays
+    unrecorded, for the next pass or the delta after the hold (None). C2 holding other
+    rows than the attempt read or sent is tried again, and the `ATTEMPTS`th raises
+    `CopyFailed`."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
     unit = f"{table.name}/{p}"
     params = {"org": move.org, "p": p, "threads": threads}
     at_source = table.fingerprint_sql(table.source, table.source_final)
-    staging = table.staging(move.owner)
+    at_target = table.fingerprint_sql(table.target, table.target_final)
     for attempt in range(1, ATTEMPTS + 1):
         with tempfile.SpooledTemporaryFile(_SPOOL_BYTES) as block:
             before = await _fingerprint(source, at_source, params)
             await _read(source, table, params, block)
-            if await _fingerprint(source, at_source, params) != before:
-                continue  # a write landed at C1 during the read
+            after = await _fingerprint(source, at_source, params)
             async with target_pg.transaction():
                 await as_move(target_pg, move)
                 await record(target_pg, move, table.name, "", p, authority_copy.FORGOTTEN)
             await clear_ch(target, table.at_target, move.org, p)
-            into = table.target
-            if table.staged:
-                await target.execute(f"CREATE TABLE IF NOT EXISTS {staging} AS {table.target}")
-                await target.execute(f"ALTER TABLE {staging} DROP PARTITION ID '{p}'")
-                into = staging
-            written = await target.insert_native(
-                into,
-                table.columns,
-                block,
-                settings={"insert_deduplication_token": move.token(unit, attempt)},
-            )
-        # The count is judged first: a token that dropped the block writes no row.
-        if written != int(before.split(":", 1)[0]):
+            written = await _write(target, table, move, p, block, move.token(unit, attempt))
+        landed = await _fingerprint(target, at_target, params)
+        # The count first: C2 holding other rows than the insert sent is a difference
+        # whatever C1 did during the read.
+        if int(landed.split(":", 1)[0]) != written:
             continue
-        if table.staged:
-            in_staging = table.fingerprint_sql(staging, table.target_final)
-            if await _fingerprint(target, in_staging, params) != before:
-                continue
-            await target.execute(
-                f"ALTER TABLE {staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}"
-            )
-        at_target = table.fingerprint_sql(table.target, table.target_final)
-        if await _fingerprint(target, at_target, params) != before:
+        if after != before:
+            return None  # a write landed at C1 during the read, which fails nothing
+        if landed != before:
             continue
         async with target_pg.transaction():
             await as_move(target_pg, move)
@@ -526,6 +501,42 @@ async def copy_ch_unit(
     raise CopyFailed(
         f"{table.name}: partition {p} did not verify at the target in {ATTEMPTS} attempts"
     )
+
+
+async def _write(target: Any, table: ChTable, move: Move, p: str, block: Any, token: str) -> int:
+    """Insert `block` into partition `p` of C2's table, through the run's staging table
+    when the table is `staged`; returns the rows written."""
+    if not table.staged:
+        return int(await target.insert_native(table.target, table.columns, block, token=token))
+    staging = table.staging(move.owner)
+    await create_staging(target, table, staging)
+    await target.execute(f"ALTER TABLE {staging} DROP PARTITION ID '{p}'")
+    written = await target.insert_native(staging, table.columns, block, token=token)
+    await target.execute(f"ALTER TABLE {staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}")
+    return int(written)
+
+
+async def create_staging(target: Any, table: ChTable, staging: str) -> None:
+    """Create the run's staging table of `table` at C2 unless it exists, as
+    `staging_statement` builds one: with the codec settings a coded table needs."""
+    database, name = (part.strip("`") for part in table.target.split(".", 1))
+    exists = await target.query_one(
+        "SELECT count() AS n FROM system.tables WHERE database = {db:String} AND name = {t:String}",
+        {"db": database, "t": staging.split(".", 1)[1].strip("`")},
+    )
+    if exists is not None and int(exists["n"]):
+        return
+    row = await target.query_one(SOURCE_SQL, {"db": database, "t": name})
+    if row is None:
+        raise NotCopyable(f"{table.name}: the target lacks the table")
+    ddl = str(row["create_query"])
+    codec = NO_CODEC
+    if "Quantized(" in ddl:
+        codec = CodecSettings.from_rows(await target.query_all(CODEC_SETTINGS_SQL))
+    statement, settings = staging_statement(
+        str(row["database_engine"]), ddl, table.target, staging, lambda: codec
+    )
+    await target.execute(statement, settings=settings or None)
 
 
 async def copy_ch_table(

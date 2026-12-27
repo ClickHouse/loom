@@ -3,30 +3,33 @@ between two databases of one server, standing for two cells: the first pass's cl
 empties the org at the target and leaves other orgs; each partition's unit lands as the
 source holds it, read with FINAL on an engine that merges rows, with aggregate states and
 computed columns; a table with a projection is deleted by mutation; a view's source and
-target are staged, so the target's view does not fire on the copy; every unit is recorded
+target are staged, so the target's view does not fire on the copy, and so is a coded
+vector table, whose staging copy is created with the codec setting; every unit is recorded
 with its fingerprint; a second pass under the same owner, whose first attempt's token the
 target already holds, still lands each unit once; a partition the source no longer holds
-the org in is deleted at the target with its record by the next pass; and a takeover ends
-the statements another process's tag still runs, and passes when the tag runs none.
+the org in is deleted at the target with its record by the next pass; a block sent twice
+under one token lands once through a client whose session turns deduplication off, as the
+deployment's does; and a takeover ends the statements another process's tag still runs,
+and passes when the tag runs none.
 
 Needs LOOM_CH_HOST and LOOM_PG_DSN."""
 
 from __future__ import annotations
 
 import contextlib
+import tempfile
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
-from server.cli import cell_move
-from server.cli import cell_move_copy as copy
+from server.cli import cell_move, cell_move_copy
 from server.core.ch import ExternalCHClient
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_target
 
-MOVE = copy.Move("c" * 32, "d" * 32, "x")
+MOVE = cell_move_copy.Move("c" * 32, "d" * 32, "x")
 _WINDOW = "SETTINGS non_replicated_deduplication_window = 1000"
 _TABLES = (
     "CREATE TABLE {db}.probe (org String, id UInt64, at DateTime64(3, 'UTC'), body String, "
@@ -46,7 +49,12 @@ _TABLES = (
     f"ENGINE = SummingMergeTree ORDER BY org {_WINDOW}",
     "CREATE MATERIALIZED VIEW {db}.probe_counts_mv TO {db}.probe_counts AS "
     "SELECT org, count() AS n FROM {db}.probe_source GROUP BY org",
+    "CREATE TABLE {db}.probe_coded (org String, id UInt64, "
+    "v Array(BFloat16) CODEC(Quantized('rabitq', 8, 0))) "
+    f"ENGINE = MergeTree ORDER BY (org, id) {_WINDOW}",
 )
+# A Quantized column is created only with the codec on.
+_CODEC = {"enable_quantized_codec": 1}
 _ROWS = (
     "INSERT INTO {db}.probe (org, id, at, body, tags, m) SELECT o, number, "
     "toDateTime64('2030-01-01', 3, 'UTC') + toIntervalDay(number * 31), concat('b', "
@@ -62,9 +70,12 @@ _ROWS = (
     "INSERT INTO {db}.probe_projected SELECT o, number, toString(number) FROM numbers(4) "
     "ARRAY JOIN ['x', 'y'] AS o",
     "INSERT INTO {db}.probe_source SELECT o, number FROM numbers(5) ARRAY JOIN ['x', 'y'] AS o",
+    "INSERT INTO {db}.probe_coded SELECT o, number, "
+    "arrayMap(i -> toBFloat16(sin(number + i)), range(8)) FROM numbers(4) "
+    "ARRAY JOIN ['x', 'y'] AS o",
 )
 # The table each probe stands for in a cell's inventory, and whether it is staged.
-_STAGED = {"probe_source": True, "probe_counts": True}
+_STAGED = {"probe_source": True, "probe_counts": True, "probe_coded": True}
 _READ = {
     "probe": "SELECT *, loud FROM {db}.probe WHERE org = {org:String} ORDER BY id",
     "probe_latest": "SELECT * FROM {db}.probe_latest FINAL WHERE org = {org:String} ORDER BY id",
@@ -74,12 +85,13 @@ _READ = {
     "probe_source": "SELECT * FROM {db}.probe_source WHERE org = {org:String} ORDER BY id",
     "probe_counts": "SELECT org, sum(n) FROM {db}.probe_counts WHERE org = {org:String} "
     "GROUP BY org",
+    "probe_coded": "SELECT * FROM {db}.probe_coded WHERE org = {org:String} ORDER BY id",
 }
 
 
-def _client(database: str) -> ExternalCHClient:
+def _client(database: str, cls: type[ExternalCHClient] = ExternalCHClient) -> ExternalCHClient:
     found = ch_target()
-    return ExternalCHClient(
+    return cls(
         host=found["host"],
         port=found["port"],
         secure=found["secure"],
@@ -101,7 +113,7 @@ async def _cells() -> AsyncIterator[tuple[Any, Any, dict[str, str], dict[str, st
         for db in names.values():
             await admin.execute(f"CREATE DATABASE {db}")
             for sql in _TABLES:
-                await admin.execute(sql.replace("{db}", db))
+                await admin.execute(sql.replace("{db}", db), settings=_CODEC)
         for sql in _ROWS:
             await admin.execute(sql.replace("{db}", names["source"]))
         source, target = _client(names["source"]), _client(names["target"])
@@ -124,10 +136,10 @@ async def _rows(client: Any, db: str, table: str, org: str) -> list[tuple[Any, .
 
 
 async def _copy(source: Any, target: Any, pg_conn: Any, dbs: Any, name: str) -> int:
-    table = await copy.ch_table(
+    table = await cell_move_copy.ch_table(
         source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
     )
-    return await copy.copy_ch_table(source, target, pg_conn, MOVE, table, threads=2)
+    return await cell_move_copy.copy_ch_table(source, target, pg_conn, MOVE, table, threads=2)
 
 
 async def _units(pg_conn: Any) -> dict[str, int]:
@@ -146,7 +158,7 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
     async with own_database() as dsn, _cells() as (source, target, src, dst):
         pg_conn = await asyncpg.connect(dsn)
         try:
-            dbs = (src, dst)
+            dbs = cell_move_copy.Databases(src, dst)
             # An earlier move's row of x in a partition the source lacks, and y's own.
             await target.execute(
                 f"INSERT INTO {dst['loom']}.probe (org, id, at, body, tags, m) VALUES "
@@ -156,13 +168,13 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
                 f"INSERT INTO {dst['loom']}.probe_projected VALUES ('x', 99, 'stray')"
             )
             for name in _READ:
-                table = await copy.ch_table(
+                table = await cell_move_copy.ch_table(
                     source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
                 )
                 assert table.projected == (name == "probe_projected")
                 merges = name in ("probe_latest", "probe_states", "probe_counts")
                 assert (table.source_final, table.target_final) == (merges, merges)
-                await copy.clear_ch(target, table.at_target, MOVE.org)
+                await cell_move_copy.clear_ch(target, table.at_target, MOVE.org)
             assert await _rows(target, dst["loom"], "probe", "x") == []
             assert len(await _rows(target, dst["loom"], "probe", "y")) == 1
 
@@ -203,6 +215,58 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
             assert (await _units(pg_conn))["loom.probe"] == 5
         finally:
             await pg_conn.close()
+
+
+class _DeduplicationOff(ExternalCHClient):
+    """A client whose session turns insert deduplication off, as the deployment's own
+    client does (`server.core.ch._make_driver`), on a server where that switch decides:
+    `deduplicate_insert` at `backward_compatible_choice`, as a profile or a `compatibility`
+    level from before its `enable` default sets it."""
+
+    async def connect(self) -> None:
+        await super().connect()
+        self._client.set_client_setting("insert_deduplicate", 0)
+        listed = await self.query_one(
+            "SELECT count() AS n FROM system.settings WHERE name = 'deduplicate_insert'"
+        )
+        if listed is not None and int(listed["n"]):
+            self._client.set_client_setting("deduplicate_insert", "backward_compatible_choice")
+
+
+@pytest.mark.asyncio
+async def test_a_resent_block_lands_once_on_a_client_that_turns_deduplication_off() -> None:
+    async with _cells() as (source, _, src, dst):
+        target = _client(dst["loom"], _DeduplicationOff)
+        await target.connect()
+        try:
+            # A table no view reads: a view's target rows count in the rows an insert wrote.
+            physical = f"{dst['loom']}.probe_projected"
+            # The session's own switch is off: the same rows sent twice land twice.
+            for _ in range(2):
+                await target.execute(f"INSERT INTO {physical} VALUES ('z', 1, 'b')")
+            assert len(await _rows(target, dst["loom"], "probe_projected", "z")) == 2
+
+            table = await cell_move_copy.ch_table(
+                source,
+                target,
+                "loom.probe_projected",
+                cell_move_copy.Databases(src, dst),
+                staged=False,
+            )
+            with tempfile.SpooledTemporaryFile() as block:
+                await cell_move_copy._read(
+                    source, table, {"org": "x", "p": "all", "threads": 1}, block
+                )
+                written = [
+                    await target.insert_native(physical, table.columns, block, token="t/1")
+                    for _ in range(2)
+                ]
+            assert written[0] == 4
+            assert await _rows(target, dst["loom"], "probe_projected", "x") == await _rows(
+                source, src["loom"], "probe_projected", "x"
+            )
+        finally:
+            await target.disconnect()
 
 
 @pytest.mark.asyncio

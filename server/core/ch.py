@@ -626,6 +626,19 @@ def _written_rows(result: Any) -> int:
         return 0
 
 
+# not a setting: the size of each read of a copied block, which runs off the event loop
+_BLOCK_READ = 1 << 20
+
+
+async def _from_start(block: BinaryIO) -> AsyncIterator[bytes]:
+    """`block` from its start, a chunk at a time. The driver closes a file it is handed once
+    the request ends, so an attempt sends this instead and the file stays open for the
+    next attempt."""
+    await asyncio.to_thread(block.seek, 0)
+    while chunk := await asyncio.to_thread(block.read, _BLOCK_READ):
+        yield chunk
+
+
 # Every statement belongs to a class with its own deadline.
 # `read` is a SELECT-shaped statement (30 s), `write` an INSERT or a
 # lightweight UPDATE (60 s), `ddl` a mutation, table DDL, OPTIMIZE or SYSTEM
@@ -2673,25 +2686,25 @@ class CHClient:
             raise OrgRowsRefused(table, refused)
 
     async def insert_native(
-        self, table: str, columns: Sequence[str], block: BinaryIO, *, settings: dict[str, Any]
+        self, table: str, columns: Sequence[str], block: BinaryIO, *, token: str
     ) -> int:
         """Insert rows another ClickHouse sent as `FORMAT Native` into `table`, a physical
         name, as they stand: no stamps, markers or governance journal, which the rows
-        already carry. `block` is a file, sent from its start by every attempt. `settings`
-        name the attempt's `insert_deduplication_token`, so a retry after a lost answer
-        lands the block once. Returns the rows written."""
-        if not settings.get("insert_deduplication_token"):
+        already carry. `block` is a file, sent from its start by every attempt
+        (`_from_start`), under `token` with deduplication on (`dedup_settings`), so a
+        retry after a lost answer lands the block once. Returns the rows written."""
+        if not token:
             raise ValueError("a copied block needs its own insert_deduplication_token")
         sql = f"INSERT INTO {table}"
-        settings = await _guard_statement(sql, table, settings) or {}
+        wanted = dedup_settings(token, {"async_insert": 0})
+        settings = await _guard_statement(sql, table, wanted) or {}
 
         async def _q() -> int:
             _check_attempt()
-            block.seek(0)
             summary = await self._statement_client().raw_insert(
                 table,
                 column_names=list(columns),
-                insert_block=block,
+                insert_block=_from_start(block),
                 settings=statement_settings(sql, settings, cls="write"),
                 fmt="Native",
             )

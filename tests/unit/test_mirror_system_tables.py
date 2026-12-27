@@ -41,7 +41,7 @@ SITES = {
     "server/cli/cell_move_copy.py::ch_units": _MOVE_COPIES,
     "server/cli/cell_move_copy.py::clear_ch": _MOVE_COPIES,
     "server/cli/cell_move_copy.py::clear_pg": "a Postgres statement",
-    "server/cli/cell_move_copy.py::copy_ch_unit": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::_write": _MOVE_COPIES,
     "server/cli/cell_move_copy.py::copy_pg_unit": "a Postgres statement",
     "server/cli/cell_move_copy.py::drop_pg_unit": "a Postgres statement",
     "server/cli/cell_move_copy.py::drop_staging": "a move's own staging table",
@@ -129,11 +129,11 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
-    "server/core/schema/staging_tables.py::staging_ddl": (
-        "a restore's, a deployment move's or an absorb's client"
-    ),
     "server/core/schema/staging_tables.py::staging_engine_ddl": (
-        "a restore's, a deployment move's or an absorb's client"
+        "a restore's, a deployment move's, an absorb's or a cell move's client"
+    ),
+    "server/core/schema/staging_tables.py::staging_statement": (
+        "a restore's, a deployment move's, an absorb's or a cell move's client"
     ),
     "server/core/schema/table_rebuild.py::apply": "the migration runner's client",
     "server/core/schema/table_rebuild.py::copy_sql": (
