@@ -870,3 +870,8 @@ server/tracker/app/sources.py::handle_tracker_source_remove::1                  
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window
 server/tracker/app/test_signal.py::_storm_leg::1                                       full_answer_fallback  # the live read takes every failing hour
+server/code/app/search_legs.py::_await_legs::suppress::1                               deadline  # draining cancelled leg tasks after the search budget cut
+server/knowledge/app/connected_accounts.py::stop_subjects::suppress::1                 logged_only_nonanswer  # best-effort cleanup of stopped owners before re-raising the original failure
+server/knowledge/app/source_push.py::_clean_up::suppress::timeout::1                   deadline  # cleanup runs within knowledge_source_push_cleanup_timeout_s
+server/tracker/app/patch_history.py::_git_rc::suppress::timeout::1                     deadline  # bounded reap of killed git subprocess
+server/llm/agent_http.py::_body_prefix::suppress::timeout::1                           deadline  # bounded read of an error response body's prefix
