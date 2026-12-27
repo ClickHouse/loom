@@ -25,6 +25,7 @@ import { CopyButton } from "../../components/CopyButton";
 import { DecisionDate } from "../../components/DecisionTrust";
 import { RequirementList, RunStateChip, VisibleToLine } from "../../components/RunBits";
 import { ListTime, Panel, SectionHeading } from "../../components/ui";
+import { ANSWERED_PRIVATELY } from "../../lib/labelWords";
 import { canReadNamespace } from "../../lib/namespace";
 import * as words from "../../lib/runWords";
 import { BACK_TO_RUN } from "../../lib/runsWords";
@@ -437,7 +438,10 @@ function QuestionLine({
         <ListTime time={q.asked_at} />
         {isWaiting(q) && <AnswerInTasks question={q} />}
       </div>
-      {a && q.status === "answered" && (
+      {a?.answered_privately && q.status === "answered" && (
+        <div className="text-xs text-text-muted">{ANSWERED_PRIVATELY}</div>
+      )}
+      {a && !a.answered_privately && q.status === "answered" && (
         <div className="text-xs">
           {a.label}
           {a.answered_via && (

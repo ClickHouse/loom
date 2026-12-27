@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WhoAmI } from "../../api";
-import type {
-  SpeakerAddedRow,
-  SpeakerDerivedRow,
-  SpeakerPreview,
-  SpeakerPreviewDocument,
-  SpeakerPreviewNamespace,
+import { LONG_CALL_MS, type WhoAmI } from "../../api";
+import {
+  SPEAKER_PREVIEW_MS,
+  type SpeakerAddedRow,
+  type SpeakerDerivedRow,
+  type SpeakerPreview,
+  type SpeakerPreviewDocument,
+  type SpeakerPreviewNamespace,
 } from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
@@ -1131,6 +1132,37 @@ describe("SpeakerErasure", () => {
       expect(scope.scope_type).toBe("speaker");
       expect(JSON.parse(scope.scope_value).namespaces).toEqual(["eng"]);
       expect(createUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("waits for an export page past the preview's bound, as for any long call", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      let page: AbortSignal | undefined;
+      vi.mocked(exportErasureScope).mockImplementationOnce((_org, _scope, _requester, signal) => {
+        page = signal;
+        return new Promise(() => undefined);
+      });
+      render(<SpeakerErasure onBack={vi.fn()} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      vi.useFakeTimers();
+      // The runtime's timeout signal runs on a clock fake timers do not reach: this one
+      // times out on the faked clock, whatever bound the page asks for.
+      const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const timer = new AbortController();
+        setTimeout(() => timer.abort(new DOMException("signal timed out", "TimeoutError")), ms);
+        return timer.signal;
+      });
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        await vi.advanceTimersByTimeAsync(SPEAKER_PREVIEW_MS + 1_000);
+        expect(page?.aborted).toBe(false);
+        expect(screen.getByRole("status")).toHaveTextContent(/^Writing the file/);
+        await vi.advanceTimersByTimeAsync(LONG_CALL_MS);
+        expect(page?.aborted).toBe(true);
+      } finally {
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it("says why Export person data opened no file when the save picker refuses it", async () => {

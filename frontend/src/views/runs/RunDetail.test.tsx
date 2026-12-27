@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, QuestionSummary, RunGetResponse, RunRow, RunStateView } from "../../api";
+import { ANSWERED_PRIVATELY } from "../../lib/labelWords";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -486,6 +487,26 @@ describe("RunDetailSections", () => {
       ],
     });
     expect(screen.getByText(/answered by an agent's shell \(Factory bot\)/)).toBeInTheDocument();
+  });
+
+  // Fails when an answer the viewer is not served draws an empty line: the server sends only
+  // the flag, with no label and no way it was answered.
+  it("says an answer the viewer is not served was answered privately", () => {
+    const hidden = {
+      choice: "",
+      label: "",
+      text: "",
+      note: "",
+      answered_by: "",
+      answered_via: "",
+      answered_at: null,
+      decision_key: "",
+      decision_namespace: "",
+      decision_record_id: "",
+      answered_privately: true,
+    };
+    sections({ ...full, questions: [question({ status: "answered", answer: hidden })] });
+    expect(screen.getByText(ANSWERED_PRIVATELY)).toBeInTheDocument();
   });
 
   // Fails when a precedent in a namespace the viewer does not read is linked: the inspector

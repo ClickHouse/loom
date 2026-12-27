@@ -1568,7 +1568,7 @@ Raised in `server/knowledge/app/source_push_routes.py`.
 
 #### `QUESTION_ANSWERED`
 
-HTTP 409, raised as `server.core.errors.QuestionAnsweredError`. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.QuestionAnsweredError`. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded. Category `input`, retryable: no.
 
 #### `QUESTION_DISMISSED`
 

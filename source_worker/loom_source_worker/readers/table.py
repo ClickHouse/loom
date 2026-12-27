@@ -452,9 +452,13 @@ class _Statements:
             if columns.content_sha256
             else []
         )
+        # The row's date when the profile maps one: the time its upload carries, which the
+        # item floor judges a listed row by. Without one, the upload carries `at`.
+        dated = [f"{milliseconds(columns.date)} AS date"] if columns.date else []
         listed = [
             f"{key} AS id",
             f"{milliseconds(columns.updated_at)} AS at",
+            *dated,
             *revision,
             *marks,
             *acl_at,
@@ -1494,7 +1498,8 @@ class TableReader:
                 revision = self._listed_revision(row, at)
                 if utf8_size(revision) is None:
                     revision = ""
-                items.append(Listed(key, revision, iso_time(at), "", ""))
+                when = answered_ms(row.get("date")) if "date" in row else at
+                items.append(Listed(key, revision, iso_time(when), "", ""))
                 places.append(last)
         ended = len(found) < self._config.page_rows
         if not ended and last == after:

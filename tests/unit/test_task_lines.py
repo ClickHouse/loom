@@ -24,7 +24,12 @@ from server.core.errors import (
     PerItemLabelOverLimitError,
     PreconditionFailedError,
 )
-from server.core.label_scope import KEPT_PRIVATE_TEXT, LINE_PER_ITEM_MIGRATION, ItemRef
+from server.core.label_scope import (
+    KEPT_PRIVATE_TEXT,
+    LINE_PER_ITEM_MIGRATION,
+    QUESTION_READERS_MIGRATION,
+    ItemRef,
+)
 from server.knowledge.app import item_check
 from server.memory.api.models_labels import WITHHELD_MESSAGES, Withheld
 from server.memory.app import labels
@@ -175,6 +180,39 @@ S5 = _set_id(5)
 WIKI = ItemRef("acl-" + "cd" * 12, "https://wiki.example.com/page")
 TWO_MIRRORS = label_scope.item_set_id([_item(4), WIKI])
 CUT = label_scope.item_set_id([WIKI])
+
+
+async def test_a_line_waits_for_the_migration_its_write_names_before_storing_anything(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question's line waits for the migration that reads a question's readers: refused
+    before its item set is stored or its outcome counted."""
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration != QUESTION_READERS_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    person_read(1)
+    with pytest.raises(OverloadedError):
+        await labels.line_label(_ctx(PERSON, "question.ask"), migration=QUESTION_READERS_MIGRATION)
+    assert world.stored_sets == [] and world.counted == []
+    assert (await _line(op="question.ask")).item_set_id
+
+
+async def test_a_line_for_a_person_refuses_a_withheld_outcome(
+    world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bot's line past the width is kept for the bot alone, which no person reads as: a
+    question no person could read is refused, and nothing is stored."""
+    monkeypatch.setattr(settings, "write_label_max_items", 2)
+    bot_read(1, 2, 3)
+    with pytest.raises(PerItemLabelOverLimitError) as refused:
+        await labels.line_label(_ctx(BOT, "question.ask"), for_person=True)
+    assert refused.value.to_detail()["cause"] == "label_limit"
+    assert world.stored_sets == [] and world.counted == [("refused", "service_account")]
+    got = await _line(BOT, op="task.progress")
+    assert got.kept_person and got.label is not None
+    assert got.label.resolved is not None and got.label.resolved.outcome == "withheld"
 
 
 def _stored_sets(monkeypatch: pytest.MonkeyPatch, sets: dict[int, tuple[Any, ...]]) -> None:
@@ -645,7 +683,8 @@ async def test_a_list_is_read_again_without_its_refused_lines(checked: Any) -> N
         return pages[left.sets]
 
     assert await per_item.listed(ORG, read) == [_row(ADMITTED), _row(0)]
-    assert reads == [LeftOut(), LeftOut((REFUSED,))]
+    # A request with no identity reads no row that names readers.
+    assert reads == [LeftOut(readers=()), LeftOut((REFUSED,), readers=())]
 
 
 async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked: Any) -> None:
@@ -656,7 +695,8 @@ async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked
         return [] if left.every else [_row(REFUSED)]
 
     assert await per_item.listed(ORG, read) == []
-    assert reads[-1] == LeftOut(every=True) and len(reads) == per_item.LIST_ROUNDS + 1
+    last = LeftOut(every=True, readers=())
+    assert reads[-1] == last and len(reads) == per_item.LIST_ROUNDS + 1
 
 
 def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str, Any]:
@@ -667,6 +707,7 @@ def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str
         "for_me": for_me,
         "n": n,
         "item_set_id": set_id,
+        "hidden": 0,
         "oldest": datetime(2026, 1, 1),
     }
 
