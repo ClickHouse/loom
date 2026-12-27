@@ -22,6 +22,7 @@ from server.auth.fanout import Fanout, Split
 from server.core import diagnostics
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
+from server.core.field_classes import EVERY, MASKED, Declaration
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
     Coverage,
@@ -37,17 +38,19 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.api.models_links import ExpandRequest
-from server.knowledge.app import item_links_read, knowledge_search, links_expand
+from server.knowledge.app import field_masking, item_links_read, knowledge_search, links_expand
 from server.knowledge.app.item_links_read import disjoint
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
+from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.reply_shape import ReplyShape
 from server.settings import settings
 from server.transport import reply_budget
 from server.transport.arg_check import ignored_block
 from tests.fixtures.links.link_world import AT, ORG, LinkWorld
+from tests.unit._field_class_world import classed_world
 
 P = "docs/p.md"
 Q = "docs/q.md"
@@ -798,6 +801,162 @@ async def test_a_hit_expands_the_item_its_reader_may_read_at_its_address(
 
     assert _others(served) == (["docs/s.md"] if shadow else [])
     assert "linked_cut" not in served
+
+
+# --- a field class hidden from the request ------------------------------------------------
+
+CLASSED = [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
+DUMPED = {"namespace": "pub", "source_uri": P, "score": 0.6}
+
+
+async def _linked(monkeypatch: pytest.MonkeyPatch, op: str) -> list[dict[str, Any]]:
+    """The linked items `op` serves on its one hit, `P` as `pub` shows it: a search model
+    for `knowledge.search`, a dump for `search.query`."""
+    if op == "knowledge.search":
+        [served] = (await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND))["results"]
+    else:
+        [served] = (await _query(monkeypatch, [DUMPED], expand=EXPAND))["knowledge"]["results"]
+    return list(served.get("linked", []))
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_item_masks_the_values_its_own_item_holds_under_a_hidden_class(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A linked item masks the values of a class hidden from the request: the node's title
+    by the values its own item holds, the edge's attributes by those of the hit's item,
+    which asserts the link, each counted once under the surface `search`, in one values
+    read. A request that reads the class is served both whole with no values read."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    classed.value(P, "ACME-8", ns="pub")
+    world.doc(Q, title="Call with ACME-7")
+    world.link(P, P, Q, attributes={"note": "about ACME-8"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert (item["node"]["address"], item["node"]["title"]) == (Q, f"Call with {MASKED}")
+    assert item["edge"]["attributes"] == {"note": f"about {MASKED}"}
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
+    classed.held["pub"] = EVERY
+    [whole] = await _linked(monkeypatch, op)
+    assert whole["node"]["title"] == "Call with ACME-7"
+    assert whole["edge"]["attributes"] == {"note": "about ACME-8"}
+    assert len(classed.reads) == len(classed.counted) == 1
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edge_is_masked_by_the_item_its_hit_was_placed_at(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A hit that does not say where its item is stored is placed at the readable shadow's
+    document, whose links it carries: an edge's attribute that spells a value the shadow's
+    item holds reads `masked`, under the class its target namespace declares."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(P, "ACME-7", ns=SHADOW)
+    _shadowed(world, monkeypatch, shadow=True)
+    world.link(
+        P, P, "docs/s.md", ns=SHADOW, relation="mentions", attributes={"note": "about ACME-7"}
+    )
+
+    linked = await _linked(monkeypatch, op)
+
+    notes = {item["edge"]["relation"]: item["edge"]["attributes"] for item in linked}
+    assert notes == {"references": {}, "mentions": {"note": f"about {MASKED}"}}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edge_is_masked_by_the_item_that_asserts_its_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A link the linked document asserts toward the hit's document carries the attributes
+    that document stored: an attribute reads `masked` in the place of a value the
+    asserting item holds under the hidden class and of one the hit's item holds, counted
+    once as the one text it is, and the title of its node in the place of its item's
+    value, in one values read that names both items."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    classed.value(P, "ACME-8", ns="pub")
+    world.doc(Q, title="Call with ACME-7")
+    world.link(Q, Q, P, attributes={"note": "ACME-7 after ACME-8"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert (item["edge"]["from"], item["edge"]["to"]) == (Q, P)
+    assert item["edge"]["attributes"] == {"note": f"{MASKED} after {MASKED}"}
+    assert (item["node"]["address"], item["node"]["title"]) == (Q, f"Call with {MASKED}")
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+@pytest.mark.parametrize("longer", [P, Q])
+async def test_a_linked_edge_masks_whole_a_value_that_holds_a_value_of_another_of_its_items(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str, longer: str
+) -> None:
+    """An edge is masked once, by the values of the hit's item and of the item that
+    asserts its link together: an attribute that spells a value of one of them, which
+    holds a value of the other, reads `masked` in the whole value's place, whichever of
+    the two holds the longer one, counted once."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(longer, "ACME-7", ns="pub")
+    classed.value(Q if longer == P else P, "ACME", ns="pub")
+    world.doc(Q)
+    world.link(Q, Q, P, attributes={"note": "about ACME-7"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert item["edge"]["attributes"] == {"note": f"about {MASKED}"}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edges_cell_under_a_hidden_field_is_counted_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """An attribute an edge carries under the name of a hidden field reads `masked`,
+    counted once, on a link that another item than the hit's asserts."""
+    classed = classed_world(monkeypatch, CLASSED)
+    world.doc(Q)
+    world.link(Q, Q, P, attributes={"customer": "ACME-7"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert item["edge"]["attributes"] == {"customer": MASKED}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+async def test_an_expansion_whose_classes_cannot_be_read_expands_no_hit(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Field classes that cannot be read fail the expansion as any failed read of it does:
+    the leg is `unavailable`, no hit carries a linked item, `degraded` names
+    `links_expand_dropped` and no proof is retained for items the answer does not serve.
+    With the classes read, the same search expands the hit and retains its proof."""
+    world.doc(Q, title="Call with ACME-7")
+    world.link(P, P, Q)
+    plain = await _knowledge(monkeypatch, [_hit(P)])
+    retained: list[Any] = []
+    monkeypatch.setattr(item_links_read.source_publication, "retain", retained.append)
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    with monkeypatch.context() as down:
+        down.setattr(field_masking, "org_classes", unread)
+        degradations.begin()
+        answer = await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND)
+        noted = [note.split(" (")[0] for note in degradations.current()]
+
+    assert answer["results"] == plain["results"]
+    leg = _leg(answer)
+    assert leg is not None
+    assert (leg["state"], leg["reason"]) == ("unavailable", "BACKEND_UNAVAILABLE")
+    assert noted == ["search: links_expand_dropped"] and retained == []
+    assert _others((await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND))["results"][0]) == [Q]
+    assert len(retained) == 1
 
 
 # --- a reply budget -----------------------------------------------------------------------

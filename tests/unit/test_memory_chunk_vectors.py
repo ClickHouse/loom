@@ -155,7 +155,8 @@ async def test_each_index_counts_a_namespace_indexed_by_its_own_build_row(
     index_state.reset_cache()
     try:
         for spec, indexed in ((MEMORY_INDEX, "memory-kept"), (MEMORY_CHUNK_INDEX, "chunks-kept")):
-            assert await index_state.indexed_namespaces(spec, ORG) == {indexed}
+            state = await index_state._state(spec, ORG)
+            assert state is not None and state.indexed == {indexed}
     finally:
         index_state.reset_cache()
 

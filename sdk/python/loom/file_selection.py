@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from keyword import iskeyword
 from pathlib import PurePosixPath
@@ -190,6 +190,10 @@ _CONDITION = re.compile(
 
 
 _QUESTION_START = re.compile(r"(?:how|why|what|which|where|who|find|show|locate)\b", re.I)
+_QUESTION_WORDS = frozenset("where when what which who whom whose why how from with into".split())
+_COMMON_WORDS = _QUESTION_WORDS | frozenset(
+    "does that this will would could should have then".split()
+)
 
 
 def _separate_request(query: str) -> bool:
@@ -226,18 +230,7 @@ def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     if len(parts) != 2 or _separate_request(query):
         return False
     opening = next(row["body"] for row in rows if row["path"] == path)
-    common = _QUESTION_WORDS | {
-        "does",
-        "that",
-        "this",
-        "will",
-        "would",
-        "could",
-        "should",
-        "have",
-        "then",
-    }
-    words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - common
+    words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - _COMMON_WORDS
     left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
     return bool(left and right - left)
 
@@ -291,6 +284,30 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
             re.split(r"\b(?:in|into|to|for|from|on|with)\b", part, maxsplit=1, flags=re.I)[0]
         )
     return not _mentions_stem(" ".join(subjects), stem)
+
+
+def _competing_declaration(
+    query: str, stem: str, names: set[str] | frozenset[str], others: Iterable[tuple[str, ...]]
+) -> bool:
+    """A filename can name the subject while a different declaration names the action."""
+    requests = [
+        part.action
+        for part in sentences(query)
+        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+    ]
+    if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
+        return False
+    action = requests[0]
+    if command := _COMMAND.match(action):
+        action = action[command.end() :]
+    words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
+    details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
+    details.discard(_root(stem))
+    return (
+        len(details) >= 2
+        and details.isdisjoint(names)
+        and any(len(details.intersection(name)) >= 2 for name in others)
+    )
 
 
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
@@ -538,7 +555,7 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     return paths
 
 
-def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
+def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
@@ -547,6 +564,21 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         return ()
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
+    if not anchors and len(chosen) == 1 and len(files) > 1:
+        path = chosen[0]
+        stem = PurePosixPath(path).stem.strip("_").lower()
+        names = _parts(files[path].rsplit(".", 1)[-1])
+        first = next(row for row in rows if row["path"] == path)
+        if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
+            names.update(_parts(declaration[0]))
+        rivals = (
+            _spelling(pair[1])
+            for row in rows
+            if row["path"] in files and row["path"] != path and (pair := _function_names(row))
+        )
+        if _competing_declaration(query, stem, names, rivals):
+            # Falling through to prose matching could promote either side of the conflict.
+            return None
     return _locations(query, chosen)
 
 
@@ -820,9 +852,6 @@ def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
-_QUESTION_WORDS = frozenset("where when what which who whom whose why how from with into".split())
-
-
 def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     """A test can corroborate a topic when it crowds out other implementations."""
     if len(files) != 1 or len(rows) != 3 or _anchors(query):
@@ -958,7 +987,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         return _exact_owner(query, namespace, preview, files)
     rows = preview["results"]
     choices = _choices(query, rows, files)
-    if names_annotation(query, choices):
+    if choices is None or names_annotation(query, choices):
         return ()
     if not query.isascii() or len(query) > 256:
         return choices
@@ -1021,5 +1050,7 @@ def tool_files(
         return None, ()
     rows = preview["results"]
     choices = _choices(topic, rows, files)
+    if choices is None:
+        return None, ()
     first = _first_file(topic, rows, files, choices)
     return first, choices if not first or first in choices else ()

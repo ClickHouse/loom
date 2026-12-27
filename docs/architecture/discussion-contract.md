@@ -120,6 +120,13 @@ hold, since a pull request's document has no History, and a linear source's next
 are full until one lists every team whole, fetching each issue whose copy carries another
 digest.
 
+A source worker's mapped or table reader and a push session send issue threads as
+records ([shapes](../guides/document-worker-as-a-service.md#shapes)), which the same
+composer writes. A record names no tracker user id, so its people are keyed by their
+email, else their name, and carry no store id: a speaker erasure matches them only by
+email or name. The sender picks the changes it sends, so no `issue_event_fields` option
+applies to them.
+
 ### Char offsets count code points
 
 Every char range counts Unicode code points of the document text, as Python indexes a

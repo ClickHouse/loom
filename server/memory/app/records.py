@@ -67,7 +67,7 @@ from server.memory.domain.record_values import FIELD_RE, _check_record_fields, c
 from server.memory.store import (
     ActiveRecord,
     key_write_lock,
-    memory_rows_by_identity_keys,
+    label_heads_by_identity_keys,
     next_version,
     pg_records,
     record_query,
@@ -936,17 +936,16 @@ async def _writer_removals(
 ) -> Sequence[str]:
     """The removals of the writer's memory row at `memory_key`, deleted or not, as a
     Postgres record write reads that row's label (`pg_records._WRITER_LABEL`): the record
-    is served to no reader the row is not. Empty for a record with no key, or for a writer
-    with no row there."""
+    is served to no reader the row is not. Read from the row's label head alone, as a
+    decision statement, since it decides which readers the record reaches. Empty for a
+    record with no key, or for a writer with no row there."""
     if not memory_key:
         return ()
     ident = (input.org, input.namespace, input.agent, input.user_id, input.session_id, memory_key)
     with traced("records.writer_row"):
-        found = await memory_rows_by_identity_keys(
-            [ident], ch=ch, sequential=True, include_tombstoned=True
-        )
-    row = found.get(ident)
-    return () if row is None else row.reach_removed
+        found = await label_heads_by_identity_keys([ident], include_tombstoned=True, ch=ch)
+    head = found.get(ident)
+    return () if head is None else tuple(head["reach_removed"] or ())
 
 
 async def _linked(out: MemoryRecordWriteOutput, finding: Finding | None) -> MemoryRecordWriteOutput:

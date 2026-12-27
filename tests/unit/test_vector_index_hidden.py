@@ -22,14 +22,15 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import chunk_writes, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as vector_index_repo
-from tests.unit.test_vector_index_writes import _CH, MODEL, WIDTH, _chunk, _Embedder, _method
+from tests.unit.test_vector_index_writes import _CH, MODEL, WIDTH, _chunk, _Embedder, _index
 
 
 @pytest.fixture
 def ch(monkeypatch: pytest.MonkeyPatch) -> Any:
     index_state.reset_cache()
-    client = _CH([_method("docs")])
+    client = _CH(_index("docs"))
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr(chunk_writes, "get_embedder", lambda: _Embedder())
     yield client
@@ -58,27 +59,37 @@ async def test_a_write_of_only_hidden_chunks_inserts_no_index_row(ch: _CH) -> No
     assert ch.writes() == ["loom.chunks"]
 
 
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "COPY_REVISION",
-        "FILL_VERSIONS",
-        "FILL_VERSIONS_UNEXPIRED",
-        "MISSING",
-        "FILL",
-        "MISSING_STAGING",
-        "FILL_STAGING",
-        "EXACT_NEIGHBOURS_STAGING",
-        "LIVE_CHUNKS",
-    ],
-)
+def _chunk_reads() -> dict[str, str]:
+    """Every statement that reads chunks for the index, by a name of its own: of each
+    graph table the copy of a revision and the fills of retired versions, of each graph
+    table and the staging table the build's count of missing rows and its fill, plain and
+    in a namespace whose rows expire, the recall check's exact neighbours and the
+    completeness count."""
+    out = {
+        "EXACT_NEIGHBOURS_STAGING": vector_index_repo.EXACT_NEIGHBOURS_STAGING,
+        "LIVE_CHUNKS": vector_index_repo.LIVE_CHUNKS,
+    }
+    for table in DOCUMENT_INDEX.tables:
+        copies = vector_index_repo.COPIES[table]
+        out[f"{table} revision"] = copies.revision
+        out[f"{table} fill_versions"] = copies.fill_versions
+        out[f"{table} fill_versions_unexpired"] = copies.fill_versions_unexpired
+    for table in (*DOCUMENT_INDEX.tables, DOCUMENT_INDEX.staging_table):
+        for days in (0, 30):
+            reads = vector_index_repo.WALK_READS.of(table, days)
+            out[f"{table} missing {days}"] = reads.missing
+            out[f"{table} fill {days}"] = reads.fill
+    return out
+
+
+@pytest.mark.parametrize("statement", sorted(_chunk_reads()))
 def test_every_statement_that_reads_chunks_for_the_index_leaves_hidden_ones_out(
     statement: str,
 ) -> None:
     """The copy of a revision, the fill of retired versions, the build's count and fill,
     the recall check's exact neighbours and the completeness count all read visible
     chunks only, so the index and its count agree."""
-    assert "hidden = 0" in getattr(vector_index_repo, statement)
+    assert "hidden = 0" in _chunk_reads()[statement]
 
 
 def test_a_request_for_hidden_chunks_reads_no_index() -> None:

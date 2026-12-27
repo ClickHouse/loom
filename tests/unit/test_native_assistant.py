@@ -3073,14 +3073,17 @@ def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
         )
 
 
-def test_a_decision_version_read_in_its_history_cites_its_latest_source_and_state(
+def test_a_decision_version_read_in_its_history_cites_its_latest_source_the_reader_can_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The model reads the decision's history and cites the memory version its current
     version holds, though no row of the history names an origin: the citation carries the
-    source that said the version last, with its title, and the version's state."""
+    source that said the version last of those the reader can open, with its title, and
+    the version's state, over a later source the history blanked."""
     said = {"speaker": "Ana Diaz", "said_at": SAID, "link": RECORDING, "offset_ms": 754_000}
-    earlier = {**said, "speaker": "Sam", "said_at": "2026-03-02T09:00:00+00:00"}
+    # A later source in a document the reader cannot read: the history serves no title,
+    # link or address.
+    blanked = {**said, "speaker": "Lee", "said_at": "2026-03-05T08:00:00+00:00", "link": ""}
     history = decision_reads.history(
         [decision_reads.history_row(7, "Ship the rollout on Monday.")],
         [
@@ -3089,10 +3092,10 @@ def test_a_decision_version_read_in_its_history_cites_its_latest_source_and_stat
                 said_at=SAID,
                 current=True,
                 lineage=[
-                    decision_reads.lineage(origin="chat", source_title="#rollout", **earlier),
                     decision_reads.lineage(
                         origin="meeting", source_title="Weekly planning", **said
                     ),
+                    decision_reads.lineage(origin="meeting", **blanked),
                 ],
                 memory_versions=["7"],
             )
