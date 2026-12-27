@@ -2082,7 +2082,9 @@ serves, never less: a search records each copy it ranked for its page before the
 cut, and `source_documents.get` the copy it read before its caller's own checks, so a
 write after the read can be kept for a copy the answer left out. A read that only counts
 or checks an item records nothing: a write's label and a report's target read a copy
-without recording it.
+through `source_documents.get` with `serves=False`, which notes neither the copy nor its
+mirror. `GET /v1/knowledge.download` is served outside the op gate and records no read, a
+copy's or a namespace's, so a write after a download is not attributed to what it served.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key

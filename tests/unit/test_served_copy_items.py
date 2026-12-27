@@ -2,8 +2,8 @@
 the address that store it, so a write after the read is attributed to that copy
 (`request_work.note_served_item`). A search hit and a stack entry name the copy by its
 original's namespace and address, under which their receipt is still noted; a get reads
-the mirror row itself. A served original records no item, and neither does a get that
-only checks a copy."""
+the mirror row itself. A served original records no item, and a get that only checks a
+copy notes nothing, so a write that cites a copy leaves its run free for the next one."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import pytest
 from server.core import request_work
 from server.core.label_scope import ItemRef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import document_reads, source_access, source_documents
+from server.knowledge.app import copy_freshness, document_reads, source_access, source_documents
 from server.knowledge.app.knowledge_search import _as_search_hits
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import Admitted
@@ -28,9 +28,14 @@ from server.knowledge.app.source_ranking import rank
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.store import documents
 from server.knowledge.store import source_documents as document_store
-from server.memory.app import read_receipts, stack
+from server.memory.app import read_receipts, run_reads, stack
+from server.memory.domain import labels as rules
 from server.memory.domain.read_receipts import DOCUMENT
+from server.observability import run_context
+from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.fusion_fake import DEFAULT_FUSION
+from tests.unit.test_run_reads_items import store as store  # the fixture
+from tests.unit.test_run_reads_record import _CH, _person, _record
 
 ORG, NS = "acme", "team"
 MIRROR = "acl-" + "1" * 24
@@ -114,6 +119,7 @@ def _plan() -> Any:
     document = {**candidate, "version": 10, "revision": 2, "ingested_at": datetime(2026, 1, 1)}
     return SimpleNamespace(
         org=ORG,
+        marked=True,
         failed=False,
         unread=False,
         current=lambda _item: True,
@@ -126,7 +132,15 @@ def _plan() -> Any:
 def mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     """The copy's row, read as `source_documents.get` reads it."""
     row = SimpleNamespace(
-        org=ORG, namespace=MIRROR, source_uri=STORED, version=10, revision=2, content="text"
+        org=ORG,
+        namespace=MIRROR,
+        source_uri=STORED,
+        version=10,
+        revision=2,
+        content="text",
+        label_set_id=None,
+        input_namespaces=[],
+        reach_removed=[],
     )
 
     async def discovered(plan: Any, pairs: Any) -> list[dict[str, Any]]:
@@ -137,16 +151,54 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("mirror")
-@pytest.mark.parametrize(("serves", "items"), [(True, {ItemRef(MIRROR, STORED)}), (False, set())])
-async def test_a_get_records_the_copy_it_serves_and_a_check_of_it_none(
-    serves: bool, items: set[ItemRef]
-) -> None:
+async def test_a_get_records_the_copy_it_serves_and_its_mirror() -> None:
     """knowledge.get, knowledge.outline and knowledge.synthesize's corpus serve the copy a
-    get reads; a write's label and a report's target only check it."""
+    get reads; the answer names only the original, so its mirror is noted too."""
     with request_work.collect_served() as served:
-        checked = await source_documents.get(_plan(), NS, PUBLIC, serves=serves)
+        checked = await source_documents.get(_plan(), NS, PUBLIC)
     assert checked is not None and checked.row.namespace == MIRROR
-    assert served.items == items and served.namespaces == {MIRROR}
+    assert served.items == {ItemRef(MIRROR, STORED)} and served.namespaces == {MIRROR}
+
+
+@pytest.mark.usefixtures("mirror")
+async def test_a_get_that_only_checks_a_copy_notes_nothing() -> None:
+    """A write's label and a report's target read a copy's label columns, revision and
+    hash, and serve none of its text."""
+    with request_work.collect_served() as served:
+        checked = await source_documents.get(_plan(), NS, PUBLIC, serves=False)
+    assert checked is not None and checked.row.namespace == MIRROR
+    assert served == request_work.Served()
+
+
+@pytest.mark.usefixtures("mirror")
+async def test_a_write_that_cites_a_copy_leaves_its_run_free_for_the_next_write(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write's label reads the copy it cites (`readable_heads`), and the write's reply
+    records only its target under the run. Had the check noted the mirror, the run's record
+    would hold a mirror read with no item of it, which answers every later write of the
+    run 503 `derivation_pending` (`mirror_without_items`)."""
+    monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=_plan()))
+    monkeypatch.setattr(copy_freshness, "served", AsyncMock(return_value=[PUBLIC]))
+    monkeypatch.setattr(documents, "head_reach", AsyncMock(return_value={}))
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-1")
+    store.begin = [{"family": "ana@example.com", "first_read_at": run_reads.naive_utc_now()}]
+    with request_work.collect_served() as served:
+        [head] = await document_reads.readable_heads(ORG, NS, [PUBLIC])
+    await _record(_person(), served, NS, op=OPERATIONS_BY_NAME["memory.set"])
+    rows = [{**r, "first_at": r["first_read_at"]} for r in store.rows()]
+    store.levels["run:r-1"] = [r for r in rows if r["run_key"] == "run:r-1"]
+    run = await run_reads.label_reads(ORG, "run:r-1")
+    ev = rules.item_evidence(
+        run.items,
+        run.mirror_reads,
+        lost=run.items_lost,
+        writer_key="",
+        context=None,
+        recorded=True,
+    )
+    assert (ev.mirror_without_items, ev.incomplete) == ((), False)
+    assert head["namespace"] == MIRROR and run.entries == {f"{NS}#0"}
 
 
 async def test_a_get_of_the_namespaces_own_document_records_no_item(

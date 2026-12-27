@@ -2046,7 +2046,7 @@ async def document_copy(
     `copy`, that copy alone is read, so another document that later appears at the same
     address never stands in for it. `publish` retains a mirrored copy's proof for a
     response that serves what the read found, as a get does. Its callers check the
-    document's revision and hash and serve no text, so a copy is no served item."""
+    document's revision and hash and serve no text, so a mirrored copy is not noted as served."""
     from server.knowledge.app import source_access, source_documents
 
     plan = await source_access.prepare(org, [namespace])

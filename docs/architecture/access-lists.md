@@ -289,9 +289,9 @@ entries ([labels](labels.md#per-item-entries)): under `none` items it admits no 
 the call serves no row that carries one, and a collection limit leaves out more of them
 ([collection limits](#collection-limits)).
 
-A read that serves a mirrored copy is a per-item read of it, whatever the call sent and
-whichever client made it: the request's record takes the copy as an item read, so a write
-the reader makes after it is kept or labelled for that copy ([per-item
+A content op that serves a mirrored copy makes a per-item read of it, whatever the call
+sent and whichever client made it: the request's record takes the copy as an item read,
+so a write the reader makes after it is kept or labelled for that copy ([per-item
 reads](labels.md#per-item-reads-and-attribution)). A search hit and a knowledge passage of
 a pack or a stack name the copy by its original's namespace and address and are recorded
 by the mirror row that stores it; `knowledge.get`, `knowledge.outline` and
@@ -299,7 +299,8 @@ by the mirror row that stores it; `knowledge.get`, `knowledge.outline` and
 for its page, before the page is cut, so the record holds every copy the answer serves
 and may hold one it leaves out. So an SDK's automatic read at `true`, or a previous
 release's read, records each copy it is served; a read under `"own"` or `false` serves no
-copy and records none.
+copy and records none. `GET /v1/knowledge.download` is not an op and records no read, a
+copy's or a namespace's: a write after a download is not attributed to the copy it served.
 
 The document search of `knowledge.search`, `search.query` and `context.pack`, the
 knowledge passages of the pack's memory stack and the profile render count what the call
