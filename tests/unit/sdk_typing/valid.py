@@ -5,7 +5,16 @@ from __future__ import annotations
 
 import asyncio
 
-from loom import AccessListDict, Agent, CallResult, Datapack, PushDocument, RetryPolicy, SyncAgent
+from loom import (
+    AccessListDict,
+    Agent,
+    CallResult,
+    Datapack,
+    PushDocument,
+    RateLimit,
+    RetryPolicy,
+    SyncAgent,
+)
 from loom.errors import NotFound, RateLimited
 from loom.ops import OPS, MemoryGetInput, MemorySearchBody, MemorySearchInput, spec
 
@@ -17,6 +26,7 @@ async def main() -> None:
     out: dict[str, object] = await agent.call("memory.search", body, user_id="u-42")
     meta: CallResult = await agent.call_with_meta("memory.search", body, retry={"max_attempts": 1})
     rid: str = meta.request_id
+    _limit: RateLimit | None = meta.rate_limit
     probe = await agent.probe(ops=["memory.ask"], fields={"memory.search": ["exclude_keys"]})
     ok: bool = bool(probe["ok"])
     get_body: MemoryGetInput = {

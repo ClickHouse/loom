@@ -874,7 +874,7 @@ def test_the_cap_is_read_for_the_workers_own_share_and_closed_when_unread(
     world.write("u1")
     world.run()
     assert world.uris_mined() == ["u1"]
-    own = {"operation": f"worker.{dm.WORKER}", "share": 0.4, "fail_open": False}
+    own = {"operation": "worker.decision_mining", "share": 0.4, "fail_open": False}
     assert asked == [(ORG, NS, own)]
 
 

@@ -8,7 +8,7 @@ import type { Agent, Body } from "./agent.js";
 import type { AssistantEvent, AssistantSupport } from "./assistant.js";
 import type { GroupClient, LoomClient, LoomClientOptions, OpInput, OpOutput } from "./client.js";
 import type { MemoryGetOutput, MemorySearchInput, MemorySearchOutput, OpName, OpSpec } from "./generated/ops.js";
-import type { CallResult, PerItemOp, RetryOverride } from "./index.js";
+import type { CallResult, PerItemOp, RateState, RetryOverride, SessionOptions } from "./index.js";
 import type { Resumed, Session } from "./session.js";
 import { type AnthropicToolDefinition, type OpenAIToolDefinition, type ToolSpec, toolDefinitions } from "./tools.js";
 
@@ -26,6 +26,7 @@ describe("LoomClient", () => {
     expectTypeOf(loom.callWithResponse("memory.search", {} as MemorySearchInput)).resolves.toEqualTypeOf<
       CallResult<MemorySearchOutput>
     >();
+    expectTypeOf<CallResult<MemorySearchOutput>["rateLimit"]>().toEqualTypeOf<RateState | undefined>();
     expectTypeOf<OpInput<"memory.search">>().toEqualTypeOf<MemorySearchInput>();
     expectTypeOf<OpOutput<"memory.get">>().toEqualTypeOf<MemoryGetOutput>();
     // @ts-expect-error an op the registry does not have
@@ -85,6 +86,7 @@ describe("Agent", () => {
 
   it("a Session resumes to a system prompt and typed transcript turns", () => {
     expectTypeOf(agent.session("t")).toEqualTypeOf<Session>();
+    expectTypeOf(agent.session).parameter(1).toEqualTypeOf<SessionOptions | undefined>();
     expectTypeOf(agent.session("t").resume()).resolves.toEqualTypeOf<Resumed>();
     expectTypeOf(agent.session("t").resume()).resolves.toHaveProperty("system").toEqualTypeOf<string>();
     // @ts-expect-error a turn's role is one of four
