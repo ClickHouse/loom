@@ -117,12 +117,12 @@ def site(monkeypatch: pytest.MonkeyPatch, store: Store) -> Site:
     async def live_roles(m: Any) -> list[tuple[str, str]]:
         return list(m["ns_roles"])
 
-    async def admits(
+    async def verdict(
         self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role, **_: bool
-    ) -> bool:
+    ) -> bool | None:
         if s.unreadable:
             fail_closed.note_unreadable()
-            return False
+            return None
         held = s.own.get(auth.subject, {}).get(ns)
         return held is not None and Role[held.upper()] >= role
 
@@ -144,7 +144,7 @@ def site(monkeypatch: pytest.MonkeyPatch, store: Store) -> Site:
     monkeypatch.setattr(machines, "client_id_url_registered", registered)
     monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(authz.CachedGate, "_admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "_verdict", verdict)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
     monkeypatch.setattr(login, "sso_only_refusal", AsyncMock(return_value=""))
