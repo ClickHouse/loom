@@ -755,6 +755,30 @@ def test_a_deferred_org_s_rows_wait_with_why_and_no_try(world: _World, why: str)
     assert world.table.of("u1").version == version
 
 
+def test_the_cap_is_read_for_the_workers_own_share_and_closed_when_unread(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the worker reads the whole cap, which leaves requests none of it, when
+    it reads the namespace's spend and not its own, or when a cap that cannot be read
+    counts as not reached."""
+    from server.observability import budget
+
+    asked: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def over(org: str, ns: str, **kw: Any) -> bool:
+        asked.append((org, ns, kw))
+        return False
+
+    monkeypatch.setattr(budget, "namespace_over_cap", over)
+    monkeypatch.setattr(settings, "knowledge_source_sync_cap_share", 0.4)
+    _known(world)
+    world.write("u1")
+    world.run()
+    assert world.uris_mined() == ["u1"]
+    own = {"operation": f"worker.{dm.WORKER}", "share": 0.4, "fail_open": False}
+    assert asked == [(ORG, NS, own)]
+
+
 def test_a_failed_try_counts_and_is_given_up_after_its_passes(world: _World) -> None:
     _known(world)
     world.write("u1")

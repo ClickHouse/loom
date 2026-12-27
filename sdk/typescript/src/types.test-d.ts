@@ -8,7 +8,7 @@ import type { Agent, Body } from "./agent.js";
 import type { AssistantEvent, AssistantSupport } from "./assistant.js";
 import type { GroupClient, LoomClient, LoomClientOptions, OpInput, OpOutput } from "./client.js";
 import type { MemoryGetOutput, MemorySearchInput, MemorySearchOutput, OpName, OpSpec } from "./generated/ops.js";
-import type { CallResult, RetryOverride } from "./index.js";
+import type { CallResult, PerItemOp, RetryOverride } from "./index.js";
 import type { Resumed, Session } from "./session.js";
 import { type AnthropicToolDefinition, type OpenAIToolDefinition, type ToolSpec, toolDefinitions } from "./tools.js";
 
@@ -73,6 +73,14 @@ describe("Agent", () => {
     expectTypeOf(agent.remember).parameter(0).toEqualTypeOf<string>();
     // @ts-expect-error a per-call scope uses camelCase keys
     agent.recall("q", { user_id: "u" });
+  });
+
+  it("automaticRead takes an op whose input has include_per_item, and no other", () => {
+    expectTypeOf<"memory.search" | "memory.get" | "knowledge.search">().toMatchTypeOf<PerItemOp>();
+    expectTypeOf<"memory.delete">().not.toMatchTypeOf<PerItemOp>();
+    expectTypeOf(agent.automaticRead("memory.search", { query: "q" })).resolves.toEqualTypeOf<MemorySearchOutput>();
+    // @ts-expect-error memory.delete takes no include_per_item
+    agent.automaticRead("memory.delete", { memory_key: "k" });
   });
 
   it("a Session resumes to a system prompt and typed transcript turns", () => {
