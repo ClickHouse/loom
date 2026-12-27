@@ -1171,11 +1171,12 @@ def _record_row(
     }
 
 
-async def write_closed_record(input: MemoryRecordWriteInput) -> str:
+async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[str] = ()) -> str:
     """Insert a `superseded` record version beside the key's active one, with the input's
     validity and its field rows, at `next_version()`; it supersedes nothing. Its fields are
-    checked as `write_record` checks them. A closed version lives in ClickHouse under
-    either memory authority. Answers the record id."""
+    checked as `write_record` checks them, and the record and its field rows carry
+    `removals`, as `write_record`'s do. A closed version lives in ClickHouse under either
+    memory authority. Answers the record id."""
     schema_id, field_defs, field_map, _link = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -1196,9 +1197,10 @@ async def write_closed_record(input: MemoryRecordWriteInput) -> str:
         now=now,
         source_class=_record_class(input),
     )
-    await get_client().insert("loom.memory_records", [row])
+    removed = {"reach_removed": list(removals)} if removals else {}
+    await get_client().insert("loom.memory_records", [row | removed])
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
-    await get_client().insert("loom.memory_record_fields", rows)
+    await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     return record_id
 
 

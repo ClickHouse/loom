@@ -584,6 +584,11 @@ class ExtractSource:
     # document (`labels.derive_label`); None when it drops no namespace, and for a PR.
     label: LabelSet | None = None
 
+    @property
+    def removals(self) -> frozenset[str]:
+        """The removals of `label`, which each decision mined from the source carries."""
+        return frozenset(self.label.reach_removed) if self.label else frozenset()
+
     def cite(self, doc_namespace: str, section: str) -> str:
         """A row's source_resource_id: the PR citation itself, or a document section's
         `knowledge:<ns>/<uri>#<section>`."""
@@ -3109,6 +3114,7 @@ def _place_context(
         classify=classify,
         widened=loc is not None and loc.widened,
         check_flags=functools.partial(_placed_flags, org, t, loc),
+        removals=source.removals,
     )
 
 
@@ -3153,14 +3159,23 @@ async def _a_source(
     """A decision this document is one source of (`_source_of_versions`), never revised
     in place. Still stated, its edge is refreshed and the row gains the repository's tag
     (`restated`); its text and files stay its current version's. Not judged, it is left
-    for a run that judges it (`deferred`). Stated otherwise, the candidate is placed onto
-    it as a change by said time (`placing.place_change`; none in a dry run). Once placed,
-    the retire step still judges the row (`state.placed_onto`) and retires a version this
-    document no longer supports. A change not placed (`deferred`: the placement deferred,
-    or a dry run) leaves the row, its versions and this document's edge to the next run:
-    the document still states the decision, so the retire step never deletes it."""
+    for a run that judges it (`deferred`), and so is a row short of one of the source's
+    removals (`placing.carries`): the document's words reach no reader its label leaves
+    out. Stated otherwise, the candidate is placed onto it as a change by said time
+    (`placing.place_change`; none in a dry run). Once placed, the retire step still
+    judges the row (`state.placed_onto`) and retires a version this document no longer
+    supports. A change not placed (`deferred`: the placement deferred, or a dry run)
+    leaves the row, its versions and this document's edge to the next run: the document
+    still states the decision, so the retire step never deletes it."""
     key = row.memory_key
     rec.body.update(agent=writer.agent, user_id=writer.user_id, session_id=writer.session_id)
+    if not placing.carries(row, source.removals):
+        rec.action = "deferred"
+        rec.note = (
+            "this document is one of its sources, and the decision lacks a removal of the "
+            "document's label, so its edge stands as it is"
+        )
+        return rec
     if still is True:
         # As an unchanged row: its body in the stored words its edge's check flags are
         # found in, those of the version the edge names, which the support check judged,

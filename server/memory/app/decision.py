@@ -714,10 +714,10 @@ async def _write_history(
 ) -> str:
     """The closed record of a version said before the key's current one (`write_version`),
     stored as a current version's record is: with its class (`source_class`, a declared
-    downgrade) and no memory id. A record the blacklist refuses raises first. The version
-    said just before it is closed at `said_at` first, over the version read, so the
-    intervals never overlap; one that moved since its read refuses, writing nothing, and
-    the caller reads the decision again."""
+    downgrade), the removals the decision's `row` carries, and no memory id. A record the
+    blacklist refuses raises first. The version said just before it is closed at
+    `said_at` first, over the version read, so the intervals never overlap; one that moved
+    since its read refuses, writing nothing, and the caller reads the decision again."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
     from server.memory.domain.decision_versions import (
         VersionStamp,
@@ -762,7 +762,8 @@ async def _write_history(
                 valid_at=said_at,
                 valid_to=start(after) if after else None,
                 source_class=source_class,
-            )
+            ),
+            removals=row.reach_removed,
         )
 
 

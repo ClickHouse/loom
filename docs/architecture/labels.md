@@ -1284,7 +1284,11 @@ that names the function the leg enters at and how its rows are labelled:
   those removals. The source sync does not mine a document again for this alone: on a
   document unchanged since, `loom decisions extract` revises its decisions. A row the run
   leaves as it is (pinned, attested, edited or restored by a person, or with a recorded
-  outcome) keeps the label columns it has. When the label names a namespace (the
+  outcome) keeps the label columns it has. A candidate is placed only onto a decision
+  whose row carries every removal of its label, and is compared with no decision of
+  another link scope ([decision lineage](decision-lineage.md#versions-and-scopes)); a
+  version said before a decision's current one stores the removals of the decision's row
+  on its closed record. When the label names a namespace (the
   document's own label does, or the decisions go to another namespace whose readers do
   not all read the document's), nothing is mined and the run reports why: a decision's
   record is kept only beside its writer's row in the namespace itself, so a decision

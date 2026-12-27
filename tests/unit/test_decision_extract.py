@@ -8295,6 +8295,45 @@ async def test_a_source_still_stating_a_decision_links_it_and_keeps_source_chang
     assert set(update.tags) == {*tags, REPO_TAG}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stated", [True, False])
+async def test_a_source_of_a_decision_short_of_its_removal_leaves_it_as_it_stands(
+    monkeypatch, stated
+) -> None:
+    """Fails when a document whose decisions carry a removal refreshes its edge on, or
+    places a change onto, a decision of several sources whose row lacks that removal: its
+    words would reach the readers the removal leaves out through that decision."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.lineage_ready = True
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.record(_key(c), _same_fields(c) | {"outcome": "spill at half the limit"})
+    world.edges = [_edge(world.rows[-1], record_ids=("v1",), stance="restates")]
+    _statements(monkeypatch, _key(c), {"v1": c["outcome"] if stated else "another outcome"})
+    calls = _placed_change(monkeypatch, world, "version", "v2")
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "deferred" and calls == [] and world.recorded == []
+
+
+@pytest.mark.asyncio
+async def test_a_placement_carries_the_removals_of_the_documents_label(monkeypatch) -> None:
+    """Fails when a candidate reaches the placement without the removals its decisions
+    carry: it would be placed onto a decision whose readers its label does not bound."""
+    world = _World(monkeypatch, [_candidate()])
+    world.lineage_ready = True
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    removals: list[frozenset[str]] = []
+
+    async def place_candidate(ctx, inp, quotes, people, hits, **kw):
+        removals.append(ctx.removals)
+        return placing.Placed("restated", "decision:x")
+
+    monkeypatch.setattr(placing, "place_candidate", place_candidate)
+    await _run()
+    assert removals == [frozenset({"k#3:default_label"})]
+
+
 def _placed_change(
     monkeypatch: pytest.MonkeyPatch,
     world: _World,

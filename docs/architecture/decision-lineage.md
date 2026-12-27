@@ -1215,7 +1215,12 @@ extractor writes a candidate under its own key, it places it among its own decis
 that scope (`server/memory/app/decision_lineage_write.py`). Another writer's decision is
 never a target, nor is one a person marked wrong (a Contract no source revives), nor a key
 this document already holds an edge on, so a document mined again never restates itself
-and costs no model call.
+and costs no model call. A document whose decisions carry removals (the label derived
+from it, [labels](labels.md#derivation-legs)) is placed only onto a decision whose row
+carries every one of them, so its edge, version or proposal reaches no reader its label
+leaves out, and is compared with no decision of another link scope. A decision the
+document is one of several sources of, whose row lacks one of them, is left as it stands
+(`deferred`): its edge is neither refreshed nor given a change.
 
 1. **Search.** The decision under the candidate's own key, then the five closest by
    meaning whose active record is the extractor's and names the candidate's scope, each
@@ -1250,13 +1255,13 @@ and costs no model call.
    reported as a transient refusal too (a `dropped` line), so the source's sync mines the
    document again rather than waiting for a new revision.
 
-| Verdict, target                                                               | What the extractor writes                                                                                                                                                                                                    | Report action |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `same`                                                                        | An edge from this document, stance `restates`, naming the current version.                                                                                                                                                   | `restated`    |
-| `changes`, said after the current version                                     | A new version (`write_version` in `server/memory/app/decision.py`): the active record, said at the candidate's said time, the memory row stating it with its people tags, the ordinal one higher; an edge, stance `changes`. | `version`     |
-| `changes`, said before the current version                                    | A closed record between the held versions it falls between (`records.write_closed_record`), the one before it closed at its said time; the memory row and the ordinal stay. An edge, `changes`.                              | `history`     |
-| `changes`, after the current version, which a person or process stands behind | A proposal over the current version (`loom.decision_proposals`), pending when said after every pending proposal of the key, which turn `superseded` first; an edge naming the proposal.                                      | `proposal`    |
-| `different` for every decision found                                          | The candidate under its own key, as the extractor writes a decision.                                                                                                                                                         | `written`     |
+| Verdict, target                                                               | What the extractor writes                                                                                                                                                                                                                    | Report action |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `same`                                                                        | An edge from this document, stance `restates`, naming the current version.                                                                                                                                                                   | `restated`    |
+| `changes`, said after the current version                                     | A new version (`write_version` in `server/memory/app/decision.py`): the active record, said at the candidate's said time, the memory row stating it with its people tags, the ordinal one higher; an edge, stance `changes`.                 | `version`     |
+| `changes`, said before the current version                                    | A closed record between the held versions it falls between (`records.write_closed_record`), carrying the removals of the decision's row, the one before it closed at its said time; the memory row and the ordinal stay. An edge, `changes`. | `history`     |
+| `changes`, after the current version, which a person or process stands behind | A proposal over the current version (`loom.decision_proposals`), pending when said after every pending proposal of the key, which turn `superseded` first; an edge naming the proposal.                                                      | `proposal`    |
+| `different` for every decision found                                          | The candidate under its own key, as the extractor writes a decision.                                                                                                                                                                         | `written`     |
 
 A candidate's said time is when its outcome quote was said, else the document's item time,
 else now (`quote_turns.said_time`). Once versions are kept, every mined decision stores it

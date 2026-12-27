@@ -53,6 +53,8 @@ class _Reads:
         self.ordinal_scopes: list[bool] = []
         self.restamps: list[dict[str, Any]] = []
         self.closed: list[Any] = []
+        # The removals each closed record was written with.
+        self.closed_removals: list[tuple[str, ...]] = []
         # The (event type, subject) of each audit row, and each row move asked for.
         self.audits: list[tuple[str, Any]] = []
         self.moves: list[str] = []
@@ -72,8 +74,9 @@ class _Reads:
             self.restamps.append(dict(changes))
             return 0 if self.moved else len(changes)
 
-        async def closed(inp: Any) -> str:
+        async def closed(inp: Any, removals: Any = ()) -> str:
             self.closed.append(inp)
+            self.closed_removals.append(tuple(removals))
             return "rid-closed"
 
         async def nothing(*a: Any, **kw: Any) -> None:
@@ -195,7 +198,7 @@ async def test_a_history_version_keeps_the_ordinal_and_is_stitched_by_said_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     inp = DecisionRecordInput(
         org="o",
@@ -229,11 +232,35 @@ async def test_a_history_version_over_a_moved_version_before_it_writes_nothing(
     overlap, and a placement read again would write the history version twice."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.moved = True
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     with pytest.raises(PreconditionFailedError):
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert len(reads.restamps) == 1 and reads.closed == []
+
+
+def _decision_row(reach_removed: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        reach_removed=list(reach_removed),
+    )
+
+
+async def test_a_history_version_carries_the_removals_of_the_decisions_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version said before the current one is stored without the removals the
+    decision's row carries: its record holds the decision's category and scenario, which a
+    record read would then serve to a reader the removals leave out."""
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    row = _decision_row(reach_removed=("h#1:hr",))
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
+    assert reads.closed_removals == [("h#1:hr",)]
 
 
 def reads_record(rid: str) -> str:
@@ -379,7 +406,7 @@ async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     `memory.record.query` about a time inside its interval would serve it."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.blacklisted = {"half the limit"}
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     with pytest.raises(HTTPException) as refused:
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
