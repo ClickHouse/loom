@@ -228,6 +228,32 @@ async def test_a_stack_whose_scope_leaves_its_sources_out_counts_their_copies(wo
     assert len(counted) == 1 and entry is not None and entry.left_out is None
 
 
+async def test_a_stack_that_serves_copies_counts_those_a_collection_limit_left_out(
+    world, monkeypatch
+):
+    """A clamped plan serves one collection's copies and leaves another's out: the stack
+    serves the first and counts the second's from its first width."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append((plan.left_out_sources, query.top_k, legs))
+
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    refused = {("acl-" + "2" * 24, SID): "refused"}
+    world.plan.left_out_sources, world.plan.counts_left_out = refused, True
+    world.state.admit = True
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED,
+        per_item_scope.Rows.ADMITTED,
+        clamp=frozenset({per_item_scope.RECALL_LIMIT}),
+        counts=True,
+    )
+    with per_item_scope.bound(scope):
+        checked = await stack.run_checked_stack(request(), world.plan)
+    assert "private" in [e.value for e in checked.output.entries]
+    assert counted == [(refused, 2, ("semantic",))]
+
+
 async def test_a_stacks_count_is_shadowed_by_the_ordinary_heads_a_served_pass_reads(
     world, monkeypatch
 ):

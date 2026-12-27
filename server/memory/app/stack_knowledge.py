@@ -71,9 +71,10 @@ async def collect(
     org: str, namespace: str, agent: str, seed: str, top_k: int, plan: ReadPlan
 ) -> StackKnowledge:
     """Keep semantic widths distinct; marked readers collect each width once. Under a
-    plan whose sources the request's per-item scope leaves out, the first width counts
-    the copies of theirs its pass would have served (`source_search.count_left_out`); the
-    caller wraps the whole read in `ReadPlan.counting`."""
+    plan whose sources the request's per-item scope leaves out, all of them or those a
+    collection limit refuses, the first width counts the copies of theirs its pass would
+    have served (`source_search.count_left_out`); the caller wraps the whole read in
+    `ReadPlan.counting`."""
     if plan.org != org:
         raise ValueError("document read scope changed")
     embedder = embedding.get_embedder()
@@ -103,14 +104,14 @@ async def collect(
         )
 
     first = await ordinary(top_k)
+    if plan.left_out_sources:
+        legs = captured[0]
+        # A served pass is shadowed only by the ordinary heads it reads beside the copies.
+        serving, _ = await legs.serving(first)
+        await source_search.count_left_out(
+            plan, legs.query, legs=("semantic",), ordinary=ordinary_families(serving)
+        )
     if not plan.marked:
-        if plan.left_out_sources:
-            legs = captured[0]
-            # A served pass is shadowed only by the ordinary heads it reads beside the copies.
-            serving, _ = await legs.serving(first)
-            await source_search.count_left_out(
-                plan, legs.query, legs=("semantic",), ordinary=ordinary_families(serving)
-            )
         selected = await served_hits(
             first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()
         )

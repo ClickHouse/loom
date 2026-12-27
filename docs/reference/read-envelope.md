@@ -46,7 +46,10 @@ its private namespaces first, and the wider width of the memory stack's knowledg
 passages. `left_out` is `null` when the count is incomplete: a read of the count failed,
 a read that counts did not finish (a `context.pack` section that failed or that its
 `deadline_ms` cut), or another read of the call left per-item content out without
-counting it.
+counting it. Its `reason` is `left_out`, or `clamped` when a collection's limit left the
+collection's per-item documents out, with the limit, `recall_per_item` or `bulk_per_item`,
+in `setting` ([per-item limits of a
+collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collection)).
 
 `cut`:
 

@@ -4,13 +4,15 @@ its op's census class, the field it sent, its client build and the automatic mar
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Literal
 
 import pytest
 
 from server.core import per_item_scope
-from server.core.client_build import parse
+from server.core.client_build import EARLIER_AUTOMATIC_READS, parse
 from server.core.per_item_scope import (
     BULK_LIMIT,
     RECALL_LIMIT,
@@ -19,9 +21,14 @@ from server.core.per_item_scope import (
     PerItemScope,
     RequestFacts,
     Rows,
+    admits,
+    limit_of,
+    refusing,
     resolve,
+    served_limit,
 )
 from server.core.read_envelope import Applied
+from server.operations.content import CENSUS
 
 READ, BULK, RECALL, RENDERED = (
     CensusClass.READ,
@@ -237,3 +244,72 @@ def test_a_block_binding_ends_with_the_block(unbound: None) -> None:
     with per_item_scope.bound(scope):
         assert per_item_scope.current() is scope
     assert per_item_scope.current() == per_item_scope.UNBOUND
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [("", ""), ("any", "any"), ("people", "people"), ("off", "off"), ("everyone", "off")],
+)
+def test_a_stored_limit_this_build_does_not_know_serves_as_off(stored: str, served: str) -> None:
+    assert served_limit(stored) == served
+    assert limit_of(stored, "any") == (served or "any")
+
+
+@pytest.mark.parametrize(
+    ("limit", "admitted"),
+    [
+        ("any", {"dashboard", "people", "other"}),
+        ("people", {"dashboard", "people"}),
+        ("off", {"dashboard"}),
+        ("everyone", {"dashboard"}),
+    ],
+)
+def test_each_limit_admits_its_callers(limit: str, admitted: set[str]) -> None:
+    kinds: tuple[per_item_scope.CallerKind, ...] = ("dashboard", "people", "other")
+    assert {kind for kind in kinds if admits(limit, kind)} == admitted
+
+
+def test_the_recall_limit_refuses_before_the_bulk_one_and_only_within_the_clamp() -> None:
+    automatic_bulk = resolve(
+        BULK, True, RequestFacts(op="memory.list", transport="http", automatic=True)
+    )
+    assert automatic_bulk.clamp == {RECALL_LIMIT, BULK_LIMIT}
+    both_off = {RECALL_LIMIT: "off", BULK_LIMIT: "off"}
+    assert refusing(automatic_bulk, both_off) == RECALL_LIMIT
+    assert refusing(automatic_bulk, {RECALL_LIMIT: "any", BULK_LIMIT: "off"}) == BULK_LIMIT
+    assert refusing(automatic_bulk, {RECALL_LIMIT: "any", BULK_LIMIT: "any"}) is None
+    deliberate_bulk = resolve(BULK, True, MCP)
+    assert refusing(deliberate_bulk, {RECALL_LIMIT: "off", BULK_LIMIT: "any"}) is None
+    person = resolve(
+        RECALL, True, RequestFacts(op="memory.search", transport="http", caller_kind="people")
+    )
+    assert refusing(person, {RECALL_LIMIT: "people", BULK_LIMIT: "off"}) is None
+    assert refusing(person, {RECALL_LIMIT: "off", BULK_LIMIT: "off"}) == RECALL_LIMIT
+
+
+def test_a_clamp_names_the_limit_of_its_scope_that_left_content_out(unbound: None) -> None:
+    per_item_scope.bind(resolve(RECALL, True, MCP))
+    with per_item_scope.counting():
+        per_item_scope.note_clamped(BULK_LIMIT)  # outside this scope's clamp: not named
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.reason, entry.setting) == ("left_out", None)
+    per_item_scope.note_clamped(RECALL_LIMIT)
+    assert per_item_scope.applied_entry() == Applied(
+        field="include_per_item",
+        requested=True,
+        served={"items": "admitted", "rows": "admitted"},
+        setting=RECALL_LIMIT,
+        reason="clamped",
+        left_out=0,
+    )
+
+
+def test_the_dashboard_asks_for_per_item_content_where_a_read_would_serve_less() -> None:
+    """The bulk and recall reads and the earlier clients' automatic ones, all but the
+    snapshot, whose download keeps none."""
+    source = (Path(__file__).parents[2] / "frontend" / "src" / "api.ts").read_text()
+    block = re.search(r"PER_ITEM_READS: ReadonlySet<string> = new Set\(\[(.*?)\]\)", source, re.S)
+    assert block is not None
+    sent = set(re.findall(r'"([a-z_.]+)"', block.group(1)))
+    narrower = {op for op, cls in CENSUS.items() if cls in (BULK, RECALL)}
+    assert sent == (narrower | EARLIER_AUTOMATIC_READS) - {"namespace.snapshot"}
