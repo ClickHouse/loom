@@ -1472,10 +1472,14 @@ older configuration during the rollout writes nothing over a newer one.
 
 ## Document vectors stored in the coded copy
 
-From this release `loom.chunks` stores the vector of an access mirror's and a derived
-shadow's chunks alone. Every other document chunk's vector is in its coded copy,
-`loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
-and the index and cluster builds read it.
+Once every server process of every deployment runs this release, a write to
+`loom.chunks` stores the vector of an access mirror's and a derived shadow's chunks
+alone, and, on a plain `chunks.embedding`, the clear pass empties the rows written
+before. Every other document chunk's vector of the copy's width, of a
+[model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in its coded copy, `loom.chunk_ivf`, where searches, the lexical leg's
+distances, the near-duplicate check and the index and cluster builds read it; the clear
+pass also empties a vector the upgrade left out, of another width or another model,
+which no search reads.
 
 - **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
   the runner copies into `loom.chunk_ivf`, inside ClickHouse, about twenty thousand
@@ -1524,9 +1528,10 @@ and the index and cluster builds read it.
 - **Model changes.** The migrations refuse while a model change is pending: finish or
   discard it on the previous release first. Then save none until every replica runs
   this release, since the previous release's embedding rebuild publishes the copy
-  empty, and this release reads every namespace's vectors there. A replica of this
-  release takes no part in a model change while an older one serves: it neither drains
-  for it nor runs its steps, so a change saved during the rollout waits, its model work
+  empty, and this release reads the document vectors there, but an access mirror's
+  per-item read and a derived shadow's. A replica of this release takes no part in a
+  model change while an older one serves: it neither drains for it nor runs its steps,
+  so a change saved during the rollout waits, its model work
   held, until the last older replica stops. A change the previous release began after
   `loom migrate` applied the migration, before a replica of this release started, stops
   at its verification with `the chunk_ivf twin holds N rows for M chunk vectors`:
@@ -2957,8 +2962,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check
    does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns, and the first boot copies every document chunk's vector into
-   its coded copy ([document vectors stored in the coded
+   per 100 million turns, and the first boot copies the document chunks' vectors into
+   their coded copy ([document vectors stored in the coded
    copy](#document-vectors-stored-in-the-coded-copy)). Put the database
    `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 

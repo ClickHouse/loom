@@ -17,8 +17,9 @@ the build:
   serving generation keeps finding its rows. A namespace with no band asks for one
   within the part budget (`budget.allocate_band`) and records the answer in its
   `table/documents` row.
-- `fill` goes on once the copy holds every row: a chunk write takes its copy row first
-  (`chunk_writes`), so it always does. A namespace left as one cluster is then `ready`.
+- `fill` goes on once the copy is complete (`vector_copy`): a chunk write takes its copy
+  row first (`chunk_writes`), so it always is. A namespace left as one cluster is then
+  `ready`.
 - `rewrite` moves the copy rows of no cluster of the generation (the fresh tier, and the
   ids of a generation that failed) into their cluster, in key order, a batch at a time.
   The moved rows of consecutive batches are deleted together, by deletes ClickHouse
@@ -634,7 +635,7 @@ async def band_of(env: Pass, org: str, namespace: str) -> tuple[int, str]:
 
 
 async def _fill(t: _Turn) -> str | None:
-    """Go on past the copy, which holds every row of the namespace (`chunk_writes`): a
+    """Go on past the copy, which is complete (`vector_copy`, `chunk_writes`): a
     namespace left as one cluster is `ready`, and a trained one rewrites its rows into
     their clusters. None once the build went on."""
     d = t.detail

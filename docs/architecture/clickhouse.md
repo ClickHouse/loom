@@ -905,7 +905,9 @@ flush never fails a request; a crash loses the queue.
   Loom's migrations code no other vector column; a table named in `LOOM_CODE_VECTOR_TABLES`
   keeps the layout and width it was created with. `chunks.embedding` is created plain:
   it holds the vectors of access mirrors' and derived shadows' chunks alone, every other
-  document vector being in `chunk_ivf`. An install created before keeps it coded
+  document vector of the copy's width, of a
+  [model the copies are for](#the-coded-copy-of-document-vectors), being in `chunk_ivf`.
+  An install created before keeps it coded
   (`CODED_BEFORE`), its writes take the coded width, until
   `scripts/ops/vector_codec_rebuild.py --plain` rebuilds it plain. `entity_vectors.entity_embedding` keeps
   `LZ4` because its vectors repeat. Coded, it keeps the `LZ4` after `Quantized` only where
@@ -1447,9 +1449,10 @@ at info when the row first names it:
    with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunk_ivf` each,
    at the `background` traffic class's priority. The statement picks on `loom.chunks`
    the live chunks whose keys the table lacks and takes each one's vector from its row
-   of the coded copy `loom.chunk_ivf`, joined on the key: a chunk stores no vector of
-   its own once its copy holds it. No vector passes through the server and the part is
-   written without its graph. A batch
+   of the coded copy `loom.chunk_ivf`, joined on the key: once every live replica runs
+   migration 441, a write stores no vector in `loom.chunks` for a chunk of a namespace
+   whose vector is in the copy (`vector_copy.drops_vector`). No vector passes through
+   the server and the part is written without its graph. A batch
    ends on an address, and the statement carries a row limit of one batch, so a document
    with more chunks than a batch is copied by several statements over the same range
    before the cursor moves. Before each statement the worker reads the state again,
@@ -2346,17 +2349,22 @@ are requested: a rebuild that begins before the delete would copy the rows again
 
 ### The coded copy of document vectors
 
-`chunk_ivf` holds one narrow row for each version of a chunk that carries a vector (an
-`embedding_dim` above 0 and a vector of that length): the chunk's key, its identity
+A narrow row of `chunk_ivf` holds one version of a chunk: the chunk's key, its identity
 columns, its label columns, its hidden flag, its retention stamps and its vector, which
 the migrator stores under the `Quantized` codec at the declared width
-([vector storage](#vector-storage)). It is where the `documents` class's vectors are
-read, and from migration 441 on where they are stored: `chunks` keeps the vectors of an
-access mirror's and a derived shadow's chunks alone. A namespace whose method is `ivf`
-is read through its clusters
+([vector storage](#vector-storage)). A namespace's copy is complete when it holds a row
+for each of its chunk rows no erasure stamped, a retired version's too, of a model the
+copies are for, whose write carried a vector the copy can hold (an `embedding_dim` above
+0, a vector of that length and, in a coded copy, the codec's width), though the chunk row
+may store it empty. The models the copies are for are those their `ready` rows name, or
+every model the chunks hold while none does (`vector_copy`). `chunk_ivf` is where the
+`documents` class's vectors are read, but for an access mirror's per-item read, and from
+migration 441 on where they are stored: once every live replica of every deployment runs
+it, a write keeps in `chunks` the vectors of an access mirror's and a derived shadow's
+chunks alone. A namespace whose method is `ivf` is read through its clusters
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
-of another width (code 190), so a chunk stored without a vector has no copy row. A
-derived shadow's chunks have none either: a search scans a shadow's chunks beside
+of another width (code 190), so a chunk whose write carried no vector (a stub,
+`embedding_dim` 0) has no copy row. A derived shadow's chunks have none either: a search scans a shadow's chunks beside
 whatever reads its target ([labels](labels.md#storing-a-labelled-write)).
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
@@ -2388,11 +2396,11 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: before it applies migration 441, the runner copies the rows each namespace's copy
-lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
-it during a rolling upgrade, writes and erases the copy too. Once every live replica of
-every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
-`instances.fleet_at_cached` at every write), a chunk row of a
+gate: before it applies migration 441, the runner completes every copy no back-fill
+completed (`prechecks.copy_backfill_complete`), and the build before it, which serves
+beside it during a rolling upgrade, writes and erases the copy too. Once every live
+replica of every deployment runs migration 441 (`chunk_writes.vectors_dropped`,
+read through `instances.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
 an access mirror and a derived shadow) stores an empty `embedding` beside its
 `embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
@@ -2445,7 +2453,9 @@ four slots' rows
 ### Reads of a chunk's vector
 
 The reads that take a chunk's vector take it from the copy, for every namespace but a
-derived shadow: from migration 441 on, every namespace's copy is complete.
+derived shadow, except an access mirror's per-item read, which ranks its chunks' own
+vectors: from migration 441 on, the copy of each of those namespaces is complete
+([above](#the-coded-copy-of-document-vectors)).
 
 | Read                                      | From the copy                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2558,7 +2568,7 @@ waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. Its phases:
 | Phase     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `train`   | Mini-batch spherical k-means, in a thread, on a hash sample of 76 rows a cluster read as RowBinary into float16 rows, for `rows / LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` clusters, at most 32,768 (`router`) and at most what a 1 GiB float16 sample holds (`sample_memory`). It begins with at least 60 s of the pass's budget left. Its k-means++ seeds take at most half the time left, its first step runs whatever the time, and its other steps stop at the pass's deadline; the exact last step runs only when it ends before the deadline. The sample and the seeds are drawn under the generation's number. A first training numbers its clusters above every id the copy holds; a namespace clustered already keeps its ids and moves each centroid to the mean of up to 76 of the rows left in it, sampled by their key's hash at about 152 of each cluster's rows, so a granule with no sampled row is not read for its vectors, and one with no rows left is read as one cluster.                                                                    |
-| `fill`    | Goes on: the copy holds every row of the namespace. A namespace with no generation is `ready` as one cluster.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `fill`    | Goes on: the namespace's copy is complete. A namespace with no generation is `ready` as one cluster.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `rewrite` | Moves the rows of no cluster of the generation (the fresh tier, and the ids of a generation that failed) into their cluster, a batch along a cursor in the table's key order (set, cluster, address, chunk, version), so a batch reads about its own rows of each part: 4,096 rows, fewer past 1,024 dimensions so a batch holds at most 4,194,304 vector values. It inserts each again, then deletes the former rows of consecutive batches together, by literal key and former `cid`, each delete as full as 512 KiB of keys sent as form fields allows, which ClickHouse applies after it answers: each delete is a mutation every part of the table takes. No batch begins while 8 of the namespace's deletes are unapplied: `system.mutations` finds them by a tag term each one carries. Once no row is left, a generation k-means trained is written again under a new number with the same ids, under the clusters lease, each centroid at the mean of up to 76 rows its id holds, which `verify` checks; a retrain's centroids are such means already. |
 | `verify`  | Begins once every delete of the rewrite is applied: until then a moved row is read under both clusters. Then recall@10 of the clustered read, routed and clamped as a search reads it (`ivf.probe_ids`) and asking for the candidates a search of the default page asks for (160), on 30 stored vectors, picked by their key's hash, against an exact scan of the copy. A check the pass's budget cuts keeps its keys and the exact neighbours it scanned in the `build` row and goes on in the next pass. Below 0.95 it doubles the codes multiplier up to 100, then the probes while the fresh tier and the largest clusters of twice the probes stay within the threshold; past both it fails.                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -2789,8 +2799,9 @@ deletes and an erasure's delete of one namespace rewrite the row mask of parts t
 hold other namespaces' rows too, and merges merge those namespaces together. A large
 namespace's rewrite costs in proportion to the parts it touches, not to its own rows.
 
-**Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
-rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.
+**Only `ivf` namespaces have copy rows.** The document copy holds the rows of every
+namespace but a derived shadow; a memory copy holds those of the namespaces whose
+memory `method` row says `ivf`.
 A write sends the copy rows of a batch first, before its index rows and the batch, at
 the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
 whatever the memory budget, always into the fresh tier, so no write files a row under a
@@ -3835,7 +3846,8 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **The clear pass** (`chunk_vector_clear`, `server/knowledge/workers/chunk_vector_clear.py`)
   empties the `chunks.embedding` of every namespace but an access mirror and a derived
-  shadow, whose vectors the coded copy already holds, with
+  shadow: a vector the coded copy holds, and one the upgrade left out, of another width
+  or another model, which no search reads, with
   `ALTER TABLE loom.chunks UPDATE embedding = CAST([] AS Array(BFloat16)) IN PARTITION ID`
   (`server/knowledge/store/chunk_vector_clear.py`). It removes no row and changes no
   other column: `embedding_dim` keeps the vector's width. It sends nothing until every

@@ -229,17 +229,18 @@ def ranked_sql(
     and the model bound as `org`, `nss` and `model`, as a search's scope binds them.
 
     `where` is a scope over the copy rows themselves, which carry the label columns, the
-    hidden flag, the user, the session and the address: the statement streams them as a
-    scan of `loom.chunks` does. With `keyed`, `where` is a scope over `loom.chunks`
-    instead, for a condition on a column the copy does not carry (a tag, a date, the
-    text), and the copy rows ranked are those of the chunk keys it selects. A ready copy
-    holds every version of a namespace's chunks that carries a vector, a retired one's
-    too, so the keys alone decide what is ranked, and a read at a past time ranks what it
-    read then. ClickHouse holds every selected key in memory, and the set of keys alone
-    prunes the copy's granules, through its sort key and its bloom index on `source_uri`,
-    as a separate set of their addresses would: the scope's chunks are read once. `words`
-    is a WITH clause the chunks' condition reads, and `settings` the statement's vector
-    search settings, whose bare `ORDER BY distance ASC LIMIT` it keeps."""
+    hidden flag, the user, the session and the address: the statement streams them as a scan
+    of `loom.chunks` does. With `keyed`, `where` is a scope over `loom.chunks` instead, for
+    a condition on a column the copy does not carry (a tag, a date, the text), and the copy
+    rows ranked are those of the chunk keys it selects. A ready copy holds a row for every
+    version of a namespace's chunks no erasure stamped, a retired one's too, whose write
+    carried a vector the copy can hold, though the chunk row may store it empty, so the keys
+    alone decide what is ranked, and a read at a past time ranks what it read then.
+    ClickHouse holds every selected key in memory, and the set of keys alone prunes the
+    copy's granules, through its sort key and its bloom index on `source_uri`, as a separate
+    set of their addresses would: the scope's chunks are read once. `words` is a WITH clause
+    the chunks' condition reads, and `settings` the statement's vector search settings,
+    whose bare `ORDER BY distance ASC LIMIT` it keeps."""
     scope = (
         "org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND embedding_model = {model:String}"
