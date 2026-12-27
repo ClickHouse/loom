@@ -183,7 +183,7 @@ async def test_a_unit_c2_keeps_differing_on_fails_after_its_attempts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_staged_unit_goes_through_its_owners_staging_table_built_from_c2s_table() -> None:
+async def test_staged_units_go_through_their_owners_staging_table_created_once() -> None:
     log: list[tuple[str, str]] = []
     staged = dataclasses.replace(TABLE, staged=True, projected=True)
     # A coded table: ClickHouse refuses its copy unless the CREATE turns the codec on.
@@ -201,22 +201,21 @@ async def test_a_staged_unit_goes_through_its_owners_staging_table_built_from_c2
             "disallowed_values": [],
         }
     ]
-    source = _CH(log, ["3:9", "3:9", "3:9", "3:9"])
+    source = _CH(log, ["3:9"] * 4, partitions=["202601", "202602"])
     target = _CH(log, ["3:9", "3:9"], [3, 3], ddl=coded, codec=codec)
-    for p in ("202601", "202602"):
-        await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, staged, p, threads=1)
+    await cell_move_copy.copy_ch_table(source, target, _PG(log), MOVE, staged, threads=1)
     executed = [sql for kind, sql in log if kind == "execute"]
+    # One CREATE a pass: a Replicated database logs each one for every replica to run.
     create = f"CREATE TABLE IF NOT EXISTS {STAGING} AS dst.t"
     assert executed == [
-        "ALTER TABLE dst.t DELETE",
         create,
+        "ALTER TABLE dst.t DELETE",
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202601'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202601' TO TABLE dst.t",
-        # The next unit's CREATE leaves the run's staging table as it stands.
         "ALTER TABLE dst.t DELETE",
-        create,
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202602'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202602' TO TABLE dst.t",
+        f"DROP TABLE IF EXISTS {STAGING} SYNC",
     ]
     assert target.sent == {create: {"enable_quantized_codec": 1}}
     assert [table for kind, table in log if kind == "fingerprint"].count("dst.t") == 2
@@ -231,14 +230,15 @@ async def test_a_replicated_cells_unit_is_staged_in_a_copy_of_its_engine() -> No
     log: list[tuple[str, str]] = []
     staged = dataclasses.replace(TABLE, staged=True)
     replicated = "CREATE TABLE dst.t (org String) ENGINE = ReplicatedMergeTree ORDER BY org"
-    source = _CH(log, ["1:1", "1:1"])
+    source = _CH(log, ["1:1", "1:1"], partitions=["all"])
     target = _CH(log, ["1:1"], [1], ddl=replicated, database_engine="Replicated")
-    await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, staged, "all", threads=1)
+    await cell_move_copy.copy_ch_table(source, target, _PG(log), MOVE, staged, threads=1)
     assert [sql for kind, sql in log if kind == "execute"] == [
-        "DELETE FROM dst.t",
         f"CREATE TABLE IF NOT EXISTS {STAGING} AS dst.t",
+        "DELETE FROM dst.t",
         f"ALTER TABLE {STAGING} DROP PARTITION ID 'all'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID 'all' TO TABLE dst.t",
+        f"DROP TABLE IF EXISTS {STAGING} SYNC",
     ]
 
 

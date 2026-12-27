@@ -513,11 +513,10 @@ async def copy_ch_unit(
 
 async def _write(target: Any, table: ChTable, move: Move, p: str, block: Any, token: str) -> int:
     """Insert `block` into partition `p` of C2's table, through the run's staging table
-    when the table is `staged`; returns the rows written."""
+    when the table is `staged` (`copy_ch_table` creates it); returns the rows written."""
     if not table.staged:
         return int(await target.insert_native(table.target, table.columns, block, token=token))
     staging = table.staging(move.owner)
-    await create_staging(target, table, staging)
     await target.execute(f"ALTER TABLE {staging} DROP PARTITION ID '{p}'")
     written = await target.insert_native(staging, table.columns, block, token=token)
     await target.execute(f"ALTER TABLE {staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}")
@@ -548,6 +547,10 @@ async def copy_ch_table(
     lists, and drop the run's staging table; returns the units copied and, of them, the
     ones left unrecorded for the next pass or the delta after the hold."""
     listed = await ch_units(source, table, move.org, threads=threads)
+    if table.staged and listed:
+        # Once a pass: a replicated cell's database logs every CREATE for each replica to
+        # run, even of a table that exists.
+        await create_staging(target, table, table.staging(move.owner))
     unrecorded = 0
     for p in listed:
         if await copy_ch_unit(source, target, target_pg, move, table, p, threads=threads) is None:
