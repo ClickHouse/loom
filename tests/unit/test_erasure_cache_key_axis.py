@@ -492,12 +492,13 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     audience = (
         "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
     )
-    # A call made with a token of the user's, or carried for them, is named by a `subject`
-    # of the entry list, and a call their token carried by its `impersonated_by`, on a row
-    # whose `subject` is no end user's.
+    # A call made with a token whose `subject` is a spelling of the entry list, or carried
+    # for them, is named by that `subject`, and a call their token carried by its
+    # `impersonated_by`, on a row whose `subject` is the user's own `user:<id>` or no end
+    # user's.
     by_subject = "has({naming:Array(String)}, lowerUTF8(subject))"
     carried_by = (
-        "(NOT startsWith(subject, 'user:') "
+        "((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
         "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
     )
     by_column = (
@@ -507,11 +508,14 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     # An entry of a call of another caller names the user alone or after `user:`, under a
     # spelling of the entry list, which is bound apart from the user's spellings, whole or
     # as the ledger stored it cut.
+    forms = (
+        "arrayConcat({naming:Array(String)}, "
+        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))"
+    )
     entry = (
         "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
-        "has(arrayMap(f -> if(lengthUTF8(f) > 200, concat(substringUTF8(f, 1, 199), '…'), f), "
-        "arrayConcat({naming:Array(String)}, "
-        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))), lowerUTF8(v))"
+        f"has(arrayConcat({forms}, arrayMap(f -> if(lengthUTF8(f) > 200, "
+        f"concat(substringUTF8(f, 1, 199), '…'), f), {forms})), lowerUTF8(v))"
     )
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True

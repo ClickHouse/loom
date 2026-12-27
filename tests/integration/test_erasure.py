@@ -292,7 +292,7 @@ async def test_user_id_erasure_scrubs_the_subject_and_the_carrier_that_name_the_
     `<erased>` there, in its `memory_key` and in its `memory_key` entry after the user's
     erasure and keeps its `user_id`; a row whose `impersonated_by` is the user's id reads
     `<erased>` there and in what it pointed at and keeps its `subject`; the step counts
-    both. A row whose `subject` is another user, and an end user's row whose
+    both. A row whose `subject` is another user, and another end user's row whose
     `impersonated_by` is the user's id, keep every column."""
     ns = admin_agent.namespace
     suffix = uuid.uuid4().hex[:6]

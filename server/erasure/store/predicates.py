@@ -598,16 +598,17 @@ EVENT_USER_FORMS = (
     "arrayConcat({naming:Array(String)}, "
     f"arrayMap(s -> concat('{USER}', s), {{naming:Array(String)}}))"
 )
-# A ledger row of a call made with a Loom token of the user's, or carried for them: its
-# `subject` is a spelling that names the user and nobody else (`naming`), in any letter
-# case. An end user's subject, `user:<id>`, is matched apart, by the id.
+# A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
+# for them: its `subject` is a spelling that names the user and nobody else (`naming`),
+# in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id.
 EVENT_SUBJECT_USER = "has({naming:Array(String)}, lowerUTF8(subject))"
 # A ledger row of a call a token of the user's carried for another subject:
-# `impersonated_by` is such a spelling. An end user's row holds the issuer of its token
-# there, which is no principal: that row is not matched. The guard reads the stored
-# `subject`, so a row whose `subject` reads `<erased>` is matched as any other.
+# `impersonated_by` is such a spelling. The row of another end user (`user:<id>`)
+# holds the issuer of its token there, which is no principal: that row is not
+# matched. The user's own end-user row is selected by its `subject`, and loses an
+# `impersonated_by` that is such a spelling with what else it loses.
 EVENT_CARRIED_BY_USER = (
-    f"(NOT startsWith(subject, '{USER}') "
+    f"((subject = {{p:String}} OR NOT startsWith(subject, '{USER}')) "
     "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
 )
 

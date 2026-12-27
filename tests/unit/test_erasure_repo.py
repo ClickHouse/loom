@@ -131,7 +131,7 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
     by_column = (
         f"OR subject = {{p:String}} OR {audience} "
         "OR has({naming:Array(String)}, lowerUTF8(subject)) "
-        "OR (NOT startsWith(subject, 'user:') "
+        "OR ((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
         "AND has({naming:Array(String)}, lowerUTF8(impersonated_by))))"
     )
     for table, (sel_sql, sel_params), (mut_sql, mut_params) in zip(
