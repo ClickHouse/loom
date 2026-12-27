@@ -623,11 +623,14 @@ class GoReceiverTyper:
         """Same-package results of direct method calls used as receivers."""
         return set(self._factory_results.values())
 
+    def bound_type_names(self) -> set[str]:
+        """Types already required by a declaration, binding or field."""
+        names = {t.rsplit(".", 1)[-1] for t in self._bound_types()}
+        return {t for t in names if t.isidentifier()}
+
     def type_names(self) -> set[str]:
         """Bare receiver types whose aliases or embedded types can supply a method."""
-        names = {t.rsplit(".", 1)[-1] for t in self._bound_types()}
-        names.update(self._factory_results.values())
-        return {t for t in names if t.isidentifier()}
+        return self.bound_type_names() | self.factory_types()
 
     def callees(self) -> set[str]:
         """Every callee some binding's type waits on."""

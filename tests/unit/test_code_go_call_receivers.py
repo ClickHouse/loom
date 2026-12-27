@@ -193,12 +193,14 @@ func New() *Unrelated { return nil }
 
 
 @pytest.mark.parametrize("declaration", ["type Sheet struct{Good}", "type Sheet = Good"])
-@pytest.mark.parametrize("attach", ["none", "local", "imported", "call"])
+@pytest.mark.parametrize("attach", ["none", "local", "imported", "call", "other_import"])
 @pytest.mark.parametrize("foreign_first", [False, True])
 def test_factory_result_can_use_only_its_packages_embeds_and_aliases(
     declaration, attach, foreign_first
 ) -> None:
     prefix = b'import "example.com/print/other"\n' if attach in ("imported", "call") else b""
+    if attach == "other_import":
+        prefix = b'import "fmt"\n'
     files = {
         "go.mod": b"module example.com/print\n",
         "printer.go": b"package print\n"
@@ -218,6 +220,9 @@ func (Bad) Flush() int { return 2 }
     }
     if attach == "local":
         files["printer.go"] += b"func (p *Printer) Attach(x Sheet) {}\n"
+    if attach == "other_import":
+        files["printer.go"] += b"func Attach(x *Sheet) int { fmt.Println(x); return x.Flush() }\n"
+        files["other/page.go"] = b"package other\ntype Sheet struct{}\n"
     if attach == "imported":
         files["printer.go"] += b"func Attach(x other.Sheet) int { return x.Flush() }\n"
     if attach == "call":
@@ -245,6 +250,12 @@ func New() *Sheet { return &Sheet{} }
     }
     returns = {"other.New": "Sheet"} if attach == "call" else None
     edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
+    if attach == "other_import":
+        assert any(
+            e.line == 8 and e.to_qualified_name == "/.print::Good::Flush" and e.confidence == 0.9
+            for e in edges
+        )
+        return
     if attach == "call":
         assert not any(e.line == 8 and e.to_qualified_name.endswith("::Good::Flush") for e in edges)
         return

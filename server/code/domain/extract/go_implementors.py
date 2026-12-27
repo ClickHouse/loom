@@ -364,20 +364,13 @@ def candidate_method_keys(
     # The struct rows of the bound types, for the embeds their signatures list (`type T
     # struct{+Base}`) — cross-file promotion; Their `type` rows too, for a named
     # container's element
+    bound = typer.bound_type_names()
     factories = typer.factory_types()
     own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-    for tname in typer.type_names():
-        rows = name_table.get(tname, [])
-        if tname in factories:
-            target = f"{own}::{tname}"
-            # Imported calls acquire their return types after this read. They must
-            # not inherit a local namesake's embeds through the bare-name table.
-            if typer.has_imports and any(
-                kind in ("struct", "type") and qn != target for _, qn, kind in rows
-            ):
-                continue
-            rows = [r for r in rows if r[1] == target]
-        for sid, qn, kind in rows:
+    for tname in bound:
+        for sid, qn, kind in name_table.get(tname, []):
+            if tname in factories and qn != f"{own}::{tname}":
+                continue  # A qualified binding already vetoed the local factory.
             if kind in ("struct", "type") and sid not in local:
                 keys.append((qn, sid))
     # Package-level consts / vars the file's receivers name but the tree does not type —
@@ -388,6 +381,15 @@ def candidate_method_keys(
         for sid, qn, kind in name_table.get(head, []):
             if kind in ("const", "var") and sid not in local:
                 keys.append((qn, sid))
+    # New keys come last so that the read cap cannot displace an existing binding.
+    # Imported calls can acquire a return type after the read. The embed table
+    # uses bare names, so avoid adding a new owner for a possible namesake.
+    for tname in sorted(factories - bound):
+        target = f"{own}::{tname}"
+        rows = [r for r in name_table.get(tname, []) if r[2] in ("struct", "type")]
+        if typer.has_imports and any(qn != target for _, qn, _ in rows):
+            continue
+        keys.extend((qn, sid) for sid, qn, _ in rows if qn == target and sid not in local)
     return list(dict.fromkeys(keys))
 
 
