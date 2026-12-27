@@ -279,6 +279,146 @@ def test_qualifier_has_to_agree_with_the_copied_field():
     assert not local.shortlist(_STORE.replace("keys", "key events"), expected_commit=_SHA)
 
 
+@pytest.mark.parametrize(
+    "sharing",
+    (
+        "shares the palette with its parent",
+        "shares its parent’s palette",
+        "uses the same palette as its parent",
+    ),
+)
+def test_parent_ownership_can_be_stated_before_or_after_the_shared_field(sharing):
+    catalog, texts = _catalog()
+    query = _STORE.replace("uses the same palette", sharing)
+    for client in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert client and client.shortlist(query, expected_commit=_SHA) == tuple(texts)
+        assert client.shortlist(
+            query.replace("its columns", "the parent's columns"), expected_commit=_SHA
+        ) == tuple(texts)
+        assert not client.shortlist(query.replace("parent", "sibling"), expected_commit=_SHA)
+        assert not client.shortlist(
+            query.replace("its columns", "the source's columns"), expected_commit=_SHA
+        )
+
+
+_SHARED = _LEFT.replace("palette", "namedColors")
+_COPIED = _RIGHT.replace("keys", "keyBindings")
+_LOOKUP = (
+    "I can look up a preview's named colors from the parent. "
+    "Where is that link set up when the preview is created, "
+    "and how are the parent's key bindings and columns copied over?"
+)
+_CHILD = (
+    "A preview shares named colors with its parent but has its own list of columns. "
+    "Where is the child registered, and how are the parent's columns and key bindings copied for it?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    (
+        _LOOKUP,
+        _LOOKUP.replace("look up", "find")
+        .replace("from the", "through its")
+        .replace("that link set up", "the connection made")
+        .replace("when the preview is created", "when I build a preview"),
+        _LOOKUP.replace("I can look up", "The parent can see").replace(" from the parent", ""),
+        _CHILD,
+        _CHILD.replace("columns and key bindings", "key bindings and columns"),
+        _CHILD.replace("copied for it", "copied over"),
+    ),
+)
+def test_shared_and_copied_fields_use_the_same_constructor(query):
+    catalog, texts = _catalog(_SHARED, _COPIED)
+    assert catalog.source_paths_for(query, expected_commit=_SHA) == tuple(texts)
+    for client in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert client and client.shortlist(query, expected_commit=_SHA) == tuple(texts)
+
+
+@pytest.mark.parametrize(
+    "query",
+    (
+        _LOOKUP.replace("preview's", "parent's").replace("from the parent", "from the preview"),
+        _LOOKUP.replace("from the parent", "from the sibling"),
+        _LOOKUP.replace("the preview is created", "the canvas is created"),
+        _LOOKUP.replace("when", "before"),
+        _LOOKUP.replace("the parent's", "the child's"),
+        _LOOKUP.replace("named colors", "named columns"),
+        _LOOKUP.replace("key bindings", "key colors"),
+        _LOOKUP.replace("key bindings", "other bindings"),
+        _LOOKUP.replace("link", "cache"),
+        _LOOKUP.replace("can look up", "can't look up"),
+        _LOOKUP.replace("set up", "not set up"),
+        _LOOKUP.replace("copied over", "never copied over"),
+        _LOOKUP.replace("copied over", "copied over and cleared"),
+        _LOOKUP.replace("copied over", "copied over in tests"),
+        _LOOKUP + " Who invalidates the cache?",
+        _CHILD.replace("own list of columns", "own list of named colors"),
+        _CHILD.replace("shares named colors", "copies named colors"),
+    ),
+)
+def test_a_shared_field_cannot_supply_the_subject_of_a_copy(query):
+    catalog, texts = _catalog(_SHARED, _COPIED)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    (
+        {"links": False},
+        {"stale": "copyLayout"},
+        {"left": _SHARED.replace("namedColors: c.namedColors", "namedColors: c.title")},
+        {"left": _SHARED.replace("c.attach(pane)", "if enabled { c.attach(pane) }")},
+        {"right": _COPIED.replace("in.keyBindings)", "in.columns)")},
+        {"right": _COPIED.replace("len(in.keyBindings)", "0")},
+        {"right": _COPIED.replace("len(in.keyBindings)", "len(in.columns)")},
+        {"right": _COPIED.replace("out := in", "out := in; if reset { in = Layout{} }")},
+        {"right": _COPIED.replace("out := in", "out := in; in.columns = in.keyBindings")},
+        {
+            "left": _SHARED.replace("layout Layout", "layout *Layout"),
+            "right": _COPIED.replace("(in Layout) Layout", "(in *Layout) *Layout"),
+        },
+        {"right": _COPIED.replace("out := in", "out := in; clear(in.columns)")},
+        {"right": _COPIED.replace("out := in", "out := in; copy(in.columns, in.keyBindings)")},
+        {"right": _COPIED.replace("out := in", "out := in; if reset { clear((in.columns)) }")},
+        {"right": _COPIED.replace("out := in", "out := in; if reset { return in }")},
+        {
+            "right": _COPIED.replace(
+                "return out", "if reset { out.columns = in.columns }; return out"
+            )
+        },
+    ),
+)
+def test_a_lookup_needs_direct_evidence_for_both_fields(changes):
+    catalog, texts = _catalog(**({"left": _SHARED, "right": _COPIED} | changes))
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_LOOKUP, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("before", "write"),
+    (
+        ("out.columns = make", "clear(out.columns)"),
+        ("out.columns = make", "copy(out.columns, in.keyBindings)"),
+        ("out.columns = make", 'if len(out.columns) != 0 { out.columns[0] = "" }'),
+        ("out.keyBindings = make", "clear((out.keyBindings)[:])"),
+        ("out.keyBindings = make", "copy(out.keyBindings, in.columns)"),
+    ),
+)
+def test_the_output_slice_still_aliases_the_input_until_its_allocation(before, write):
+    right = _COPIED.replace(before, write + "; " + before)
+    catalog, texts = _catalog(_SHARED, right)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_LOOKUP, expected_commit=_SHA)
+
+
 _DUPLICATE = """    for _, item := range a {
         for _, prior := range b {
             if item == prior {
@@ -358,6 +498,24 @@ def test_duplicate_operands_use_the_same_terms_as_the_diagnostic(diagnostic):
 )
 def test_changed_operands_cannot_prove_order(change):
     _active(_ACTIVE, caller=_LEFT.replace("if err :=", change + "; if err :="))
+
+
+@pytest.mark.parametrize(
+    "write",
+    (
+        "c.palette = append(make([]string, 0, len(text)), text...)",
+        "clear(c.palette[:len(c.title)])",
+        "lists := [][]string{c.palette}; clear(lists[len(text) % len(lists)])",
+    ),
+)
+def test_a_size_or_index_expression_does_not_receive_the_write(write):
+    caller = _LEFT.replace("if err :=", write + "; if err :=")
+    _active(_ACTIVE, ("view.go", "support.go"), caller=caller)
+
+
+@pytest.mark.parametrize("write", ("clear((c).title[:])", "copy((text)[:], c.palette)"))
+def test_a_slice_of_a_comparison_operand_still_receives_the_write(write):
+    _active(_ACTIVE, caller=_LEFT.replace("if err :=", write + "; if err :="))
 
 
 def test_unrelated_logging_does_not_change_a_comparison():
