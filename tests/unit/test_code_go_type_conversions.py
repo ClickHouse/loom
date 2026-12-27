@@ -276,3 +276,15 @@ def test_a_type_in_the_signature_is_no_evidence_of_the_removed_method(signature:
     sent = _DEVICE_CALL.replace(b"int) {", signature).replace(b"_ = d.Size", b"return Size")
     merged = _merged(_DEVICE_CALL, sent, device=True)
     assert not merged.edges
+
+
+@pytest.mark.parametrize(
+    "selector", [b"d.\n        Size(n+1)", b"d.Size(n+1)", b"d.\n        Size"]
+)
+def test_a_single_selector_replaces_only_one_of_two_calls(selector: bytes) -> None:
+    prior = _DEVICE_CALL.replace(b"d.Size(n)", b"d.Size(n)\n    _ = d.Size(n+1)")
+    sent = _DEVICE_CALL.replace(b"d.Size(n)", b"Size(n)\n    _ = " + selector)
+    merged = _merged(prior, sent, device=True)
+    line = 6 if selector.endswith(b"Size") else 5
+    assert [(e.line, e.to_qualified_name) for e in merged.edges] == [(line, "/.p::Device::Size")]
+    assert sum(c.change == "removed" for c in merged.changes) == 1
