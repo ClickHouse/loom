@@ -37,8 +37,7 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
-from server.core.hashing import served_content_sha256, sha256_value
-from server.core.hashing import sha256_value_json as _content_sha256_of_stored
+from server.core.hashing import served_content_sha256, sha256_value, stored_text_sha256
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
 from server.core.repo_base import query_all_sliced
@@ -1337,7 +1336,7 @@ def _copy_texts(target: HistoryTarget, head: MemoryRow | None) -> set[str]:
 
     head_shas: tuple[str, ...] = ()
     if head is not None:
-        text = _content_sha256_of_stored(stored_value_text(head))
+        text = stored_text_sha256(stored_value_text(head))
         head_shas = (head.content_sha256, served_content_sha256(head.value), text)
     return copy_texts_to_scrub(
         (target.content_sha256, *target.copy_sha256s), target.text_sha256, head_shas
@@ -1361,7 +1360,7 @@ async def _scrub_shared_copies(
     shared = [
         c
         for c in await memory_repo.shared_copies(org, target.namespace, source)
-        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) in texts
+        if c.value == REDACTED_VALUE or stored_text_sha256(c.value) in texts
     ]
     if not shared:
         return set()

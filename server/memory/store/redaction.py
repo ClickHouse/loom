@@ -371,7 +371,8 @@ async def redact_versions(
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
     (`profile_keys_built_from`), and so are the shared heads that hold the version's text
-    in any form a promotion copied it (`HistoryTarget.copy_sha256s`). Returns the
+    in any form a promotion copied it (`HistoryTarget.copy_sha256s`), except those the live
+    head keeps (`copy_texts_to_scrub`, by `HistoryTarget.text_sha256`). Returns the
     later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key

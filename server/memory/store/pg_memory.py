@@ -5353,7 +5353,8 @@ async def redact(
     versions of the memory from the redacted one on and `profiles` the (session_id,
     memory_key) of the user's profile keys built from the memory, both as ClickHouse holds
     them: the journal holds only its horizon's. `copy_sha256s` are the other hashes a
-    copy promoted from the version can have (`HistoryTarget.copy_sha256s`). Returns
+    copy promoted from the version can have (`HistoryTarget.copy_sha256s`), and
+    `text_sha256` that of its stored text: a live head of it keeps every copy. Returns
     the seconds left on the leases of the scrubbed revisions' deliveries and jobs, whose
     holders may still be sending the old text (`pg.wait_out`), and the later copies of the
     version on the key, redacted now or before."""

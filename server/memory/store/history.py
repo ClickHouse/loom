@@ -13,7 +13,12 @@ from typing import Any
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc_second
-from server.core.hashing import clickhouse_row_value, hash_text, served_content_sha256
+from server.core.hashing import (
+    clickhouse_row_value,
+    hash_text,
+    served_content_sha256,
+    stored_text_sha256,
+)
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -133,11 +138,6 @@ class HistoryVersion:
         )
 
 
-def _text_sha256(r: Mapping[str, Any]) -> str:
-    """The hash of the row's value as its text holds it."""
-    return served_content_sha256(clickhouse_row_value({"value": r.get("value")}))
-
-
 @dataclass(frozen=True, slots=True)
 class HistoryTarget:
     """The identity of one version of a memory: the key a redaction of it acts on."""
@@ -173,7 +173,10 @@ class HistoryTarget:
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
         text = rendered = ""
         if not r.get("redacted_at"):
-            text, rendered = _text_sha256(r), served_content_sha256(clickhouse_row_value(r))
+            text, rendered = (
+                stored_text_sha256(r.get("value")),
+                served_content_sha256(clickhouse_row_value(r)),
+            )
         return cls(
             org=str(r.get("org") or ""),
             memory_id=str(r.get("memory_id") or ""),

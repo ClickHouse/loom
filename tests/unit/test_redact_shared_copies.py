@@ -144,6 +144,33 @@ async def test_a_live_head_keeps_only_the_copies_whose_text_it_holds(
     assert [key for _, rows in calls["scrubbed"] for key, _, _ in rows] == scrubbed
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["another text", "the redacted text"])
+async def test_a_live_head_nested_past_the_parser_decides_the_copies(
+    calls: dict[str, Any], held: bool
+) -> None:
+    """Fails when the scrub raises on a live head or a copy whose text the parser refuses for
+    its depth, which every read serves as the text."""
+    deep = "[" * 100_000 + "]" * 100_000
+    head = SimpleNamespace(content_sha256=sha256_value(deep), value=deep, value_text=deep)
+    target = _target(deep if held else SECRET)
+    scrubbed = set() if held else {"k", "old", "renamed"}
+    assert await curation._scrub_shared_copies("acme", target, head) == scrubbed
+
+
+async def test_a_copy_nested_past_the_parser_is_scrubbed(
+    calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the scrub raises on such a copy, or matches it by another hash than the
+    redacted version's."""
+    deep = "[" * 100_000 + "]" * 100_000
+
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        return [SharedCopy("deep", 3, 0, deep), SharedCopy("other", 4, 0, json.dumps(SECRET))]
+
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    assert await _scrub(deep, _head({"note": "rotated"})) == {"deep"}
+
+
 async def test_the_placeholder_of_a_row_with_no_hash_names_no_text(calls: dict[str, Any]) -> None:
     """Fails when two rows written before hashes count as one text: a live head of another
     text keeps the copies, and the lookup reads every such version of the key as a copy's."""
@@ -201,6 +228,7 @@ async def test_a_target_names_every_form_a_copy_of_its_text_can_have(
     assert target is not None
     assert target.content_sha256 == sha256_value(recorded)
     assert target.copy_sha256s == {sha256_value(WITH_NULL), sha256_value(SECRET)}
+    assert target.text_sha256 == sha256_value(WITH_NULL)
 
 
 async def test_a_repeat_under_a_live_head_of_the_marker_text_still_scrubs(

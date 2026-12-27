@@ -1195,8 +1195,9 @@ A redaction repeated on a scrubbed version finds a copy by the hash the version 
 alone, since the served value is gone. ClickHouse serves, and promotes, an object without its
 null members and empty objects, with a whole float as an integer and a dotted key nested, so a
 repeat misses a copy of such a value that such a demote left. Under Postgres, a redaction that
-fails after its commit can leave the same copy in ClickHouse's `loom.shared_versions`. To remove
-either, write the value to the key again under the same identity, once as it was first written
+fails after its commit can leave the same copy in ClickHouse's `loom.shared_versions`. Under
+ClickHouse, so can one that fails while it scrubs the version, when the live head held the
+served value at its start and was overwritten meanwhile. To remove such a copy, write the value to the key again under the same identity, once as it was first written
 and once as ClickHouse serves it (`{"score": 1.0, "owner": null}`, then `{"score": 1}`),
 overwrite it, and redact both versions you wrote. A copy can hold either form: Postgres
 serves, and promotes, the value as it was written.
