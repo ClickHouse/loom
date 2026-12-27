@@ -213,9 +213,12 @@ async def _uncut(
 
 def _is_named(row: Row, name: str) -> bool:
     """Whether `CodeRepo.symbols_by_name` finds the index row `row` by `name`."""
-    if row.get("kind") == "local_function" and "::" not in _scoped(name):
+    scoped = _scoped(name)
+    if row["qualified_name"] == scoped:
+        return True
+    if not po.scoped_key_matches(row["name"], row.get("kind", ""), scoped):
         return False
-    ends = f"::{name}", f"::{_scoped(name)}"
+    ends = f"::{name}", f"::{scoped}"
     return row["name"] == name or f"::{row['qualified_name']}".endswith(ends)
 
 

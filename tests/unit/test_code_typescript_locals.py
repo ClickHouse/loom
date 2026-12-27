@@ -156,6 +156,9 @@ function factory(){
         ("factory.readFrame", ["local"]),
         ("factory::readFrame", ["local"]),
         ("src.lib::factory::readFrame", ["local"]),
+        ("lib::Thing::factory::readFrame", ["literal"]),
+        ("Thing::factory::readFrame", ["literal"]),
+        ("lib.Thing.factory.readFrame", ["literal"]),
     ],
 )
 async def test_only_an_explicit_owner_finds_a_lexical_definition(
@@ -177,3 +180,22 @@ async def test_only_an_explicit_owner_finds_a_lexical_definition(
     rows = await repo.symbols_by_name("o", "n", written)
     assert [row["symbol_id"] for row in rows] == ids
     assert len(ch.answers) == 1
+
+
+@pytest.mark.parametrize(
+    ("query", "wanted"),
+    [
+        ("factory::readFrame", False),
+        ("factory.readFrame", False),
+        ("readFrame", False),
+        ("lib::Thing::factory::readFrame", True),
+        ("lib.Thing.factory.readFrame", True),
+        ("Thing::factory::readFrame", True),
+    ],
+)
+def test_quoted_method_needs_its_owner_in_sent_text(query: str, wanted: bool) -> None:
+    pf = parse_typescript("lib.ts", b"export class Thing { 'factory::readFrame'() { return 2; } }")
+    (method,) = [s for s in pf.symbols if s.name == "factory::readFrame"]
+    record = {"kind": method.kind, "qualified_name": method.qualified_name, "name": method.name}
+    assert symbols_named(pf.symbols, query) == ([method] if wanted else [])
+    assert _is_named(record, query) is wanted
