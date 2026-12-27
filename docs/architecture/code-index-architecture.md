@@ -767,21 +767,21 @@ its own (`dependents_rederive`). The lap reads each path any saved lookup or ret
 the step empties the scan record, and it re-extracts each path's edges the way a lookup's
 paths are re-extracted: edges and declined sites against the current name table, with no
 chunk, symbol or embedding written. The step then completes, its owed record settles and the
-walk goes on, so the commit walk never waits for room. A step that overflows while a lap
-runs widens it to one whole lap from where it is: the lap reads on to the last path, then
-from the first path to that position, so every live path is read after the step's writes,
-and a lap that steps keep widening still reaches each path once a lap. A drain that starts
-on an empty path queue stages one page of the lap's live paths before moving the lap past
-it, or one saved lookup's page, in turn while both remain, so a retry that keeps failing
-cannot hold the lap, and the lap cannot hold a later step's lookups for the rest of its run.
-While a lap runs, a step's paths wait as lookups rather than in the path queue, as they do
-while lookups are saved, so later commits cannot keep the queue full and hold the lap. A lap
-costs one re-extraction per live file: a repository of 70,000 files at 700 files a pass
-takes about 100 passes. The extractor re-chunk waits while a step is owed, since it would
-rewrite the symbols and name table the step reads its lookups from, and `code.index_status`
-says it is paused. `code.index_status` warns while repairs remain, and says where a lap is.
-The value of `dependents_scans` counts pending lookups and retry batches. Its `since`
-records when the backlog began in Unix seconds.
+walk goes on, so the commit walk never waits for room. A step whose lookups do not fit while
+a lap runs widens it to one whole lap from where it is: the lap reads on to the last path,
+then from the first path to that position, so every live path is read after the step's
+writes, and a lap that steps keep widening still reaches each path once a lap. A drain that
+starts on an empty path queue stages one page of the lap's live paths before moving the lap
+past it, or one saved lookup's page, in turn while both remain, so a retry that keeps
+failing cannot hold the lap, and the lap cannot hold a later step's lookups for the rest of
+its run. While a lap runs, a step's paths wait as lookups rather than in the path queue, as
+they do while lookups are saved, so later commits cannot keep the queue full and hold the
+lap. A lap costs one re-extraction per live file: a repository of 70,000 files at 700 files
+a pass takes about 100 passes. The extractor re-chunk waits while a step is owed, since it
+would rewrite the symbols and name table the step reads its lookups from, and
+`code.index_status` says it is paused. `code.index_status` warns while repairs remain, and
+says where a lap is. The value of `dependents_scans` counts pending lookups and retry
+batches. Its `since` records when the backlog began in Unix seconds.
 
 A graph read checks the counts in `dependents_owed`, `dependents_pending`,
 `dependents_scans` and `dependents_rederive` together. Any outstanding work makes caller and

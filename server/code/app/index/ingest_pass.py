@@ -1204,9 +1204,10 @@ async def _maybe_reconcile(
                     ),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
-                    # the queue's size once this reconcile's own step queued more
+                    # the queue's size once this reconcile's own step queued more: paths,
+                    # and saved lookups and retries with a running lap counted as one
                     **(
-                        {"dependents_scans": deps.scans, "dependents_pending": deps.pending_total}
+                        {"dependents_saved": deps.scans, "dependents_pending": deps.pending_total}
                         if deps is not None and deps.enqueued
                         else {}
                     ),

@@ -2542,7 +2542,8 @@ def test_a_step_while_a_lap_runs_saves_its_paths_as_lookups(monkeypatch) -> None
     repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")]})
     repo.live = ["src/a.cpp", "src/b.cpp"]
     asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
-    _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), max_files=0)
+    (_, deps), _ = _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), max_files=0)
+    assert deps.scans == 2  # the saved lookup and the lap
     paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
     assert paths == [] and [scan.keys for scan in detail["scans"]] == [("x",)]
     staged = [_drain(repo, 5) for _ in range(4)]
