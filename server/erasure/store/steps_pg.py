@@ -5773,10 +5773,11 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 # The ClickHouse tables with an `org` column that a `table_copied:` step of `boot.MODE_STEPS`
 # copies, each with the Postgres table that holds its rows from then on. Once the step has
-# passed, only the statements tests/integration/_moved_tables.py exempts, org deletion's
-# among them, name the ClickHouse table, so under the Postgres authority the org probe
-# leaves it out (`ledger_reads.pg_answered_org_tables`) and `pg_holds_org` reads the
-# Postgres table instead.
+# passed, the ClickHouse rows are frozen and only the statements the moved-table check
+# exempts name the table (tests/integration/_moved_tables.py), org deletion's and the
+# held-bytes count's (`usage.held_ch_bytes`) among them. So under the Postgres authority the
+# org probe leaves it out (`ledger_reads.pg_answered_org_tables`) and `pg_holds_org` reads
+# the Postgres table instead.
 PG_ORG_COPIES: dict[str, str] = {
     "loom.service_accounts": "loom.service_accounts",
     "loom.machine_identities": "loom.machine_identities",
@@ -5793,14 +5794,18 @@ PG_ORG_COPIES: dict[str, str] = {
 
 
 async def pg_holds_org(org: str) -> bool:
-    """Whether the Postgres authority holds a registry row or a group of `org` or a row, live
-    or not, of a table of `PG_IN_USE_TABLES`, a grant, a tree row or a SQL surface grant
-    among them, or of a table of `PG_ORG_COPIES`: one committed but not yet delivered to
-    ClickHouse makes the org taken there too, and a copied table's rows are read here alone.
-    A head of `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror in ClickHouse,
-    which waits for the org's undelivered entries."""
+    """Whether the Postgres authority holds a row of `org`, live or not: a registry row, a
+    group, a row of a table of `PG_IN_USE_TABLES` (a grant, a tree row or a SQL surface
+    grant among them), or a row of a copied table (`PG_ORG_COPIES`).
+
+    A row committed but not yet delivered to ClickHouse makes the org taken there too, and
+    a copied table's rows are read here alone. A head of `PG_IN_USE_LIVE` is left out:
+    `org_in_use` reads its mirror in ClickHouse, which waits for the org's undelivered
+    entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
+    # dict.fromkeys reads a table of both PG_IN_USE_TABLES and PG_ORG_COPIES (the links,
+    # the SQL surface grants) once and, unlike a set, keeps the statement in one order.
     tables = dict.fromkeys(
         ("loom.namespaces", "loom.principal_groups", *PG_IN_USE_TABLES, *PG_ORG_COPIES.values())
     )

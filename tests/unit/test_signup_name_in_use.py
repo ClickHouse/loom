@@ -24,6 +24,7 @@ import server.auth.self_signup as ss
 from server.erasure.store.census import census_tables, namespace_tables
 from server.identity.store import namespace_census
 from tests.unit import clickhouse_local
+from tests.unit.test_in_use_coverage import copied_org_tables
 
 
 class _CH:
@@ -531,15 +532,6 @@ def test_a_memory_only_postgres_holds_marks_the_name_in_use(
     assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in statements[0]
 
 
-def _copied_org_tables() -> set[str]:
-    """The ClickHouse tables with an `org` column that a `table_copied:` boot step copies."""
-    from server import boot
-    from tests.unit import schema_ddl
-
-    copied = [s.split(":", 1)[1] for s in boot.MODE_STEPS if s.startswith("table_copied:")]
-    return {f"loom.{t}" for t in copied if "org" in schema_ddl.columns(t)}
-
-
 class _OrgProbe:
     """Lists `tables` as the org-keyed tables and keeps the probe's statement."""
 
@@ -554,9 +546,12 @@ class _OrgProbe:
         self.probes.append(sql)
 
 
-def _org_probe(monkeypatch: pytest.MonkeyPatch, postgres: bool) -> tuple[_OrgProbe, list[str]]:
-    """The org probe of a sign-up under the authority `postgres` names: its ClickHouse
-    statement and the Postgres statements it sent."""
+def _probe_statements(
+    monkeypatch: pytest.MonkeyPatch, *, postgres: bool
+) -> tuple[_OrgProbe, list[str]]:
+    """The statements of a sign-up's org probe under the authority `postgres` names: the
+    faked ClickHouse client, which keeps the probe's statement, and the Postgres statements
+    it sent."""
     from server.core import pg
     from server.identity.app.directory import IdentityDirectory
 
@@ -565,7 +560,7 @@ def _org_probe(monkeypatch: pytest.MonkeyPatch, postgres: bool) -> tuple[_OrgPro
     async def fetchrow(sql: str, *args: Any) -> None:
         sent.append(sql)
 
-    probe = _OrgProbe(_copied_org_tables() | {"loom.memory", "loom.agent_events"})
+    probe = _OrgProbe(copied_org_tables() | {"loom.memory", "loom.agent_events"})
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(namespace_census, "_default_client", lambda: probe)
@@ -581,10 +576,10 @@ def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
     the probe leaves each such table out and Postgres answers for its rows."""
     from server.erasure.store.steps_pg import PG_ORG_COPIES
 
-    probe, sent = _org_probe(monkeypatch, postgres=True)
+    probe, sent = _probe_statements(monkeypatch, postgres=True)
     (statement,) = probe.probes
     assert "FROM loom.memory WHERE" in statement
-    assert [t for t in _copied_org_tables() if f"FROM {t} WHERE" in statement] == []
+    assert [t for t in copied_org_tables() if f"FROM {t} WHERE" in statement] == []
     (held,) = sent
     for table in PG_ORG_COPIES.values():
         assert f"FROM {table} WHERE org = $1 LIMIT 1" in held
@@ -593,9 +588,9 @@ def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
 def test_under_clickhouse_only_the_org_probe_reads_every_org_table_but_the_logs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    probe, sent = _org_probe(monkeypatch, postgres=False)
+    probe, sent = _probe_statements(monkeypatch, postgres=False)
     (statement,) = probe.probes
-    for table in _copied_org_tables() | {"loom.memory"}:
+    for table in copied_org_tables() | {"loom.memory"}:
         assert f"FROM {table} WHERE org = {{org:String}} LIMIT 1" in statement
     assert "loom.agent_events" not in statement
     assert sent == []

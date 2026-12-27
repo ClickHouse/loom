@@ -10,9 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from server import boot
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_FROZEN, PG_IN_USE_LIVE, PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import (
+    PG_IN_USE_FROZEN,
+    PG_IN_USE_LIVE,
+    PG_IN_USE_TABLES,
+    PG_ORG_COPIES,
+)
 from server.identity.store.namespace_census import STATE_TABLES
+from tests.unit import schema_ddl
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
 
@@ -472,21 +479,19 @@ def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> Non
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
 
 
+def copied_org_tables() -> set[str]:
+    """The ClickHouse tables with an `org` column a `table_copied:` boot step copies."""
+    copied = [s.split(":", 1)[1] for s in boot.MODE_STEPS if s.startswith("table_copied:")]
+    return {f"loom.{t}" for t in copied if "org" in schema_ddl.columns(t)}
+
+
 def test_each_org_table_a_boot_step_copies_is_read_in_postgres_by_the_org_check() -> None:
     """Under Postgres the org probe leaves out the ClickHouse table of each `table_copied:`
     step with an `org` column, and `pg_holds_org` reads the Postgres table that took its
     rows."""
-    from server import boot
-    from server.erasure.store.steps_pg import PG_ORG_COPIES
-    from tests.unit import schema_ddl
-
-    copied = [s.split(":", 1)[1] for s in boot.MODE_STEPS if s.startswith("table_copied:")]
-    keyed = {f"loom.{t}" for t in copied if "org" in schema_ddl.columns(t)}
-    assert set(PG_ORG_COPIES) == keyed
-    sql = migrated_sql()
+    assert set(PG_ORG_COPIES) == copied_org_tables()
     for table in PG_ORG_COPIES.values():
-        create = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\);", sql, re.S)
-        assert create and re.search(r"^\s+org text\b", create.group(1), re.M), table
+        assert "org" in {name for name, _ in schema_ddl.pg_column_lines(table)}, table
 
 
 def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
