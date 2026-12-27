@@ -931,16 +931,23 @@ async def test_authorize_redirects_to_idp(monkeypatch) -> None:
     assert oauth.verify_pkce_s256(pend["code_verifier"], captured["pkce"])
 
 
-async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(monkeypatch, caplog) -> None:
+@pytest.mark.parametrize("path", ["provision", "finish"])
+async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(
+    monkeypatch, caplog, path: str
+) -> None:
     _jit_on(monkeypatch)
 
     async def down(org: str, ident: str) -> list[dict[str, Any]]:
         raise RuntimeError("replica away")
 
     monkeypatch.setattr(jit, "accounts_naming", down)
+    if path == "finish":
+        sign_in = jit.finish_unfinished_account("bob@acme.com")
+    else:
+        sign_in = jit.jit_provision_for_email("bob@acme.com")
     with caplog.at_level(logging.WARNING, logger=jit.log.name):
         with pytest.raises(login.SignInUnavailable):
-            await jit.jit_provision_for_email("bob@acme.com")
+            await sign_in
     # Not a store outage: the failure is unexpected and keeps its ERROR and traceback.
     logged = [r for r in caplog.records if r.name == jit.log.name]
     assert [(r.levelno, r.exc_info is not None) for r in logged] == [(logging.ERROR, True)]
