@@ -10,9 +10,10 @@ stay. A push session's thread from a mailbox the guard does not admit is stored 
 and counted `mailbox_refused`, and the session's report of a mailbox, with no type and no
 credential reach, refuses it until a person admin acknowledges the credential. An
 attestation or an acknowledgement from a service token over HTTP, or from a
-person's token over MCP, is refused 403 `person_only` and writes nothing. Under the Postgres
-authority, the guard reads each person store that authority holds (the SCIM users, the
-accounts and the alias rows) from its head."""
+person's token over MCP, is refused 403 `person_only` and writes nothing. A thread of a
+mirrored mail source is stored with its list only when the list hashes to its mailbox's
+member report. Under the Postgres authority, the guard reads each person store that
+authority holds (the SCIM users, the accounts and the alias rows) from its head."""
 
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ from loom.push_session import PushDocument, PushSession
 from server.auth import alias_rows, scim
 from server.core import pg
 from server.erasure.domain.person_hash import person_hash
-from server.knowledge.app import mail_guard
+from server.knowledge.app import mail_access, mail_guard
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
@@ -372,12 +373,19 @@ def _record(mailbox: str, document_id: str) -> dict[str, Any]:
 
 
 def _thread(
-    base: str, worker: str, org: str, turn: dict[str, Any], mailbox: str, document_id: str
+    base: str,
+    worker: str,
+    org: str,
+    turn: dict[str, Any],
+    mailbox: str,
+    document_id: str,
+    **fields: Any,
 ) -> dict[str, Any]:
-    """The answer to a put of a one-message thread read from `mailbox`."""
+    """The answer to a put of a one-message thread read from `mailbox`, with the put's
+    other `fields` (its `access` list)."""
     text = json.dumps(_record(mailbox, document_id))
     at = {"org": org, "namespace": HOME, "name": NAME, "claim": turn["claim"]}
-    put = _upload(document_id, text, title="", mime_type=email_thread.MEDIA_TYPE)
+    put = _upload(document_id, text, title="", mime_type=email_thread.MEDIA_TYPE, **fields)
     answer = _post(base, worker, "knowledge.source.worker.put", {**at, **put})
     assert answer.status_code == 200, answer.text[:400]
     return dict(answer.json())
@@ -465,6 +473,45 @@ async def test_a_pushed_thread_from_a_mailbox_the_guard_does_not_admit_is_refuse
             second = await push.finish()
         assert (second.written, second.refused) == (0, {"mailbox_refused": 1})
     assert _copies(base, worker, org) == 0
+
+
+def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_names(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a thread of a mirrored mail source is written with a list its mailbox's
+    member report does not name, or when one whose list the report names is not stored
+    with that list beside its copy."""
+    base = control_plane_url
+    org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mm")
+    shared = _box("help")
+    members = ("ana@example.com", "ben@example.com")
+    _assigned(base, host, org, shared)  # a new mail source sent no access is mirrored
+    turn = _claimed(base, worker, org)
+    assert mail_access.FEATURE in turn["server_features"]
+    report = {
+        "address": shared,
+        "members_sha256": mail_access.members_sha256(members),
+        "members_n": len(members),
+        "complete": True,
+    }
+    _end(base, worker, org, turn, mailbox_evidence=[_evidence(shared)], mailbox_members=[report])
+
+    turn = _next(base, worker, writer, org)
+    checked_at = datetime.now(UTC).isoformat()
+    listed = {"emails": list(members), "checked_at": checked_at}
+    stored = _thread(base, worker, org, turn, shared, "conv-1", access=listed)
+    assert stored["status"] == "stored", stored
+    more = {"emails": [*members, "cy@example.com"], "checked_at": checked_at}
+    refused = _thread(base, worker, org, turn, shared, "conv-2", access=more)
+    assert refused["status"] == "access_mismatch", refused
+    assert _kept(base, worker, org, turn) == ["conv-1"]
+    rows = ch_client.query(
+        "SELECT access_json FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND JSONExtractString(metadata, 'mailbox') = {box:String} AND superseded_at IS NULL",
+        parameters={"org": org, "box": shared},
+    ).result_rows
+    assert [json.loads(row[0])["emails"] for row in rows] == [list(members)]
+    _end(base, worker, org, turn)
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> dict[str, Any]:

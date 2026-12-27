@@ -71,7 +71,6 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from time import monotonic
 from typing import Any, Final
 
@@ -249,9 +248,6 @@ class _Lane:
         # a write included: reading one costs the call the same whether or not it is
         # written, and a gzip payload inflates far past its size.
         self.text_bytes = 0
-        # Of a source under a rolling window, once `_decided` read it: a copy derived
-        # before this time is written anew, and the write reuses no stored vector.
-        self.rederive_before: datetime | None = None
         self._unfurl_by: float | None = None
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
@@ -544,13 +540,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
-        if (
-            entry.mime_type == email_thread.MEDIA_TYPE
-            and e.reason == "too_many_entries"
-            and await mail_access.mail_terms_open()
-        ):
-            # A thread's list is never truncated: the card asks for the source to be read
-            # collection-wide. A worker knows the status once the claim lists `mail_terms`.
+        if entry.mime_type == email_thread.MEDIA_TYPE and await worker_mail.past_cap(e.reason):
             raise Answered(mail_access.TOO_LARGE) from None
         raise Answered("access_missing", reason=e.reason) from None
     lane.latched = lane.latched or permissions is not None
@@ -768,6 +758,9 @@ class _ToWrite:
     p: Planned
     seen: screening.Screened  # of the entry's own text
     label: LabelSet
+    # Whether the copy of a source under a rolling window is derived at this write, so
+    # its windows reuse no stored vector (`turns.keeps_derivation`).
+    derived_anew: bool = False
     # Of the text with the pages it quotes, and those sections over it before the screen;
     # None when it quotes none.
     stored: screening.Screened | None = None
@@ -786,18 +779,21 @@ async def _decided(
     nothing: the address another writer holds (SOURCE_ADDRESS_TAKEN) and the source's
     copy cap (`over_cap`, each new copy of the call counted, the turn's access probe
     never) as put decides them (`turns.CopyRoom`), the copy left as it is (`unchanged`,
-    unless its source rolls and it was derived before `lane.rederive_before`, which this
-    reads), then the entry's label from one read of the request's run evidence, its
-    removal entries stored first. The entries to write, up to the first that failed."""
+    unless its source rolls and it is due to be derived anew), then the entry's label
+    from one read of the request's run evidence, its removal entries stored first. A copy
+    of a source under a rolling window is derived at the write, or keeps the derivation
+    of the copy it replaces as a put's does (`turns.keeps_derivation`). The entries to
+    write, up to the first that failed."""
     turn, src = lane.turn, lane.turn.src
     # Counted after the keep-out read, whose retirements leave fewer live copies.
     room = turns.CopyRoom.of(turn, lane.home)
     out: list[_ToWrite] = []
     try:
-        before = lane.rederive_before = await turns.rederive_before(turn, lane.now)
+        before = await turns.rederive_before(turn, lane.now)
     except Exception as failure:  # noqa: BLE001 — an unread card ends the batch at its first entry, as a put's would
         lane.fail(planned[0].place, failure)
         return out
+    now = lane.now.replace(microsecond=0).isoformat()
     with write_labels.one_call():
         for p, seen in zip(planned, screens, strict=False):
             held = lane.held.get(p.uri)
@@ -805,22 +801,26 @@ async def _decided(
                 if not await room.takes(p.uri, held):
                     lane.results[p.place] = Result(status="over_cap")
                     continue
+                # The held copy when the write keeps its derivation; None for a copy
+                # derived at this write.
+                kept = (
+                    held
+                    if held is not None and turns.keeps_derivation(before, held, seen)
+                    else None
+                )
                 # A document type's copy also names the bytes it was read from: new bytes
                 # with the same text are written once, so the next batch skips extraction.
-                # A rolling copy derived past its re-derive age is written anew.
                 if (
-                    held is not None
-                    and turns.same_content(held, seen)
+                    kept is not None
                     and turns.same_copy(
                         turn.bound_s,
-                        held,
+                        kept,
                         p.revision,
                         p.permissions,
                         lane.now,
                         partition=p.metadata.get(PARTITION_KEY, ""),
                     )
-                    and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
-                    and not turns.rederive_due(before, held)
+                    and kept["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
                 ):
                     lane.results[p.place] = Result(status="unchanged", source_uri=p.uri)
                     lane.admitted.append(p.uri)
@@ -834,9 +834,10 @@ async def _decided(
             except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
                 lane.fail(p.place, failure)
                 break
-            derived_at = lane.now.replace(microsecond=0).isoformat()
+            derived_at = now if kept is None else kept["derived_at"]
             stamped = turns.rolling_stamped(before, p.metadata, derived_at)
-            out.append(_ToWrite(dataclasses.replace(p, metadata=stamped), seen, label))
+            anew = before is not None and kept is None
+            out.append(_ToWrite(dataclasses.replace(p, metadata=stamped), seen, label, anew))
     return out
 
 
@@ -972,7 +973,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     },
                     hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
                     unfurled={w.p.uri: w.unfurled for w in to_write if w.unfurled is not None},
-                    reuse_vectors=lane.rederive_before is None,
+                    derived_anew=frozenset(w.p.uri for w in to_write if w.derived_anew),
                 ),
             )
     except EmbedderInputTooLarge as failure:

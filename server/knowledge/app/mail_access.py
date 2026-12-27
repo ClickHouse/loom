@@ -16,7 +16,8 @@ A message from a sender outside the org's verified domains is kept as the source
 `external_senders` says, and its body only when the terms in force say
 `outside_bodies: allow` (`sender_rules`): a spec states that in its contract's terms, and
 until its declared contract is stored no outside body is stored. A deployment with no
-cell router verifies no domain, so there every sender is outside.
+cell router verifies no domain, so there every sender is outside; a router that does not
+answer refuses the put (`inside_domains`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Any, Final
 
 from server.auth import identity_index
 from server.core import instances, mail_domains
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_text
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import conformance
@@ -58,10 +60,14 @@ MISMATCH: Final = "access_mismatch"
 TOO_LARGE: Final = "acl_too_large"
 # not a setting: how long a process keeps an org's verified domains
 DOMAINS_CACHE_S: Final = 300.0
-# not a setting: how long a process keeps none after a failed read of them, so a router
-# that does not answer is not asked again by every put
+# not a setting: how long a process refuses an org's puts once the router did not answer
+# for its domains, so a router that does not answer is not asked again by every put
 DOMAINS_RETRY_S: Final = 30.0
-_domains: TtlCache[str, frozenset[str]] = TtlCache(
+DOMAINS_UNREAD: Final = (
+    "the org's verified mail domains could not be read; send the thread again later"
+)
+# An org's verified domains, None while its router did not answer.
+_domains: TtlCache[str, frozenset[str] | None] = TtlCache(
     DOMAINS_CACHE_S, name="knowledge.mail_org_domains", maxsize=256
 )
 
@@ -142,24 +148,27 @@ def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None
 
 async def inside_domains(org: str) -> frozenset[str]:
     """The mail domains `org` verified, each in its normal form (`mail_domains.normalized`,
-    as a sender's domain is read), kept `DOMAINS_CACHE_S` per process from before the read.
-    An empty set on a deployment with no cell router, which verifies no domain, and
-    for `DOMAINS_RETRY_S` after its router did not answer: then every sender is outside,
-    so an unread list stores no more than the terms allow."""
+    as a sender's domain is read), kept `DOMAINS_CACHE_S` per process from before the read;
+    an empty set on a deployment with no cell router, which verifies no domain. When the
+    router does not answer, 503 (`DOMAINS_UNREAD`), with no new read for
+    `DOMAINS_RETRY_S`: a thread composed as if every sender were outside would leave out
+    what the source keeps of its inside senders, so nothing is written and the worker
+    sends the thread again."""
     if not identity_index.on():
         return frozenset()
     found = _domains.get(org, MISS)
-    if found is not MISS:
-        return found
-    started = time.monotonic()
-    try:
-        rows = await identity_index.domains(org)
-    except Exception as e:  # noqa: BLE001 — an unread domain list reads every sender as outside
-        log.info("mail sender rules: verified domains unread: %s", type(e).__name__)
-        _domains.put(org, frozenset(), ttl_s=DOMAINS_RETRY_S)
-        return frozenset()
-    found = frozenset(mail_domains.normalized(r.get("domain")) for r in rows) - {""}
-    _domains.put(org, found, started=started)
+    if found is MISS:
+        started = time.monotonic()
+        try:
+            rows = await identity_index.domains(org)
+        except Exception as e:  # re-raised: an unread domain list refuses the put
+            log.info("mail sender rules: verified domains unread: %s", type(e).__name__)
+            _domains.put(org, None, ttl_s=DOMAINS_RETRY_S)
+            raise BackendUnavailableError(DOMAINS_UNREAD) from e
+        found = frozenset(mail_domains.normalized(r.get("domain")) for r in rows) - {""}
+        _domains.put(org, found, started=started)
+    if found is None:
+        raise BackendUnavailableError(DOMAINS_UNREAD)
     return found
 
 
@@ -178,6 +187,7 @@ async def sender_rules(org: str, config: MailConfig, terms: Terms) -> SenderRule
 
 
 __all__ = [
+    "DOMAINS_UNREAD",
     "FEATURE",
     "MEMBERS_UNKNOWN",
     "MISMATCH",

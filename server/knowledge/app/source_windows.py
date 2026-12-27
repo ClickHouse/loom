@@ -74,7 +74,7 @@ def split(
 
 async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling | None]:
     """{source id: `window`} of `srcs`: a native source's with no read, the worker-fed ones'
-    from their sync states and then their cards, one read of each an org, as decision
+    from their sync states and then their cards, one read of each per org, as decision
     reads, which raise when they cannot be read."""
     fed = [s for s in srcs if is_assigned(s)]
     states: Mapping[tuple[str, str, str], Mapping[str, Any]] = {}

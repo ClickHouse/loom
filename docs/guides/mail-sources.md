@@ -193,7 +193,9 @@ A deployment that stores no mirrored source refuses such an assignment 422 `BAD_
 `access: namespace` is read by every reader of the namespace, and since that widens who
 reads it, it is confirmed as a switch to the namespace is: the assignment is refused 412
 `PRECONDITION_FAILED` (`preview_required`) until it sends the `preview_sha256` its
-preview answered with the namespace's `readers`. `loom knowledge source assign` shows that
+preview answered with the namespace's `readers`. The hash covers what the preview showed:
+the worker subject, the spec digest, the mailboxes and the sender fields, with the
+namespace's live grants. `loom knowledge source assign` shows that
 preview, the namespace's live grants and the command that confirms it, every option it
 was given included; the dashboard's review says so and its save sends the hash.
 
@@ -236,6 +238,14 @@ a call that sends one answers 503 `OVERLOADED` (`rollout_incomplete`).
 | `automated_senders` | `include`, `exclude`                | `exclude` | Auto-replies, delivery reports, mail from a no-reply address and bulk mail nobody answered  |
 | `attachment_names`  | `on`, `off`                         | `on`      | List attachment names and sizes in each message's turn; content is never read.              |
 
+A change to a sender field, or to terms that stop allowing outside bodies, reaches a
+stored thread when the thread is next written; nothing sends every thread again. A
+mirrored source's worker sends each thread again when it reads the thread's list again,
+at its first pass once that list is older than half the source's
+`permission_lag_bound_s`. On a source every reader of the namespace reads, a thread is
+written again only when it changes upstream, so it keeps an excluded sender's text, or
+outside bodies the terms no longer allow, until then.
+
 An outside sender's body is kept only when the terms in force say `outside_bodies: allow`
 ([Terms](#terms)): under `include`, a message of theirs otherwise keeps its sender, time
 and link with no body, and `external_senders_effective` on the source's answers says
@@ -245,7 +255,9 @@ declared contract, no outside body is stored. The org's verified domains
 ([verified domains](../operations/sso.md#verified-domains)) mark who is inside, so a
 deployment that runs no cell router, which verifies no domain, reads every sender as
 outside: there `include` keeps no outside body unless the terms allow it, and `exclude`
-leaves every message out. Every sender is outside too while the domains cannot be read.
+leaves every message out. While a router does not answer for the domains, a put of a
+thread answers 503 `BACKEND_UNAVAILABLE` and writes nothing, and the worker sends the
+thread again.
 An exclusion and a verified domain match a sender's domain in either spelling, its
 Unicode form or its IDNA A-label (`xn--`), with no trailing dot, and an exclusion that
 names no such domain is refused 422 `BAD_CONFIG` (`sender_exclusions`).
@@ -269,8 +281,9 @@ past the window is purged with the decisions mined from it, with no call to the
 provider, and is written again when the worker next sends its thread, which for a source
 that lists only changed threads is its next full listing. A thread put unchanged once
 its copy is past the window's re-derive age is written anew and embedded again, so a
-thread the worker keeps sending is not purged, and no vector outlives the copy it was
-derived from.
+thread the worker keeps sending is not purged. A put whose text changed is embedded again
+too, and one that changes only the thread's revision or list keeps when its copy was
+derived and its vectors, so no vector outlives the copy it was derived from.
 
 `knowledge.source.list`, `knowledge.source.inspect`, the assignment and its preview answer
 the line the card shows for the terms, `mail_terms_line`; the dashboard, the card and

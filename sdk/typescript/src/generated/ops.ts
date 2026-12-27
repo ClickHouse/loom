@@ -17329,7 +17329,7 @@ export interface KnowledgeSourceUpdateInput {
   sender_exclusions?: string[] | null;
   /** Of a mail source, a card field: Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answe */
   automated_senders?: "include" | "exclude" | null;
-  /** Of a mail source, a card field: List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). Taken only */
+  /** Of a mail source, a card field: List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change r */
   attachment_names?: "on" | "off" | null;
   /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
   derivation?: "cancel" | "resume" | null;
@@ -17692,7 +17692,7 @@ export interface KnowledgeSourceWorkerCounts {
   access_mismatch?: number;
   /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
   mailbox_members_unknown?: number;
-  /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES: the list is never truncated, and the sour */
+  /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them,  */
   acl_too_large?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
@@ -18377,11 +18377,11 @@ export interface KnowledgeSourceWorkerAssignInput {
   upstream_rights?: "per_item" | "none" | null;
   /** How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn (sender, time and link) with no  */
   external_senders?: "include" | "omit_bodies" | "exclude" | null;
-  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. Taken only once every l */
+  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. A change reaches a stor */
   sender_exclusions?: string[] | null;
   /** Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out an */
   automated_senders?: "include" | "exclude" | null;
-  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). Taken only once every live process reads t */
+  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the  */
   attachment_names?: "on" | "off" | null;
   /** Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. The preview_sha256 of kn */
   preview_sha256?: string;
@@ -18477,11 +18477,11 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   upstream_rights?: "per_item" | "none" | null;
   /** How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn (sender, time and link) with no  */
   external_senders?: "include" | "omit_bodies" | "exclude" | null;
-  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. Taken only once every l */
+  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. A change reaches a stor */
   sender_exclusions?: string[] | null;
   /** Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out an */
   automated_senders?: "include" | "exclude" | null;
-  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). Taken only once every live process reads t */
+  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the  */
   attachment_names?: "on" | "off" | null;
   /** Required when the call widens who reads the copies: a switch from mirrored to namespace, or a new mail source sent `access: namespace`. The preview_sha256 of kn */
   preview_sha256?: string;

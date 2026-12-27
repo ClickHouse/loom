@@ -204,8 +204,10 @@ force bound its copies: its spec's declared terms, tightened by its card's `term
 ([source contracts](source-contract.md)), are `bounded` with N days. Loom cannot derive
 such a copy again, since the worker holds the content: the governance pass purges each
 copy past its expire age with no fetch, and a put or batch entry of an item unchanged past
-its re-derive age is written anew. Every write of such a source embeds again with no
-stored vector reused, as a native rolling source's does. Every check that decides by a
+its re-derive age is written anew. A write of such a copy with new text, or past that
+age, derives it at the write and embeds it again with no stored vector reused, as a native
+rolling source's does; one that changes only its revision, list or bytes keeps the copy's
+`derived_at` and its vectors, in a put and a batch alike. Every check that decides by a
 source's window (the sweep, a suite pin, a decision sample's draw, a removal's purge and
 the revocation purge) reads a worker-fed source's from its terms
 (`source_windows.window`), and tells the two kinds of source apart the same way.

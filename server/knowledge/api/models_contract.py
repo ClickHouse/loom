@@ -125,9 +125,10 @@ class TermsInput(ClosedModel):
         description="Whether the terms let a mail source store the bodies of messages from "
         "senders outside the org's verified domains: allow or deny; null when they do not "
         "say, which stores none. An admin's terms that leave it out keep the spec's, and "
-        "allow where the spec does not say allow is refused terms_looser. Sent only once "
-        "every live process reads it (503 OVERLOADED `rollout_incomplete`); a worker sends "
-        "it in a declared contract only while its claim lists `mail_terms`.",
+        "allow where the spec does not say allow is refused terms_looser. A change reaches "
+        "a stored thread when the thread is next written, as a sender field's does. Sent "
+        "only once every live process reads it (503 OVERLOADED `rollout_incomplete`); a "
+        "worker sends it in a declared contract only while its claim lists `mail_terms`.",
     )
 
     @model_validator(mode="after")

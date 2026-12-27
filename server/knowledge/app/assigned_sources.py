@@ -667,33 +667,43 @@ def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str
     )
 
 
-def _wide_mail_hash(row: KnowledgeSource, grants: list[tuple[str, str]]) -> str:
-    """The `preview_sha256` of a new mail source every reader of the namespace reads: the
-    source's place, name and access and `grants`, as for a switch (`_hash_of`); a new
-    source has no id or version yet."""
+def _wide_mail_hash(
+    row: KnowledgeSource, mail: Mapping[str, Any], grants: list[tuple[str, str]]
+) -> str:
+    """The `preview_sha256` of a new mail source every reader of the namespace reads, over
+    what its preview showed: the source's place, name, worker subject, spec digest and
+    access, the mailboxes (sorted) and sender fields of the call's mail fields `mail`, and
+    `grants`, as for a switch (`_hash_of`). A new source has no id or version yet."""
+    config, _items = decode_assigned_source(row)
+    mailboxes = {str(m).strip().lower() for m in mail.get("mailboxes") or ()}
     return widening.decision_hash(
         {
             "op": "knowledge.source.worker_assign",
             "org": row.org,
             "namespace": row.namespace,
             "name": row.name,
+            "worker_subject": row.worker_subject,
+            "profile_digest": config.profile_digest,
             "shape": mail_rules.SHAPE,
             "access": row.access,
+            "mailboxes": sorted(mailboxes),
+            **{f: mail[f] for f in mail_rules.SENDER_FIELDS if f in mail},
         },
         grants=grants,
     )
 
 
-async def _require_confirmed(plan: _Plan, sent: str) -> None:
+async def _require_confirmed(plan: _Plan, sent: str, mail: Mapping[str, Any]) -> None:
     """Refuse a widening sent without the `preview_sha256` of its preview, or with one
     that no longer matches what the switch does now. A new mail source every reader of
-    the namespace reads is a widening too: its threads are otherwise read per thread."""
+    the namespace reads is a widening too: its threads are otherwise read per thread, and
+    its hash binds the call's mail fields `mail`."""
     if plan.wide_mail:
         row = plan.row
         grants = await direct_roles.namespace_grants(row.org, row.namespace) if sent else []
         widening.require_preview(
             sent,
-            _wide_mail_hash(row, grants),
+            _wide_mail_hash(row, mail, grants),
             needs="a mail source every reader of the namespace reads needs the "
             "preview_sha256 of knowledge.source.worker_assign_preview",
         )
@@ -816,7 +826,7 @@ async def handle_knowledge_source_worker_assign(
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
         plan = await _planned(request, over_mcp=call_transport() == "mcp")
-        await _require_confirmed(plan, input.preview_sha256)
+        await _require_confirmed(plan, input.preview_sha256, sent)
         stored = await _owner_card(plan, {**owner, **sent})
         # Before any write: a refused mailbox, or a switch the fleet cannot store yet,
         # writes nothing.
@@ -1185,23 +1195,25 @@ async def handle_knowledge_source_worker_assign_preview(
             else contract_choice.card_contract(stored).terms,
         ),
         **limits,
-        **(await _switch_preview(plan)),
+        **(await _switch_preview(plan, sent)),
         spec=specs.get(config.profile_digest),
         **who_reads,
     )
 
 
-async def _switch_preview(plan: _Plan) -> dict[str, Any]:
+async def _switch_preview(plan: _Plan, mail: Mapping[str, Any]) -> dict[str, Any]:
     """What a preview answers of the switch `plan` makes, as of this read: which way, the
     copies the source holds where they live now and, of a mirrored source's, those whose
     list is past its bound, and who reads them (`_switch_readers`). {} for no switch. The
     counts are not in the hash. A new mail source every reader of the namespace reads
-    answers its readers and the hash alone: it holds no copy."""
+    answers its readers and the hash alone, a hash over the call's mail fields `mail`: it
+    holds no copy."""
     if plan.wide_mail:
         row = plan.row
         readers = await collection_readers.readers(row.org, row.namespace)
         grants = await direct_roles.namespace_grants(row.org, row.namespace)
-        return {"readers": readers.count, "preview_sha256": _wide_mail_hash(row, grants)}
+        sha = _wide_mail_hash(row, mail, grants)
+        return {"readers": readers.count, "preview_sha256": sha}
     switch = plan.switch
     if switch is None:
         return {}

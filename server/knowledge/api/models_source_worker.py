@@ -551,8 +551,8 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         default=0,
         ge=0,
         description="Email threads of a mirrored source not stored because their access list "
-        "is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES: the list is never truncated, and the "
-        "source is read collection-wide instead.",
+        "is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store "
+        "them, make the source one every reader of the namespace reads.",
     )
     fields_dropped: int = Field(
         default=0,
@@ -1554,7 +1554,7 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     # `mailbox_refused`, and of a mirrored source `mailbox_members_unknown` (no complete
     # member report of its mailbox), `access_mismatch` (a list that names more than
     # addresses, or hashes otherwise than that report) or `acl_too_large` (a list past
-    # the deployment's entry cap: the source is read collection-wide, never truncated).
+    # the deployment's entry cap, never truncated: the thread is not stored).
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""

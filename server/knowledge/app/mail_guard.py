@@ -498,9 +498,12 @@ class ThreadGate:
 
     async def senders(self) -> SenderRules:
         """What a thread keeps of each message by its sender, from the card's mail fields
-        and the terms in force, read once for the call (`mail_access.sender_rules`)."""
+        and the terms in force, read once for the call (`mail_access.sender_rules`). Asked
+        only once `rule` admitted the thread's mailbox (`worker_mail.thread_of`), which a
+        source with no mail fields never is."""
         if self._senders is None:
-            config = await self._mail() or MailConfig(shape=rules.SHAPE, mailboxes=())
+            config = await self._mail()
+            assert config is not None, "a source with no mail fields admits no mailbox"
             terms = await self._terms()
             self._senders = await mail_access.sender_rules(self._src.org, config, terms)
         return self._senders

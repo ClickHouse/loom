@@ -3824,10 +3824,10 @@ class CopyWriter(NamedTuple):
     op: str = WORKER_PUT
     # The `monotonic()` time the batch's fetches start by, taken at its first fetch.
     unfurl_by: Callable[[], float] | None = None
-    # Of a source under a rolling window (`turn_window`): a held copy derived before this
-    # time, or naming no derivation, is written anew even when unchanged, and every copy
-    # written says when it was derived and embeds its text again, reusing no stored
-    # vector. None for a source under no window.
+    # Of a source under a rolling window (`rederive_before`): a held copy derived before
+    # this time, or naming no derivation, is written anew even when unchanged; every copy
+    # written says when it was derived, and one derived at its write embeds its text again
+    # (`keeps_derivation`). None for a source under no window.
     rederive_before: datetime | None = None
 
 
@@ -3848,12 +3848,6 @@ async def turn_terms(turn: Turn) -> Terms:
     """The terms in force of the turn's source (`conformance.worker_terms`): its spec's
     declared contract the turn's state holds, tightened by its card's terms (`turn_card`)."""
     return conformance.worker_terms(turn.src, turn.detail, (await turn_card(turn)).terms)
-
-
-async def turn_window(turn: Turn) -> rolling.Rolling | None:
-    """The rolling window of the turn's source (`source_windows.window`), under the terms
-    in force (`turn_card`)."""
-    return source_windows.window(turn.src, turn.detail, await turn_card(turn))
 
 
 async def turn_writer(
@@ -3885,10 +3879,11 @@ async def turn_writer(
 
 
 async def rederive_before(turn: Turn, now: datetime) -> datetime | None:
-    """For a source under a rolling window (`turn_window`), the time before which a held
-    copy was derived too long ago to be left as it is: its window's re-derive age before
-    `now`. None for a source under no window."""
-    window = await turn_window(turn)
+    """For a source under a rolling window (`source_windows.window`, under the terms in
+    force: `turn_card`), the time before which a held copy was derived too long ago to be
+    left as it is: its window's re-derive age before `now`. None for a source under no
+    window."""
+    window = source_windows.window(turn.src, turn.detail, await turn_card(turn))
     if window is None:
         return None
     margin = timedelta(hours=int(settings.knowledge_source_rolling_margin_hours))
@@ -3905,13 +3900,26 @@ def rederive_due(before: datetime | None, held: Mapping[str, Any]) -> bool:
     return derived is None or derived < before
 
 
+def keeps_derivation(
+    before: datetime | None, held: dict[str, Any], seen: screening.Screened
+) -> bool:
+    """Whether a copy written over `held` with the text the screen left of an upload
+    (`seen`) keeps the derivation `held` holds: `held` holds that text (`same_content`)
+    and is not due to be derived anew (`rederive_due`). Such a write keeps `held`'s
+    `derived_at` and the vectors its chunks hold, whatever else of the copy changes (its
+    revision, its list, the bytes it was read from). Any other write of a copy of a
+    source under a rolling window derives it at the write and embeds its text again: a
+    stored vector is of a copy derived earlier."""
+    return same_content(held, seen) and not rederive_due(before, held)
+
+
 def rolling_stamped(
     before: datetime | None, metadata: Mapping[str, Any], derived_at: str
 ) -> dict[str, Any]:
     """`metadata` of a copy of a source under a rolling window (`before` set) with the
     stamp that says so and when the copy was derived (`derived_at`), from which the window
     counts; as it is for any other source."""
-    if before is None or not derived_at:
+    if before is None:
         return dict(metadata)
     return {**metadata, TERMS_KEY: rolling.TERMS, DERIVED_AT_KEY: derived_at}
 
@@ -3981,27 +3989,23 @@ async def write_copy(
     seen = await screened_upload(src, copy.uri, copy.text, copy.title, w.policy)
     read_from = copy.metadata.get(BYTES_KEY)
     held = await held_copy(src.org, copy)
+    # The held copy when the write keeps its derivation (`keeps_derivation`): its time and
+    # the vectors its chunks hold; None for a copy derived at this write.
+    kept = held if held is not None and keeps_derivation(w.rederive_before, held, seen) else None
+    derived_at = w.now.replace(microsecond=0).isoformat() if kept is None else kept["derived_at"]
+    metadata = rolling_stamped(w.rederive_before, copy.metadata, derived_at)
     with sequential_reads():  # a replica behind the turn's own writes would say room
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, read from the same bytes when it was read
         # from a file, and either the revision, the partition and the list are the copy's
         # too, and nothing is written, or the title, text and tags are, and the row alone
         # is.
-        if (
-            held is not None
-            and same_content(held, seen)
-            and (read_from is None or read_from == held["bytes_sha256"])
-            and not rederive_due(w.rederive_before, held)
-        ):
-            # A row rewritten in place keeps the derivation its chunks hold.
-            kept = rolling_stamped(
-                w.rederive_before, copy.metadata, str(held.get("derived_at") or "")
-            )
+        if kept is not None and (read_from is None or read_from == kept["bytes_sha256"]):
             partition = copy.metadata.get(PARTITION_KEY, "")
             if (
                 not copy.row_stale
                 and same_copy(
-                    w.bound_s, held, copy.revision, copy.access, w.now, partition=partition
+                    w.bound_s, kept, copy.revision, copy.access, w.now, partition=partition
                 )
             ) or (
                 await keeps_chunks(
@@ -4010,7 +4014,7 @@ async def write_copy(
                     w.guard,
                     copy.uri,
                     (seen.title, seen.content, copy.tags),
-                    {**kept, "source_worker_subject": src.worker_subject},
+                    {**metadata, "source_worker_subject": src.worker_subject},
                     access=copy.access,
                     item_sha256=item_digest(seen),
                     route=w.op,
@@ -4039,9 +4043,7 @@ async def write_copy(
         # the item's own text, not the pages it quotes
         description=convert.description_without_hidden(seen.content, seen.remapped(hidden)),
         tags=copy.tags,
-        metadata=rolling_stamped(
-            w.rederive_before, copy.metadata, w.now.replace(microsecond=0).isoformat()
-        ),
+        metadata=metadata,
         source_class="imported",
     )
     request._label_columns = write_labels.label_columns(label)
@@ -4055,8 +4057,8 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=w.op,
                 embed_path="worker_put",
-                # A stored vector is of a copy derived earlier: a rolling copy embeds again.
-                reuse_vectors=w.rederive_before is None,
+                # A rolling copy derived at this write embeds its text again.
+                reuse_vectors=kept is not None or w.rederive_before is None,
                 before_store=record,
                 screened=stored,
                 hidden=hidden,

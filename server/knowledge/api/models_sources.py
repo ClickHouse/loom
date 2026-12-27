@@ -3193,8 +3193,10 @@ _CREDENTIAL_ACK = (
     "namespace, over HTTP; null keeps it."
 )
 _SENDERS_GATED = (
-    " Taken only once every live process reads the sender fields (503 OVERLOADED "
-    "`rollout_incomplete`)."
+    " A change reaches a stored thread when the thread is next written: on a mirrored "
+    "source when the worker reads its list again, past half its permission_lag_bound_s; "
+    "on another, when the thread changes upstream. Taken only once every live process "
+    "reads the sender fields (503 OVERLOADED `rollout_incomplete`)."
 )
 _EXTERNAL_SENDERS = (
     "How a mail source treats a sender outside the org's verified domains: `include` keeps "
@@ -6158,8 +6160,9 @@ class WorkerAssignFields(BaseModel):
         "mirrored to namespace, or a new mail source sent `access: namespace`. The "
         "preview_sha256 of knowledge.source.worker_assign_preview for the same call, which "
         "holds while the source's version (of a held source), the access and the live grants "
-        "made on the namespace itself are unchanged. Ignored by the preview and by any other "
-        "call.",
+        "made on the namespace itself are unchanged, and of a new mail source its "
+        "worker_subject, profile_digest, mailboxes and sender fields. Ignored by the preview "
+        "and by any other call.",
     )
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
@@ -6382,8 +6385,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         "",
         description="With a widening (a switch to namespace, or a new mail source sent "
         "`access: namespace`): send it with knowledge.source.worker_assign to confirm the "
-        "call; '' otherwise. It covers the source (its id and version once held), the access "
-        "it takes and the live grants made on the namespace itself, never the counts.",
+        "call; '' otherwise. It covers the source (its id and version once held; of a new "
+        "mail source, its worker subject, spec digest, mailboxes and sender fields), the "
+        "access it takes and the live grants made on the namespace itself, never the counts.",
     )
     paths: list[KnowledgeSourcePathOffer] = Field(
         default_factory=list,

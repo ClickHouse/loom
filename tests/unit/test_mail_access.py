@@ -16,7 +16,7 @@ from typing import Any, cast
 import pytest
 
 from server.core import instances, ttl_cache
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.knowledge.api.models_contract import TermsInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCommitInput
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
@@ -40,7 +40,15 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_contract_choice import EVERY, _change, _contract, _refused
-from tests.unit.test_email_thread_put import HELP, RECORD, _Mail, _message, _thread
+from tests.unit.test_email_thread_put import (
+    HELP,
+    RECORD,
+    _admitted,
+    _long,
+    _Mail,
+    _message,
+    _thread,
+)
 from tests.unit.test_email_thread_put import heads as heads  # the fixture
 from tests.unit.test_email_thread_put import maps as maps  # the fixture
 from tests.unit.test_mail_guard import _caller, _mail_body, _person_facts, _Writes
@@ -338,11 +346,10 @@ async def test_include_keeps_outside_bodies_only_where_the_terms_allow_them(
     assert answer["external_senders_effective"] == effective
 
 
-async def test_unread_org_domains_read_every_sender_as_outside(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when an unread domain list reads any sender as inside, or when every put asks
-    a router that did not answer again."""
+async def test_unread_org_domains_refuse_the_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an unread domain list answers any set of domains, which would compose
+    a thread as if its inside senders were outside, or when every put asks a router that
+    did not answer again."""
     asked: list[str] = []
 
     async def failing(org: str) -> Any:
@@ -352,14 +359,54 @@ async def test_unread_org_domains_read_every_sender_as_outside(
     monkeypatch.setattr(mail_access.identity_index, "on", lambda: True)
     monkeypatch.setattr(mail_access.identity_index, "domains", failing)
     ttl_cache.clear_all()
-    assert await mail_access.inside_domains(ops.ORG) == frozenset()
-    assert await mail_access.inside_domains(ops.ORG) == frozenset()
+    for _ in range(2):
+        with pytest.raises(BackendUnavailableError) as refused:
+            await mail_access.inside_domains(ops.ORG)
+        assert refused.value.message == mail_access.DOMAINS_UNREAD
     assert asked == [ops.ORG]
     # A deployment with no cell router verifies no domain: every sender is outside.
     monkeypatch.setattr(mail_access.identity_index, "on", lambda: False)
     ttl_cache.clear_all()
     assert await mail_access.inside_domains(ops.ORG) == frozenset()
     assert asked == [ops.ORG]
+
+
+def test_a_thread_put_while_its_orgs_domains_are_unread_leaves_its_copy_as_stored(
+    world: ops._World,
+    library: ops._Library,
+    heads: None,
+    maps: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread put while the router does not answer for the org's verified
+    domains is composed as if every sender were outside: under `exclude` every message
+    and part would be left out and the copy written at the listed revision, which the
+    worker never sends again while the thread is unchanged upstream."""
+    src = world.assign()
+    box = _Mail(monkeypatch, HELP)
+    box.mail = MailConfig(rules.SHAPE, (HELP,), external_senders="exclude").as_json()
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    router = {"answers": True}
+
+    async def domains(org: str) -> list[dict[str, Any]]:
+        if not router["answers"]:
+            raise ConnectionError("down")
+        return [{"domain": "example.com"}]
+
+    monkeypatch.setattr(mail_access.identity_index, "on", lambda: True)
+    monkeypatch.setattr(mail_access.identity_index, "domains", domains)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    held = {uri: dict(library.docs[uri]) for uri in library.copies(src.source_id)}
+    assert len(held) == 3
+    router["answers"] = False
+    ttl_cache.clear_all()  # the domains this process keeps
+    writes = library.writes
+    with pytest.raises(BackendUnavailableError):
+        ops._put(claim, _thread(_long(25), "conv-2", revision="r2"))
+    assert {uri: library.docs[uri] for uri in library.copies(src.source_id)} == held
+    assert library.writes == writes
 
 
 # ---- the terms' outside_bodies ----
@@ -532,7 +579,17 @@ async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confir
         again = await assigned.handle_knowledge_source_worker_assign_preview(
             KnowledgeSourceWorkerAssignPreviewInput(**wide.model_dump(exclude_unset=True))
         )
-        confirmed = wide.model_copy(update={"preview_sha256": again.preview_sha256})
+        # The hash covers what the preview showed: another mailbox or sender rule is
+        # another call.
+        sha = {"preview_sha256": again.preview_sha256}
+        for other in (
+            _mail_body(mailboxes=[HELP, "sales@example.com"], access="namespace", **sha),
+            _mail_body(mailboxes=[HELP], access="namespace", external_senders="exclude", **sha),
+        ):
+            with pytest.raises(LoomServerError) as changed:
+                await assigned.handle_knowledge_source_worker_assign(other)
+            assert changed.value.to_detail()["reason"] == "preview_changed"
+        confirmed = wide.model_copy(update=sha)
         assert (await assigned.handle_knowledge_source_worker_assign(confirmed)).created
     assert registry.rows["notes"].access == NAMESPACE_ACCESS
 
@@ -809,8 +866,9 @@ def test_a_put_unchanged_past_the_rederive_age_is_written_again(
 ) -> None:
     """Fails when a worker-fed copy under terms bounded to 7 days is answered `unchanged`
     once it is past its re-derive age, so the leg would purge a copy the worker still
-    sends, when its copy does not name when it was derived, or when the copy written anew
-    keeps the vectors of the one derived earlier."""
+    sends, when its copy does not name when it was derived, when the copy written anew
+    keeps the vectors of the one derived earlier, or when a new revision of the same text
+    is derived and embedded again."""
     src = world.assign()
     _bounded_to_a_week(monkeypatch, src)
     uri = assigned_uri(src.source_id, "page-1")
@@ -820,6 +878,11 @@ def test_a_put_unchanged_past_the_rederive_age_is_written_again(
     assert metadata["source_terms"] == rolling.TERMS
     assert metadata["derived_at"] == world.now.replace(microsecond=0).isoformat()
     assert ops._put(claim).status == "unchanged"
+    calls = lane.embedder.calls
+    world.now += timedelta(minutes=1)
+    assert ops._put(claim, ops._upload(revision="r2")).status == "unchanged"
+    assert json.loads(lane.docs[uri]["metadata"])["derived_at"] == metadata["derived_at"]
+    assert lane.embedder.calls == calls
     ops._done(claim)
     world.now += timedelta(days=6)
     ttl_cache.clear_all()
@@ -839,8 +902,10 @@ def test_a_batch_entry_past_the_rederive_age_is_embedded_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a put_batch entry of a worker-fed source under terms bounded to 7 days
-    is answered `unchanged` past its re-derive age, or is written anew with the vectors
-    of the copy derived earlier."""
+    is answered `unchanged` past its re-derive age, is written anew with the vectors of
+    the copy derived earlier, or when an entry whose text is unchanged, beside one whose
+    text changed, is derived and embedded again: the batch would pay an embedding for
+    every copy its worker sends again."""
     src = world.assign()
     _bounded_to_a_week(monkeypatch, src)
     uri = assigned_uri(src.source_id, "page-1")
@@ -848,6 +913,27 @@ def test_a_batch_entry_past_the_rederive_age_is_embedded_again(
     assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
     derived = json.loads(lane.docs[uri]["metadata"])["derived_at"]
     assert _statuses(_batch(claim, _entry("page-1"))) == ["unchanged"]
+    world.now += timedelta(minutes=1)
+    calls = lane.embedder.calls
+    # A new revision of the same text keeps the copy's derivation and its vectors.
+    assert _statuses(_batch(claim, _entry("page-1", revision="r2"))) == ["stored"]
+    assert json.loads(lane.docs[uri]["metadata"])["derived_at"] == derived
+    assert lane.embedder.calls == calls
+    # Beside a new text, which alone is derived at the write and embedded.
+    embedded: list[str] = []
+    embed_many = lane.embedder.embed_many
+
+    async def counted(texts: list[str]) -> list[list[float]]:
+        embedded.extend(texts)
+        return await embed_many(texts)
+
+    monkeypatch.setattr(lane.embedder, "embed_many", counted)
+    sent = _batch(claim, _entry("page-1", revision="r3"), _entry("page-2", "# Two\n\nNew."))
+    assert _statuses(sent) == ["stored", "stored"]
+    assert json.loads(lane.docs[uri]["metadata"])["derived_at"] == derived
+    other = json.loads(lane.docs[assigned_uri(src.source_id, "page-2")]["metadata"])
+    assert other["derived_at"] > derived
+    assert embedded and all("page-1" not in text for text in embedded)
     ops._done(claim)
     world.now += timedelta(days=6)
     ttl_cache.clear_all()
