@@ -40,7 +40,7 @@ from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
-from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, query_snippet
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.recall import query_tokens
 from server.memory.domain.search_types import hit_row, is_shared_row
@@ -554,12 +554,17 @@ async def _read_bodies(
     return bodied
 
 
-def _set_excerpt(hit: Any, text: str, input: Any) -> None:
+def _set_excerpt(hit: Any, text: str, input: Any, *, value: str | None = None) -> None:
     """A summary served short keeps its read call whichever limit cut it first."""
-    if text == getattr(hit, "content_excerpt", ""):
+    previous = getattr(hit, "content_excerpt", "")
+    if text == previous:
         return
     hit.content_excerpt = text
     if text and getattr(input, "short_summaries", False) and served_by_its_head(hit):
+        if getattr(input, "snippet_chars", None) is not None:
+            whole = value if value is not None else excerpt_value(previous, hit.memory_key)
+            if text == whole:
+                return  # Only the key or JSON quoting was removed.
         hit.body_truncated = True
         hit.next = _get_call(hit, input)
 
@@ -611,10 +616,9 @@ async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput
             if not await _copy_reads_high(h, text):
                 values[id(h)] = text
     for hit in hits:
-        snippet = query_snippet(
-            hit.content_excerpt, terms, chars, value=values.get(id(hit)), key=hit.memory_key
-        )
-        _set_excerpt(hit, snippet, input)
+        value = values.get(id(hit))
+        snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
+        _set_excerpt(hit, snippet, input, value=value)
     # A whole value can put a relative date back into an already resolved excerpt.
     # If resolving it takes more room, score again to keep the matching words.
     grounded = _resolve_dates(hits, input)

@@ -11,6 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from server.knowledge.domain.snippet import SNIPPET_MIN
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
     DISPUTE_READ,
@@ -228,6 +229,44 @@ def _shares(needs: list[int], room: int) -> list[int]:
     return shares
 
 
+def _snippet_shares(items: list[EvidenceItem], needs: list[int], room: int) -> list[int]:
+    """Reserve room for citations, read calls and a short match in rank order.
+
+    Splitting the space evenly first can leave every line too short for its label.
+    Share what remains among the lines that fit.
+    """
+    reserved = [0] * len(items)
+    available = room
+    for i, item in enumerate(items):
+        label = _stored(_line(replace(item, text="")))
+        minimum = min(needs[i], label + SNIPPET_MIN)
+        if minimum <= room or (room == available and label + 3 <= room):
+            reserved[i] = min(minimum, room)
+            room -= reserved[i]
+    extra = [need - used if used else 0 for need, used in zip(needs, reserved, strict=True)]
+    return [used + more for used, more in zip(reserved, _shares(extra, room), strict=True)]
+
+
+def _fit_snippet(item: EvidenceItem, call: str, terms: list[str], share: int) -> EvidenceItem:
+    """Fit a matching window with its existing read call, adding one when there is room."""
+    for rest in dict.fromkeys([item.rest_call or call, item.rest_call]):
+        bare = cut_mark("") if call and not rest else ""
+        line = replace(item, text=bare, rest_call=rest)
+        chars = share - _stored(_line(line))
+        # A call added by the section can give its place to a bare cut mark.
+        if rest and not item.rest_call and chars < min(SNIPPET_MIN, len(item.text)):
+            continue
+        while chars > 2:
+            line = replace(line, text=query_snippet(item.text, terms, chars) + bare)
+            over = _stored(_line(line)) - share
+            if over <= 0:
+                return line
+            # Escaping can cost more than the entire raw window. Try a smaller
+            # window before giving up the line.
+            chars -= min(over, chars // 2)
+    return replace(item, text="")
+
+
 def cut_to_fit(
     items: list[EvidenceItem], calls: list[str], *, char_budget: int, query: str = ""
 ) -> list[EvidenceItem]:
@@ -251,25 +290,13 @@ def cut_to_fit(
     # Each opening sentence and each line but the last ends with the newline that joins it.
     room = char_budget - sum(len(sentence) + 1 for sentence in said) - max(0, len(items) - 1)
     fitted: list[EvidenceItem] = []
-    for item, call, need, share in zip(items, calls, needs, _shares(needs, room), strict=True):
+    shares = _snippet_shares(items, needs, room) if query else _shares(needs, room)
+    for item, call, need, share in zip(items, calls, needs, shares, strict=True):
         if need <= share:
             fitted.append(item)
             continue
         if query:
-            # A second cut must keep the match. Escaping and indenting continuation
-            # lines can take more space than the text itself.
-            chars = share - _stored(_line(replace(item, text="")))
-            line = replace(item, text="")
-            while chars > 2:
-                line = replace(item, text=query_snippet(item.text, terms, chars))
-                over = _stored(_line(line)) - share
-                if over <= 0:
-                    break
-                # Escaping can cost more than the entire raw window. In that
-                # case try a smaller window before giving up the line.
-                chars -= min(over, chars // 2)
-                line = replace(item, text="")
-            fitted.append(line)
+            fitted.append(_fit_snippet(item, call, terms, share))
             continue
         for rest_call in dict.fromkeys([item.rest_call or call, ""]):
             marked = replace(item, rest_call=rest_call)

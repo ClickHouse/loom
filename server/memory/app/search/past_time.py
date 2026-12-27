@@ -667,7 +667,7 @@ def _historical_snippets(served: list[_Served], input: MemorySearchInput) -> Non
                 value = text
                 left -= len(text)
         snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
-        _set_excerpt(hit, snippet, input)
+        _set_excerpt(hit, snippet, input, value=value)
 
 
 async def _private_hits(

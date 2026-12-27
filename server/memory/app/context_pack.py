@@ -2292,7 +2292,12 @@ def _cut_lines(
     budget, each cut to its share of it; the hits printed; and whether one was left out, also
     when its label filled its share and it has no line."""
     budget = _section_budget(input, name, tokens) - _fence_reserve(name, whole)
-    evidence = cut_to_fit(whole, [_get_call(h, input) for h in hits], char_budget=budget)
+    evidence = cut_to_fit(
+        whole,
+        [_get_call(h, input) for h in hits],
+        char_budget=budget,
+        query=input.query if input.snippet_chars is not None else "",
+    )
     packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
     printed = [hit_behind[id(item)] for item in packed.kept]
@@ -2543,7 +2548,8 @@ def _put_memories(
         extra_chars=packed.names_chars,
         extra_meta={
             "evidence_groups": packed.groups,
-            "evidence_truncated": packed.truncated,
+            "evidence_truncated": packed.truncated
+            or (input.snippet_chars is not None and any(not i.text for i in section.items)),
             "abstain": out.abstain,
             "abstain_reason": out.abstain_reason,
             "retrieval_confidence": out.retrieval_confidence,

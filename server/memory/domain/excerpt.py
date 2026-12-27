@@ -22,21 +22,26 @@ from server.settings import settings
 EXCERPT_LIMIT = 1200
 
 
+def excerpt_value(excerpt: str, key: str) -> str:
+    """The value without the search key, with real line breaks for a JSON string."""
+    if not key:
+        return excerpt
+    text = excerpt.removesuffix(f" (#{key})")
+    if text.startswith('"') and text.endswith('"'):
+        try:
+            return str(json.loads(text))
+        except ValueError:
+            pass  # A clipped value need not be complete JSON.
+    return text
+
+
 def query_snippet(
     excerpt: str, terms: Collection[str], chars: int, *, value: str | None = None, key: str = ""
 ) -> str:
     """Keep the matching part of the value, or the stored prefix on a lexical miss."""
     if len(excerpt) <= chars and value is None:
         return excerpt
-    text = value if value is not None else excerpt
-    if value is None and key:
-        # The key can match on its own. Score only the value, with real line breaks.
-        text = excerpt.removesuffix(f" (#{key})")
-        if text.startswith('"') and text.endswith('"'):
-            try:
-                text = json.loads(text)
-            except ValueError:
-                pass  # A clipped value need not be complete JSON.
+    text = value if value is not None else excerpt_value(excerpt, key)
     # Both cut marks count against the limit.
     span = sentence_window(text, chars=chars - 2, terms=terms) if chars > 2 else None
     if span is None:

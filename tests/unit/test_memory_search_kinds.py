@@ -511,6 +511,18 @@ def test_the_search_serves_a_summary_by_its_head(search_state, snippet_chars):
     assert out.retrieval_work["summaries_short"] == 1
 
 
+def test_a_snippet_that_only_drops_the_key_keeps_the_whole_summary(search_state):
+    text = "Use lightweight updates for TTL."
+    search_state.hits_by_ns["ns"] = [
+        _svc("pr/136432", 0.60, "kind:summary", text=f'"{text}" (#pr/136432)')
+    ]
+    out = _search(short_summaries=True, snippet_chars=40)
+    hit = out.results[0]
+    assert hit.content_excerpt == text
+    assert not hit.body_truncated and not hit.next
+    assert not out.retrieval_work.get("summaries_short")
+
+
 def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_state):
     """Two rows of one summary key, under two sessions: under `render="reader"` each
     paragraph of the block ends with the call that reads its own row."""
@@ -1301,6 +1313,33 @@ def test_the_plugins_keep_the_call_a_pack_line_ends_with(search_state, monkeypat
             env={**os.environ, "HOME": str(tmp_path)},  # its recall key, not the user's
         ).stdout
         assert f" ...[cut here: {found[1]} reads the whole record]" in out, (plugin, out)
+
+
+def test_a_small_pack_keeps_the_leading_summary_and_its_call(search_state):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    search_state.hits_by_ns["ns"] = [
+        _svc(f"pr/{i}", 0.9 - i * 0.05, "kind:summary", text=f"TTL columns in {name}. " * 40)
+        for i, name in enumerate(("events", "metrics", "samples", "users", "logs"))
+    ]
+    pack = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="lightweight update of TTL columns",
+                only_sections=["memories"],
+                snippet_chars=80,
+                token_budget=200,
+                section_token_budgets={"memories": 80},
+            )
+        )
+    )
+    assert "TTL columns in events" in pack.rendered
+    assert 'memory.get(namespace="ns", memory_key="pr/0")' in pack.rendered
+    assert len(pack.rendered) <= 800
 
 
 @pytest.mark.parametrize("snippet_chars", [None, 80, 300])

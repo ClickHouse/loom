@@ -937,6 +937,17 @@ def test_a_section_budget_above_300_tokens_is_spent_from_the_token_budget(world:
     assert out.section_meta["taken_up_memories"]["added_chars"] == 300 * 4 + _TAGS
 
 
+def test_a_taken_up_snippet_keeps_the_match_and_read_call_in_a_smaller_share(world: _World) -> None:
+    world.take_up("team")
+    text = "Release history. " * 40 + "Never deploy on Friday."
+    world.search_answers(taken=[_hit("team", "rules/freeze", text)])
+    out = world.pack(**_SCOPED, snippet_chars=800, section_token_budgets={"taken_up_memories": 80})
+    body = out.sections["taken_up_memories"]
+    assert "Never deploy on Friday." in body
+    assert 'memory.get(namespace="team", memory_key="rules/freeze")' in body
+    assert len(body) <= 80 * 4
+
+
 def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(
     world: _World,
 ) -> None:
