@@ -22661,7 +22661,7 @@ in ClickHouse as before.
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
 
-927. **A large document namespace serves its graph once its coded copy is clustered, and
+929. **A large document namespace serves its graph once its coded copy is clustered, and
      a namespace admin chooses what a search reads while its graph cannot serve** (no
      migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
      change: `knowledge.vector_search_set` takes `fallback` and no longer needs
