@@ -19939,25 +19939,23 @@ in ClickHouse as before.
      N reads the classes and attestation from columns both builds' schema holds:
      `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
      and `source_class` and `verified` of `loom.memory_embeddings`. Only the chunk leg of
-     `memory.search` reads its chunks' parent rows elsewhere under the Postgres
-     authority: from the heads `pg_memory.parent_heads` reads, where on ClickHouse it
-     reads them in the date join it already runs. The observation leg's statement and the
-     read of a set chunk's row (`pool._set_chunk_rows`) read `loom.memory_embeddings`
-     under both authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:`
-     key read only the parents' classes, from `loom.memory_embeddings` under both
-     authorities, in one keyed read over the chunks they took
-     (`lookups.with_parent_classes`). A digest's attestation comes from the source heads
-     its text is already checked against. N stores nothing, so a rollback needs no step.
-     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
-     `tests/unit/test_set_chunk_rows_sql.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
+     `memory.search` reads its chunks' parent rows elsewhere under the Postgres authority:
+     from the heads `pg_memory.parent_heads` reads, where on ClickHouse it reads them in the
+     date join it already runs. The observation leg's statement and the read of a set
+     chunk's row (`pool.read_set_rows`) read `loom.memory_embeddings` under both
+     authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:` key read only
+     the parents' classes, from `loom.memory_embeddings` under both authorities, in one
+     keyed read over the chunks they took (`lookups.with_parent_classes`). A digest's
+     attestation comes from the source heads its text is already checked against. N stores
+     nothing, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_memory_ask.py`, `tests/unit/test_set_chunk_rows_sql.py`,
+     `tests/unit/test_chunk_leg_pg_heads.py`,
      `tests/unit/test_chunk_hits_resolve_to_parent.py`,
-     `tests/unit/test_identifier_injection_reads.py`,
-     `tests/unit/test_summary_sources.py`,
-     `tests/unit/test_current_state_observation.py`,
-     `tests/unit/test_fold_set_chunks.py`,
+     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`,
+     `tests/unit/test_current_state_observation.py`, `tests/unit/test_fold_set_chunks.py`,
      `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
-     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
-     side; the mixed-version gate does not check this rule.
+     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's side;
+     the mixed-version gate does not check this rule.
 
 824. **A lesson on a symbol names `imported` for a memory that names no class** (no
      migration; no wire field added or removed). On the lessons of a definition
@@ -22666,7 +22664,11 @@ in ClickHouse as before.
      that read a mirror by then holds each of the bot's content writes 503
      `derivation_pending` until that time leaves `labels_token_run_window_s`, with that
      wait as its `Retry-After`: the window (8 hours by default) and the margin after the
-     last such process's beat.
+     last such process's beat. The holds cover only the reads recorded where a write looks
+     for them (its runs, its MCP session's run, a bot's token run for its own delegator and
+     audience): a person's read in no run, or a bot's read under another delegator,
+     audience or token, holds no write, so a content write drawn from such a read within
+     the window is stored as N-1 stores it.
      `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
@@ -22714,7 +22716,6 @@ in ClickHouse as before.
      `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
      file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
      the mixed-version gate does not check this rule.
-
 931. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
      `knowledge.source.inspect`: `imported` for a mirrored source's document, and for any
@@ -23059,6 +23060,36 @@ in ClickHouse as before.
      forward goes on with the lap from where it was.
      `tests/unit/test_code_ingest_dependents.py` checks N's side; the mixed-version gate
      does not check this rule.
+
+943. **An org's vocabulary is the rows under the namespace `_org`**
+     (`470_ontology_org_gate.sql`, no statement). N stores the org layer's terms under
+     the reserved namespace `_org` of `loom.namespace_ontology`, and a namespace's
+     `follows` and `tombstoned_follows` rows over an org term. N-1 never reads `_org`, so
+     its namespaces serve no org term, and reads a `follows` row over a name that is no
+     seed relation as not accepted, so its links refuse that verb there. N writes an
+     `_org` row (every `org.*` vocabulary write) and a namespace's follow of an org term
+     only once `machines.fleet_at` says every live process runs the marker (503
+     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then). While
+     both serve:
+     - N's `org.register_ontology`, `org.list_ontology`, `org.set_inherited_ontology`,
+       `org.export_ontology`, `org.plan_ontology` and `org.apply_ontology` are unknown
+       to N-1; `loom ontology list --scope org` says the server does not keep org terms yet.
+     - N's list fields `off_at_org`, `org_hidden`, `own_aliases`, `own_fields`,
+       `inherited*`, `shadowed_spellings`, `org_layer` and `org_changes` are absent from
+       N-1's answers, which the dashboard and the SDKs read at their defaults; N-1
+       refuses `origin: "org"` in a list filter with 422.
+     - N refuses `_org` as a namespace in every token, store and request. A deployment
+       whose rows already sit under a namespace `_org` (written by a build that did not
+       refuse the name) finds them before it upgrades: `loom doctor` on N's build warns on
+       its `org_layer_name` line, naming each org and how many rows it holds, until N's
+       migrations apply. On N they become org terms of their org, so move them to an
+       ordinary namespace first, or retire the ones left over with `org.register_ontology`.
+       A rollback to N-1 leaves the rows, which N-1 never reads: each namespace loses its
+       org terms until N serves again, and its own rows read as before.
+       `tests/unit/test_schema_baseline.py` journals the file and
+       `tests/integration/test_org_ontology.py` checks N's side. The mixed-version gate
+       checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
+       term N stores once N-1 stops, and that N-1 then lists no org term.
 
 ## What checks them
 

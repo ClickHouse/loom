@@ -14,9 +14,22 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <loom-client.version>0.1.0-SNAPSHOT</loom-client.version>
-    <spring-ai.version>1.1.8</spring-ai.version>
+    <spring-ai.version>2.0.4</spring-ai.version>
+    <jackson3.version>3.1.9</jackson3.version>
     <junit.version>5.10.3</junit.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <!-- spring-ai-model lists jsonschema-generator, whose jackson-core 3.0.3 would win over
+             the core its jackson-databind declares. -->
+        <groupId>tools.jackson.core</groupId>
+        <artifactId>jackson-core</artifactId>
+        <version>${jackson3.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>

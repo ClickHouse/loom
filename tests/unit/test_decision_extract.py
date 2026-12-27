@@ -162,6 +162,20 @@ def _read(get: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[tup
     return read
 
 
+def _serve(mp: pytest.MonkeyPatch, get: Callable[[Any], Awaitable[Any]]) -> None:
+    """`document_reads.ordinary_read` and `ordinary_row` over a fake of the document's
+    answer (`_read`)."""
+    from server.knowledge.app import document_reads
+
+    read = _read(get)
+
+    async def row(inp: Any) -> Any:
+        return (await read(inp))[1]
+
+    mp.setattr(document_reads, "ordinary_read", read)
+    mp.setattr(document_reads, "ordinary_row", row)
+
+
 def _edge(row: Any, uri: str = "doc.md", **over: Any) -> lineage.LineageEdge:
     """The lineage edge of a row of the extractor citing `uri` in its namespace."""
     parsed = lineage.parse_citation(row.source_resource_id)
@@ -635,7 +649,7 @@ class _World:
         mp.setattr(repo_registry, "refresh_db_repos", no_refresh)
         mp.setattr(repo_registry, "registry_read", lambda: True)
         mp.setattr(llm_client, "get_llm_client", lambda: _LLM())
-        mp.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+        _serve(mp, knowledge_get)
         mp.setattr(document_reads, "document_chunks", chunks)
         mp.setattr(de, "live_writer_record", writer)
         mp.setattr(de, "get_by_key", get_by_key)
@@ -1159,28 +1173,25 @@ async def test_a_document_written_again_while_it_is_read_waits(monkeypatch, move
     from server.knowledge.app import document_reads
 
     world = _World(monkeypatch, [_candidate()])
-    plain = document_reads.ordinary_read
-    reads = 0
+    plain = document_reads.ordinary_row
 
-    async def read(inp: Any) -> tuple[Any, Any]:
-        nonlocal reads
-        doc, head = await plain(inp)
-        reads += 1
-        if reads == 1 or moved in ("nothing", "chunk"):
-            return doc, head
+    async def read_again(inp: Any) -> Any:
+        head = await plain(inp)
+        if moved in ("nothing", "chunk"):
+            return head
         if moved == "gone":
-            return doc, None
+            return None
         if moved == "revision":
             head.revision += 1
         else:
             head.reach_removed = ["h#1:hr"]
-        return doc, head
+        return head
 
     async def chunks(org: str, ns: str, uri: str) -> list[CorpusChunk]:
         written = 4 if moved == "chunk" else 3
         return [CorpusChunk(uri, 0, BODY, ("Spilling", "Final DISTINCT"), revision=written)]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(document_reads, "ordinary_row", read_again)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     if moved == "nothing":
@@ -1224,7 +1235,8 @@ async def test_an_identical_record_is_left_alone(monkeypatch) -> None:
 
 
 class _LinkRun:
-    """A run's lineage links over stubs: the gates open; the decisions with no link from
+    """A run's lineage links over stubs: the gates open, so a candidate is compared with the
+    link scopes unless its source carries removals; the decisions with no link from
     the document (`unlinked`: key -> when its current version was said, or an error the
     read raises; None: every edge's key, said at `SAID`); the link scopes (None: unread);
     each comparison asked, as (key, outcome compared, said time), answered from `answers`
@@ -1269,6 +1281,8 @@ class _LinkRun:
         mp.setattr(lineage_links, "unlinked", unlinked)
         mp.setattr(lineage_links, "link_scope", link_scope)
         mp.setattr(lineage_links, "assert_set", assert_set)
+        compares = placing.compares_scopes
+        mp.setattr(placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True)))
         mp.setattr(placing, "link_scopes", link_scopes)
         mp.setattr(placing, "scope_match", scope_match)
 
@@ -1436,6 +1450,26 @@ async def test_a_new_decision_not_compared_with_its_link_scopes_is_left_for_the_
     compared = 1 if why == "unread link scopes" else 2
     assert [k for k, _o, _s in links.compared] == [_key(c)] * compared
     assert links.links == [("ns", _key(c), _joined(_key(c)).link)]
+
+
+@pytest.mark.asyncio
+async def test_unread_link_scopes_defer_no_decision_whose_source_carries_removals(
+    monkeypatch,
+) -> None:
+    """Fails when a new decision of a source whose decisions carry removals is deferred for
+    link scopes that could not be read: such a decision is compared with no other scope,
+    so the deferral would cost a failed try and a second mining for nothing."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    links = _LinkRun(monkeypatch)
+    links.scopes = None
+
+    report = await _run()
+
+    (rec,) = report.records
+    assert (rec.action, rec.retry) == ("written", "") and len(world.recorded) == 1
+    assert links.compared == []
 
 
 @pytest.mark.asyncio
@@ -3893,7 +3927,7 @@ async def test_a_captioned_diagram_is_not_sent_and_is_reported_image_only(monkey
             CorpusChunk(uri, 1, caption, ("Spilling", "Architecture")),
         ]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     prompt, retry = world.prompts  # an empty reply is read once more, with the same prompt
@@ -3948,7 +3982,7 @@ async def test_a_long_sections_last_chunk_with_an_image_and_a_short_tail_is_sent
             CorpusChunk(uri, 1, tail, ("Spilling", "Final DISTINCT")),
         ]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     prompt, retry = world.prompts  # an empty reply is read once more, with the same prompt
@@ -3987,7 +4021,7 @@ async def test_a_parent_sections_captioned_picture_is_not_sent(monkeypatch) -> N
             CorpusChunk(uri, 1, BODY, ("Spilling", "Final DISTINCT")),
         ]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     prompt, retry = world.prompts  # an empty reply is read once more, with the same prompt
@@ -4047,7 +4081,7 @@ async def test_a_badge_and_caption_preamble_is_not_sent_and_is_reported(
             CorpusChunk(uri, 1, BODY, ("Spilling", "Final DISTINCT")),
         ]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     prompt, retry = world.prompts  # an empty reply is read once more, with the same prompt
@@ -4075,7 +4109,7 @@ async def test_chunks_stored_with_no_section_path_are_judged_on_their_own_text(
         # Chunked when no heading was seen: every chunk has the preamble's empty path.
         return [CorpusChunk(uri, 0, badge, ()), CorpusChunk(uri, 1, BODY, ())]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     prompt, retry = world.prompts  # an empty reply is read once more, with the same prompt
@@ -4206,7 +4240,7 @@ async def test_a_linked_badge_and_caption_preamble_is_not_sent(monkeypatch) -> N
             CorpusChunk(uri, 1, BODY, ("Spilling", "Final DISTINCT")),
         ]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     prompt, retry = world.prompts  # an empty reply is read once more, with the same prompt
@@ -4230,7 +4264,7 @@ async def test_a_headingless_document_of_a_captioned_picture_is_not_sent(
     async def chunks(org, ns, uri):
         return [CorpusChunk(uri, 0, picture, ())]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     assert world.prompts == [] and report.windows == 0
@@ -4304,7 +4338,7 @@ async def test_a_captioned_picture_in_a_preamble_with_text_is_sent(monkeypatch) 
     async def chunks(org, ns, uri):
         return [CorpusChunk(uri, 0, picture, ()), CorpusChunk(uri, 1, BODY, ())]
 
-    monkeypatch.setattr(document_reads, "ordinary_read", _read(knowledge_get))
+    _serve(monkeypatch, knowledge_get)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     report = await _run()
     assert dx.image_only(picture) and "" not in report.image_only

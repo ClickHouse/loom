@@ -285,8 +285,11 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. When only a pair of files could
-answer, the client waits for the live preview before it reads the checkout.
+The catalog checks declarations first. In TypeScript, local `shortlist`
+can follow an exported interface's default type argument through a
+named import and suggest both the interface file and the sibling file
+that declares the type. For pairs inferred from search, the client
+waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
@@ -306,7 +309,7 @@ question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
-source index can suggest one file for a question of up to 256 ASCII
+source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
@@ -319,6 +322,23 @@ catalog needs one matching local function and one interface member.
 The opening condition and a literal error message must support the
 question. A file suggestion does not establish which implementation
 a caller uses.
+
+In a Python source catalog, a question such as “Where is the input
+key copied to the result when policy=KEEP?” can locate a copy inside
+a conditional branch. The client checks the syntax of the comparison
+and the assignment. The same key must index an input argument and
+the local mapping returned by the function. A default parameter or a
+mention in a comment does not establish the copy. A suggestion still
+needs verification against the caller and its runtime arguments.
+
+For a Go caller with one indexed call to another file, `shortlist` can
+suggest both files locally with `include_links=True`. For example, “Where
+does `Stream.PublishFrames` delegate frame validation and which helper
+returns the decoding error?” needs both the call and a matching error
+return. The caller must assign the helper's error. The helper must check
+the named operation's error and return it directly. Inspect both files to
+confirm the behavior. A missing link or competing call leaves the choice
+to live search.
 
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.

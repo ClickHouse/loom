@@ -629,13 +629,19 @@ A forked session's run begins with the run of the session it was made from as
 `parent_run`, so what that run read counts as this run's. Where the server refuses the link
 (a parent run it does not find, or a chain too long), the begin is sent again without it.
 
-The report of a `loom: save` says which of the memories it kept are in your own memories
-alone, as the write's answer names them (`withheld.kept_in`), and the answer to
-`loom: save "<sentence>"` says so after the key it kept. Its list of what the save kept
-reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
-apart from the ones it lists. A save the server extracts later has no such answer: with
-`false`, its report counts only the memories its list returns, and where the list returns
-none, it says Loom could not confirm what the save kept.
+The server keeps a memory in your own memories alone when it drew on per-item content that
+not every reader of the namespace may see, and names it so on the write's answer
+(`withheld.kept_in`). The answer to `loom: save "<sentence>"` says so after the key it
+kept, and the report of a bare `loom: save` says so of each memory its write's answer
+names, by key. It lists what the save kept in the save's own scope and, beside it, where
+the answer says those memories are kept, and its lists read per-item rows as
+`automatic_per_item` says: with `false` they leave those memories out, and the report
+counts them apart from the ones it lists. A save the server extracts later has no answer
+to read: with `false`, its report counts only the memories its list returns, and where the
+list returns none, it says Loom could not confirm what the save kept. A save whose write
+did not answer in time has no answer to read either: its report lists the save's own scope
+alone, so where every memory the save kept is in your own memories, it says Loom could not
+confirm what the save kept.
 
 ## Requirements
 

@@ -1,4 +1,4 @@
-// The Review queue's Meetings and chat tab in Sample mode, and what Regression suites'
+// The Review queue's Decisions tab in Sample mode, and what Regression suites'
 // Decision labelling shares with it: the reads both make of one measurement task
 // (`useStrata`), the dialog that draws a task, each origin's progress and Close task. Both
 // read the task's namespace by one rule: the shared collection their own address key
@@ -560,7 +560,7 @@ function WriterSample({
   );
 }
 
-/** Sample mode of the Meetings and chat tab: the measurement owner draws a sample and
+/** Sample mode of the Decisions tab: the measurement owner draws a sample and
  *  follows its progress, and writers take sampled decisions and review them with the tab's
  *  own review actions (`render`: the tab's row read on its scope, or the memory drawer). It
  *  reads the scope `sample_of` names, else the header's namespace, and sends that namespace

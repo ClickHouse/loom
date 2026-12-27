@@ -3078,6 +3078,9 @@ statements run on the serving compute until it is replaced, since it does not re
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts and quotes.
+- `server/assistant/domain/sink.py`, `app/sink.py`: which tool results an answer for an
+  audience beyond its asker hands its model
+  ([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
 - `server/assistant/app/charts.py`, `clarify.py`: the chart and clarification
   declarations the host runs itself.
 - `server/assistant/domain/corrections.py`: citation failure reasons and the correction
