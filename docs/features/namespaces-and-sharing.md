@@ -1707,11 +1707,11 @@ outcome. An owner is matched by the person keys of its owner tags, never by a na
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
-`label` the owner's name as its record quotes it. `open_count` is absent from every other
-kind's entry. The kind's `total` counts the entries, one per person, and `capped` says
-that the directory held more deactivated people than one read takes (10,000). No decision
-records its owner's person keys yet, so the kind lists nothing and the alert below stays
-quiet until decisions carry them.
+`label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
+kind's entry carries `open_count`. The kind's `total` counts the entries, one per person,
+and `capped` says that the directory held more deactivated people than one read takes
+(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
+key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader
 below it is not shown who left, and it counts only the decisions the caller's labels let

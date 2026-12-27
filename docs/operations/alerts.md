@@ -938,8 +938,8 @@ the pass's `owners_capped_orgs` (`/v1/admin/workers.status`) counts the orgs it 
 for, and the alert fires only on the decisions of the people the read kept. A pass that
 runs out of time before every org is read counts the orgs it left in
 `owners_unread_orgs`, publishes the count of the orgs it read when above 0, also a floor,
-and the next pass reads on from there. No decision records its owner's person keys yet, so
-until decisions carry them the alert stays quiet. Nothing is lost while the alert fires:
+and the next pass reads on from there. Only a decision whose owner was linked to a person
+counts; an owner stored as a name alone never does. Nothing is lost while the alert fires:
 the decisions keep being served, with their old owner.
 
 First steps:

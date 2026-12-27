@@ -78,18 +78,19 @@ async def resolve_filters(org: str, input: DecisionFilterFields) -> DecisionFilt
     check_people(input)
     window = date_range(input.since, input.until)
     sent = [(tag, v) for name, tag in _PERSON_FILTERS.items() if (v := getattr(input, name))]
-    keys = await asyncio.gather(*(_person_keys(org, value) for _, value in sent))
+    keys = await asyncio.gather(*(person_keys(org, value) for _, value in sent))
     groups = [key_tags(found, (tag,)) for (tag, _), found in zip(sent, keys, strict=True)]
     return filter_of(groups, input.origin or "", window)
 
 
-async def _person_keys(org: str, value: str) -> tuple[str, ...]:
+async def person_keys(org: str, value: str) -> tuple[str, ...]:
     """The person keys of `value`, a person address or an email (`person_identity.
     identity_of`): the keys a filter by the address matches for the caller, or those of
-    every spelling an account, active or not, holds verified beside the email; none for a
-    person neither identifies. Raises when the lookup fails."""
+    every spelling an account, active or not, holds verified beside the email, whoever
+    asks; none for a person neither identifies. The worklist keys the people who left by
+    their emails here too (`decision_owners`). Raises when the lookup fails."""
     identity = await person_identity.identity_of(org, value.strip(), include_inactive=True)
     return identity.keys if identity is not None else ()
 
 
-__all__ = ["asked", "check_people", "decisions_only", "resolve_filters"]
+__all__ = ["asked", "check_people", "decisions_only", "person_keys", "resolve_filters"]

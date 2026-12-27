@@ -16,11 +16,7 @@ from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
-from server.memory.domain.worklist import (
-    DECISION_OWNER_INACTIVE,
-    ENTITY_SUGGESTION,
-    STALE_SECTION,
-)
+from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, ENTITY_SUGGESTION, STALE_SECTION
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume

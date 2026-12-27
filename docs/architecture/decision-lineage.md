@@ -427,9 +427,10 @@ A writer reviews each decision with `decision.review`, which reads it by the ent
 names another owner, as when the writer that recorded it records it again, as the same
 agent, user and session, with its new owner, or once it is no longer open. A decision of
 the same key another writer records is a row of its own and leaves the row it restates
-counted. No `decision.review` action sets an owner. Decisions store their people by
-name with no person keys, and no address or email resolves to keys
-(`decision_filters.person_keys`), so no decision counts as one whose owner left.
+counted. No `decision.review` action sets an owner. Only a linked owner counts: an owner
+stored as a name alone carries no people tag
+([linked people](../features/tasks-and-decisions.md#who-decided-who-owns-it)), so no
+departure counts its decision.
 
 ## The cascade
 

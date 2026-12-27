@@ -566,7 +566,7 @@ async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
     assert (world.owners, ctx.failures, ctx.public_counts["owners_capped_orgs"]) == ([4], [], 1)
     for name in ("_publish_partial", "_publish_streak", "_finish_pass"):
         monkeypatch.setattr(supervisor, name, lambda *args, **kwargs: None)
-    spec = SimpleNamespace(name=dc.WORKER)
+    spec = SimpleNamespace(name=dc.WORKER, needs_llm=False)
     streak = supervisor._after_pass(
         spec, None, ctx, supervisor.LoopState(), started=world.clock.mono, streak=2
     )

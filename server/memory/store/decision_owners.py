@@ -39,7 +39,7 @@ FROM (
          ifNull(valid_at, created_at) AS said,
          arrayJoin(arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags)) AS tag
   FROM loom.memory FINAL
-  WHERE org = {{org:String}} AND /*names*/ AND /*open*/
+  WHERE org = {{org:String}} AND /*label*/ AND /*open*/
 ) AS m
 INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
 GROUP BY place, person
