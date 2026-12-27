@@ -23061,6 +23061,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      two builds' counts can differ by the conflicted decisions until N-1 is gone. Both
      single reads (`memory.get`, `memory.get_by_id`)
      serve a decision's `review_kinds` and `proposed_revision`, which N-1 leaves out.
+     N's `use_guidance` lists the reason `people_unconfirmed`, which N-1 never lists: a
+     client that lists reasons reads one more value from N, as rule 362 says of its three.
      **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
      current version and lists only the meeting, chat, email and issue decisions no
      person confirmed.
@@ -23641,7 +23643,59 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
      not check this rule.
 
-962. **A user erasure selects by the spellings the directory ties to the user that name
+962. **An issue's field changes are written as event turns only once every live build
+     reads `turn_kind`** (`479_discussion_turn_kind.sql`, additive: one array column of
+     `discussion_turns` with an empty default). N-1 does not name the column, so it
+     reads an event turn as one more comment of its issue thread and serves no
+     `turn_kind`. N reads no issue history, on a `github` or a `linear` team or workspace
+     source, until every live replica runs migration 479
+     (`instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION)`); until then its issue documents
+     are what N-1 writes. A `knowledge.source.add` or `knowledge.source.update` that sends
+     `kind_options.issue_event_fields` answers 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until then (`OptionSpec.gate`); N-1 refuses the key with 422,
+     as a field its wire model does not name. N's entry answers the stored list, or the
+     kind's default when none is stored, before the gate too: the list takes effect at the
+     gate. An issue's revision carries the fields' digest only when they differ from the
+     default, on github and on linear, and a github pull request's never does, so the
+     upgrade rewrites no issue; an issue changed after the gate is written with its
+     history at its next turn. **Rollback**: N-1 keeps the stored option, which it does
+     not read, and serves a written issue's event turns as comments until it writes the
+     issue again. On a github source whose list is not the default, N-1 finds each
+     repository's recorded digest (`ignore_digest`) changed, since it computes the digest
+     without the fields, so it lists every repository whole once and fetches and writes
+     every issue again, without its History, as each stored revision differs from its
+     own; the pull requests keep their revisions and are not read again. A linear copy
+     written under a non-default list carries `#<digest>` after its change time, which
+     N-1 does not read as a time, so its next full listing fetches each such issue once
+     and writes it under a plain revision.
+     `tests/unit/test_discussion_turns_schema.py` and
+     `tests/unit/test_issue_event_fields_option.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+963. **Per-repository settings on the registry row** (`480_code_repo_entry_settings.sql`
+     for ClickHouse, `184_code_repo_entry_settings.sql` for the Postgres head; the op
+     `code.repo.update`). The columns `org_readable`, `git_extra_branches`,
+     `git_fetch_pr_heads` and `trunk` of `loom.code_repos` are additive: N-1 reads the
+     table by column name, ignores them and copies a row whole, so it keeps what N wrote.
+     N-1 reads every entry as not org-readable (narrower, never wider), and fetches no
+     further branch and every entry's pull-request heads. N-1 does not read a `trunk`
+     mark, so on N-1 a repository added from the page whose marked trunk stands beside a
+     `main` or `master` entry takes that entry as its trunk, and a branch registered after
+     it reads that entry's readers there. The new parameters of
+     `code.repo.add` and `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1
+     has no `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation.
+     Under the Postgres authority an add on N-1 that takes the namespace of a removed
+     repository writes the columns N-1 names alone and would keep the removed one's values
+     of these four, `org_readable` among them. So N stores a value other than the default
+     in them only once every live process runs the migration
+     (`CODE_REPO_SETTINGS_MIGRATION`): until then an add, a branch add and an update that
+     would are refused, 503 `rollout_incomplete`, and nothing is written. An add that
+     names none of them asks nothing of the fleet; a branch add asks where the index it is
+     added from holds `git_extra_branches` or `git_fetch_pr_heads` off. After a rollback
+     the columns and their values stay, so there an add on N-1 over a repository that was
+     removed with such values keeps them. The mixed-version gate does not check this rule.
+
+964. **A user erasure selects by the spellings the directory ties to the user that name
      no other account, read by the build that runs each step** (no migration; nothing
      stored changes form): N's user steps, its census, a replay and
      `loom erasure-re-verify` select a row by the user id and by each spelling the

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Agent } from "@clickhouse/loom";
 import { BaseListChatMessageHistory } from "@langchain/core/chat_history";
 import {
@@ -7,7 +7,7 @@ import {
   mapChatMessagesToStoredMessages,
   mapStoredMessagesToChatMessages,
 } from "@langchain/core/messages";
-import { remember } from "../client";
+import { historySession, mirrored, type Protection, remember } from "../client";
 
 type Row = { memory_key: string; value?: unknown; value_truncated?: boolean };
 type WayForward = { route?: string; change?: string; link?: string };
@@ -28,22 +28,35 @@ export interface HistoryReads {
   /** Sends the reads, each marked as one the client makes on its own (`X-Loom-Read: automatic`). */
   reader: Agent;
   perItem: PerItem;
-  warn(message: string): void;
+  /** Reports `message` of the memory's `action`: loading the history, or saving a turn. */
+  warn(message: string, action: "loadMemoryVariables" | "saveContext"): void;
+  /**
+   * The conversations whose turns are no longer read or saved: a read of the history whose
+   * answer carries `mirrored` marks its own, as the Loom node marks the conversation it
+   * answers in.
+   */
+  protection: Protection;
 }
+
+/** What the history reports in a protected conversation, whose turns it neither reads nor saves. */
+export const PROTECTED_MESSAGE =
+  "Loom Chat Memory: this conversation read content served through a document's own access list, " +
+  "so its turns are no longer read or saved";
 
 /**
  * What to report of a save whose answer kept the turn where the history does not read it
  * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
- * than `userId`); undefined when it did not. The SDK's `keptElsewhere` and `keptMessage`
- * make the same check and say the same, but the published SDK this node bundles does not
+ * than `userId` when given); undefined when it did not. The history's reads are made on the
+ * client's own: under All Readable they serve the token's own kept turns whatever user
+ * they name, so it passes no user there. The SDK's `keptElsewhere` and `keptMessage` make
+ * the same check and say the same, but the published SDK this node bundles does not
  * export them.
  */
-export function keptWarning(answer: unknown, namespace: string, userId: string): string | undefined {
+export function keptWarning(answer: unknown, namespace: string, userId?: string): string | undefined {
   const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;
   const keptIn = withheld?.kept_in;
-  if (!keptIn || typeof keptIn !== "object" || (keptIn.namespace === namespace && keptIn.user_id === userId)) {
-    return undefined;
-  }
+  if (!keptIn || typeof keptIn !== "object") return undefined;
+  if (keptIn.namespace === namespace && (userId === undefined || keptIn.user_id === userId)) return undefined;
   const ways = (Array.isArray(withheld.ways_forward) ? withheld.ways_forward : [])
     .filter((way) => way?.route)
     .map((way) => (way.link || way.change ? `${way.route} (${way.link || way.change})` : String(way.route)));
@@ -56,6 +69,9 @@ export function keptWarning(answer: unknown, namespace: string, userId: string):
 export class LoomChatHistory extends BaseListChatMessageHistory {
   lc_namespace = ["loom", "n8n", "history"];
   private readonly scope: { userId?: string; sessionId: string };
+  // The memory saves a turn's messages one at a time, so the history reports its refused saves
+  // once rather than once for each message.
+  private saveRefused = false;
 
   constructor(
     private readonly agent: Agent,
@@ -65,10 +81,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   ) {
     super();
     if (!sessionId.trim()) throw new Error("Session ID must not be empty");
-    const digest = createHash("sha256")
-      .update(JSON.stringify([userId ?? "-", sessionId]))
-      .digest("hex");
-    this.scope = { userId, sessionId: `n8n-${digest.slice(0, 20)}` };
+    this.scope = { userId, sessionId: historySession(sessionId, userId) };
   }
 
   // The reads' include_per_item, which the client's generated input types do not name.
@@ -76,21 +89,38 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
     return { include_per_item: this.reads.perItem };
   }
 
+  // The answer to a read of the history; one that carries `mirrored` protects the conversation.
+  private observed<T>(answer: T): T {
+    if (mirrored(answer)) this.reads.protection.protect(this.scope.sessionId);
+    return answer;
+  }
+
+  // Whether the conversation is protected, so its turns are neither read nor saved; the refusal
+  // is a use, which is recorded.
+  private refused(): boolean {
+    const { protection } = this.reads;
+    if (!protection.isProtected(this.scope.sessionId)) return false;
+    protection.recordUse(this.scope.sessionId);
+    return true;
+  }
+
   private async rows(): Promise<Row[]> {
     const rows = new Map<string, Row>();
     let offset = 0;
     for (;;) {
-      const page = await this.reads.reader.call(
-        "memory.list",
-        {
-          ...this.perItem(),
-          prefix: PREFIX,
-          memory_type: "episodic",
-          limit: 500,
-          offset,
-          fields: ["memory_key", "value", "value_truncated"],
-        },
-        this.scope,
+      const page = this.observed(
+        await this.reads.reader.call(
+          "memory.list",
+          {
+            ...this.perItem(),
+            prefix: PREFIX,
+            memory_type: "episodic",
+            limit: 500,
+            offset,
+            fields: ["memory_key", "value", "value_truncated"],
+          },
+          this.scope,
+        ),
       );
       const entries = page.entries as Row[];
       for (const row of entries) {
@@ -103,14 +133,18 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   }
 
   async getMessages(): Promise<BaseMessage[]> {
+    // A protected conversation's turns are read no more, as they are saved no more; the read
+    // that protected it returned what it read, once its mark was recorded.
+    if (this.refused()) {
+      this.reads.warn(PROTECTED_MESSAGE, "loadMemoryVariables");
+      return [];
+    }
     const messages: StoredMessage[] = [];
     for (const row of await this.rows()) {
       let value = row.value;
       if (row.value_truncated || value === undefined || value === null) {
-        const full = await this.reads.reader.call(
-          "memory.get",
-          { ...this.perItem(), memory_key: row.memory_key },
-          this.scope,
+        const full = this.observed(
+          await this.reads.reader.call("memory.get", { ...this.perItem(), memory_key: row.memory_key }, this.scope),
         );
         value = full.value;
       }
@@ -121,6 +155,11 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   }
 
   async addMessage(message: BaseMessage): Promise<void> {
+    if (this.refused()) {
+      if (!this.saveRefused) this.reads.warn(PROTECTED_MESSAGE, "saveContext");
+      this.saveRefused = true;
+      return;
+    }
     const stamp = BigInt(Date.now()) * 1_000_000n;
     lastStamp = stamp > lastStamp ? stamp : lastStamp + 1n;
     const answer = await remember(
@@ -132,8 +171,9 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       },
       this.scope,
     );
-    const kept = keptWarning(answer, this.agent.namespace, this.scope.userId ?? "-");
-    if (kept) this.reads.warn(kept);
+    const user = this.reads.perItem === true ? undefined : (this.scope.userId ?? "-");
+    const kept = keptWarning(answer, this.agent.namespace, user);
+    if (kept) this.reads.warn(kept, "saveContext");
   }
 
   async clear(): Promise<void> {

@@ -141,6 +141,7 @@ from server.memory.store.lookups import (
 )
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
+    KEYS_COUNTED,
     EvidenceMarks,
     HiddenKeys,
     WriterKey,
@@ -180,6 +181,7 @@ from server.memory.store.reads import (
     memory_rows_by_identity_keys,
     namespace_version,
     namespaces_of_id,
+    one_per_key,
     overlay_usage_totals_many,
     pending_heads_by_keys,
     rows_at_keys,
@@ -312,6 +314,7 @@ __all__ = [
     "clear_duplicate_tag",
     "consolidated_dependents_of",
     "CONTAINS_PREDICATE",
+    "KEYS_COUNTED",
     "copy_hashes",
     "copy_traces",
     "count_by_namespace",
@@ -409,6 +412,7 @@ __all__ = [
     "memory_id_where",
     "list_history",
     "revision_by_client_op",
+    "one_per_key",
     "overlay_usage_totals_many",
     "usage_totals_by_id",
     "live_embedding_rows_for_key",

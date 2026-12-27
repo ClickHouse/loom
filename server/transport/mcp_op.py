@@ -663,6 +663,10 @@ _INSTEAD: dict[str, str] = {
         "the dashboard's Trackers list on the Repositories page (Edit audience)",
         "the CLI's `loom call` with this operation",
     ),
+    "code.repo.update": _credential_instead(
+        "a maintainer of the repository changes its settings, a new access token among "
+        "them, over HTTP or an SDK"
+    ),
     # The dashboard sets no sign-in connection.
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"

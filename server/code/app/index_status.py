@@ -696,15 +696,16 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
 
 
 def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
-    """A detected tier the entry's named producer leaves out, and how to select it: a
-    repository added from the dashboard has no `scip_extra_producers` to set."""
+    """A detected tier the entry's named producer leaves out, and how to select it: the
+    tiers of a repository added from the dashboard are set when it is added."""
     note = f"{tool} is detected for this tree but not selected"
     if cfg.source == "config":
         return f"{note}; adding {producer} to scip_extra_producers selects it."
     return (
         f"{note}; a repository added from the dashboard keeps the compiler producer it was "
         f"added with ({cfg.scip_producer}). Selecting the tree's tiers means removing the "
-        "repository, which purges its index, and adding it again with no producer."
+        "repository, which purges its index, and adding it again with no producer, or with "
+        f"{producer} in scip_extra_producers."
     )
 
 

@@ -964,7 +964,10 @@ class LabelScope:
     instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
     no read counts, so each read that takes the scope reads partial for the audience. The
     condition reads none of `shadows_unread`, `uncounted`, `loaded` and `kept`, so
-    `cache_key` leaves them out."""
+    `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -979,6 +982,7 @@ class LabelScope:
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
+    kept_person_entries: Mapping[str, frozenset[str]] = field(default_factory=dict)
     loaded: Mapping[str, frozenset[int]] = field(default_factory=dict)
     kept: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
@@ -1677,6 +1681,21 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     entries = [str(e) for e in get("input_namespaces", ()) or ()]
     carries_none = label == label_identity(entries, 0)
     return bool(entries) and carries_none and set_admitted(entries, scope.admit)
+
+
+def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
+    """Whether `row`, a row a read serves under `scope`, is per-item content another
+    principal wrote: a row of a target's shadow, written by an actor other than
+    `own_actor`, whose label set carries items (`LabelScope.per_item`) or whose label
+    holds a person's kept entry (`holds_kept`)."""
+    get = _getter(row)
+    namespace = str(get("namespace", "") or "")
+    if not naming.is_shadow(namespace) or str(get("actor", "") or "") == own_actor:
+        return False
+    label = int(get("label_set_id", 0) or 0)
+    if label in scope.per_item.get(namespace, ()):
+        return True
+    return holds_kept(str(e) for e in get("input_namespaces", ()) or ())
 
 
 def judged_rows[R: Mapping[str, Any]](

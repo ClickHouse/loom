@@ -411,6 +411,42 @@ def test_boundary_is_grounded_in_an_equal_measurement(ask, measurement, first):
     )
 
 
+_OBSERVED = (
+    "With the priority set to exactly 5.0, my @Ceiling(5) field disappears. "
+    "Which check makes that upper bound exclusive?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVED,
+        "At priority 3.5, the @Floor(3.5) field appears. "
+        "Which rule enforces this inclusive lower limit on priority?",
+        "Where is that exclusive upper bound checked? " + _MEASURE,
+    ],
+)
+def test_a_check_can_refer_to_an_observed_threshold(query):
+    _check_measurement(query, expected=(_RULE,))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVED.replace("5.0", "5.1"),
+        _OBSERVED.replace("upper", "lower"),
+        _OBSERVED.replace("exclusive", "inclusive"),
+        _OBSERVED.replace("disappears", "appears"),
+        _OBSERVED.replace("upper bound", "upper height bound"),
+        _OBSERVED.replace("disappears", "disappears after a restart"),
+        _OBSERVED.replace("that", "not that"),
+        _ASK.replace("the inclusive", "this inclusive"),
+    ],
+)
+def test_a_reference_to_a_threshold_needs_the_same_measured_effect(query):
+    _check_measurement(query)
+
+
 def test_an_inclusive_lower_bound_keeps_the_field_at_the_threshold():
     q = (
         (_ACTION + " " + _MEASURE)

@@ -77,6 +77,7 @@ def read_orders(owners: Mapping[str, tuple[_Declaration, ...]]) -> tuple[OrderSi
 
 _ASK = re.compile(
     r"\b(?:where (?:in the (?:default )?ordering (?:for|of) @ )?(?:is|are|does)"
+    r"|(?:which|what) (?:part of|rule in) the (?:default )?ordering (?:for|of) @(?: values)? makes"
     r"|(?:which|what) (?:method|function|code)) "
 )
 _DEFAULT = re.compile(r"(?:the |its )?(?:default|natural) (?:sort order|ordering|order)")
@@ -88,7 +89,8 @@ _COMPARE = re.compile(
     r" (?:come|comes|sort|sorts|ordered|compared|ranked|placed|considered)(?: |$)"
 )
 _OPPOSITE = re.compile(
-    r"(above|below|before|after|greater than|less than) (?:a |the )?non-?([a-z]+) ([a-z]+)"
+    r"(above|below|before|after|greater than|less than|higher than|lower than) "
+    r"(?:a |the )?non-?([a-z]+) ([a-z]+)"
 )
 _TIES = re.compile(
     r"with (?:the )?(?:original )?([a-z]+) (?:breaking ties|as (?:a |the )?tie ?breaker)"
@@ -133,7 +135,15 @@ def _comparison(text: str, owner: str) -> tuple[str, ...] | None:
         # Ranked above is a position. Ordered above means a greater value.
         if opposite[1] in ("above", "below") and " ordered " not in text:
             return None
-        prefix = "first:" if opposite[1] in ("before", "below", "less than") else "last:"
+        # A higher rank can come first. Only a comparison of sort values
+        # gives "higher than" the same direction as "greater than".
+        if opposite[1] in ("higher than", "lower than") and not re.search(
+            r" sorts? (?:higher|lower) than ", text
+        ):
+            return None
+        prefix = (
+            "first:" if opposite[1] in ("before", "below", "less than", "lower than") else "last:"
+        )
         return (prefix + name, "text:") if text_operand else (prefix + name,)
     if not relation:
         return (name,)
@@ -232,6 +242,8 @@ def order_request(
         return None
     action = request[ask.end() :]
     if "@" in ask[0]:
+        if ask[0].endswith(" makes ") and not _OPPOSITE.search(action):
+            return None
         operands = None if clauses else _comparison(action, site.name)
     else:
         operands = _ordering_roles(action, clauses[0] if clauses else "", site.name)

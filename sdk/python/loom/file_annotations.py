@@ -38,7 +38,7 @@ _ASK = re.compile(
     r"(?i:where is|where(?= (?:[a-z]+ ){1,9}is (?:made|checked|enforced))|"
     r"where does (?:the code|it) (?:make|check|enforce)|"
     r"(?:which|what) (?:check|rule|function|method|code|line) (?:makes|checks|enforces)) "
-    r"(?:the |an? )?"
+    r"(?:(?:the|an?|(?P<reference>this|that)) )?"
 )
 _BOUND = re.compile(
     r"(?:(exclusive|inclusive) )?(upper|lower) (?:([a-z][a-zA-Z]*) )?(?:bound|limit)"
@@ -125,7 +125,7 @@ def _constraint(report: str, action: str, name: str, value: str) -> bytes | None
     mode = first or last
     prop = inline or target_prop
     if _TARGET.fullmatch(report):
-        if not prop:
+        if not prop or ask["reference"]:
             return None
     else:
         measured = _observation(report, mode, value)

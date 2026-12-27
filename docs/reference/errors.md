@@ -774,6 +774,10 @@ Raised in `server/memory/app/records.py`, `server/memory/store/record_query.py`.
 
 Raised in `server/memory/domain/record_values.py`.
 
+#### `BAD_FORGE`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `BAD_INPUT`
 
 Raised in `server/tracker/app/sources.py`.
@@ -1614,6 +1618,10 @@ Raised in `server/memory/app/recall.py`.
 
 Raised in `server/code/app/repo_admin.py`.
 
+#### `REMOVE_AND_ADD`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `REPO_EXISTS`
 
 Raised in `server/code/app/repo_admin.py`.
@@ -1651,6 +1659,10 @@ Raised in `server/memory/app/context_offload.py`.
 HTTP 404, raised as `server.core.errors.NotFoundError`. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `RESTRICTED_NOT_OPEN`
+
+Raised in `server/code/app/repo_admin.py`.
+
+#### `RESTRICTED_NOT_ORG_READABLE`
 
 Raised in `server/code/app/repo_admin.py`.
 
@@ -1945,6 +1957,10 @@ Raised in `server/identity/app/me_service_accounts.py`.
 #### `TOO_MANY_TOKENS`
 
 HTTP 422, raised as `server.core.errors.TooManyTokensError`. 422 — a `knowledge.search` asks for `match: "all"` with more words in its query than one statement takes a term for: shorten the query, or send `contains` for an exact string. Category `input`, retryable: no.
+
+#### `TRUNK_EXISTS`
+
+Raised in `server/code/app/repo_admin.py`.
 
 #### `UNKNOWN_ARGUMENT`
 
