@@ -840,6 +840,126 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
     }
 
 
+def test_deferred_reader_checks_the_commit_before_loading_any_source() -> None:
+    from unittest.mock import Mock
+
+    catalog = _catalog(_SOURCES)
+    read = Mock(return_value=_SOURCES)
+    assert catalog.defer_sources(read, expected_commit="b" * 40) is None
+    assert _catalog(_SOURCES, size_bytes=None).defer_sources(read, expected_commit=_COMMIT) is None
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_CHARGE, expected_commit="b" * 40)
+    assert not local.shortlist("Where is a test for process_order?", expected_commit=_COMMIT)
+    assert local.shortlist("process_order", expected_commit=_COMMIT) == (_PAIR[0],)
+    read.assert_not_called()
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == (_PAIR[0],)
+    assert local.shortlist(_RETRY, expected_commit=_COMMIT) == (_PAIR[1],)
+    assert not local.shortlist(_CHARGE, expected_commit="b" * 40)
+    read.assert_called_once_with(_COMMIT, tuple(_SOURCES))
+
+
+async def test_deferred_reader_reuses_the_only_live_preview_and_the_whole_checkout() -> None:
+    from threading import get_ident
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+    from loom.file_selection import preview_request
+
+    loop_thread = get_ident()
+    reads = []
+
+    def read(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        assert get_ident() != loop_thread
+        reads.append((commit, paths))
+        return _QUEUE
+
+    local = _catalog(_QUEUE).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_TWO_STEPS, expected_commit=_COMMIT)
+    assert not reads
+    agent = Mock(org="org")
+    client = CodeClient(agent)
+    for pair in (_PAIR, _PAIR[::-1]):
+        preview = _preview(pair + ("src/empty.py",))
+        agent.transport.post = AsyncMock(return_value=preview)
+        result = await client.file_selection(_TWO_STEPS, namespace="code-a", sources=local)
+        assert result.preview is preview and result.shortlist == pair
+        agent.transport.post.assert_awaited_once_with(
+            "/v1/code.search",
+            {"org": "org", "namespace": "code-a", **preview_request(_TWO_STEPS)},
+        )
+    assert reads == [(_COMMIT, tuple(_QUEUE))]
+
+
+async def test_deferred_pair_still_requires_a_complete_read_and_source_agreement() -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    rival = _QUEUE | {"src/other.py": _QUEUE[_PAIR[1]]}
+    read = Mock(side_effect=[_QUEUE, PermissionError("denied"), rival])
+    local = _catalog(rival).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=_preview())
+    client = CodeClient(agent)
+
+    async def lookup() -> tuple[str, ...]:
+        result = await client.file_selection(_TWO_STEPS, namespace="code-a", sources=local)
+        return result.shortlist
+
+    assert not await lookup()  # One file is missing.
+    with pytest.raises(PermissionError, match="denied"):
+        await lookup()
+    assert not await lookup()  # The other file ties for second place.
+    assert read.call_count == agent.transport.post.await_count == 3
+
+
+@pytest.mark.parametrize("reason", ["via", "owner", "stale", "commit", "org", "scope", "outside"])
+async def test_rejected_live_pair_never_reads_the_checkout(reason: str) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    query = _TWO_STEPS
+    sources = dict(_QUEUE)
+    preview = _preview()
+    namespace = "code-a"
+    agent = Mock(org="org")
+    if reason == "via":
+        preview["results"][1]["via"] = "lexical"
+    elif reason == "owner":
+        sources["src/other.py"] = "def Checkout(): pass\n"
+        query = query.replace("checkout", "Checkout")
+    elif reason == "stale":
+        preview["as_of"]["page_fallback"] = True
+    elif reason == "commit":
+        preview["as_of"]["commit"] = "c" * 40
+        for row in preview["results"]:
+            row["next"] = "code.read expected_commit=" + "c" * 40
+    elif reason == "org":
+        agent.org = "other"
+    elif reason == "scope":
+        namespace = "code-b"
+        for row in preview["results"]:
+            row["namespace"] = namespace
+    else:
+        preview = _preview(tuple(_QUEUE))
+        del sources["src/empty.py"]
+    catalog = _catalog(sources)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT)
+    read = Mock(return_value=sources)
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(query, namespace=namespace, sources=local)
+    assert not result.shortlist and result.preview is preview
+    agent.transport.post.assert_awaited_once()
+    read.assert_not_called()
+
+
 async def _select(
     preview: dict[str, Any],
     query: str = _TWO_STEPS,
