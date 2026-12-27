@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 from server.core import pg
 from server.core.ch import get_client, sequential_reads
+from server.core.ch_writes import unawaited_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.read_envelope import NextCall
 from server.identity.app.request_scope import request_scope
@@ -650,10 +651,9 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
     return key, int(off)
 
 
-# Keep the insert off the search path. An agent can follow a handle before
-# the insert buffer flushes. Only a missing page pays for the short wait.
+# An agent can follow a handle before the insert buffer flushes. The
+# wait for a missing page covers the maximum batch window of one second.
 _PAGE_RETRY_DELAYS = (0.05, 0.15, 0.3, 0.55, 0.4)
-PARK_INSERT_SETTINGS: dict[str, int] = {"async_insert": 1, "wait_for_async_insert": 0}
 
 
 class PageOwner(TypedDict):
@@ -733,7 +733,7 @@ async def store_page(
                 "tombstoned_at": None,
             }
         ],
-        settings=PARK_INSERT_SETTINGS,
+        settings=unawaited_insert_settings(),
     )
     return key
 

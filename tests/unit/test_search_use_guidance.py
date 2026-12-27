@@ -834,20 +834,24 @@ async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from
 
 
 @pytest.mark.parametrize(
-    ("named", "replacing", "left", "limit", "wait"),
+    ("reason", "left", "limit", "wait"),
     [
-        (True, False, 6, None, 1.0),
-        (True, False, 0.8, None, 0.4),
-        (False, True, 0.8, None, 0.4),
-        (True, False, 6, 0.1, 0.1),
-        (False, False, 6, None, guidance.MARK_TIMEOUT_S),
+        ("name", 6, None, 1.0),
+        ("name", 0.8, None, 0.4),
+        ("replacement", 0.8, None, 0.4),
+        ("name", 6, 0.1, 0.1),
+        ("optional", 6, None, guidance.MARK_TIMEOUT_S),
+        ("page", 6, None, 1.0),
+        ("page", 0.8, None, 0.4),
+        ("page", 0.1, None, 0.05),
+        ("page", 6, 0.1, 0.1),
     ],
 )
 async def test_a_required_head_can_use_half_the_remaining_time(
-    monkeypatch, named, replacing, left, limit, wait
+    monkeypatch, reason, left, limit, wait
 ):
-    """A slow head can remove the requested key altogether. The other
-    guidance reads and an explicit caller limit keep their own bounds."""
+    """A missing head removes a named result or a later page's fact.
+    Optional guidance and an explicit caller limit keep their own bounds."""
     from server.core import cut_deadline
 
     waits = []
@@ -862,12 +866,20 @@ async def test_a_required_head_can_use_half_the_remaining_time(
     monkeypatch.setattr(guidance, "_read_heads", read)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
-    if named:
+    if reason == "name":
         hit.score_components["named_match"] = 1
+    if reason == "page":
+        page = search_pages.unparked(search_pages.parked_row(hit))
+        assert page is not None
+        hit = page
     options = {} if limit is None else {"timeout_s": limit}
     with cut_deadline.cut_by(lambda: left):
         kept = await guidance.attach_search_guidance(
-            _INPUT, [hit], replacing_name=replacing, **options
+            _INPUT,
+            [hit],
+            replacing_name=reason == "replacement",
+            parked=reason == "page",
+            **options,
         )
     assert kept == [hit]
     assert waits == [wait, wait]

@@ -527,11 +527,11 @@ async def _head_evidence(
     # Replacements are checked after the original names have been read.
     current_required = bool(named) or replacing_name
     if timeout_s is None:
-        # A missing head removes the named fact. Leave half the caller's
-        # remaining time for the rest of the page and its evidence.
+        # A missing head removes a named fact or a fact on a later page.
+        # Leave half the remaining time for the rest of the answer.
         timeout_s = (
             max(0.0, min(REQUIRED_HEAD_TIMEOUT_S, cut_deadline.left_s() / 2))
-            if current_required
+            if current_required or parked
             else MARK_TIMEOUT_S
         )
     rows: dict[IdentityKey, dict[str, Any]] | None = None

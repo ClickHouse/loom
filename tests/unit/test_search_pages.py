@@ -88,7 +88,13 @@ def test_a_handle_whose_offset_is_not_ascii_digits_names_no_page(offset: str) ->
 
 
 @pytest.mark.asyncio
-async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl() -> None:
+async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.ch_writes import unawaited_insert_settings
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_batched_insert_wait_max_ms", 750)
     ch = BlobClient()
     content = _encode(2, 3, [search_hit("b", 0.8)])
     key = await sp.store_page(
@@ -109,8 +115,10 @@ async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl() -> No
         row["content_type"] == "application/json" and row["org"] == "o" and row["namespace"] == "n"
     )
     assert (row["expires_at"] - row["created_at"]).total_seconds() == 60
-    # The park is fire-and-forget; the key is known before the row lands.
-    assert ch.settings == sp.PARK_INSERT_SETTINGS == {"async_insert": 1, "wait_for_async_insert": 0}
+    # The next read may arrive before the buffer flushes.
+    assert ch.settings == unawaited_insert_settings()
+    assert ch.settings["async_insert"] == 1 and ch.settings["wait_for_async_insert"] == 0
+    assert ch.settings["async_insert_busy_timeout_max_ms"] == 750
     # Content-addressed: the same tail parks under the same key.
     assert (
         await sp.store_page(
