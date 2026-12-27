@@ -97,7 +97,6 @@ import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
 import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
-import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
 import { drawnRows, MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
@@ -413,8 +412,8 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
 ];
 /** The To decide tabs that also show history (exceptions, duplicate repairs and merges,
  *  the Definitions list, the Reports history, the Corrections history, the decisions marked
- *  wrong, every extractor's audit): with nothing waiting they are under Browse, with no
- *  count. Meetings and chat is there once a decision is marked wrong, or while it is open. */
+ *  wrong and the namespace's decision sample, every extractor's audit): with nothing
+ *  waiting they are under Browse, with no count. */
 const ALSO_BROWSED: readonly QueueTab[] = [
   "conflicts",
   "duplicates",
@@ -814,26 +813,10 @@ export function ReviewQueue() {
     setMoved("");
     setAutoOpened(false);
     setAnswersFirst(null);
-    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor"]) setViewParam(key, null);
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode"])
+      setViewParam(key, null);
   }, [scopeKey]);
 
-  // Whether a decision was marked wrong, which Meetings and chat lists: read once nothing
-  // waits in it, for a role that reads it, and again after a review made on that tab, the
-  // one decision that marks or reopens one.
-  const meetings = tabWork(work, ["discussion_decision"]);
-  const meetingsIdle =
-    wholeNamespace && roleKnown && reads.meetings_chat === true && typeof meetings === "object" && meetings?.n === 0;
-  const [marked, setMarked] = useState<{ scope: string; any: boolean } | null>(null);
-  const [meetingsReviews, setMeetingsReviews] = useState(0);
-  useAbortableEffect(
-    (signal, live) => {
-      if (!meetingsIdle) return;
-      listReviewQueue(identity, { markedWrong: true, limit: 1 }, { signal })
-        .then((p) => live() && setMarked({ scope: scopeKey, any: p.total > 0 }))
-        .catch(() => live() && setMarked({ scope: scopeKey, any: false }));
-    },
-    [identity.org, identity.namespace, meetingsIdle, meetingsReviews],
-  );
   // A To decide tab shows while something of it waits, or while its count is not known to
   // a role not known to be refused it.
   const readable = (d: { tab: QueueTab }) => !roleKnown || reads[d.tab] !== false;
@@ -849,11 +832,7 @@ export function ReviewQueue() {
   // A queue that holds more than what waits is under Browse while nothing of it waits, and
   // while the counts are read, for a role that reads it.
   const browses = (t: QueueTab) =>
-    ALSO_BROWSED.includes(t) &&
-    (memory || t === "labelled") &&
-    roleKnown &&
-    reads[t] === true &&
-    (t !== "meetings_chat" || t === tab || (marked?.scope === scopeKey && marked.any));
+    ALSO_BROWSED.includes(t) && (memory || t === "labelled") && roleKnown && reads[t] === true;
   // The tab that is open stays, so the last decision in it does not take it away: under To
   // decide, unless Browse holds it and nothing waited in it while it was open (`keptOpen`).
   const decide = DECIDE.map((d) => ({ ...d, work: workOf(d.kinds) })).filter(
@@ -948,8 +927,9 @@ export function ReviewQueue() {
     // proposal under it and Reports lists the reports about it. On Meetings and chat the key
     // names one decision, so it moves with no other tab.
     if (tab === "meetings_chat" || (t !== "proposals" && t !== "reports")) setViewParam("key", null);
-    // The meeting or conversation the Meetings and chat tab is filtered to belongs to it.
-    if (t !== "meetings_chat") setViewParam("source_uri", null);
+    // The meeting or conversation the Meetings and chat tab is filtered to belongs to it, as
+    // do its Decisions mode and the shared collection whose sample that mode reads.
+    if (t !== "meetings_chat") for (const key of ["source_uri", "decisions_mode", "sample_of"]) setViewParam(key, null);
     if (t !== "reports") setViewParam("report", null);
     // The item a link marked on the Stewardship tab: a later return marks nothing.
     if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
@@ -1169,14 +1149,7 @@ export function ReviewQueue() {
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
             {wholeNamespace && (
               <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
-                <DiscussionReviewTab
-                  key={scopeKey}
-                  marked={markedFirst}
-                  onReviewed={() => {
-                    reviewDecided();
-                    setMeetingsReviews((n) => n + 1);
-                  }}
-                />
+                <DiscussionReviewTab key={scopeKey} marked={markedFirst} onReviewed={reviewDecided} />
               </Suspense>
             )}
           </Tabs.Content>

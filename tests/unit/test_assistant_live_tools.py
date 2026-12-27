@@ -187,18 +187,15 @@ def test_each_call_counts_as_one_tool_call_and_the_budget_holds_across_requests(
     tool = tools.Tools("acme", HOME, "t", "r")
     _sent(tool, _calls(5))
     assert tool.calls_used == 5 and len(offline) == 1
-    refused = _sent(tool, _calls(6))
-    # Refused unsent, counted as one call, which the calls left it names leave out.
-    assert refused.result == {
-        "error": {"code": "TOOL_BUDGET", "message": "the answer has 4 tool calls left"}
-    }
-    assert len(offline) == 1 and tool.calls_used == 6
-    _sent(tool, _calls(2))
-    assert _sent(tool, _calls(3)).result["error"]["message"] == "the answer has 1 tool call left"
-    _sent(tool, _calls(1))
-    assert tool.calls_used == 10
+    # Calls past the budget end the answer unsent, as any call past it does; in an answer
+    # the wrap-up refuses such a request first.
     with pytest.raises(AssistantUpstreamError, match="tool budget"):
-        _sent(tool, _calls(1, op=f"{HOME}/tickets/open"))
+        _sent(tool, _calls(6))
+    assert len(offline) == 1 and tool.calls_used == 5
+    _sent(tool, _calls(5, op=OPEN))
+    assert tool.calls_used == 10 and len(offline) == 2
+    with pytest.raises(AssistantUpstreamError, match="tool budget"):
+        _sent(tool, _calls(1, op=OPEN))
 
 
 def test_a_live_request_that_would_take_the_tool_calls_past_the_share_wraps_up_the_answer(
@@ -770,9 +767,12 @@ def _refused(code: str, retry_after_s: float | None = None) -> JSONResponse:
     )
 
 
-def _through_mcp(monkeypatch: pytest.MonkeyPatch, raised: LoomServerError) -> tools.Tools:
+def _through_mcp(
+    monkeypatch: pytest.MonkeyPatch, raised: LoomServerError, *, at: str = "handled"
+) -> tools.Tools:
     """An answer's tools whose `live.query` handler raises `raised`, each call answered
-    by the MCP transport's own tool call on the assistant toolset."""
+    by the MCP transport's own tool call on the assistant toolset. `at`: the step of the
+    call that raises it, the handler's, or `authorize` for the gate before any handler."""
     from server.transport import gates, mcp_call
     from tests.unit.test_loom_search_mcp_render import ORG, _make_harness, _principal
 
@@ -791,7 +791,7 @@ def _through_mcp(monkeypatch: pytest.MonkeyPatch, raised: LoomServerError) -> to
 
         return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=kw["base_url"])
 
-    monkeypatch.setattr(gates, "handled", handled)
+    monkeypatch.setattr(gates, at, handled)
     monkeypatch.setattr(tools, "new_client", client)
     return tools.Tools(ORG, "team", "token", "run")
 
@@ -853,6 +853,27 @@ def test_any_other_refusal_is_no_live_refusal(body: dict[str, Any] | None) -> No
 
 def test_a_503_on_another_tool_still_ends_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     tool = _through_mcp(monkeypatch, OverloadedError("busy", retry_after_s=2))
+    with pytest.raises(AssistantUpstreamError) as failed:
+        asyncio.run(tool_call(tool, "loom_knowledge_search", {"query": "tickets"}, origin="m"))
+    assert failed.value.extra["reason"] == "tool_failed"
+
+
+def test_a_gate_read_that_fails_marks_the_live_leg_and_ends_any_other_tools_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate's read fails before any handler, which MCP answers as a JSON-RPC error
+    with the read's code. Fails when a live request so refused ends the answer, where its
+    handler's 503 marks the live leg and the answer goes on, or when any other tool's
+    answer goes on."""
+    raised = BackendUnavailableError("the grants could not be read", retry_after_s=5)
+    tool = _through_mcp(monkeypatch, raised, at="authorize")
+    record = asyncio.run(
+        tool_call(tool, LIVE, {"calls": [{"op": "team/tickets/status"}]}, origin="model_tool")
+    )
+    assert _refused_unsent(record) and record.code == "BACKEND_UNAVAILABLE"
+    leg = record.leg
+    assert leg is not None
+    assert (leg.leg, leg.state, leg.retry_after_s) == ("live", "unavailable", 5)
     with pytest.raises(AssistantUpstreamError) as failed:
         asyncio.run(tool_call(tool, "loom_knowledge_search", {"query": "tickets"}, origin="m"))
     assert failed.value.extra["reason"] == "tool_failed"

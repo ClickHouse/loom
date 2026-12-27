@@ -13,8 +13,13 @@ stops stating it, and does not list those origins on its reads. An older build w
 record with no `revision`, or with the one of the record it replaces, so the revision is
 stamped only once every live server stamps it (`revision_ready`). The decision maker
 backfill starts once no live server stores the decision extractor as a mined decision's
-maker (`maker_backfill_ready`). Each answer is the cached fleet read
-(`instances.fleet_at_cached`): an unread fleet answers no.
+maker (`maker_backfill_ready`). A mined decision's lineage links are written once every
+live server also sends them and deletes them with what it purges or a privacy removal
+takes (`links_ready`), since an older build's purge and privacy cascade leave them. An
+older build writes a decision's record without the removals its row carries, so a decision
+carries removals only once every live server keeps them on its record (`removals_ready`).
+Each answer is the cached fleet read (`instances.fleet_at_cached`): an unread fleet answers
+no.
 """
 
 from __future__ import annotations
@@ -22,8 +27,10 @@ from __future__ import annotations
 from server.core import instances
 from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION
 from server.memory.domain.decision_categories import DECISION_CATEGORIES_MIGRATION
+from server.memory.domain.decision_lineage_links import DECISION_LINKS_MIGRATION
 from server.memory.domain.decision_schema import (
     DECISION_LINEAGE_MIGRATION,
+    DECISION_REMOVALS_MIGRATION,
     DECISION_REVISION_MIGRATION,
 )
 from server.memory.domain.decision_versions import DECISION_VERSIONS_MIGRATION
@@ -57,3 +64,16 @@ async def versions_ready() -> bool:
     """Whether every live server keeps one record per mined decision, with the people
     fields: the people marks and the versions mark."""
     return await people_ready() and await instances.fleet_at_cached(DECISION_VERSIONS_MIGRATION)
+
+
+async def links_ready() -> bool:
+    """Whether every live server keeps one record per mined decision and sends its lineage
+    links, deleting them with the decision and with a source a privacy removal takes: the
+    versions marks and the links mark."""
+    return await versions_ready() and await instances.fleet_at_cached(DECISION_LINKS_MIGRATION)
+
+
+async def removals_ready() -> bool:
+    """Whether every live server writes a decision's record and field rows with the
+    removals its row carries, so a rewrite of the decision keeps them on its record."""
+    return await instances.fleet_at_cached(DECISION_REMOVALS_MIGRATION)

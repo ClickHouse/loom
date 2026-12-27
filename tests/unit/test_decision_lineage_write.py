@@ -17,11 +17,14 @@ from fastapi import HTTPException
 
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.domain import decision_extract as dx
+from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
@@ -132,6 +135,7 @@ class _Planes:
                 memory_id=f"id-{key}",
                 pinned=row.pop("pinned", False),
                 status=row.pop("status", "active"),
+                reach_removed=row.pop("reach_removed", []),
                 tags=["decision"],
                 files=[],
                 verified_by="",
@@ -398,8 +402,47 @@ async def test_a_restatement_adds_an_edge_on_the_current_version(planes: _Planes
         "thread.md",
     )
     assert edge.said_at == _at(5) and edge.speaker == "Ana" and edge.doc_user_id == "u1"
+    assert edge.speaker_keys == ()
     assert {q.record_id for q in edge.quotes} == {"rid-decision:other"}
     assert planes.leases == ["id-decision:other"] and len(planes.calls) == 1
+
+
+async def test_a_placed_edge_keys_its_speaker_as_the_turn_map_names_them(
+    planes: _Planes,
+) -> None:
+    """Fails when a placed edge names its outcome quote's speaker by label alone: a person
+    erasure then never matches the speaker of a placed quote by their person keys."""
+    planes.add("decision:other")
+    turn = Turn(1, "Ana", 0, None, None, _at(5), 0, len(PASSAGE), "", None)
+    ana = Participant("Ana", "ana@example.com", "U1", person_keys=("k-ana",))
+    turn_map = TurnMap(
+        "chat", "slack_thread", _at(5), "turn", None, "", "", (ana,), (turn,), (), False
+    )
+    await _placed(planes.ctx(turn_map=turn_map), _inp(), _quotes(), None)
+    (edge,) = planes.mined
+    assert (edge.speaker, edge.speaker_keys) == ("Ana", ("k-ana",))
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_a_restatement_takes_the_source_gone_mark_off_the_version_it_supports(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """Fails when a document that restates a decision whose current version is marked
+    `source_gone` leaves the mark: the version's history would read "source removed"
+    while this document is a live source of it."""
+    from server.memory.app import decision_current
+
+    unmarked: list[tuple[str, list[str]]] = []
+
+    async def unmark(org: str, ns: str, key: str, edges: list[LineageEdge]) -> bool:
+        unmarked.append((key, [e.source_uri for e in edges]))
+        return True
+
+    monkeypatch.setattr(decision_current, "unmark_source_gone", unmark)
+    planes.add("decision:other", record={"source_gone": True} if marked else {})
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None)
+    assert placed == placing.Placed("restated", "decision:other")
+    assert unmarked == ([("decision:other", ["thread.md"])] if marked else [])
 
 
 async def test_with_the_gate_off_every_candidate_is_new_and_nothing_is_read(
@@ -957,6 +1000,58 @@ async def test_a_decision_marked_wrong_since_the_search_defers(
     assert planes.mined == [] and planes.writes == [] and planes.inserted == []
 
 
+@pytest.mark.parametrize("verdict", ["same", "changes"])
+async def test_a_source_whose_decisions_carry_removals_is_placed_only_onto_a_row_carrying_them(
+    planes: _Planes, verdict: str
+) -> None:
+    """Fails when a document whose decisions carry a removal is placed onto a decision whose
+    row lacks it: its edge's quotes, or the version it writes, would reach the readers the
+    removal leaves out through that decision."""
+    planes.add("decision:plain")
+    planes.add("decision:held", reach_removed=["h#1:hr", "h#2:ops"])
+    planes.replies = [_verdict("decision:held", verdict)]
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    placed = await _placed(ctx, _inp("Spill at half"), _quotes(5), None)
+    assert placed is not None and placed.key == "decision:held"
+    assert "decision:plain" not in planes.calls[0]
+
+
+async def test_a_source_whose_decisions_carry_removals_writes_its_own_decision_beside_others(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision whose row lacks the source's removal is a target, or costs a
+    model call: the candidate is written as its own decision, with its label."""
+    planes.add("decision:plain")
+    planes.add(_key(), reach_removed=["h#2:ops"])
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    assert await _placed(ctx, _inp(), _quotes(), None) is None
+    assert planes.calls == [] and planes.leases == [] and planes.mined == []
+
+
+async def test_a_change_from_a_source_onto_a_row_short_of_its_removals_defers(
+    planes: _Planes,
+) -> None:
+    """Fails when a source's change is written onto a decision whose row lacks one of the
+    source's removals, read under the lease."""
+    planes.add("decision:other", said=1)
+    row = planes.decisions["decision:other"]["row"]
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    placed = await placing.place_change(ctx, row, _inp("Spill at half"), _quotes(5), None)
+    assert placed == placing.Placed("deferred", "decision:other", "it moved since it was read")
+    assert planes.writes == [] and planes.inserted == [] and planes.mined == []
+
+
+async def test_a_source_whose_decisions_carry_removals_is_linked_to_no_other_scope(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision that carries removals is compared with, or linked to, a
+    decision of another scope, whose readers its label does not bound."""
+    planes.add("decision:other", said=1)
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"]) is None
+    assert planes.searches == 0 and planes.calls == []
+
+
 async def test_a_proposal_the_blacklist_refuses_writes_nothing(planes: _Planes) -> None:
     """Fails when a proposal stores mined text the blacklist refuses on memory.set: the
     refusal would land as a pending change a reviewer is offered."""
@@ -993,3 +1088,159 @@ async def test_a_placed_edge_carries_the_check_flags_of_the_version_it_supports(
     ((outcome, quotes),) = seen
     stated = "Spill the hash table to disk" if verdict == "same" else "Spill at half"
     assert outcome == stated and quotes == edge.quotes
+
+
+# --- a decision of another link scope -------------------------------------------------
+
+
+def _defaults(monkeypatch: pytest.MonkeyPatch, sets: dict[str, list[str]]) -> list[str]:
+    """Each namespace's stored default answer set, `sets`; the reads made, one entry per
+    namespace read."""
+    from server.identity.app import answer_defaults
+
+    reads: list[str] = []
+
+    async def stored(org: str, namespace: str) -> list[str]:
+        reads.append(namespace)
+        return sets.get(namespace, [])
+
+    async def stored_sets(org: str, namespaces: list[str]) -> dict[str, list[str]]:
+        reads.extend(namespaces)
+        return {ns: sets[ns] for ns in namespaces if ns in sets}
+
+    monkeypatch.setattr(answer_defaults, "stored", stored)
+    monkeypatch.setattr(answer_defaults, "stored_sets", stored_sets)
+    return reads
+
+
+async def test_a_link_scope_is_a_namespace_whose_set_and_the_collections_list_each_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace the collection's set lists is a link scope though its own
+    set does not list the collection back: an admin of one namespace would bring another's
+    decisions into its mining, and write links into it, by naming it alone."""
+    reads = _defaults(
+        monkeypatch,
+        {"ns": ["ns", "payments", "billing", "unset"], "payments": ["ns"], "billing": ["ops"]},
+    )
+    assert await placing.link_scopes("o", scope_of("ns")) == ["payments"]
+    assert reads == ["ns", "payments", "billing", "unset"]
+
+
+async def test_link_scopes_that_cannot_be_read_are_told_apart_from_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when unread link scopes read as none: the run would write its candidates
+    with no comparison, and no later mining would compare them."""
+    from server.identity.app import answer_defaults
+
+    async def unread(org: str, namespace: str) -> list[str]:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(answer_defaults, "stored", unread)
+    assert await placing.link_scopes("o", scope_of("ns")) is None
+    _defaults(monkeypatch, {"ns": ["ns"]})
+    assert await placing.link_scopes("o", scope_of("ns")) == []
+
+
+@pytest.mark.parametrize(("verdict", "relation"), [("same", "restates"), ("changes", "revises")])
+async def test_a_decision_said_before_in_another_scope_is_linked_from_the_candidate(
+    planes: _Planes, verdict: str, relation: str
+) -> None:
+    """Fails when a candidate that states again or changes a decision of another scope is
+    placed onto it, keeps its words in that scope's search trace, or does not own the link
+    though it was said later."""
+    planes.add("decision:other", said=1)
+    planes.replies = [_verdict("d1", verdict)]
+
+    match = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+
+    to = decision_address("payments", "decision:other")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink(relation, to))
+    assert planes.search_agents == [EXTRACTOR_AGENT]
+    assert [f["id"] for f in json.loads(planes.calls[0])["recorded"]] == ["d1"]
+    assert planes.mined == [] and planes.writes == [] and planes.leases == []
+
+
+async def test_a_decision_said_later_in_another_scope_owns_the_link(planes: _Planes) -> None:
+    """Fails when the link names another key than the one the candidate is written under."""
+    planes.add("decision:other", said=9)
+    match = await placing.scope_match(
+        planes.ctx(), "decision:written", _inp(), _quotes(5), ["payments"]
+    )
+    assert match == placing.ScopeMatch(
+        "payments",
+        "decision:other",
+        ScopeLink("restates", decision_address("ns", "decision:written")),
+    )
+
+
+@pytest.mark.parametrize("case", ["no link scope", "gate off", "different", "marked wrong"])
+async def test_no_scope_link_without_a_decision_of_another_scope_it_states(
+    planes: _Planes, case: str
+) -> None:
+    planes.add("decision:other", said=1, status="rejected" if case == "marked wrong" else "active")
+    if case == "different":
+        planes.replies = [_verdict("d1", "different")]
+    scopes = [] if case == "no link scope" else ["payments"]
+    ctx = planes.ctx(widened=case != "gate off")
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes) is None
+    assert planes.mined == [] and planes.writes == []
+    if case != "different":
+        assert planes.calls == []
+
+
+async def test_a_decision_compared_again_owns_the_link_by_its_active_versions_said_time(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision compared again takes its said time from this document's
+    quotes rather than its active version's (`said_at`): said after the other scope's
+    decision, it owns the link, though this document said it before."""
+    planes.add("decision:other", said=9)
+    ctx, scopes = planes.ctx(), ["payments"]
+    to = ScopeLink("restates", decision_address("payments", "decision:other"))
+
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, said_at=_at(12))
+
+    assert match == placing.ScopeMatch("ns", _key(), to)
+    by_quotes = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes)
+    assert isinstance(by_quotes, placing.ScopeMatch) and by_quotes.owner_key == "decision:other"
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [(None, ""), ("not a verdict", placing._UNREADABLE)],
+    ids=["lost call", "unreadable reply"],
+)
+async def test_a_scope_comparison_whose_call_was_lost_or_unread_is_deferred(
+    planes: _Planes, reply: str | None, why: str
+) -> None:
+    """Fails when a lost call or an unreadable reply reads as no match: the candidate
+    would be written with no comparison, and no later mining would compare it."""
+    planes.add("decision:other", said=1)
+    planes.replies = [reply]
+    got = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+    assert got == why and len(planes.calls) == 1
+    assert planes.mined == [] and planes.writes == []
+
+
+async def test_a_scope_comparison_with_a_scope_that_could_not_be_searched_is_deferred(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link scope that could not be searched is left out: its decision could
+    be the one the candidate states, and the comparison would never be made again."""
+    from server.memory.app import search
+
+    planes.add("decision:other", said=1)
+    searched = search.handle_memory_search
+
+    async def memory_search(inp: Any) -> Any:
+        if inp.namespace == "billing":
+            raise RuntimeError("store down")
+        return await searched(inp)
+
+    monkeypatch.setattr(search, "handle_memory_search", memory_search)
+    got = await placing.scope_match(
+        planes.ctx(), _key(), _inp(), _quotes(5), ["payments", "billing"]
+    )
+    assert got == placing._UNSEARCHED and planes.calls == []

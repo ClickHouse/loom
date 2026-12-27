@@ -1782,6 +1782,14 @@ exist:
   restricted, and a check that fails withholds the name and marks the request. A preview
   or run refused for the source says the caller cannot read the rule's source and does not
   name it.
+- The namespaces of a default label are named by the same rule in the audit row of a
+  label settings change (`namespace.label_settings`): `audit.list`, `erasure.export` and
+  a snapshot's audit tail name in its `default_label`, before and after, only the ones
+  the caller reads, with each distinct name checked once per answer, and count the
+  others in `default_label_hidden`, as `namespace.get` answers the settings
+  ([default label](labels.md#setting-it)). A row that leaves a name out carries the
+  change's `preview_sha256`, a hash over the names, as its length alone. A check that
+  fails withholds the name and marks the request.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -5850,19 +5858,20 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   a memory row or a decision record (a point write's value and `relations`, an update's, a
   lock's, an expiry's or an apply's reason, a link's label, explanation and evidence, a
   promotion's rationale, an observation's tool input and output, a profile section, a
-  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer
-  to a question, the text of a decision, hypothesis, requirement or experiment record, and
-  a review's reason and note), but an amend's reason, which its audit row keeps as sent
-  and no row holds, and a redaction's reason and redactor, which `memory.history` serves
-  as written; a revision's, a batch's, a merge's or a restore's value; a run's
-  requirements, what its progress reports it doing, its last action, checks and commits,
-  and a declared intent's summary, which the run stores masked; a question's texts, which
-  its inbox stores masked; and the text and reason of a change an agent asks a person for,
-  which a request refuses for a `high` memory, are withheld always: the screen reads the
-  source's settings, the blacklist that empties a run's text the namespace's patterns, a
-  write that restates a held row (a refused one included) and a revision keep the stored
-  row's tier, a change request reads the memory's, and a record's tier reads a statement
-  the server composes, none of which the call tells.
+  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer to
+  a question, the text of a decision, hypothesis, requirement or experiment record, a
+  review's reason and note, and an assistant question and its history, whose answer can
+  keep the ad hoc statements it cited as proven queries), but an amend's reason, which its
+  audit row keeps as sent and no row holds, and a redaction's reason and redactor, which
+  `memory.history` serves as written; a revision's, a batch's, a merge's or a restore's
+  value; a run's requirements, what its progress reports it doing, its last action, checks
+  and commits, and a declared intent's summary, which the run stores masked; a question's
+  texts, which its inbox stores masked; and the text and reason of a change an agent asks a
+  person for, which a request refuses for a `high` memory, are withheld always: the screen
+  reads the source's settings, the blacklist that empties a run's text the namespace's
+  patterns, a write that restates a held row (a refused one included) and a revision keep
+  the stored row's tier, a change request reads the memory's, and a record's tier reads a
+  statement the server composes, none of which the call tells.
   `tests/unit/test_ledger_withheld_text.py` holds each place of the input, a field of a
   record the input holds included, of an op whose handler reaches `handle_memory_set`,
   `handle_decision_record`, a memory row's builder or insert, a redaction that rewrites a
@@ -6100,10 +6109,15 @@ read as people is disabled again first, which revokes any consent its disable le
 none carries over to the principal's name.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
-with the roles the principal's token endpoint would issue; a setup token, writer on A and
-admin on B, which seeds a memory in B and the probe document in A and registers the
-webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
-mirror name alone, for the mirror probe. No request reads or writes outside A and B.
+with the roles the principal's token endpoint would issue; a setup token, admin on B,
+which seeds a memory in B and registers the webhook probes; a document token, writer on A,
+which writes the probe document; a revoked copy of the probe token; and a token that is
+viewer on a fresh mirror name alone, for the mirror probe. The document token reads
+nothing and declares the document as content from outside Loom (`labels: []`): a bot's
+write carries the label of the namespaces its token read
+([writer rules](labels.md#writer-rules)), and a document labelled B is not served to the
+probe token. The memory's text names the round that seeded it, since an erasure refuses
+the text it erased and `--remove` erases B. No request reads or writes outside A and B.
 
 | Check                        | Request                                                                                                                                                | Holds when                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |

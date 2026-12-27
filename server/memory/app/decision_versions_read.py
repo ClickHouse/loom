@@ -19,7 +19,7 @@ from typing import Any, Final
 
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc
-from server.memory.app.decisions import parse_record_json
+from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import read_people
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -104,6 +104,8 @@ def key_versions(
                 memory_versions=held_versions.get(r.record_id, ()),
                 source_gone=bool(record.get("source_gone")),
                 scrubbed=bool(record.get("scrubbed")),
+                outcome_recorded=has_outcome(record),
+                rederived=bool(record.get("rederived_from")),
             )
         )
     return out

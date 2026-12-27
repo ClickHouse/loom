@@ -6,8 +6,9 @@ receipt digest it starts."""
 
 from __future__ import annotations
 
-import time
+import timeit
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from server.assistant.app import evidence
@@ -398,6 +399,22 @@ def test_a_quote_holding_a_bracket_a_double_quote_or_a_newline_or_past_its_bound
     assert (memory.key, memory.version, memory.quote) == ("a@b.org", "1712345678901234567", QUOTE)
 
 
+def test_a_doc_marker_whose_quote_does_not_parse_is_no_citation_of_a_source_holding_it() -> None:
+    """Its source or section never runs on into the quote, so the check never reports the
+    source unread, or its section not returned, for a quote that is no quote."""
+    for text in (
+        '[doc:a.md | "the flag "strict" must be set"]',
+        '[doc:a.md § Policy | "the flag "strict" must be set"]',
+        '[doc:a.md, revision 2 | "the flag "strict" must be set"]',
+        '[doc:a.md | "' + "a" * 2001 + '"]',
+        '[doc:a.md § Policy | "' + "a" * 2001 + '"]',
+    ):
+        assert parse(text) == [], text
+    # A `|` that opens no quote stays in its source or section.
+    (barred,) = parse("[doc:a|b.md § Notes | Draft]")
+    assert (barred.source_uri, barred.section) == ("a|b.md", ("Notes | Draft",))
+
+
 def test_no_memory_key_document_source_section_or_help_or_code_path_holds_a_square_bracket() -> (
     None
 ):
@@ -480,6 +497,7 @@ def test_a_long_unterminated_marker_is_rejected_quickly() -> None:
         "[help:a § b" + "\t" * 100_000,
         "[live:0123456789ab" + " " * 100_000,
     ):
-        started = time.perf_counter()
         assert parse(text) == []
-        assert time.perf_counter() - started < 0.5, text[:12]
+        # The best of three runs, timed with the collector off (`timeit`), so a collection
+        # or a busy runner does not fail a parse that takes milliseconds.
+        assert min(timeit.repeat(partial(parse, text), number=1, repeat=3)) < 0.5, text[:12]

@@ -44,6 +44,21 @@ def _catalog(*rows: Any) -> FileCatalog:
     return result
 
 
+def test_type_and_property_tests_cannot_own_implementation_answers() -> None:
+    def source(path: str, name: str) -> dict[str, Any]:
+        return {**_file(path, _symbol(name)), "size_bytes": 122}
+
+    catalog = _catalog(
+        source("pkg/merge.test-d.ts", "mergeValues"),
+        source("pkg/merge.spec-d.mts", "mergeValues"),
+        source("pkg/merge.test-prop.ts", "mergeValues"),
+        source("pkg/merge.ts", "mergeValues"),
+        source("pkg/merge.test-data.ts", "buildData"),
+    )
+    assert catalog.source_paths == ("pkg/merge.ts", "pkg/merge.test-data.ts")
+    assert catalog.shortlist("mergeValues", expected_commit=_HEAD) == ("pkg/merge.ts",)
+
+
 @pytest.mark.asyncio
 async def test_one_scoped_read_for_many_local_questions():
     answer = _reply(
@@ -598,6 +613,31 @@ def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
     assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
     for rows in ((parser, rival), (rival, parser)):
         assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where does the stream list both files in the output?", ("lib/stream.py",)),
+        ("What are the two files implementing the stream?", ()),
+        ("Which single file defines read_frame and send_frame?", ()),
+        ("Which 1 file defines read_frame and send_frame?", ()),
+        ("Which two files handle the stream?", ()),
+        ("Follow the stream. Where are those two methods defined?", ()),
+        ("Which stream merges two files?", ("lib/stream.py",)),
+        ("Which 2 files define read_frame and send_frame?", ("lib/parse.py", "lib/send.py")),
+        ("Show the three files for read_frame and send_frame", ()),
+        ("Which two files define read_frame, send_frame and open_frame?", ()),
+    ],
+)
+def test_a_file_count_can_rule_out_a_topic_or_a_list_of_owners(query, expected):
+    catalog = _catalog(
+        _file("lib/stream.py", _symbol("Stream", "lib.stream::Stream", kind="class")),
+        _file("lib/send.py", _symbol("send_frame", "lib.send::send_frame")),
+        _file("lib/parse.py", _symbol("read_frame", "lib.parse::read_frame")),
+        _file("lib/open.py", _symbol("open_frame", "lib.open::open_frame")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
 
 
 def test_each_location_question_needs_its_own_candidate():

@@ -36,6 +36,7 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_trust import Origin
 from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
@@ -202,7 +203,10 @@ NO_OPTIONS: Final = AskOptions()
 class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
-    question: str = Field(
+    # The question and the history are withheld from the ledger row: an answer can keep the
+    # ad hoc statements it cited as memory rows (`live_proven.keep`), whose literals the
+    # model may take from them.
+    question: Annotated[str, LEDGER_WITHHELD] = Field(
         ...,
         min_length=1,
         max_length=MAX_MESSAGE_CHARS,
@@ -210,7 +214,7 @@ class _AskFields(PerItemInput, AudienceInput):
             "The question about this namespace, answered as the caller, at most 20,000 characters."
         ),
     )
-    history: list[AssistantMessage] = Field(
+    history: Annotated[list[AssistantMessage], LEDGER_WITHHELD] = Field(
         default_factory=list,
         max_length=MAX_HISTORY,
         description=(
@@ -376,9 +380,10 @@ class AssistantCitation(BaseModel):
     reason: str = ""
     # The quote it ends with (`| "<quote>"`), as written, which the parse bounds
     # (`citations.QUOTE_PARSE_CHARS`); '' for none. A verified citation's quote is in the
-    # text of the item it matched; one a provider citation span verified carries the read
-    # text the span cites. It sets no length bound: an MCP answer fences it, and a fenced
-    # string runs longer than the text it holds.
+    # text of the item it matched, in the form that text holds: as written, or the text it
+    # encodes as a JSON string's body (`quotes.held_form`); one a provider citation span
+    # verified carries the read text the span cites. It sets no length bound: an MCP
+    # answer fences it, and a fenced string runs longer than the text it holds.
     quote: str = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).

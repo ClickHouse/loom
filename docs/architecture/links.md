@@ -624,9 +624,11 @@ call or an earlier one tombstoned it, is deleted with lightweight deletes, the e
 first. The deletes run inside the governance path `store.derived` ([governance
 journal](../reference/governance-journal.md)), since they finish replacing the decision's
 set; the reads that choose those keys are decision reads, and `[]` with `erase` leaves no
-row the decision owns. No Loom path calls the writer: a test holds the list of modules
-that may call it, which is empty, and checks that only the link writer passes `lineage` to
-`normalise` or `plan`.
+row the decision owns. One module calls the writer,
+`server/memory/app/decision_lineage_links.py`, on each lineage event of a mined decision
+([lineage links](decision-lineage.md#lineage-links)): a test holds the list of modules
+that may call it and checks that only the link writer passes `lineage` to `normalise` or
+`plan`.
 
 ## Writing links
 
@@ -658,7 +660,7 @@ strong links first, and counts the rest as capped.
 | retraction       | every class but decision lineage, and every alias                      | when a document is deleted or retired                               |
 | a board listing  | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
 | a declarer       | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
-| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, which no Loom path calls                    |
+| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, on each lineage event of a mined decision   |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -1531,13 +1533,17 @@ A head is readable when the caller reaches its namespace and the address is not 
 withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
-the seed and the nodes an answer serves.
+copy is never read. A mirrored copy the caller did not name is readable, as the other end
+of a link or as the item that asserts a link or an alias, only where search and listing
+also show it to the caller (`ReadPlan.discoverable`,
+[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
+is found by its address, by the read check alone. A row is kept only when its owner is
+live and readable and its other end resolved, and only then is it joined into a link and
+counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
+decision address resolves to no head and its owner has none, so a lineage row is dropped
+and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
+copy's registration rather than its mirror, and never a copy's suffix, and the kind of
+source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -1561,6 +1567,21 @@ either read fails, the finding's links are dropped and the read still answers; w
 fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
 when its record resolves in the row's namespace, which then counts as the namespace of an
 item asserting the link the reader may read.
+
+A decision's address, and a version's, resolves the same way to the extractor's mined
+decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
+the active decision records, one of the extractor's rows and one of the versions named,
+gathered with the findings read, and none when the batch holds no decision address. The
+decision is a live node of kind `decision` in the namespace that stores it, titled with
+the outcome of the version it names (at most 120 characters; none for a decision whose
+row is `high`), of the source class its record stores (`imported` for a record that
+stores none, so its text is fenced as copied). It resolves under the same conditions as
+a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
+the decision holds an active record and, for a version, that version is held; a decision
+whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
+resolves in the row's namespace. When a read fails, the decision links are dropped and
+`degraded` names `knowledge: decisions_unread`
+([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors
 
@@ -3024,6 +3045,8 @@ build writes is erased by this one.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.
+- A mirrored copy its caller did not name is an owner or an end of a served link only
+  where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.

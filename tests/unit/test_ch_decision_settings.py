@@ -166,6 +166,7 @@ from server.knowledge.app import (
     copy_freshness,
     findings,
     item_check,
+    item_links_read,
     item_links_write,
     recording_summaries,
     restore_reconcile,
@@ -256,6 +257,9 @@ from server.memory.app import (
     curation,
     decision_cascade_acts,
     decision_current,
+    decision_ends,
+    decision_gates,
+    decision_lineage_links,
     decision_lineage_write,
     decision_people_read,
     decision_purge,
@@ -269,6 +273,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.lineage import LineageEdge
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -285,6 +290,7 @@ from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
+from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
@@ -995,7 +1001,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.restamp_kept("acme", key, {rid}, person_keys=("pk-1",))
         await speaker_decisions.scrub_versions("acme", key, {rid: (3,)}, redacted_by="erasure")
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
-        await speaker_decisions.clear_people("acme", key, ("pk-1",))
+        await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
@@ -2205,6 +2211,62 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
         )
 
 
+async def _lineage_set(client: _SettingsRecorder) -> None:
+    """A mined decision's lineage link set, the gates open: the head read under its lease
+    and the door's reads for a key with no row, which choose what the set erases, and the
+    reads of a served row's set (its edges, versions and scope links), which choose what
+    it keeps."""
+    row = SimpleNamespace(
+        org="acme",
+        namespace=_DECISION[0],
+        agent=_DECISION[1],
+        user_id="-",
+        session_id="-",
+        memory_key=_DECISION[4],
+        memory_id="00000000-0000-0000-0000-0000000000d1",
+        status="active",
+        tombstoned_at=None,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        patch.setattr(decision_gates, "links_ready", _links_open)
+        patch.setattr(item_links_write, "links_open", _links_open)
+        assert await decision_lineage_links.assert_set("acme", _DECISION[0], _DECISION[4])
+        await decision_lineage_links.link_set("acme", row)  # type: ignore[arg-type]
+
+
+async def _unlinked(client: _SettingsRecorder) -> None:
+    """Which decisions a mined document states run no `decided_in` from it yet, which a
+    run compares with its link scopes again."""
+    edge = LineageEdge(
+        org="acme",
+        key=_DECISION,
+        doc_namespace="docs",
+        source_uri="design/retries.md",
+        memory_id="00000000-0000-0000-0000-0000000000d1",
+        section="",
+        doc_revision=1,
+        origin="document",
+        item_type="",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+    )
+    await decision_lineage_links.unlinked("acme", _DECISION[0], {_DECISION[4]: edge})
+
+
+async def _link_scopes(client: _SettingsRecorder) -> None:
+    """The namespaces a collection's mining links its decisions into."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        await decision_lineage_write.link_scopes("acme", scope_of(_DECISION[0]))
+
+
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
 # A mined decision of the extractor, and a document placing a candidate onto it.
@@ -2237,6 +2299,26 @@ async def _content_placement(client: _SettingsRecorder) -> None:
     await content_placement.rows(client, 7, [11])
     await content_directory.held(client, 7, [11])
     await content_placement.admits(client, entry)
+
+
+async def _reader_check(client: _SettingsRecorder) -> None:
+    """A per-item write's check of a target's readers against its items' lists, past the
+    evidence that does not depend on the reader: the batched read of the lists' owners
+    (`reader_identity.resolve_readers`) and the one read of the groups the lists name
+    (`source_access.named_group_members`), which decide whether the write is stored for
+    every reader."""
+    access = AccessList(owner="ada@example.com", groups=("eng@example.com",))
+
+    async def evidence(org: str, items: Any) -> Any:
+        return [(access, (_LABEL_ITEM.mirror, "s1"))], {}
+
+    reader = ReaderIdentity("bo@example.com", frozenset({"bo@example.com"}), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(item_check, "_evidence", evidence)
+        got = await item_check.check_for_readers(
+            "acme", [_LABEL_ITEM], ["bo@example.com"], identities={"bo@example.com": reader}
+        )
+    assert got is not None and len(client.sent) == 2, client.sent
 
 
 # Each decision funnel, driven against the recording client.
@@ -3201,6 +3283,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "finding record write": _finding_record_written,
     "finding confirmation": _finding_confirmation,
     "decision lineage erase": _lineage_erase,
+    # A link to a decision or a version is served only while the decision stands, and a
+    # purge sends the set of each decision whose link names the purged one.
+    "decision link ends": lambda c: decision_ends.resolve(
+        "acme",
+        ["team"],
+        [
+            decision_address("team", _DECISION[4]),
+            decision_address("team", _DECISION[4], "00000000-0000-0000-0000-0000000000a1"),
+        ],
+    ),
+    # A decision's lineage link set tombstones, and with `erase` deletes, what these leave
+    # out; a run compares again what the source runs no link to; the link scopes decide
+    # whose decisions a mining reads and where its links are written.
+    "decision lineage set": _lineage_set,
+    "decisions a source runs no link to": _unlinked,
+    "decision link scopes": _link_scopes,
+    "decision lineage holders": lambda c: item_links_read.lineage_holders(
+        "acme", decision_address("team", _DECISION[4])
+    ),
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),
@@ -3596,6 +3697,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # From those sets to the label sets that carry them and the rows those label: what a
     # person erasure finds as built from its items behind a mirror line.
     "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    # The item set a cited or revised row's label set carries, read by its key when the
+    # loaded sets lack it: what a write settles over.
+    "labels.items_carried": lambda c: label_sets.items_carried("acme", [("docs~derived", 7)]),
+    "per-item reader check": _reader_check,
     "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
         "acme",
         [("docs~derived", 7)],
@@ -3695,6 +3800,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         cap=11,
     ),
     "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
+    # The labelled task lines a count leaves out for a reader whose check refuses them.
+    "labelled task lines of a count": lambda c: task_repo.labelled_counts(
+        "acme",
+        inbox="ops",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The labelled task lines a cursor page drops every event of for a refused reader.
+    "labelled task lines of a cursor page": lambda c: task_repo.task_line_sets(
+        "acme",
+        [("ops", "00000000-0000-4000-8000-000000000001")],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

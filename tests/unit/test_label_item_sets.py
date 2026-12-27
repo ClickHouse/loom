@@ -434,6 +434,29 @@ async def test_the_postgres_twins_read_from_an_item_to_its_label_sets(
     assert len(sent) == 2
 
 
+async def test_the_items_a_label_set_carries_are_read_by_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A set the shadow loader left out is read on its primary key, live only, its ids
+    bound and answered as bigints of the same bits; an empty ask reads nothing."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    big = 2**63 + 5
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        row = {"namespace": "eng~derived", "label_set_id": args[2][0], "item_count": 2}
+        return [{**row, "item_set_id": set_ids.pg_int64(big)}]
+
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    got = await label_sets_pg.items_carried(ORG, [("eng~derived", 2**64 - 1)])
+    assert got == {("eng~derived", 2**64 - 1): (big, 2)}
+    ((sql, args),) = sent
+    assert "JOIN unnest($2::text[], $3::bigint[])" in sql and "NOT s.removed" in sql
+    assert args == (ORG, ["eng~derived"], [-1])
+    assert await label_sets_pg.items_carried(ORG, []) == {}
+    assert len(sent) == 1
+
+
 # --- the statements on clickhouse-local ------------------------------------------------
 
 

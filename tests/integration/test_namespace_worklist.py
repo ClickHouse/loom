@@ -114,6 +114,7 @@ _LISTING_ROLES = {
     DUPLICATE: "admin",
     LEARNING: "viewer",
     ANSWER: "admin",
+    "live_operation": "admin",
     DRAFT: "writer",
     DOC_DRAFT: "writer",
     SUITE: "admin",

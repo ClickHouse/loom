@@ -4,7 +4,9 @@ A links read takes the rows of `item_link_ends` at the address keys of each seed
 at a time in each key's order, under the one authority rule (`authority_terms`). It
 keeps a row only when the reader reads the item that asserts it and the item at its
 other end, which is resolved at read through aliases and document heads (`resolve`,
-`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). An
+`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). A
+mirrored copy the read did not start from is read only where search and listing show it
+to the reader; the items a read starts from are found by address (`seed_refs`). An
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
@@ -20,6 +22,7 @@ search with `expand` reads those of every hit it serves at once, at depth 1 (`ex
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import time
 from collections import defaultdict
@@ -44,7 +47,7 @@ from server.auth.gateway import is_end_user
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
-from server.core.ch import plain_reads, query_step_tag, query_tag
+from server.core.ch import decision_reads, plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
@@ -123,7 +126,7 @@ from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import entity_read
+from server.memory.app import decision_ends, entity_read
 from server.memory.domain import prompt_fence
 from server.memory.domain.entity_kinds import LiveCall
 from server.memory.domain.provenance import fenced_class
@@ -398,12 +401,14 @@ async def seed_refs(
     """The seeds of the items `(namespace, source_uri)` of `items` that the reader may
     read live, in the order named: the namespace's own document, else a mirrored copy of
     a source registered there that the scope admits; and the admission of each copy, the
-    proof an answer that lists it retains. An item missing, deleted or unreadable is
-    absent. One node, one seed: of the items at one address, or at one address key
-    (spellings that differ by a web fragment or the case of a host), the first named."""
+    proof an answer that lists it retains. The caller names these items, so a copy is
+    found as a read by address finds it, by the read check alone (`visible` with
+    `named`). An item missing, deleted or unreadable is absent. One node, one seed: of
+    the items at one address, or at one address key (spellings that differ by a web
+    fragment or the case of a host), the first named."""
     candidates = {item: _seed_candidates(scope, item) for item in dict.fromkeys(items)}
     heads = await head_rows(scope.org, {a for found in candidates.values() for a in found})
-    seen = await visible(scope.org, scope, heads.values())
+    seen = await visible(scope.org, scope, heads.values(), named=True)
     found: dict[str, SeedRef] = {}  # by the address its node shows
     for item, where in candidates.items():
         if (at := next((a for a in where if a in seen), None)) is None:
@@ -583,14 +588,23 @@ def _address(row: HeadRow) -> Address:
 
 
 async def visible(
-    org: str, scope: LinkScope, owners: Iterable[HeadRow], ends: Iterable[HeadRow] = ()
+    org: str,
+    scope: LinkScope,
+    owners: Iterable[HeadRow],
+    ends: Iterable[HeadRow] = (),
+    *,
+    named: bool = False,
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
     the caller's reach (`link_targets.readable`) and its label scope's admission, and
     maps to None; a mirrored copy needs the plan's check of its access list, which admits
     nothing when the plan could not be read, and maps to its admission, the proof an
-    answer that serves the copy retains. A deleted copy is never read."""
+    answer that serves the copy retains. A copy the caller did not name is kept only
+    where search and listing show it to the reader (`ReadPlan.discoverable`); with
+    `named`, the rows are items the caller names by address, and a copy among them needs
+    the read check alone, as a read by address does. The plan confirms the copies kept
+    and asks no source about another. A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
@@ -606,7 +620,11 @@ async def visible(
         }
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
-        admitted = await scope.plan.check(candidates)
+        # A copy the caller did not name is listed as search and listing list it, before
+        # any source is asked about it.
+        checked = await scope.plan.check(candidates, live=False)
+        kept = checked if named else [a for a in checked if scope.plan.discoverable(a)]
+        admitted = await scope.plan.confirm(kept)
         out |= {(a.candidate["namespace"], a.candidate["source_uri"]): a for a in admitted}
     return out
 
@@ -678,26 +696,33 @@ async def resolve[K: Hashable](
     readable: Collection[Address] = (),
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None]]:
     """What each of `ends` names now, and which of `owners` the reader may read, each with
-    its admission when it is a mirrored copy (`visible`), in the same head reads. An
-    entity is `unresolved` until the answer that serves its link resolves it
-    (`_with_entities`), and so is a board (`github_boards.board_at`), of kind `board`,
-    which no item stands for. An item is found through its alias, then by its stored forms
-    in the namespace of each item asserting its link that the reader may read (one of
-    `readable`, or of `owners` once checked) and in the seed's, the first live head the
-    reader may read winning, else a deleted one (`gone`); an end no readable head answers
-    is absent, as one that names nothing. So an item the reader cannot read never decides
-    where an end is found. An alias counts only when the reader may read the item that
-    asserts it (a mirror holds no mapping of a source's own, whose access list could be
-    checked)."""
+    its admission when it is a mirrored copy (`visible`), in the same head reads. A
+    mirrored copy among them is checked as one the caller did not name, a copy the call
+    names elsewhere included: it is an end, an owner or the asserter of an alias only
+    where search and listing show it to the reader. An entity is `unresolved` until the
+    answer that serves its link resolves it (`_with_entities`), and so is a board
+    (`github_boards.board_at`), of kind `board`, which no item stands for. An item is
+    found through its alias, then by its stored forms in the namespace of each item
+    asserting its link that the reader may read (one of `readable`, or of `owners` once
+    checked) and in the seed's, the first live head the reader may read winning, else a
+    deleted one (`gone`); an end no readable head answers is absent, as one that names
+    nothing. So an item the reader cannot read never decides where an end is found. An
+    alias counts only when the reader may read the item that asserts it (a mirror holds no
+    mapping of a source's own, whose access list could be checked). A finding resolves to
+    its record (`findings.resolve_records`) and a decision or version to the mined
+    decision (`decision_ends.resolve`), as an end and as the owner of its links, or to
+    nothing, so a link that names one the reader cannot read is left out."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
     owners = set(owners)
-    # A record's own label columns are not read: a namespace whose rows the reader's label
-    # scope may leave out shows none of its records.
+    # A record's or decision's own label columns are not read: a namespace whose rows the
+    # reader's label scope may leave out shows none of its records or decisions.
     record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
-    records = await findings.resolve_records(
-        org, record_namespaces, [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    records, decisions = await asyncio.gather(
+        findings.resolve_records(org, record_namespaces, named),
+        decision_ends.resolve(org, record_namespaces, named),
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
@@ -706,16 +731,23 @@ async def resolve[K: Hashable](
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
-                out[k] = _finding_end(end.address, node)
+                out[k] = _node_end(end.address, node, "record")
+        elif end.address in decisions:
+            if (decision := decisions[end.address]) is not None:
+                out[k] = _node_end(end.address, decision, "decision")
         else:
             items[k] = end
-    # A finding's links are owned by its record: readable where the record is.
-    record_owners: dict[Address, Admitted | None] = {
-        (ns, uri): None
-        for ns, uri in owners
-        if uri in records and (node := records[uri]) is not None and node.namespace == ns
+    # A finding's links are owned by its record, and a decision's lineage by the decision:
+    # readable where the record or the decision is.
+    held = {
+        uri: node.namespace
+        for uri, node in (*records.items(), *decisions.items())
+        if node is not None
     }
-    owners = {(ns, uri) for ns, uri in owners if uri not in records}
+    record_owners: dict[Address, Admitted | None] = {
+        (ns, uri): None for ns, uri in owners if held.get(uri) == ns
+    }
+    owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
     if not items and not owners:
         return out, record_owners
     aliases: dict[int, list[Mapping[str, Any]]] = {}
@@ -747,8 +779,12 @@ async def resolve[K: Hashable](
     return out, record_owners | {a: seen[a] for a in owners if a in live}
 
 
-def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
-    """A finding's record as a link end: live, titled with its own text, of its class."""
+def _node_end(
+    address: str, node: findings.RecordNode | decision_ends.DecisionEnd, kind: str
+) -> Resolved:
+    """A finding's record (`record`), or a decision or one of its versions (`decision`),
+    as a link end: live in the namespace that stores it, titled with its own text, of its
+    class."""
     return Resolved(
         address,
         node.namespace,
@@ -756,7 +792,7 @@ def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
         address,
         "live",
         node.title,
-        kind="record",
+        kind=kind,
         source_class=node.source_class,
     )
 
@@ -2226,8 +2262,9 @@ async def _placed(
     """Where each hit's item is stored: the first of its candidates with a live head the
     reader may read, in one head read per namespace, with the admission of each such
     head (`visible`). A seed's own rows are read unchecked, so an item the reader may not
-    read is never one, whatever item the search served at its address. None for a hit
-    placed nowhere."""
+    read is never one, whatever item the search served at its address. A hit is an item
+    the search drew, not one the caller named, so a mirrored copy is placed only where
+    search and listing show it to the reader. None for a hit placed nowhere."""
     candidates = [_hit_candidates(scope, hit) for hit in hits]
     heads = await head_rows(scope.org, {at for found in candidates for at in found})
     seen = await visible(scope.org, scope, heads.values())
@@ -2369,6 +2406,8 @@ async def expand(
 # ---- a writer's read-back of its own rows ----
 
 OWNED_ENDS_MAX: Final = 20_000  # not a setting: a bound on one read, not a page
+# not a setting: the decisions one read finds holding a link to another decision
+LINEAGE_HOLDERS_MAX: Final = 10_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -2439,3 +2478,18 @@ async def owned_ends(
             )
         )
     return out
+
+
+async def lineage_holders(org: str, address: str) -> list[Address]:
+    """Where each decision whose lineage holds a `restates` or `revises` link to the
+    decision `address` stores it, and its address, in every namespace and with no reach
+    check: only the lineage writer reads it, to send each such decision's set without the
+    link once `address` is purged. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
+    with query_step_tag("knowledge.links.lineage_holders"), decision_reads():
+        return await store.holders_at(
+            org,
+            address,
+            relations=("restates", "revises"),
+            asserter=LINEAGE_ASSERTER,
+            limit=LINEAGE_HOLDERS_MAX,
+        )

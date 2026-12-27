@@ -29,7 +29,6 @@ from server.memory.app.decisions import has_outcome
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
-    DECIDABLE_STATUSES,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     FLAGS_MAX,
@@ -43,6 +42,7 @@ from server.memory.domain.lineage import (
     cut_quote,
     frozen_reason,
     is_pr_address,
+    is_served,
     item_time_of,
     item_type_of,
     origin_of,
@@ -77,8 +77,8 @@ def memory_key_of(row: MemoryRow) -> MemoryKey:
 
 
 def served(row: MemoryRow) -> bool:
-    """Not tombstoned, and in a status the cascade judges."""
-    return row.tombstoned_at is None and row.status in DECIDABLE_STATUSES
+    """Not tombstoned, and in a status the cascade judges (`lineage.is_served`)."""
+    return is_served(row.tombstoned_at, row.status)
 
 
 def fresh_edge(

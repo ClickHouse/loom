@@ -28,11 +28,11 @@ refuses the calls of bots that can write with the fleet gate's one refusal, and 
 cannot be read refuses them as a record that could not be stored. A person's read is then
 served unrecorded and its run unmarked, as an older build serves its own.
 
-Each mirrored document the reply serves, noted by its handler or carried by a served
-shadow row's item set, is an item entry: one row per hold (the family-checked request run
-and the MCP session's run) and one under the reader's writer identity key (`writer_key`),
-which a later write in another run of the same writer finds within
-`labels_token_run_window_s`. Items are recorded once every live replica runs
+Each mirrored document the reply serves, noted by its handler or carried by the item set
+of a served shadow row or task or run line, is an item entry: one row per hold (the
+family-checked request run and the MCP session's run) and one under the reader's writer
+identity key (`writer_key`), which a later write in another run of the same writer finds
+within `labels_token_run_window_s`. Items are recorded once every live replica runs
 `label_scope.PER_ITEM_MIGRATION`, whether or not the call records under a run. A failed
 record of items leaves an `item_incomplete` marker under each of those keys, and when that
 fails too the read is refused for a person as for a bot.
@@ -78,7 +78,7 @@ from server.core.principals import bot_of
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
-from server.memory.domain.labels import Claims, ItemEntry, Principal
+from server.memory.domain.labels import Claims, ItemEntry, MirrorRead, Principal
 from server.memory.domain.run_reads import (
     BEGIN,
     ERASED_KIND,
@@ -304,6 +304,38 @@ def items_recorded() -> bool:
     return instances.every_live_replica_at(label_scope.PER_ITEM_MIGRATION)
 
 
+# When this process last read the newest beat of a process below `PER_ITEM_MIGRATION`
+# (monotonic), and the latest time a read may have recorded no items, from that beat.
+_unrecorded: tuple[float, datetime] | None = None
+
+
+async def unrecorded_until() -> datetime:
+    """The latest time a read may have recorded no item entries, in naive UTC: a process
+    below `PER_ITEM_MIGRATION` records none, and keeps every process of its deployment from
+    recording any while it is live, so it is that process's newest beat and
+    `_unrecorded_margin_s`. The beat is kept after the process is gone
+    (`instances.read_below`) and read at most once every `instances.FLEET_CACHE_S`. Raises
+    `RunReadsUnavailable` when it cannot be read, and keeps that for no later call."""
+    global _unrecorded
+    now = time.monotonic()
+    if _unrecorded is None or now - _unrecorded[0] >= instances.FLEET_CACHE_S:
+        try:
+            age_ms, _live = await instances.read_below(get_client(), label_scope.PER_ITEM_MIGRATION)
+        except Exception as e:
+            raise RunReadsUnavailable(type(e).__name__) from e
+        beat = naive_utc_now_ms() - timedelta(milliseconds=age_ms)
+        _unrecorded = (now, beat + timedelta(seconds=_unrecorded_margin_s()))
+    return _unrecorded[1]
+
+
+def _unrecorded_margin_s() -> float:
+    """How long past its last beat a read may go unrecorded: the process below the
+    migration serves a live window while its beats fail and drains its requests after its
+    stop beat, and another process of its deployment takes it for live from a read made up
+    to a live window after that beat, for a live window more."""
+    return 2 * instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
+
+
 @dataclass(slots=True)
 class GateState:
     """What this process knows of the gate (`gate`): whether it opened in the deployment,
@@ -337,9 +369,11 @@ _gate_state = GateState()
 
 
 def _reset_for_tests() -> None:
-    """Forget what this process knows of the gate, as a process that just started."""
-    global _gate_state
+    """Forget what this process knows of the gate and of the processes that record no
+    items, as a process that just started."""
+    global _gate_state, _unrecorded
     _gate_state = GateState()
+    _unrecorded = None
 
 
 async def gate() -> Gate:
@@ -588,10 +622,11 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
 
 async def _record(rec: Recording, op: Operation, names: set[str], served: Served) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
-    (`label_entries`), as the reads of `rec`'s run keys, and each item served
-    (`items_of`) under the keys its reads go under (`_item_keys`), or a marker of its lost
-    read where Postgres cannot index it (`_indexable`), in one write; a record not stored
-    goes to `_failed`. A call recorded under no run key stores its items alone."""
+    (`label_entries`), as the reads of `rec`'s run keys, and each item served (`items_of`,
+    a served task or run line's included) under the keys its reads go under
+    (`_item_keys`), or a marker of its lost read where Postgres cannot index it
+    (`_indexable`), in one write; a record not stored goes to `_failed`. A call recorded
+    under no run key stores its items alone."""
     p, ident = rec.principal, rec.ident
     names = {naming.target_of(n) for n in (*names, *served.fallback_shadows) if n and n != "-"}
     serves_items = bool(rec.writer) and _may_hold_items(served)
@@ -606,6 +641,10 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
         label_held, item_sets = await label_entries(rec.org, served, namespaces=bool(rec.keys))
         if label_held:
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
+        if item_keys and served.item_sets:
+            # A served line's items join the noted documents, which a stored answer keeps
+            # for its replay (`request_work.served_items`): its rows keep no line columns.
+            served.items |= await items_of(rec.org, Served(), served.item_sets)
         items = await items_of(rec.org, served, item_sets) if item_keys else set()
     except namespace_labels.LabelStateUnavailable as e:
         await _failed(rec, op, "label_state", e, item_keys=item_keys)
@@ -676,9 +715,9 @@ def _indexable(
 
 
 def _may_hold_items(served: Served) -> bool:
-    """Whether a reply may have served an item: a noted document, or a shadow row, whose
-    label set may carry an item set."""
-    return bool(served.items or served.label_sets or served.fallback_shadows)
+    """Whether a reply may have served an item: a noted document, a task or run line that
+    carries an item set, or a shadow row, whose label set may carry one."""
+    return bool(served.items or served.item_sets or served.label_sets or served.fallback_shadows)
 
 
 async def _store(rows: list[dict[str, Any]], item_rows: list[dict[str, Any]]) -> None:
@@ -1290,18 +1329,32 @@ async def marked_reads(
     walked = await label_reads(org, key, chain=chain, extra_keys=extra_keys)
     keys = list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys))))
     # Each key holds at most one marker of each kind: incomplete and item incomplete.
-    marked = await _reads().incomplete_of(org, keys, 2 * len(keys), _window_start())
+    marked = await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
     in_chain = any(kind == INCOMPLETE and run in walked.chain for run, kind in marked)
-    items_lost = any(kind == ITEM_INCOMPLETE for _, kind in marked)
+    lost = {run for run, kind in marked if kind == ITEM_INCOMPLETE}
     return replace(
-        walked,
-        incomplete=walked.incomplete or in_chain,
-        items_incomplete=walked.items_incomplete or items_lost,
+        walked, incomplete=walked.incomplete or in_chain, items_lost=walked.items_lost | lost
     )
 
 
 # The kinds one level bounds apart from the other rows (`read_level`).
 _ITEM_KINDS: Final = frozenset({ITEM, ITEM_INCOMPLETE})
+
+
+def _append_level_items(
+    level: Sequence[Mapping[str, Any]], items: list[ItemEntry], items_lost: set[str]
+) -> bool:
+    """Count item markers against the same limit as item reads at this level."""
+    rows = [r for r in level if r["kind"] in _ITEM_KINDS]
+    truncated = len(rows) > READS_MAX
+    if truncated:
+        rows = rows[:READS_MAX]
+    for row in rows:
+        if row["kind"] == ITEM:
+            items.append(_item_entry(row))
+        else:
+            items_lost.add(str(row["run_key"]))
+    return truncated
 
 
 async def label_reads(
@@ -1310,17 +1363,18 @@ async def label_reads(
     """The reads of a run and the runs it continues, as a write's label takes them: one
     statement for each level of the chain, without the begin row and the separate marker
     read `reads_of` adds (`begin` is None, and `incomplete` says only what the levels'
-    rows say). Each mirror read is kept with the run key that read it, and the item
-    entries apart from the other rows, each bounded by `READS_MAX`. `extra_keys` (the MCP
-    session's run, the writer identity key) join the first level's statement: their
-    namespace rows join the entries and their item entries and item markers count. An
-    extra key a `parent` row names is a run of the chain, read once; the others beside the
-    chain neither mark the run incomplete, so a write from a new run is not held for them,
-    nor make it recorded, so a bot whose chain read nothing is labelled from its token
-    run. A writer identity key's rows count only within `labels_token_run_window_s`, which
-    the statements bind. Raises `RunReadsUnavailable`."""
+    rows say). Each mirror read is kept with the run key that read it and its first read,
+    and the item entries apart from the other rows, each bounded by `READS_MAX`, with the
+    keys that lost item reads. `extra_keys` (the MCP session's run, the writer identity
+    key) join the first level's statement: their namespace rows join the entries and their
+    item entries and item markers count. An extra key a `parent` row names is a run of the
+    chain, read once; the others beside the chain neither mark the run incomplete, so a
+    write from a new run is not held for them, nor make it recorded, so a bot whose chain
+    read nothing is labelled from its token run. A writer identity key's rows count only
+    within `labels_token_run_window_s`, which the statements bind. Raises
+    `RunReadsUnavailable`."""
     reads = _reads()
-    since = _window_start()
+    since = window_start()
     extra = _extra(key, extra_keys)
     level = await reads.read_level(org, [key, *extra], READS_MAX + 1, since)
     chain_keys = [key]  # the run and the parents followed, which PARENT_CHAIN_MAX bounds
@@ -1328,22 +1382,17 @@ async def label_reads(
     entries: set[str] = set()
     audiences: set[str] = set()
     items: list[ItemEntry] = []
-    mirror_reads: set[tuple[str, str]] = set()
+    items_lost: set[str] = set()
+    mirror_reads: set[MirrorRead] = set()
     read_runs: set[str] = set()
     marked_runs: set[str] = set()
-    items_incomplete = truncated = items_truncated = False
+    truncated = items_truncated = False
     while True:
         rows = [r for r in level if r["kind"] not in _ITEM_KINDS]
-        item_rows = [r for r in level if r["kind"] in _ITEM_KINDS]
         if len(rows) > READS_MAX:
             truncated, rows = True, rows[:READS_MAX]
-        if len(item_rows) > READS_MAX:
-            items_truncated, item_rows = True, item_rows[:READS_MAX]
-        for r in item_rows:
-            if r["kind"] == ITEM:
-                items.append(_item_entry(r))
-            else:
-                items_incomplete = True
+        if _append_level_items(level, items, items_lost):
+            items_truncated = True
         parents: list[str] = []
         for r in rows:
             kind = str(r["kind"])
@@ -1353,7 +1402,8 @@ async def label_reads(
                 audiences.add(str(r["audience"]))
                 read_runs.add(run_key)
                 if naming.is_mirror_name(namespace):
-                    mirror_reads.add((run_key, namespace))
+                    first_at = to_naive_utc(r["first_at"])
+                    mirror_reads.add(MirrorRead(run_key, namespace, first_at))
             elif kind == INCOMPLETE:
                 marked_runs.add(str(r["run_key"]))
             elif kind == PARENT and (parent := str(r["namespace"])) not in followed:
@@ -1381,7 +1431,7 @@ async def label_reads(
         incomplete=bool(marked_runs - beside),
         truncated=truncated,
         items=tuple(items),
-        items_incomplete=items_incomplete,
+        items_lost=frozenset(items_lost),
         items_truncated=items_truncated,
         mirror_reads=frozenset(mirror_reads),
     )
@@ -1392,7 +1442,7 @@ def _extra(key: str, extra_keys: Sequence[str]) -> list[str]:
     return [k for k in dict.fromkeys(extra_keys) if k and k != key]
 
 
-def _window_start() -> datetime:
+def window_start() -> datetime:
     """When the window a writer identity key's rows and markers count in starts."""
     return naive_utc_now_ms() - timedelta(seconds=int(settings.labels_token_run_window_s))
 
@@ -1434,14 +1484,22 @@ DERIVATION_UNKNOWN_TEXT: Final = (
 )
 
 
+async def citable_begin(org: str, run_id: str) -> BeginRow | None:
+    """The run's begin row while a write may cite the run (`cited`): None for a run with
+    none, and for one begun past `run_reads_retention_days`, whose reads are gone. Raises
+    `RunReadsUnavailable`."""
+    b = await family_of_run(org, run_id)
+    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
+    return b if b is not None and to_naive_utc(b.began_at) >= oldest else None
+
+
 async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
     """The record of the run a write cites (`derived_from_run`), with the runs it continues
     and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
     run's lost reads refuse. Raises `DerivationUnknownError`, in one text for every case
     (`DERIVATION_UNKNOWN_TEXT`); `RunReadsUnavailable` when the record cannot be read."""
-    b = await family_of_run(org, run_id)
-    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
-    if b is None or to_naive_utc(b.began_at) < oldest:
+    b = await citable_begin(org, run_id)
+    if b is None:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     own = b.family == p.family
     if not own and not await companion_of(org, b.family, p.family):

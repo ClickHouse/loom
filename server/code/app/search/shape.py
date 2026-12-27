@@ -86,9 +86,11 @@ _ISSUE_WORD_RE = re.compile(r"[A-Za-z_]+")
 
 def is_issue_shaped(query: str) -> bool:
     """>= 12 words, or error/exception/stack vocabulary."""
-    words = query.split()
-    if len(words) >= _ISSUE_MIN_WORDS:
-        return True
+    return len(query.split()) >= _ISSUE_MIN_WORDS or mentions_failure(query)
+
+
+def mentions_failure(query: str) -> bool:
+    """Check the issue vocabulary independently of the length of the question."""
     for m in _ISSUE_WORD_RE.finditer(query.lower()):
         w = m.group(0)
         if any(w.startswith(p) for p in _ISSUE_TOKEN_PREFIXES):

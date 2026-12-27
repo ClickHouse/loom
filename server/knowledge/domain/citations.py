@@ -23,6 +23,7 @@ import functools
 import re
 import unicodedata
 from collections.abc import Iterable
+from typing import Final, Literal, get_args
 
 from server.core.hashing import sha256_text
 
@@ -225,3 +226,20 @@ def joined_passages(
         else:
             spans.append([first, last])
     return joined, spans
+
+
+# What a citation's check says of it, whichever form the citation came in: the source
+# holds it (`resolved`), the source holds a newer text than the one cited (`stale`), the
+# cited text was compared and lacks the quote (`quote_not_found`), or nothing confirmed it
+# (`unresolved`, with the reason).
+CitationState = Literal["resolved", "unresolved", "stale", "quote_not_found"]
+CITATION_STATES: Final[tuple[CitationState, ...]] = get_args(CitationState)
+
+
+def state_of(verdict: str, reason: str) -> CitationState:
+    """The state of a structured citation's answer, from its verdict and reason."""
+    if verdict == "found":
+        return "resolved"
+    if verdict == "not_in_cited_revision":
+        return "quote_not_found"
+    return "stale" if reason == "superseded" else "unresolved"

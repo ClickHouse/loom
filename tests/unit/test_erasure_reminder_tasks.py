@@ -19,7 +19,12 @@ from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store.census import _CENSUS
-from server.erasure.store.predicates import PERSON_TASKS, REMINDER_ACCOUNTS, label_actors
+from server.erasure.store.predicates import (
+    PERSON_TASK_ROWS,
+    PERSON_TASKS,
+    REMINDER_ACCOUNTS,
+    label_actors,
+)
 from server.observability.budget_notifications import writer_lease_name
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
@@ -150,11 +155,13 @@ async def test_the_step_holds_the_tasks_writer_lease(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(ledger_steps.leases, "holding", holding)
     delete = AsyncMock(return_value=2)
+    scrub = AsyncMock(return_value=1)
     monkeypatch.setattr(ledger_steps, "delete_scoped", delete)
+    monkeypatch.setattr(ledger_steps, "scrub_kept_lines", scrub)
     monkeypatch.setattr(ledger_steps, "_delete_many", AsyncMock(return_value=0))
     ch = object()
 
-    assert await ledger_steps.delete_person_tasks_by_user("o", ["b", "a", "b"], ch=ch) == 2
+    assert await ledger_steps.delete_person_tasks_by_user("o", ["b", "a", "b"], ch=ch) == 3
     await ledger_steps.delete_tasks_by_namespace("o", "support", ch=ch)
     user, namespace = leases
     assert user == namespace
@@ -167,19 +174,24 @@ async def test_the_step_holds_the_tasks_writer_lease(monkeypatch: pytest.MonkeyP
         params={"spellings": ["a", "b"], "label_actors": label_actors(["a", "b"])},
         ch=ch,
     )
+    # Then the lines kept for the user on other tasks, under the same lease.
+    scrub.assert_awaited_once_with(("loom.tasks",), "o", ["b", "a", "b"], ch)
 
     granted = False
     delete.reset_mock()
+    scrub.reset_mock()
     with pytest.raises(BackendUnavailableError, match="not settled"):
         await ledger_steps.delete_person_tasks_by_user("o", ["a"], ch=ch)
     delete.assert_not_awaited()
+    scrub.assert_not_awaited()
 
 
 def test_the_census_counts_what_the_step_deletes() -> None:
     """Fails when the user census of `loom.tasks` and the step read different
-    predicates, or the step is not the row's owner in the user scope."""
+    predicates, or the step is not the row's owner in the user scope: the census counts the
+    tasks the step deletes and the lines kept for the user it blanks."""
     (row,) = [s for s in _CENSUS if s.table == "loom.tasks"]
-    assert row.user_pred is PERSON_TASKS
+    assert row.user_pred is PERSON_TASK_ROWS
     assert (row.owner("namespace"), row.owner("user_id")) == (
         "tasks.delete",
         "tasks.person_delete",

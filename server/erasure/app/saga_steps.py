@@ -318,8 +318,25 @@ async def _step_delete_change_requests_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
     """The rows of the user's runs: those filed under the user id, and those whose person
-    is one of the user's spellings (`CODE_CALLER`)."""
+    is one of the user's spellings (`CODE_CALLER`); and the lines kept for the user under
+    any of those spellings on other runs' rows, blanked."""
     return await ledger_steps.delete_run_ledger_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
+    """The task events filed under the user id, and the lines kept for the user under any
+    spelling the directory ties to them, blanked."""
+    return await ledger_steps.delete_task_events_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_agent_runs_by_user(org: str, user_id: str) -> int:
+    """The runs filed under the user id, and the lines kept for the user under any
+    spelling the directory ties to them on other runs, blanked."""
+    return await ledger_steps.delete_agent_runs_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
 
@@ -766,7 +783,8 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
     """The reminder tasks whose brief names the user and the questions addressed to them
-    or posted by their token, under every spelling the directory ties to them."""
+    or posted by their token, under every spelling the directory ties to them, and the
+    lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -2472,7 +2490,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
-    ("tasks.delete", ledger_steps.delete_task_events_by_user),
+    ("tasks.delete", _step_delete_task_events_by_user),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
     ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
@@ -2494,7 +2512,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
-    ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    ("agent_runs.delete", _step_delete_agent_runs_by_user),
     # Under the Postgres authority, the run ids the user's begins claimed and never released.
     ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_user),
     ("run_ledger.delete", _step_delete_run_ledger_by_user),

@@ -1077,6 +1077,7 @@ async def test_a_writes_label_reads_a_cited_heads_label_columns_from_the_authori
         {
             "memory_key": "k",
             "namespace": "n",
+            "label_set_id": 0,
             "input_namespaces": ["finance"],
             "reach_removed": ["legal#2:public"],
         }

@@ -595,7 +595,7 @@ On **Skills**, open the draft and check its files and **Changes**. The **Decisio
 
 A private namespace with one person offers **Save draft** and **Publish** to its administrator. A private namespace shared with other people also offers **Send for review**.
 
-For the API, read the draft with `skill.get`, `history=true`, `include_reviews=true` and its revision. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
+A writer can read the draft with `skill.get`, its `name` and `revision`, and `include_reviews=true`. Add `history=true` to see the skill’s full history. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
 
 ```bash
 loom skill diff team/deploy-notes

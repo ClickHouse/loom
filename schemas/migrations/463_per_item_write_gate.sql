@@ -1,0 +1,10 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- stores a write drawn from per-item reads with its items (PER_ITEM_WRITE_MIGRATION in
+-- server/core/label_scope.py), and whose every write over such a row keeps them: a
+-- keyed revision settles its outcome again over the items of the version it replaces, a
+-- consolidation merges no row that carries items, a declassification selects none, and a
+-- copy refuses such a row. A write whose per-item reads attribute it is stored
+-- only once every live process runs this version (machines.fleet_at): an older build's
+-- write over such a row would store a version without its items, served to every reader
+-- of the target. `loom doctor --rollback-to` refuses a target below it while a label set
+-- carries items.

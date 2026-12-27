@@ -8,10 +8,12 @@ the driver reads them as ``uuid.UUID``, the handlers write them as ``str``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict
 from uuid import UUID
 
+from server.core import set_ids
 from server.tasks.domain.states import Disclosure, PolicyMode, RunStatus, TaskStatus
 
 # A `loom.tasks` row's columns, which the ClickHouse and the Postgres store both read.
@@ -20,10 +22,62 @@ TASK_COLS = (
     "blocked_on, not_before, resume_at, deadline, defer_count, title, brief, "
     "from_agent, from_subject, origin, parent_task_id, idempotency_key, owner, "
     "attempt, fence, lease_until, outcome, last_actor, created_at, updated_at, "
-    "version, is_deleted"
+    "version, is_deleted, item_set_id, kept_person"
 )
 
 TASK_FIELDS: tuple[str, ...] = tuple(c.strip() for c in TASK_COLS.split(","))
+
+
+# The item sets of labelled lines one read checks: a list or a pull past it leaves out every
+# labelled line (`per_item.listed`, `per_item.pull_admitted`), and a count correction past
+# that many (group, item set) pairs subtracts every labelled line of each group
+# (`labelled_counts`).
+LINE_SETS_MAX: Final = 1_000  # not a setting: a bound on one statement
+
+
+@dataclass(frozen=True, slots=True)
+class LeftOut:
+    """The labelled lines a read leaves out for its caller: those whose item set is one of
+    `sets`, or every labelled line with `every`. A kept line is never left out: its row
+    shows with a placeholder for its text."""
+
+    sets: tuple[int, ...] = ()
+    every: bool = False
+
+    def __bool__(self) -> bool:
+        return self.every or bool(self.sets)
+
+
+# A read that leaves out no line.
+NONE_LEFT_OUT: Final = LeftOut()
+
+
+def per_item_candidates(left: LeftOut, params: dict[str, Any]) -> str:
+    """The ClickHouse condition of a `loom.tasks` or `loom.task_events` read that leaves out
+    `left`'s lines ('' when it leaves out none), binding `left_out_sets` in `params`."""
+    if not left:
+        return ""
+    if left.every:
+        return "(item_set_id = 0 OR kept_person != '')"
+    params["left_out_sets"] = list(left.sets)
+    return (
+        "(item_set_id = 0 OR kept_person != '' "
+        "OR NOT has({left_out_sets:Array(UInt64)}, item_set_id))"
+    )
+
+
+def per_item_candidates_pg(left: LeftOut, args: list[Any]) -> str:
+    """`per_item_candidates` under the Postgres authority: its argument is appended to
+    `args` and numbered after those already there, each item set id bound as the bigint
+    Postgres stores it as (`set_ids.pg_int64`)."""
+    if not left:
+        return ""
+    if left.every:
+        return "(item_set_id = 0 OR kept_person <> '')"
+    args.append([set_ids.pg_int64(i) for i in left.sets])
+    return (
+        f"(item_set_id = 0 OR kept_person <> '' OR NOT (item_set_id = ANY(${len(args)}::bigint[])))"
+    )
 
 
 def is_uuid(value: Any) -> bool:
@@ -119,6 +173,10 @@ class TaskRow(TypedDict, total=False):
     updated_at: datetime
     version: int
     is_deleted: int
+    # The line of the row's outcome and reason (migration 466): its item set, 0 for none,
+    # and the one identity that reads their text, '' for every reader its items admit.
+    item_set_id: int
+    kept_person: str
     # A question's asking run and person, computed by ClickHouse from the brief: read
     # through TASK_READ_FIELDS and the question statements, never written.
     q_run_namespace: str
@@ -150,6 +208,18 @@ class TaskEventRow(TypedDict):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[str]
+    # The line of the event's note, reason and patch, as on the task row.
+    item_set_id: NotRequired[int]
+    kept_person: NotRequired[str]
+
+
+class EventPage(NamedTuple):
+    """A cursor read: the events its reader is served, and the seq it read to, the last
+    event it read whether served or not (the cursor it read from when it read none), so a
+    cursor moves past events its reader is never served."""
+
+    events: list[TaskEventRow]
+    read_to: int
 
 
 class StaleTriageRow(TypedDict):
@@ -202,6 +272,17 @@ class InboxCountRow(TypedDict):
     for_me: int
     n: int
     oldest: datetime
+
+
+class LabelledCountRow(TypedDict):
+    """Labelled lines per `InboxCountRow` group and item set (0: every set of the group)."""
+
+    inbox: str
+    status: str
+    blocked_on: str
+    for_me: int
+    item_set_id: int
+    n: int
 
 
 class QuestionCountRow(TypedDict):
@@ -322,6 +403,10 @@ class RunLedgerRow(TypedDict, total=False):
     summary: str
     # The requirements run.begin was given, as a JSON list of `{id, text}`.
     requirements: str
+    # The line of `final_response` and `summary` (migration 466): its item set, 0 for
+    # none, and the one identity that reads their text, '' for every reader its items admit.
+    item_set_id: int
+    kept_person: str
     # Present when the writer sets it (a session run's first begin from its start, the
     # idle close, a session brief's summary fill and an agent's report from the row each
     # read, the curator's rows from `PASS_VERSION_BASE`) or the row was read with it
@@ -363,6 +448,8 @@ class RunStateRow(TypedDict, total=False):
     last_activity_at: datetime
     doing: str
     last_action: str
+    item_set_id: int
+    kept_person: str
     started_at: datetime
     updated_at: datetime
     version: int
@@ -370,7 +457,8 @@ class RunStateRow(TypedDict, total=False):
 
 class RunCheckRow(TypedDict):
     """One ``loom.run_checks`` version (``RUN_CHECK_COLUMNS``): the run's identity tuple,
-    the writer's ``actor`` and the check it reported."""
+    the writer's ``actor``, the check it reported and the line its command and summary
+    are stored with."""
 
     org: str
     namespace: str
@@ -385,6 +473,8 @@ class RunCheckRow(TypedDict):
     command: str
     result: str
     summary: str
+    item_set_id: int
+    kept_person: str
     requirement: str
     source: str
     subagent: str
@@ -414,6 +504,9 @@ class RunIntentRow(TypedDict):
     source_class: str
     branch: str
     summary: str
+    # The line of `summary` (migration 466), as on a task row.
+    item_set_id: int
+    kept_person: str
     subagent: str
     first_seen: datetime
     last_seen: datetime
