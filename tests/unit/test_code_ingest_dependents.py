@@ -1323,6 +1323,52 @@ async def test_edges_only_keeps_a_live_inherited_call_when_the_hierarchy_read_fa
     )
     assert stats.error == "edges: TimeoutError" and stats.edges_tombstoned == 0
     assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
+
+
+@pytest.mark.asyncio
+async def test_an_edge_pass_keeps_every_header_bound_edge_when_the_header_lookup_fails() -> None:
+    """Without its header a C++ source binds fewer constructor calls: applied, that
+    derivation would retire the calls the last pass bound through the header."""
+    pytest.importorskip("tree_sitter_cpp")
+    from server.code.app.index import ingest_headers
+    from server.code.app.index.edge_pass import _Resolver
+    from tests.unit.test_code_ctor_edges_header import _HEADER, _SOURCE, _chunks_rows
+
+    path, header = "src/Processors/Holder.cpp", "src/Processors/Holder.h"
+
+    class _HeaderRepo(_GuardsRepo):
+        parsed: dict[str, Any] = {}
+        timed_out = False
+
+        async def live_paths_present(self, _o, _n, paths):
+            if self.timed_out:
+                raise TimeoutError("live path read timed out")
+            return {p for p in paths if p == header}
+
+        async def chunks_of_path(self, _o, _n, p, *, limit=400):
+            return _chunks_rows(p, _HEADER) if p == header else []
+
+    async def one(repo: _HeaderRepo) -> _Resolver:
+        ingest_headers._header_cache.clear()
+        cfg = SimpleNamespace(org="o", namespace="n", label="code")
+        resolver = _Resolver(cfg, repo, SHA, embedding_model="m", denylist=None, stop_after=None)
+        await resolver._one(repo, path, _SOURCE)
+        return resolver
+
+    healthy = _HeaderRepo()
+    await one(healthy)
+    saved = [r for t, rows in healthy.inserts if t == "code_edges" for r in rows]
+    assert any(e["to_qualified_name"] == "DB::Widget::Widget" and e["line"] == 13 for e in saved)
+
+    repo = _HeaderRepo(existing_edges=saved)
+    repo.timed_out = True
+    resolver = await one(repo)
+    assert resolver.failed == [path]
+    assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
+
+
+@pytest.mark.asyncio
+async def test_the_guard_walk_of_a_re_extraction_leaves_the_loop_running() -> None:
     """The guard derivation walks the whole parse, so it is a large file's CPU share of
     the re-extraction. The walk runs in a worker thread: it holds for a task on the
     loop, which a loop-bound walk keeps waiting out."""
