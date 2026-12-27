@@ -22872,6 +22872,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.
+
 937. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
      its null members and empty objects, with a whole float as an integer and a dotted key
