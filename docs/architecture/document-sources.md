@@ -4027,14 +4027,15 @@ prerequisites that are not green and the step, which is to set
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` once readiness is green and restart. Any other
 write of the switch meets the refusal of every setting read at startup.
 
-With the switch on, readiness that is not green is a wait, never a refusal of what a source
-stands on. The sync leaves the connected and crawl sources for its next pass with their
-sync state as it was, as it leaves a source whose upstream is held, and a connected
+With the switch on, readiness that is not green is a wait, never a refusal of what a
+source stands on. The sync leaves the connected and crawl sources for its next pass with
+their sync state as it was, as it leaves a source whose upstream is held, and a connected
 source's media job waits (`source_busy`) with its transcript kept. A connected or crawl
-source's standing reads readiness again at each check, a write's commit guard among them:
-a turn that finds it no longer green ends there with its sync state as it was and no file
-given up, and a media job waits as it does before its write. Requests are refused as
-with the switch off: a connected or crawl source's access rule answers `unavailable` with
+source's standing reads readiness again at each check, among them the one before each
+upstream request of its checkout and a write's commit guard: a turn that finds it no
+longer green, in a read or a write, ends there with its sync state as it was and no file
+given up, and a media job waits as it does before its write. Requests are refused as with
+the switch off: a connected or crawl source's access rule answers `unavailable` with
 `mirrored_sources_off`; a member-access add, a recording add for its attendees and a
 worker's mirrored assignment are refused with that reason; and a connected add answers as
 for an unavailable connection (`CONNECTION_UNAVAILABLE`), a crawl add as for a refused

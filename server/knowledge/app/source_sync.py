@@ -2780,7 +2780,8 @@ async def _items_visible(
     and shared drive its items name (a filter's `in` folder too): a lost folder lists
     empty rather than refused. False on a rate limit, a 401 or the pass running out (the
     turn writes nothing); True after any other failed check, which leaves the turn
-    failed, so it writes what it listed and retires nothing."""
+    failed, so it writes what it listed and retires nothing. A check that met mirror
+    readiness not green raises its `mirror_readiness.NotServing`."""
     checks = list(dict.fromkeys(_visibility_checks(items)))  # each folder once
     for start in range(0, len(checks), _CHECKS_AT_ONCE):
         if out_of_time():
@@ -2789,6 +2790,9 @@ async def _items_visible(
         batch = checks[start : start + _CHECKS_AT_ONCE]
         answers = await asyncio.gather(*(r(token, i) for r, i in batch), return_exceptions=True)
         errors = [a for a in answers if isinstance(a, BaseException)]
+        for e in errors:
+            if isinstance(e, mirror_readiness.NotServing):
+                raise e  # a wait for mirror readiness, no failed check (`_sync_turn`)
         if any(isinstance(e, gdrive.RateLimited) for e in errors):
             turn.fail("rate_limited", "rate_limited")
             return False
@@ -3603,9 +3607,13 @@ async def _fetch_and_write(
     address during the fetch), `waiting` (a failure that may pass holds the turn for
     `failures.GIVE_UP_PASSES` passes), `given_up` (a refusal gives the file up at once;
     for both the wait entry is kept, and `start_waits` says when it is tried again) or
-    `stop` (the turn's own failure: a rate limit, a refused credential)."""
+    `stop` (the turn's own failure: a rate limit, a refused credential). Mirror readiness
+    that its checkout or the write's commit guard finds not green raises
+    `mirror_readiness.NotServing`, the turn's wait."""
     try:
         fetched = await _fetch(token, f, comments=kinds.option(src, "include_comments") is True)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the checkout read (`_sync_turn`)
     except gdrive.RateLimited:
         turn.fail("rate_limited", "rate_limited")
         return "stop"

@@ -15,7 +15,9 @@ import httpx
 import jwt
 import pytest
 
+from server.auth.jwt import verify_token
 from server.clients import gdrive
+from server.clients._checked_access import CheckedAccess
 from server.knowledge.app import (
     crawl_authority,
     document_removals,
@@ -24,6 +26,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import sources as ops
 from server.knowledge.domain import access_list
 from server.knowledge.domain.removals import Decided, listing_digest
 from server.knowledge.domain.source_crawl import Expansion, File, Person
@@ -35,10 +38,11 @@ from server.settings import settings
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_publication import _MIRROR
 from tests.unit.test_crawl_authority import _BOUNDS
-from tests.unit.test_crawl_composed_flow import _register, _World
+from tests.unit.test_crawl_composed_flow import _input, _register, _World
 from tests.unit.test_crawl_composed_flow import account as account
 from tests.unit.test_crawl_composed_flow import key_view as key_view
 from tests.unit.test_crawl_composed_flow import world as world
+from tests.unit.test_crawl_registration import _token
 from tests.unit.test_crawl_worker_observation import _file
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("draw_scope")]
@@ -134,6 +138,40 @@ async def test_readiness_that_turns_not_green_during_a_turn_ends_it_as_a_wait(
     monkeypatch.setattr(source_sync_crawl, "observe", turned_red)
     with pytest.raises(crawl_authority.NotServing):
         await _work(world)
+
+
+async def test_readiness_that_turns_not_green_in_a_folder_check_ends_the_turn_as_a_wait(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder check sends its request through the person's checkout, which reads the
+    authority's shape, and so mirror readiness, first: readiness that turns not green there
+    raises the wait out of the turn (`source_sync._sync_turn`), never a failed check that
+    records the turn as failed, and the next turn with readiness green publishes the file."""
+    from server.knowledge.app import mirror_readiness
+
+    green = {"now": True}
+
+    async def require_folder(token: Any, folder_id: str) -> dict[str, Any]:
+        if not green["now"]:
+            monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+        if isinstance(token, CheckedAccess):
+            await token.check()
+        return {"mimeType": "application/vnd.google-apps.folder"}
+
+    monkeypatch.setattr(gdrive, "require_folder", require_folder)
+    with acting_as(verify_token(_token())):
+        await ops.handle_knowledge_source_add(
+            _input(world).model_copy(update={"items": [{"type": "folder", "id": "shared-folder"}]})
+        )
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    green["now"] = False
+    with pytest.raises(crawl_authority.NotServing):
+        await _work(world)
+    assert not world.document_writes
+    green["now"] = True
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+    result, _ = await _work(world)
+    assert result.status == "ok" and len(world.document_writes) == 1
 
 
 async def test_missing_page_file_requires_native_positive_absence(

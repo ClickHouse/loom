@@ -41,17 +41,18 @@ readiness is not green.
 With the switch on, readiness that is not green is a wait, never a refusal of what a source
 stands on: a connected or crawl source's standing raises `NotServing`, a source media job
 waits on it with its transcript kept, and the sync leaves the connected and crawl sources
-for a later pass with their sync state as it was. The standing is read again in each
-write's commit guard, so readiness that turns not green during a write is the same wait: a
-turn ends there, its sync state as it was and no file given up.
+for a later pass with their sync state as it was. The standing is read again before each
+upstream request of a checkout and in each write's commit guard, so readiness that turns
+not green during a read or a write is the same wait: a turn ends there, its sync state as
+it was and no file given up.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
-import importlib
 import logging
+import pkgutil
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -293,21 +294,12 @@ async def _census_complete() -> bool:
     return per_item_census.complete()
 
 
-def resolve(where: str) -> Any:
-    """The function a `per_item_sinks.Store.where` names, imported."""
-    module, _, path = where.partition(":")
-    target: Any = importlib.import_module(module)
-    for part in path.split("."):
-        target = getattr(target, part)
-    return target
-
-
 def present(stores: Iterable[per_item_sinks.Store]) -> bool:
     """Whether every store's function is in this build: a census that names one renamed or
     removed is no longer the build's."""
     try:
-        return all(callable(resolve(s.where)) for s in stores)
-    except (ImportError, AttributeError):
+        return all(callable(pkgutil.resolve_name(s.where)) for s in stores)
+    except (ImportError, AttributeError, ValueError):
         return False
 
 

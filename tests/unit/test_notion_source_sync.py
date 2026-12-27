@@ -1643,3 +1643,34 @@ def test_a_write_that_meets_mirror_readiness_not_green_waits_unrecorded(
     monkeypatch.setattr(source_sync_notion.native_write, "write_native", real)
     _run()
     assert _uri(world, PAGE) in world.docs
+
+
+def test_a_page_read_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected source's checkout reads its standing, and so mirror readiness, before
+    each request (`CheckedAccess.authorization`): readiness that turns not green during a
+    page's read (`connected_accounts.NotServing`, a ValidationError) is a wait, never a read
+    that failed. The turn ends with its sync state as it was and no page waiting, and the
+    next pass with readiness green writes the page."""
+    from server.knowledge.app import connected_accounts, mirror_readiness
+
+    real = notion.page_blocks
+    green = {"now": False}
+
+    async def _checked(*a: Any, **kw: Any) -> Any:
+        if not green["now"]:
+            monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+            await connected_accounts._require_serving()
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(notion, "page_blocks", _checked)
+    before = json.loads(json.dumps(world.states))
+    _run()
+    assert world.states == before and world.docs == {}
+    green["now"] = True
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+    _run()
+    assert _uri(world, PAGE) in world.docs
+    assert not _detail(world).get("file_waits")

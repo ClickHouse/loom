@@ -9,6 +9,7 @@ import functools
 import importlib
 import inspect
 import pathlib
+import pkgutil
 import textwrap
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +18,6 @@ import pytest
 
 from server.code.app import answers_cache, answers_entry
 from server.core import request_work
-from server.knowledge.app import mirror_readiness
 from server.llm.cache import CachedLLMClient
 from server.llm.client import LLMResult
 from server.operations import per_item_sinks
@@ -87,7 +87,7 @@ def _imported(tree: ast.AST) -> set[str]:
     ids=lambda s: s.name,
 )
 def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> None:
-    fn = mirror_readiness.resolve(store.where)
+    fn = pkgutil.resolve_name(store.where)
     assert callable(fn), store.where
     assert _reads_the_mark(fn), f"{store.where} writes without consulting the mirror mark"
 

@@ -1179,10 +1179,10 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
         clickhouse=clickhouse,
         notices=[SettingWarning(**n) for n in notices],
         mirror_readiness=MirrorReadiness(
-            state=readiness.state,
+            state=readiness.state.value,
             switch=mirror_readiness.asked(),
             prerequisites=[
-                MirrorPrerequisite(name=p.name, state=p.state, means=p.means)
+                MirrorPrerequisite(name=p.name, state=p.state.value, means=p.means)
                 for p in readiness.prerequisites
             ],
             summary=mirror_readiness.describe(readiness),

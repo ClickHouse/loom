@@ -585,10 +585,13 @@ async def read_page(
 ) -> PageRead | str:
     """Read one page's blocks and convert them (`convert.page_markdown_spans` with
     `layout`); else the outcome `sync.sync_item` takes (`given_up`, `waiting`, or `stop`
-    once a rate limit or a refused token ended the turn)."""
+    once a rate limit or a refused token ended the turn). Mirror readiness that the
+    checkout finds not green raises `mirror_readiness.NotServing`, the turn's wait."""
     try:
         blocks = await notion.page_blocks(token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
         content, spans, skipped = convert.page_markdown_spans(blocks, layout=layout)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the checkout read (`sync._sync_turn`)
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
     except notion.VendorError as e:
