@@ -22,7 +22,9 @@ audience cut reserves pool slots for; a page too large for any graph read throug
 coverage that does not name each namespace's path and skip; and a graph namespace that
 cannot serve read otherwise than its fallback says, through clusters no verified
 generation serves, kept off its graph by a failed read of its clusters, or answered by
-its fallback with no note of why in the request's ledger row.
+its fallback with no note of why in the request's ledger row; and a graph the documents
+default asks for read otherwise than its fallback says, or one of the default with no
+graph asked for read through its fallback.
 """
 
 from __future__ import annotations
@@ -69,17 +71,22 @@ def _method(
     *,
     fallback: methods.Fallback = "copy",
     generation: int = 0,
+    source: methods.Source = "override",
+    reason: methods.Reason | None = None,
 ) -> MethodState:
-    """A documents scope as `methods.method_from` reads it, with the deployment's default
-    fallback, `copy`, and no generation unless asked."""
+    """A documents scope as `methods.method_from` reads it, set by an admin unless
+    `source` says otherwise, with the deployment's default fallback, `copy`, and no
+    generation unless asked."""
+    if reason is None and (serving or configured) != configured:
+        reason = "not_built"
     return MethodState(
         "documents",
         "",
         configured=configured,  # type: ignore[arg-type]
         serving=serving or configured,  # type: ignore[arg-type]
         phase=phase,  # type: ignore[arg-type]
-        source="override",
-        reason=None if (serving or configured) == configured else "not_built",
+        source=source,
+        reason=reason,
         generation=generation,
         fallback=fallback,
     )
@@ -812,6 +819,39 @@ async def test_each_leg_a_graphs_fallback_answers_is_noted_with_why(
         {"b": ("exact", None), "v": (SCAN, None), "h": (SCAN, None), "e": ("exact", None)},
         ["disabled"],
     )
+
+
+async def test_a_graph_the_class_default_asks_for_reads_its_fallback(world: _World) -> None:
+    """A namespace with no `method` row whose graph the build's discovery asked for reads
+    its fallback while that graph cannot serve, as one set to `hnsw` does, and notes why;
+    one of the class default with no graph asked for takes the class's scan whatever its
+    fallback, and notes nothing."""
+    world.on("d", _method("hnsw", SCAN, "building", fallback="exact", source="default"))
+    world.on("v", _method("hnsw", SCAN, "building", generation=3, source="default"))
+    world.on(
+        "m",
+        _method(
+            "hnsw",
+            SCAN,
+            "below_minimum",
+            fallback="exact",
+            generation=3,
+            source="default",
+            reason="below_min_size",
+        ),
+    )
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        plan = await _plan(_q("d", "v", "m"))
+        vector_index_read.record(plan)
+
+    assert _paths(plan) == {
+        "d": ("exact", "building"),
+        "v": ("ivf", "building"),
+        "m": (SCAN, vi.SKIP_BELOW_MIN),
+    }
+    assert work.vector_fallback == ["building"]
 
 
 async def test_a_failed_cluster_read_skips_the_clusters_and_keeps_the_graph(

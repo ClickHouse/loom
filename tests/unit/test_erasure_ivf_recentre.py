@@ -32,6 +32,7 @@ the erasure of a user who wrote there.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -895,12 +896,13 @@ async def test_a_reverify_counts_only_the_sagas_a_build_before_the_recentre_ran(
 async def test_a_user_erasure_takes_a_graph_namespaces_clusters_build_where_the_user_wrote(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace whose method is `hnsw` keeps its clusters build in its `clusters` row,
-    since its graph build holds the `build` row. Under way there, the build's generation
-    goes with the erasure of a user who wrote a document in it, as an `ivf` build's does:
-    its training may have sampled the user's vectors. The same row of a namespace whose
-    method is no longer `hnsw` is no build, nor is a ready one, nor one where the user
-    wrote nothing."""
+    """A namespace whose graph is asked for, by its `method` row or by the class default,
+    keeps its clusters build in its `clusters` row, since its graph build holds the
+    `build` row. Under way there, the build's generation goes with the erasure of a user
+    who wrote a document in it, as an `ivf` build's does: its training may have sampled
+    the user's vectors. The same row of a namespace whose method is no longer `hnsw`, or
+    whose default graph is not asked for, is no build, nor is a ready one, nor one where
+    the user wrote nothing."""
     from server.erasure.app import saga_steps
 
     async def written(org: str, user_id: str, namespaces: list[str], **_: object) -> list[str]:
@@ -914,6 +916,8 @@ async def test_a_user_erasure_takes_a_graph_namespaces_clusters_build_where_the_
         "moved": vi.CODES_FIRST,
         "settled": vi.HNSW,
         "unwritten": vi.HNSW,
+        "asked": "",
+        "unasked": "",
     }
     clusters = {
         "graph": vi.CLUSTERING,
@@ -921,9 +925,22 @@ async def test_a_user_erasure_takes_a_graph_namespaces_clusters_build_where_the_
         "moved": vi.CLUSTERING,
         "settled": vi.READY,
         "unwritten": vi.CLUSTERING,
+        "asked": vi.CLUSTERING,
+        "unasked": vi.CLUSTERING,
     }
+    # "asked" follows the class default with the reset and graph build row the
+    # discovery wrote; "unasked" follows it with no graph asked for.
+    graph_build = {"reset": 1, "build_detail": json.dumps({"method": vi.HNSW})}
     states = [
-        vi.index_state({"org": ORG, "namespace": ns, "method": m, "build": vi.READY})
+        vi.index_state(
+            {
+                "org": ORG,
+                "namespace": ns,
+                "method": m,
+                "build": vi.READY,
+                **(graph_build if ns == "asked" else {}),
+            }
+        )
         for ns, m in methods_of.items()
     ]
     rows = [
@@ -931,4 +948,7 @@ async def test_a_user_erasure_takes_a_graph_namespaces_clusters_build_where_the_
         for ns, value in clusters.items()
     ]
 
-    assert await saga_steps._clustered_of(ORG, "bob", (states, rows)) == (["checked", "graph"], [])
+    assert await saga_steps._clustered_of(ORG, "bob", (states, rows)) == (
+        ["asked", "checked", "graph"],
+        [],
+    )

@@ -6,7 +6,10 @@ A defect these fail on: a ready graph past the scan threshold served while its c
 no verified generation, which leaves a search its graph cannot serve reading every row of
 the copy; the gate applied below the threshold, or to a class whose copy is never
 clustered; a scan's copy said to want clusters; a fallback read for another class than
-documents, or a namespace's own choice not winning over the deployment's.
+documents, or a namespace's own choice not winning over the deployment's; a graph the
+documents default asks for served past the threshold with no verified generation, or not
+read as a graph whose clusters build and fallback apply, and one of the default with no
+graph asked for read as one.
 """
 
 from __future__ import annotations
@@ -59,6 +62,37 @@ def test_a_large_graph_with_a_verified_generation_serves_its_graph() -> None:
     assert (got.serving, got.phase, got.reason) == (vi.HNSW, "ready", None)
     # The generation the fallback reads through.
     assert got.generation == 3
+
+
+def test_a_large_graph_the_class_default_asks_for_waits_for_its_clusters_too() -> None:
+    """A namespace with no `method` row whose graph the build's discovery asked for
+    (`state.SlotValues.graphs`) is held by its copy's count as one set to `hnsw` is, and
+    its graph is asked for (`MethodState.asks_graph`): its clusters build begins and a
+    search its graph cannot serve reads its fallback. One of the class default with no
+    graph asked for is scanned, and its graph is not asked for."""
+    assert settings.vector_method_default_documents == vi.HNSW
+    counted = {(NS, methods.COPY_SLOT): state.SlotVectors("m", THRESHOLD)}
+    held = {(NS, "build"): vi.READY}
+    got = methods.method_from(state.SlotValues(held, vectors=counted, graphs={NS}), NS, "documents")
+    assert (got.source, got.serving, got.phase, got.reason) == (
+        "default",
+        methods.class_scan("documents"),
+        "clustering",
+        methods.COPY_NOT_CLUSTERED,
+    )
+    assert got.asks_graph()
+    value = methods.generation_value(2, "ab12cd34")
+    served = methods.method_from(
+        state.SlotValues(
+            {**held, (NS, methods.GENERATION_SLOT): value}, vectors=counted, graphs={NS}
+        ),
+        NS,
+        "documents",
+    )
+    assert (served.serving, served.generation) == (vi.HNSW, 2) and served.asks_graph()
+    unasked = methods.method_from(state.SlotValues(held, vectors=counted), NS, "documents")
+    assert unasked.reason == "below_min_size" and not unasked.asks_graph()
+    assert methods.method_from(_graph(THRESHOLD), NS, "documents").asks_graph()
 
 
 def test_a_graph_below_the_threshold_serves_with_no_clusters() -> None:

@@ -2117,6 +2117,25 @@ async def test_a_fallback_alone_reads_the_orgs_state_once(
     assert reads == [ORG]
 
 
+async def test_a_fallback_alone_on_a_graph_of_the_class_default_waits_for_no_graph_gate(
+    world: World,
+) -> None:
+    """A set of the fallback alone on a namespace with no `method` row whose graph the
+    class default asks for writes the `fallback` row alone and waits only for the method
+    slots: it leaves the graph as it was, so it waits for no gate of a graph, as a
+    cleared override that keeps that graph does."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.row["method"] = ""
+    assert vi.index_state(world.row).asks_default_graph()
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+
+    answer = await _set_fallback("exact")
+
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    assert answer.changed and _scope(answer).fallback == "exact"
+
+
 async def test_a_method_with_a_fallback_writes_both(world: World) -> None:
     world.row["method"] = "codes_first"
     answer = await _set_fallback("exact", method=vi.HNSW)

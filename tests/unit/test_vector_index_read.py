@@ -2904,10 +2904,11 @@ async def test_a_namespace_on_the_default_reads_its_copy_whatever_generation_is_
     clock: ManualClock,
 ) -> None:
     """A namespace whose `method` row was cleared follows the documents default, `hnsw`,
-    for which no graph is built, so its scan serves it, through its copy once complete. A
-    `generation` row the method it held before left, which only the `copy` fallback of a
-    namespace set to `hnsw` reads its clusters through, leaves it read through its copy
-    all the same, never by a scan of the chunks."""
+    whose graph no build begins below the graph minimum, so its scan serves it, through
+    its copy once complete, and names `below_min_size`. A `generation` row the method it
+    held before left, which only the `copy` fallback of a namespace whose graph is asked
+    for reads its clusters through, leaves it read through its copy all the same, never
+    by a scan of the chunks."""
     _hold()
     _hold_copied("kb", method=vi.DEFAULT, generation=methods.generation_value(3, "a1b2"))
     ch = _CH(clustered=[_candidate("doc://k", 0.1, namespace="kb")])
@@ -2918,7 +2919,7 @@ async def test_a_namespace_on_the_default_reads_its_copy_whatever_generation_is_
     assert ch.kinds() == ["clustered", "keyed"]
     _sql, params, _ = ch.of("clustered")
     assert params["nss"] == ["kb"] and "cids" not in params
-    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == []
+    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == [("kb", BELOW)]
 
 
 async def test_a_short_or_failed_copy_page_scans_and_says_failed(clock: ManualClock) -> None:

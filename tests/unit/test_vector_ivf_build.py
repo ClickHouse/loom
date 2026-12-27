@@ -899,6 +899,57 @@ async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
     assert w.slot_reads == [(ivf_build._PASS_SLOTS, None)] and w.writes == []
 
 
+async def test_a_graph_the_class_default_asks_for_clusters_its_copy_too(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace with no `method` row whose graph the build's discovery asked for (a
+    reset and a graph's build row, `vi.asks_graph`) is held by its copy's count as one
+    set to `hnsw` is (`methods.clustered_enough`), so the same build clusters its copy in
+    its `clusters` row until a generation serves. One of the class default with no graph
+    asked for gets no turn, and its copy count is not read."""
+    w = world()
+    rows = BLOBS * PER_BLOB
+    graph = {"method": vi.HNSW, "reset": w.reset, "model": MODEL, "width": DIM, "rows": rows}
+    w.build = {"value": vi.READY, "detail": graph, "age_ms": 0}
+    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL, "total": rows}}
+    asked = w.state(method="")
+    assert asked.asks_graph()
+
+    async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> IndexState:
+        return w.state(method="")
+
+    async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, False
+
+    monkeypatch.setattr(index_state, "build_state", build_state)
+    monkeypatch.setattr(instances, "read_below", read_below)
+    monkeypatch.setattr(ivf_build, "get_client", lambda: None)
+    monkeypatch.setattr(
+        ivf_build, "get_embedder", lambda: SimpleNamespace(model_name=MODEL, dim=DIM)
+    )
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+
+    def now(states: list[IndexState]) -> build.AfterPass:
+        return dataclasses.replace(_after(states), started=time.monotonic())
+
+    outcomes = [await ivf_build.run_once(now([w.state(method="")]))]
+    while outcomes[-1] != {"ivf.ready": 1} and len(outcomes) < 10:
+        outcomes.append(await ivf_build.run_once(now([w.state(method="")])))
+
+    assert outcomes[-1] == {"ivf.ready": 1}
+    assert w.written("build") == [] and w.build["detail"] == graph
+    assert w.written(methods.CLUSTERS_SLOT) and w.generations_named() == [2]
+
+    w.writes.clear()
+    w.slot_reads.clear()
+    for slot in (methods.CLUSTERS_SLOT, GEN):
+        w.slots.pop(slot, None)
+    unasked = w.state(method="", build="", detail={})
+    assert not unasked.asks_graph()
+    assert await ivf_build.run_once(now([unasked])) == {}
+    assert w.writes == [] and w.slot_reads == []
+
+
 async def test_a_queued_clusters_build_takes_its_place_by_when_it_was_queued(
     world: Any,
 ) -> None:
@@ -1496,16 +1547,21 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
 async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace whose method is `hnsw` builds its clusters in its `clusters` row, which
-    no build row holds: while it clusters or is checked, it holds a build slot of its org
-    beside the build rows (`build.pass_flights`); a ready one, one of a namespace whose
-    method is another and one of an org that takes no work hold none. The plane's rows are
+    """A namespace whose graph is asked for, by its `method` row or by the class default,
+    builds its clusters in its `clusters` row, which no build row holds: while it
+    clusters or is checked, it holds a build slot of its org beside the build rows
+    (`build.pass_flights`); a ready one, one of a namespace whose method is another or
+    whose default graph is not asked for, and one of an org that takes no work hold none. The plane's rows are
     read once, by its caller, and another index's by the count."""
     from server.knowledge.app import vector_index_build
     from server.memory.app import vector_index_build as memory_build
 
-    def state(org: str, namespace: str, method: str, value: str = vi.READY) -> IndexState:
-        return IndexState(org, namespace, method, 0, 0, False, value, 0, {}, {})
+    def state(
+        org: str, namespace: str, method: str, value: str = vi.READY, *, asked: bool = False
+    ) -> IndexState:
+        # `asked`: no `method` row, and the reset and graph build row the discovery wrote.
+        detail = {"method": vi.HNSW} if asked else {}
+        return IndexState(org, namespace, method, 0, int(asked), False, value, 0, detail, {})
 
     states = [
         state(ORG, "a", vi.HNSW),
@@ -1513,6 +1569,8 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
         state(ORG, "c", vi.IVF),
         state("globex", "d", vi.HNSW),
         state("initech", "e", vi.HNSW, vi.BUILDING),
+        state("hooli", "f", "", asked=True),
+        state("hooli", "g", ""),
     ]
     rows = {
         (ORG, "a"): vi.CLUSTERING,
@@ -1520,6 +1578,8 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
         (ORG, "c"): vi.VERIFYING,
         ("globex", "d"): vi.VERIFYING,
         ("initech", "e"): vi.VERIFYING,
+        ("hooli", "f"): vi.CLUSTERING,
+        ("hooli", "g"): vi.CLUSTERING,
     }
     read: list[list[str]] = []
 
@@ -1537,14 +1597,16 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     flights = await build.pass_flights(plane, states, {}, ["globex"], clusters)
 
     assert read == [[methods.CLUSTERS_SLOT]]
-    # acme's clustering graph and initech's graph build, then initech's clusters check
-    assert flights == budget.Flights(3, Counter({ORG: 1, "initech": 2}))
+    # acme's clustering graph and initech's graph build, then initech's clusters check,
+    # and the clusters of hooli's graph the class default asks for
+    held = budget.Flights(4, Counter({ORG: 1, "initech": 2, "hooli": 1}))
+    assert flights == held
     # The memory plane's pass reads the documents' rows itself, as another index's.
     read.clear()
     others = {plane.spec: states}
     flights = await build.pass_flights(memory_build.MEMORY, [], others, ["globex"], [])
     assert read == [[methods.CLUSTERS_SLOT]]
-    assert flights == budget.Flights(3, Counter({ORG: 1, "initech": 2}))
+    assert flights == held
     # with no namespace whose method is `hnsw`, nothing is read
     read.clear()
     ivf_only = [state(ORG, "c", vi.IVF)]
