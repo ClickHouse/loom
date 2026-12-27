@@ -12,13 +12,15 @@
  * version that adds terms and counting a seed relation the namespace stores no row of but
  * not an org term it inherits, the list's loading, failure and absent states, a plan or an
  * apply a server without starters refused, a viewer's preview, and the status line's
- * sentence, which under Pending counts a seed relation as accepted. Cancel, Close, the
- * pickers and the ticks are disabled and Escape waits through a running Add, and at the
- * org scope the reach stands above the table, Add confirms with the reach of the ticked
- * terms first, the status line says while that reach is read, a failed reach plan is said
- * as a read that added nothing, no confirm opens once the dialog has gone, and every
- * sentence names the scope as "org acme".
+ * sentence, which under Pending counts a seed relation as accepted. The pickers and the
+ * ticks are disabled through a running Add, and Cancel, Close and Escape once its terms are
+ * sent, and at the org scope the reach stands above the table, Add confirms with the reach
+ * of the ticked terms first, the status line says while that reach is read, a failed reach
+ * plan is said as a read that added nothing, Cancel, Close and Escape close the dialog
+ * while that reach is read, which ends the read and opens no confirm, and every sentence
+ * names the scope as "org acme".
  */
+import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -631,9 +633,10 @@ describe("StarterDialog", () => {
   describe("at the org scope", () => {
     // Fails when an org Add writes before the admin saw where it reaches, when the confirm
     // takes the reach of the whole plan, which counts an unticked term, when Add is not busy
-    // and the dialog's status line does not say so while that reach is read, when the line
-    // keeps saying it once the reach is read, when Cancel there writes or leaves the focus
-    // off Add, or when the apply sends another plan's `expect` than the table's.
+    // and the dialog's status line does not say so while that reach is read, when Cancel or
+    // Close cannot close the dialog then, when the line keeps saying it once the reach is
+    // read, when Cancel there writes or leaves the focus off Add, or when the apply sends
+    // another plan's `expect` than the table's.
     it("shows the reach above the table and confirms with the reach of the ticked terms before the apply", async () => {
       vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
       const planned = plan(
@@ -667,7 +670,8 @@ describe("StarterDialog", () => {
       ]);
       expect(add).toHaveAttribute("aria-busy", "true");
       expect(add).toHaveFocus();
-      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
       const summary = screen.getByText("Checking where the terms reach…");
       expect(summary).toHaveAttribute("role", "status");
       expect(screen.getByRole("dialog", { name: "Add starter vocabulary" })).toContainElement(summary);
@@ -744,32 +748,49 @@ describe("StarterDialog", () => {
       ]);
     });
 
-    // Fails when a reach plan still running as the dialog goes opens its confirm over the
-    // page that replaced the dialog.
-    it("asks nothing once the dialog has gone while the reach was read", async () => {
-      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
-      const planned = plan([row("service", "add")], { reach: REACH });
-      let reached: (p: OntologyPlan) => void = () => {};
-      vi.mocked(planOntology).mockImplementation((_at, r) =>
-        r.only ? new Promise((resolve) => (reached = resolve)) : Promise.resolve(planned),
-      );
-      const dialog = (open: boolean) => (
-        <>
-          {open && <StarterDialog scope={ORG} entries={[]} applyReason={null} onApplied={vi.fn()} onClose={vi.fn()} />}
-          <ConfirmDialog.ConfirmViewport />
-        </>
-      );
-      const { rerender } = render(dialog(true));
-      await pick(/^Engineering/);
-      await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
-      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
-      const signal = vi.mocked(planOntology).mock.calls[1][2]?.signal;
-      rerender(dialog(false));
-      expect(signal?.aborted).toBe(true);
-      await act(async () => reached(planned));
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(applyOntology).not.toHaveBeenCalled();
-    });
+    // Fails when Cancel, Close or Escape cannot close the dialog while the reach of an org
+    // Add is read, which writes nothing, or when that read keeps running, or opens its
+    // confirm over the page, once the dialog has gone.
+    it.each(["Cancel", "Close", "Escape"])(
+      "closes on %s while the reach is read, ending that read and asking nothing",
+      async (how) => {
+        vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+        const planned = plan([row("service", "add")], { reach: REACH });
+        let reached: (p: OntologyPlan) => void = () => {};
+        vi.mocked(planOntology).mockImplementation((_at, r) =>
+          r.only ? new Promise((resolve) => (reached = resolve)) : Promise.resolve(planned),
+        );
+        function Page() {
+          const [open, setOpen] = useState(true);
+          return (
+            <>
+              {open && (
+                <StarterDialog
+                  scope={ORG}
+                  entries={[]}
+                  applyReason={null}
+                  onApplied={vi.fn()}
+                  onClose={() => setOpen(false)}
+                />
+              )}
+              <ConfirmDialog.ConfirmViewport />
+            </>
+          );
+        }
+        render(<Page />);
+        await pick(/^Engineering/);
+        await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+        await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
+        const signal = vi.mocked(planOntology).mock.calls[1][2]?.signal;
+        if (how === "Escape") await userEvent.keyboard("{Escape}");
+        else await userEvent.click(screen.getByRole("button", { name: how }));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(signal?.aborted).toBe(true);
+        await act(async () => reached(planned));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(applyOntology).not.toHaveBeenCalled();
+      },
+    );
 
     // Fails when a sentence names the org scope by its reserved namespace.
     it("names the scope as org acme, never by its reserved namespace", async () => {

@@ -1,4 +1,4 @@
-import { requestSignal } from "../../api";
+import { withRequestBound } from "../../api";
 import { type PlanRequest, planOntology, type Reach } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { docsCount, docsText } from "../../lib/docsText";
@@ -40,8 +40,9 @@ export function confirmBulkReach(starter: string, n: number, reach: Reach | null
  *  review shows, which also counts unticked terms and terms kept as Loom's. Answers whether
  *  to apply the `n` changes; a failed plan throws, and nothing is asked. `signal`, aborted
  *  as the dialog goes, stops the plan and dismisses the confirm, so none opens over another
- *  page; the plan still ends after 60 s, as every read does, since the dialog cannot close
- *  while it runs. `checking` is told when the plan starts and when it ends. */
+ *  page; the plan still ends after 60 s, as every read does, so a stalled one does not keep
+ *  the primary busy and the dialog's controls held. `checking` is told when the plan starts
+ *  and when it ends. */
 export async function confirmApplyReach(
   what: "file" | "starter",
   n: number,
@@ -51,7 +52,7 @@ export async function confirmApplyReach(
   checking: (on: boolean) => void,
 ): Promise<boolean> {
   checking(true);
-  const { reach } = await planOntology(scope, request, { signal: requestSignal(signal) }).finally(() =>
+  const { reach } = await planOntology(scope, request, { signal: withRequestBound(signal) }).finally(() =>
     checking(false),
   );
   const [title, label] =

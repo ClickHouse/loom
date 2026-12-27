@@ -600,9 +600,10 @@ function withBound(ms: number, signal?: AbortSignal): AbortSignal {
 }
 /** The long bound, which the caller's own signal can still cancel sooner. */
 export const longSignal = (signal?: AbortSignal): AbortSignal => withBound(LONG_CALL_MS, signal);
-/** The 60 s bound kept beside the caller's own signal, which `boundedSignal` drops: for a
- *  read the caller cancels sooner, as its view goes, and that must still end on its own. */
-export const requestSignal = (signal?: AbortSignal): AbortSignal => withBound(REQUEST_TIMEOUT_MS, signal);
+/** The caller's signal with the 60 s bound kept beside it, where `boundedSignal` drops the
+ *  bound: for a read the caller cancels sooner, as its view goes, and that must still end on
+ *  its own. */
+export const withRequestBound = (signal?: AbortSignal): AbortSignal => withBound(REQUEST_TIMEOUT_MS, signal);
 export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   if (signal) return signal;
   try {

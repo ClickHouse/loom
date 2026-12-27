@@ -86,9 +86,9 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * every plan that retires more terms than the one before asks with the count, and a no
  * unticks Prune. At the org scope Apply, busy meanwhile, plans what it sends, the status
  * line saying so, and first confirms with where that reaches; a failed plan of that reach
- * says nothing was applied.
- * While an apply runs, Cancel, Close and every control that changes what it sends are
- * disabled and Escape waits for its answer, so the page always says it.
+ * says nothing was applied, and closing the dialog meanwhile aborts it. While an apply runs,
+ * every control that changes what it sends is disabled; once it is sent, Cancel and Close
+ * are too and Escape does nothing until it answers, so the page always says it.
  */
 export function ApplyFileDialog({
   scope,
@@ -300,12 +300,15 @@ export function ApplyFileDialog({
   const fault = documentFault(planError);
   const faulty = fault?.inBase ? base : file;
   const busyFor = fileBusySeconds(applyError?.err);
+  // Cancel, Close and Escape wait for the apply, not for the reach read before it: that read
+  // writes nothing, and closing the dialog aborts it (`gone`).
+  const holdOpen = busy && !checking;
 
   return (
     <Modal
       open
       onOpenChange={(v) => !v && onClose()}
-      closeDisabled={busy}
+      closeDisabled={holdOpen}
       title={docsText("ui.structure.review.title")}
       className="w-full max-w-[960px]"
     >
@@ -504,7 +507,7 @@ export function ApplyFileDialog({
             {docsText("ui.structure.review.skip_refused")}
           </BusyButton>
         )}
-        <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
+        <Button type="secondary" htmlType="button" disabled={holdOpen} onClick={onClose}>
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (

@@ -119,8 +119,9 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, wh
  * terms the namespace neither stores nor inherits from its org says so, from the listed
  * terms' sources, with no call. At the org scope Add, busy meanwhile, plans the ticked
  * terms, the status line saying so, and first confirms with where they reach; a failed plan
- * of that reach says nothing was added. While an apply runs, Cancel, Close, the pickers and
- * the ticks are disabled and Escape waits for its answer, so the page always says it. A
+ * of that reach says nothing was added, and closing the dialog meanwhile aborts it. While
+ * Add runs, the pickers and the ticks are disabled; once the terms are sent, Cancel and
+ * Close are too and Escape does nothing until Add answers, so the page always says it. A
  * viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
@@ -285,13 +286,16 @@ export function StarterDialog({
     // Any failure, a lost connection included: on a read the line never says a write may have landed.
     return errorLine(err, { read });
   };
+  // Cancel, Close and Escape wait for the apply, not for the reach read before it: that read
+  // writes nothing, and closing the dialog aborts it (`gone`).
+  const holdOpen = busy && !checking;
   const unsupported = <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />;
 
   return (
     <Modal
       open
       onOpenChange={(v) => !v && onClose()}
-      closeDisabled={busy}
+      closeDisabled={holdOpen}
       title={docsText("ui.structure.starter.title")}
       className="w-full max-w-[960px]"
     >
@@ -418,7 +422,7 @@ export function StarterDialog({
             {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
-        <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
+        <Button type="secondary" htmlType="button" disabled={holdOpen} onClick={onClose}>
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (
