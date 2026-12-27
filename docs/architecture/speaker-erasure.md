@@ -2091,7 +2091,7 @@ census passed with the receipts left. Until then `erasure.request` answers 503
 `OVERLOADED`, reason `rollout_incomplete`, with the message `machines.ROLLOUT_INCOMPLETE`
 and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 747). The
 citation credits the step also deletes need no gate of their own: none is written while a
-replica below their migration serves (`473_citation_credits.sql`). A non-empty
+replica below their migration serves (`474_citation_credits.sql`). A non-empty
 `reference` is written
 only once every live replica runs migration 261, which stores it; until then the request
 answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
