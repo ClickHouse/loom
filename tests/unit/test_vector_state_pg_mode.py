@@ -93,7 +93,8 @@ async def _every_statement(spec: vi.IndexSpec) -> None:
     await index_state.fill_wait_seconds(spec, ORG, ["a"])
     await index_state.fill_wait_seconds(spec, ORG, None)
     await index_state.build_states(spec)
-    await index_state.build_state(spec, ORG, "a")
+    # A spec with scopes builds each scope, and no unit is the namespace-wide one.
+    await index_state.build_state(spec, ORG, "a", spec.scopes[0] if spec.scopes else "")
     await index_state.org_build_states(spec, ORG)
     await index_state.state_rows(spec, ORG, fresh=True)
 

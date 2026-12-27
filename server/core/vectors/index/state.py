@@ -999,7 +999,10 @@ async def build_state(
     spec: IndexSpec, org: str, namespace: str, scope: str = "", *, ch: _CHClient | None = None
 ) -> IndexState:
     """What the state table holds for one build unit now, the namespace or its `scope`;
-    every slot empty when it holds no row of it."""
+    every slot empty when it holds no row of it. A scope that is no build unit of a spec
+    with scopes, the namespace-wide '' included, is refused: no build reads its rows."""
+    if spec.scopes and scope not in spec.scopes:
+        raise ValueError(f"{spec.index_name} has no build unit of scope {scope!r}")
     if in_postgres(spec):
         return await pg_state.build_state(org, namespace)
     units = await namespace_units(spec, org, namespace, ch=ch)

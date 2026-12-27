@@ -4,4 +4,6 @@
 -- whole, both scopes' partitions under the namespace's `build` row, and reads no row of a
 -- scope's own build. This number is the memory index's migration and staging gate: no
 -- scope's build begins, moves on, is turned off or swept while a process below it is
--- live, and `memory.hnsw` for one scope is refused until every live process runs it.
+-- live, and every memory set of a method answers 503 `rollout_incomplete` until every
+-- live process runs it: an older build would keep serving the graph of a scope set to
+-- a scan.

@@ -41,7 +41,8 @@ KEY_LEG_MIGRATION: Final = 450
 # namespace whole under the namespace's `build` row, which no scope's build reads, so it
 # is the index's migration and its staging gate: no scope's build begins, moves on, is
 # turned off or swept while one is live, and the first pass after it builds each scope's
-# graph from its own rows. A memory set that queues a graph waits for it too. While one
+# graph from its own rows. Every memory set of a method waits for it too, a scan as a
+# graph: such a process would keep serving the graph of a scope set to a scan. While one
 # is live, a write also copies its rows into the graph that process serves, and the
 # budget counts that graph (`IndexSpec.scopes_migration`).
 # tests/unit/test_schema_baseline.py ties it to the file.

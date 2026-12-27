@@ -156,7 +156,7 @@ class IndexSpec:
             raise ValueError(f"{self.index_table}: only one build unit with its own slots follows")
         # A scope's build state reads no graph slot (`state.build_state_sql`): an index
         # built per scope has one graph table.
-        if self.scopes and self.tables_migration:
+        if self.scopes and len(self.tables) > 1:
             raise ValueError(f"{self.index_table}: an index built per scope has one graph table")
 
     def slot(self, kind: str) -> str:
@@ -1197,27 +1197,14 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def unit_methods(rows: Iterable[Mapping[str, Any]], spec: IndexSpec) -> dict[tuple[str, str], str]:
-    """The method each build unit, (namespace, scope), reads from an org's state rows
-    (the newest row of each slot, as a `FINAL` read returns them): a scope's own
-    `method` row unless it is empty, else the namespace's. Of a spec that names no scope
-    (`IndexSpec.scopes`), a namespace is one unit of scope '', whose method is the
-    namespace's, or `follows_method` of the scopes it follows (`IndexSpec.follows`)."""
-    values = {
-        (str(r.get("namespace")), str(r.get("slot"))): str(r.get("value") or "") for r in rows
-    }
-    return {
-        (ns, scope): _unit_method(spec, values, ns, scope)
-        for ns in {ns for ns, _ in values}
-        for scope in spec.scopes or ("",)
-    }
-
-
 def _unit_method(
     spec: IndexSpec | None, values: Mapping[tuple[str, str], str], ns: str, scope: str
 ) -> str:
-    """The method of the build unit (`ns`, `scope`) from the values of `method` rows by
-    (namespace, slot) (`unit_methods`); of `spec` None, the namespace's."""
+    """The method of the build unit (`ns`, `scope`) from the values of an org's `method`
+    rows by (namespace, slot): a scope's own `method` row unless it is empty, else the
+    namespace's. Of a spec that names no scope (`IndexSpec.scopes`), a namespace is one
+    unit of scope '', whose method is the namespace's, or `follows_method` of the scopes
+    it follows (`IndexSpec.follows`); of `spec` None, the namespace's."""
     bare = values.get((ns, METHOD), "")
     if spec is not None and spec.follows:
         return follows_method(
@@ -1242,7 +1229,7 @@ def follows_method(methods: Sequence[str]) -> str:
 def asks_clusters(spec: IndexSpec, values: Mapping[tuple[str, str], str], ns: str) -> bool:
     """Whether a namespace's `ivf` build of `spec`'s coded copy is asked for, from the
     values of an org's `method` rows by (namespace, slot): a build unit of it reads `ivf`
-    (`unit_methods`), any scope of a spec with scopes, whose one copy holds every
+    (`_unit_method`), any scope of a spec with scopes, whose one copy holds every
     scope's rows (`methods.build_scope`). A scope whose `ivf` is the class default reads
     no row that says so, and takes no build."""
     return any(_unit_method(spec, values, ns, scope) == IVF for scope in spec.scopes or ("",))
@@ -1281,7 +1268,7 @@ class _Asked:
     """What says whether each build unit's graph is asked for (`asks_graph`), and which
     namespaces' `build` rows keep a graph serving (`keeps_old_graph`), gathered from an
     org's state rows (the newest row of each slot, as a `FINAL` read returns them). A
-    unit, (namespace, scope), reads its method (`unit_methods`), the newer of the
+    unit, (namespace, scope), reads its method (`_unit_method`), the newer of the
     namespace's `reset` and its own, and its own `build` row (`unit_slot`); of `spec`
     None, a namespace is one unit of scope '' under the bare slots. Of a spec with
     scopes, the namespace-wide `build` row keeps a graph serving too: the whole build's

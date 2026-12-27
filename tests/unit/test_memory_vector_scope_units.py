@@ -12,11 +12,12 @@ a fill wait or a graph sum that misses a scope's build, a scope's drop that wait
 the fills of the namespace's `ivf` build, a graph sum that reads the build's ages or the
 whole builds while none is live, a budget or a pass's builds in flight that leave out
 that process's graphs and builds while one is live or count them once none is, a build
-statement that reads or drops the other scope's partitions, a store for a scope no unit
-builds, a spec built per scope whose state is Postgres's, a pass that turns a unit off
-or sweeps while such a process is live, a namespace-wide `build` row kept once none is,
-a scope's slot named apart from the methods' name of it, and a purge request left
-unwritten for a namespace whose only `method` row is a scope's.
+statement that reads or drops the other scope's partitions, a store or a build state
+for a scope no unit builds, a spec built per scope whose state is Postgres's or that
+spans graph tables, a pass that turns a unit off or sweeps while such a process is
+live, a namespace-wide `build` row kept once none is, a scope's slot named apart from
+the methods' name of it, and a purge request left unwritten for a namespace whose only
+`method` row is a scope's.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec
 from server.erasure.store import steps_index_vectors
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import vector_index as repo
@@ -56,9 +58,10 @@ def _row(ns: str, slot: str, value: str, detail: str = "{}") -> dict[str, Any]:
 
 
 def test_a_scope_reads_its_own_method_else_the_namespaces_and_its_own_build_alone() -> None:
-    """A scope's own row wins; an empty one or none falls back to the namespace's. Index
-    rows go to a scope whose method is `hnsw` and whose own `build` row names a model and
-    a width; the namespace-wide `build` row names none for either scope."""
+    """A scope's own row wins; an empty one or none falls back to the namespace's, for its
+    search (`methods.method_from`). Index rows go to a scope whose method is `hnsw` and
+    whose own `build` row names a model and a width; the namespace-wide `build` row names
+    none for either scope."""
     rows = [
         _row("n", vi.METHOD, "exact"),
         _row("n", _slot(vi.METHOD, PRIVATE), vi.HNSW),
@@ -69,7 +72,13 @@ def test_a_scope_reads_its_own_method_else_the_namespaces_and_its_own_build_alon
         _row("e", _slot(vi.METHOD, SHARED), ""),
         _row("e", vi.METHOD, vi.HNSW),
     ]
-    assert vi.unit_methods(rows, MEMORY_INDEX) == {
+    values = index_state.SlotValues.of_rows(rows, MEMORY_INDEX)
+    configured = {
+        (ns, scope): methods.method_from(values, ns, "memory", scope).configured
+        for ns in ("n", "m", "e")
+        for scope in (PRIVATE, SHARED)
+    }
+    assert configured == {
         ("n", PRIVATE): vi.HNSW,
         ("n", SHARED): "exact",
         ("m", PRIVATE): vi.HNSW,
@@ -87,13 +96,10 @@ def test_a_scope_reads_its_own_method_else_the_namespaces_and_its_own_build_alon
         ("m", SHARED): ("m", 4),
     }
     assert vi.indexed_namespaces(rows, MEMORY_INDEX) == {"n", "m", "e"}
-    # A spec with no scopes is one unit a namespace, under the bare slots.
+    # A spec with no scopes is one unit a namespace, under the bare slots: its method is
+    # the namespace's row alone.
     whole = replace(MEMORY_INDEX, scopes=(), scope_class="")
-    assert vi.unit_methods(rows, whole) == {
-        ("n", ""): "exact",
-        ("m", ""): vi.HNSW,
-        ("e", ""): vi.HNSW,
-    }
+    assert vi.graphs_of(rows, whole).asked == {"m", "e"}
     assert vi.build_targets(rows, whole) == {("m", ""): ("m", 4)}
 
 
@@ -422,6 +428,34 @@ def test_only_a_scope_has_a_memory_store_and_no_scope_has_postgres_state() -> No
             memory_build.MEMORY.store_of(scope)
     with pytest.raises(ValueError, match="no Postgres state"):
         replace(MEMORY_INDEX, state_in_postgres=True)
+    # A scope's build state reads no graph slot: a spec with scopes has one graph table.
+    documents = replace(DOCUMENT_INDEX, state_in_postgres=False)
+    assert len(documents.tables) > 1
+    with pytest.raises(ValueError, match="one graph table"):
+        replace(documents, scopes=(PRIVATE,), scope_class="documents")
+
+
+async def test_the_build_state_of_a_scope_no_unit_builds_is_refused() -> None:
+    """A spec with scopes reads the build state of each of its scopes; the namespace-wide
+    scope and `chunks`, which no unit of it builds, are refused before any read, as their
+    stores are: an empty state of theirs would read as a unit with nothing built."""
+    sent: list[dict[str, Any]] = []
+
+    class Units:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            sent.append(dict(params or {}))
+            return [{"org": "o", "namespace": "n", "scope": SHARED, "method": vi.HNSW}]
+
+    ch: Any = Units()
+    shared = await index_state.build_state(MEMORY_INDEX, "o", "n", SHARED, ch=ch)
+    private = await index_state.build_state(MEMORY_INDEX, "o", "n", PRIVATE, ch=ch)
+    assert (shared.scope, shared.method) == (SHARED, vi.HNSW)
+    assert (private.scope, private.method) == (PRIVATE, "")
+    assert sent == [{"org": "o", "ns": "n"}] * 2
+    for scope in ("", "chunks"):
+        with pytest.raises(ValueError, match="no build unit"):
+            await index_state.build_state(MEMORY_INDEX, "o", "n", scope, ch=ch)
+    assert len(sent) == 2
 
 
 async def test_a_scopes_build_drops_its_own_partitions_alone() -> None:
@@ -543,8 +577,8 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def none_indexed() -> dict[tuple[str, str], bool]:
-        return {}
+    async def none_indexed() -> list[tuple[str, str, str, bool]]:
+        return []
 
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "read_slots", read_slots)

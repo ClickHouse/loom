@@ -461,5 +461,6 @@ async def test_a_user_erasure_deletes_the_memory_copies_and_centroids_it_reaches
         for scope in ("", CHUNKS_SCOPE):
             held = await vector_centroids.latest_generation(org, namespace, "memory", scope)
             assert held == kept, (namespace, scope)
-        state = await index_state.build_state(MEMORY_INDEX, org, namespace)
+        # The namespace's `ivf` build reads the namespace-wide reset the step wrote.
+        state = await index_state.copy_state(MEMORY_INDEX, org, namespace)
         assert (state.reset > 0, state.reset_pending) == (not kept, False), namespace
