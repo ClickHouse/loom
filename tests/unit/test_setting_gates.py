@@ -64,7 +64,7 @@ GATED = [
     pytest.param(MEMORY_METHOD_DEFAULT_SETTING, "hnsw", KEY_LEG_MIGRATION, id="memory-hnsw"),
     *(
         pytest.param(name, limit, LIMITS_MIGRATION, id=f"{name}-{limit}")
-        for name in PER_ITEM_DEFAULT_SETTINGS.values()
+        for name in PER_ITEM_DEFAULT_SETTINGS
         for limit in ("people", "off")
     ),
 ]
@@ -199,8 +199,8 @@ async def test_a_gated_value_saves_once_every_process_runs_its_release(
         (MEMORY_METHOD_DEFAULT_SETTING, None, True),
         (ALLOWLIST, "api.example.com", False),
         ("http_client_timeout_s", 30, False),
-        *((name, "any", False) for name in PER_ITEM_DEFAULT_SETTINGS.values()),
-        *((name, None, True) for name in PER_ITEM_DEFAULT_SETTINGS.values()),
+        *((name, "any", False) for name in PER_ITEM_DEFAULT_SETTINGS),
+        *((name, None, True) for name in PER_ITEM_DEFAULT_SETTINGS),
     ],
 )
 async def test_what_an_older_process_handles_alike_needs_no_read(

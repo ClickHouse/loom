@@ -988,13 +988,19 @@ async def test_a_dashboard_session_is_never_clamped(world, monkeypatch):
     read.assert_not_awaited()
 
 
-async def test_a_failed_limits_read_serves_no_copy(world, monkeypatch):
+async def test_a_failed_limits_read_serves_no_copy_and_names_no_count(world, monkeypatch):
+    """Fails when a read that never learned which collections a limit refuses answers a
+    count of 0, which would read as exact."""
     _limits(monkeypatch, RuntimeError("private row"))
     degradations.begin()
     with per_item_scope.bound(_clamped()):
-        plan = await app.prepare("acme", ["docs"])
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
         assert await plan.check([candidate()], chunks=True) == []
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
     assert plan.unread and degradations.current() == ["knowledge: mirror_unread"]
+    assert entry is not None and entry.left_out is None
 
 
 async def test_a_refused_collections_stale_sources_are_dropped(world, monkeypatch):

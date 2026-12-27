@@ -36,7 +36,7 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     PER_ITEM_MIGRATION,
 )
-from server.core.per_item_scope import LIMIT_NAMES, LIMITS, LIMITS_MIGRATION
+from server.core.per_item_scope import LIMIT_NAMES, LIMIT_ORDER, LIMITS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -292,7 +292,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
             "rank",
             "namespace",
             "collection.settings_set",
-            order=LIMITS,
+            order=LIMIT_ORDER,
             resolved=("",),
             default="",
             since=LIMITS_MIGRATION,
@@ -716,10 +716,10 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     # stored, so a lower one refuses more writes.
     "kept_label_max_items": FieldRule("limit", "deployment", _SETTINGS_REDO, default=4_096),
     "knowledge_recall_per_item_default": FieldRule(
-        "rank", "deployment", _SETTINGS_REDO, order=LIMITS, default="any"
+        "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
     "knowledge_bulk_per_item_default": FieldRule(
-        "rank", "deployment", _SETTINGS_REDO, order=LIMITS, default="any"
+        "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
 }
 

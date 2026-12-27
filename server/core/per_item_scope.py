@@ -70,14 +70,14 @@ LIMIT_NAMES: Final = (RECALL_LIMIT, BULK_LIMIT)
 FIELD: Final = "include_per_item"
 
 # What a limit lets a clamped read serve: every caller, a person's own calls only (a
-# sign-in, a token that reads as its creator, a delegated call), or no caller. A clamp never
-# binds a person's dashboard session, which `admits` lets through all the same.
+# sign-in, a personal token, or a root token that acts for nobody else), or no caller. A
+# clamp never binds a person's dashboard session, which `admits` lets through all the same.
 Limit = Literal["any", "people", "off"]
 LIMIT_ANY: Final = "any"
 LIMIT_PEOPLE: Final = "people"
 LIMIT_OFF: Final = "off"
-# Least access first.
-LIMITS: Final[tuple[Limit, ...]] = (LIMIT_OFF, LIMIT_PEOPLE, LIMIT_ANY)
+# The values a limit takes, least access first.
+LIMIT_ORDER: Final[tuple[Limit, ...]] = (LIMIT_OFF, LIMIT_PEOPLE, LIMIT_ANY)
 # A collection's own limit as stored and served: '' when it sets none, so the deployment's
 # default applies.
 StoredLimit = Literal["", "any", "people", "off"]
@@ -202,7 +202,7 @@ def served_limit(stored: object) -> StoredLimit:
     build does not know, so an unread word never serves more."""
     if stored == "":
         return ""
-    return next((limit for limit in LIMITS if limit == stored), LIMIT_OFF)
+    return stored if stored in LIMIT_ORDER else LIMIT_OFF
 
 
 def limit_of(stored: object, default: Limit) -> Limit:

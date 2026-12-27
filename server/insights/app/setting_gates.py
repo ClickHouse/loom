@@ -91,7 +91,7 @@ FLEET_GATED: dict[str, Gate] = {
     # narrower default would bind only part of the fleet.
     **{
         name: Gate(lambda: per_item_scope.LIMITS_MIGRATION, lambda limit: limit == "any")
-        for name in PER_ITEM_DEFAULT_SETTINGS.values()
+        for name in PER_ITEM_DEFAULT_SETTINGS
     },
     # A process before the memory key leg's migration has no `hnsw` in its field, so it
     # ignores the override and keeps its own default: one started with `exact` would scan
