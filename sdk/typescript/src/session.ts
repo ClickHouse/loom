@@ -20,10 +20,11 @@
  * scope plus the transcript tail — the system prompt and the recent turns.
  *
  * `resume()` and `history()` send the client's `automaticPerItem` with the pack and the
- * transcript reads (`per-item.ts`): a row or turn that carries per-item content, one Loom
- * kept or labelled, comes back only at `true`. A flush kept outside the namespace, or
- * under another user than the session names, where `resume()` does not read it back,
- * warns with a `LoomKeptWriteWarning`.
+ * transcript reads (`per-item.ts`): a memory row of the pack that carries per-item
+ * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
+ * client's token wrote it; a transcript turn that carries it comes back only at `true`. A
+ * flush kept outside the namespace, or under another user than the session names, where
+ * `resume()` does not read it back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
