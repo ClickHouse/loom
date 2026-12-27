@@ -24,7 +24,7 @@ GRACE = timedelta(days=14)
 SHARED = {"agent": "*", "user_id": "-", "session_id": "-"}
 EXPIRY = "Team review"
 # The server excludes these rows even when their value and ID have not changed.
-JUDGED_ALONE = frozenset({"requirement", "hypothesis", "experiment", "definition"})
+JUDGED_ALONE = frozenset({"requirement", "hypothesis", "experiment", "definition", "proven_query"})
 RESERVED_TAGS = {
     "kind-status:": "has a tracked status",
     "kind-status-by:": "has a tracked status",
