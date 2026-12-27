@@ -629,8 +629,11 @@ many `main()` functions in a test tree stay distinct.
 A Rust method keeps its type-qualified name. A method in a trait implementation
 also carries the trait and receiver types in its signature, including type
 arguments and references. This distinguishes methods such as `Display::fmt`
-and `Debug::fmt` on one type. When the two types and their separator exceed
-192 characters, the signature uses a digest of that text to bound its size.
+and `Debug::fmt` on one type. The implementation comes before the method
+parameters so default stripping cannot hide it. The parser uses a digest
+when the type text and its separator exceed 192 characters or contain an
+assignment, a double quote, an exclamation mark or an opening brace. This
+keeps associated type bindings and literal values distinct.
 For existing indexes, run `loom code backfill --paths-file` on the affected
 Rust files and their callers. Include the second edge pass so callers see all
 the updated definitions.

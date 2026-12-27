@@ -134,6 +134,38 @@ impl Take<A> for &Holder<One> { fn take(self) {} }
     assert len({s.id for s in methods}) == len(methods) == 4
 
 
+def test_trait_identity_preserves_associated_types_and_const_values() -> None:
+    # The shared signature normalizer strips defaults and collapses whitespace.
+    source = b"""
+fn one() {}
+fn two() {}
+impl Show for View<Box<dyn Iterator<Item = u8>>> { fn render(&self) { one(); } }
+impl Show for View<Box<dyn Iterator<Item = u16>>> { fn render(&self) { two(); } }
+impl Show for View<[u8; { "a b".len() }]> { fn render(&self) {} }
+impl Show for View<[u8; { "a  b".len() }]> { fn render(&self) {} }
+"""
+    pf = parse_rust("src/lib.rs", source)
+    methods = [s for s in pf.symbols if s.name == "render"]
+    assert {s.qualified_name for s in methods} == {"crate::View::render"}
+    assert len({s.id for s in methods}) == len(methods) == 4
+    edges, _ = extract_edges_and_misses(pf, {}, None)
+    assert {(e.from_symbol_id, e.to_qualified_name) for e in edges if e.edge_kind == "calls"} == {
+        (methods[0].id, "crate::one"),
+        (methods[1].id, "crate::two"),
+    }
+
+
+def test_const_parameter_cannot_hide_the_trait_from_the_method_id() -> None:
+    # An equals sign before a comparison can consume the rest of a normalized signature.
+    source = b"""
+impl Read for View { fn open(&self, _: [u8; { let x = 1 < 2; x as usize }]) {} }
+impl Write for View { fn open(&self, _: [u8; { let x = 1 < 2; x as usize }]) {} }
+"""
+    first, second = [s for s in parse_rust("src/lib.rs", source).symbols if s.name == "open"]
+    assert first.qualified_name == second.qualified_name
+    assert first.id != second.id
+
+
 def test_long_trait_arguments_have_a_bounded_identity_per_method() -> None:
     args = "VeryLong" * 500
     source = "\n".join(

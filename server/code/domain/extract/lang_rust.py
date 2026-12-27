@@ -149,10 +149,12 @@ def _trait_signature(trait: Any, receiver: Any, source: bytes) -> str:
     if trait is None or receiver is None:
         return ""
     owner = f"{node_text(trait, source)} for {node_text(receiver, source)}"
-    # A large generic argument list must not multiply by the method count.
-    if len(owner) > _MAX_IMPL_OWNER:
+    # Bound copies per method. The signature normalizer also drops associated
+    # type bindings as defaults and can alter literal or macro arguments.
+    if len(owner) > _MAX_IMPL_OWNER or any(c in owner for c in '="!{'):
         owner = "#" + hashlib.sha256(owner.encode()).hexdigest()
-    return f" [impl {owner}]"
+    # Keep the owner before any '=' in the method's own const expressions.
+    return f"[impl {owner}] "
 
 
 def _signature(fn: Any, source: bytes) -> str:
@@ -213,13 +215,13 @@ class _Walker:
         name = node_text(name_node, self.source) if name_node is not None else ""
         doc = _doc_above(siblings, i, self.source)
         if t == "function_item" and name:
-            self._add(scope, name, "function", _signature(node, self.source) + owner, node, doc)
+            self._add(scope, name, "function", owner + _signature(node, self.source), node, doc)
         elif t == "function_signature_item" and name:
             self._add(
                 scope,
                 name,
                 "function",
-                _signature(node, self.source) + owner,
+                owner + _signature(node, self.source),
                 node,
                 doc,
                 has_body=False,
