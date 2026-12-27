@@ -596,14 +596,7 @@ V2 = decision_reads.decision_version(
     ],
     memory_versions=["2", "3"],
 )
-# Each row's value is its decision's statement, as a decision row holds it.
-HISTORY = decision_reads.history(
-    [
-        decision_reads.history_row(v, "Ship on Monday." if v == 1 else "Ship on Tuesday.")
-        for v in (3, 2, 1)
-    ],
-    [V1, V2],
-)
+HISTORY = decision_reads.history([decision_reads.history_row(v) for v in (3, 2, 1)], [V1, V2])
 NOBODY = {
     "decision_maker": "",
     "decision_maker_basis": None,
@@ -652,7 +645,7 @@ def _version_read(version: int, versions: object = None) -> dict[str, Any]:
 def _with(version: dict[str, Any], *lineage: dict[str, Any], **fields: Any) -> list[dict[str, Any]]:
     """`version` alone as a history lists it, with `fields` set and `lineage`, each as
     memory.history serves a source, as its sources."""
-    return [{**version, **fields, "lineage": [decision_reads.lineage(**s) for s in lineage]}]
+    return [decision_reads.decision_version(**{**version, **fields, "lineage": list(lineage)})]
 
 
 def _sourced(*lineage: dict[str, Any]) -> CitedDecision:
@@ -682,7 +675,7 @@ def test_a_history_version_cites_the_source_that_stated_it_last() -> None:
 
 def test_a_history_version_names_no_people_and_states_its_state() -> None:
     fields = _cited(_version_read(2)).fields
-    # Its row's value is the statement, which names no one.
+    # A history version serves no people.
     assert {k: fields[k] for k in NOBODY} == NOBODY
     assert fields["line"] == 'Decision, email, said by "Bo Chen" on 6 Mar 2026'
     assert (fields["version"], fields["state"], fields["origin"]) == ("2", "current", "email")
@@ -800,6 +793,14 @@ def test_an_undated_source_that_opens_outranks_a_dated_one_that_does_not() -> No
     for sources in ((undated, HIDDEN), (HIDDEN, undated)):
         cited = _sourced(*sources)
         assert (cited.fields["speaker"], cited.link) == ("Sam", CHAT)
+
+
+def test_of_history_sources_that_rank_alike_the_first_listed_is_quoted() -> None:
+    sam = {**SOURCE, "speaker": "Sam"}
+    undated = ({**SOURCE, "said_at": None}, {**sam, "said_at": None})
+    for first, second in ((SOURCE, sam), undated):
+        assert _sourced(first, second).fields["speaker"] == "Ana Diaz"
+        assert _sourced(second, first).fields["speaker"] == "Sam"
 
 
 def test_a_history_source_s_offset_names_its_recording_file() -> None:

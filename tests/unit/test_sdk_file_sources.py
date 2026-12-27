@@ -1198,6 +1198,32 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    ("name", "intro", "expected"),
+    [
+        ("Trace", "Trace how checkout works. ", _PAIR),
+        ("For", "For a pending invoice, ", _PAIR),
+        ("Explain", "Explain what checkout does. ", _PAIR),
+        ("With", "With the queue enabled, ", _PAIR),
+        ("Trace", "Trace how Trace works. ", ()),
+        ("For", "Show how For handles invoices. ", ()),
+        ("With", "With the With helper, ", ()),
+        ("Trace", "Trace records the invoice. ", ()),
+        ("Trace", "Trace.jobs records the invoice. ", ()),
+        ("Checkout", "For a Checkout invoice, ", ()),
+    ],
+)
+async def test_only_a_grammatical_opening_can_share_a_name_outside_the_pair(name, intro, expected):
+    from unittest.mock import Mock
+
+    sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
+    read = Mock(return_value=sources)
+    local = _catalog(sources).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert await local._preview_pair(intro + _TWO_STEPS, "org", "code-a", _preview()) == expected
+    assert read.call_count == int(bool(expected))
+
+
 def test_deferred_reader_checks_the_commit_before_loading_any_source() -> None:
     from unittest.mock import Mock
 
