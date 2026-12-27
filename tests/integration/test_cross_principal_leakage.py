@@ -13717,10 +13717,17 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
 
     # The server reads the method row once its cached state of the org expires.
     wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
-    mine = search("u-a")
-    assert methods(mine) == ["hnsw"], mine["coverage"]
-    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
-    assert nonce not in json.dumps(mine).replace(theirs, "")
+    # Another web process answers u-a from the state of the org it cached before the
+    # build: each answer on the way to the graph read is checked as the last one is.
+    deadline = time.monotonic() + 90
+    while True:
+        mine = search("u-a")
+        assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+        assert nonce not in json.dumps(mine).replace(theirs, "")
+        if methods(mine) == ["hnsw"]:
+            break
+        assert time.monotonic() < deadline, mine["coverage"]
+        time.sleep(2.0)
 
 
 def test_a_chunk_graph_serves_no_other_users_row(
@@ -13795,10 +13802,16 @@ def test_a_chunk_graph_serves_no_other_users_row(
     )
     # The server reads the method row and the chunk build once its cached state expires.
     wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    mine, read = search("u-a")
-    assert read, "u-a's search read no chunk graph"
-    assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
-    assert nonce not in json.dumps(mine).replace(deep, "")
+    # As for a memory graph: each answer on the way to u-a's graph read is checked.
+    deadline = time.monotonic() + 90
+    while True:
+        mine, read = search("u-a")
+        assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
+        assert nonce not in json.dumps(mine).replace(deep, "")
+        if read:
+            break
+        assert time.monotonic() < deadline, "u-a's search read no chunk graph"
+        time.sleep(2.0)
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(
