@@ -5224,7 +5224,7 @@ def test_no_check_pass_runs_beside_a_base_build_without_the_pass_or_with_the_col
     if carried:
         (tmp_path / "server" / "knowledge" / "app").mkdir(parents=True)
         (tmp_path / "server" / "knowledge" / "app" / "link_checks.py").write_text("")
-        (migrations / "457_link_check_labels.sql").write_text("SELECT 1;\n")
+        (migrations / "465_link_check_labels.sql").write_text("SELECT 1;\n")
     scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
     scenario.failures = []

@@ -4287,7 +4287,7 @@ Follow its lines:
   command the line prints, which carries every setting of its registry row; a bot that
   signs in with a key also needs `--public-key` and its public key file.
 - `rollback_link_check_labels`, for a target that has link target checks (migration 381)
-  and is below the release whose checks carry removals (migration 457), fails while a
+  and is below the release whose checks carry removals (migration 465), fails while a
   check row carries one, its link's or its target holders'. The older build rewrites a
   check row without them, and its unresolved report would count links some admins may
   not see. Roll forward instead. Its read waits up to

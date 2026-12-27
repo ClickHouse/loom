@@ -22710,7 +22710,7 @@ in ClickHouse as before.
      `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
      file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
      the mixed-version gate does not check this rule.
-931. **Link target checks carry removals** (`457_link_check_labels.sql`: `label_set_id`,
+931. **Link target checks carry removals** (`465_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
      `link_checks.LINK_CHECK_LABELS_MIGRATION`; no wire change). N's check row carries the
      removals of its link row and, in `holder_removed`, those of the rows that hold its
@@ -22718,13 +22718,13 @@ in ClickHouse as before.
      leaves out a link an admin's scope hides and resolves no link through holding rows it
      hides. N-1 names its columns, so it reads and writes the table as before, and its
      rewrite of a check row drops the three columns. So N's worker writes nothing until
-     `machines.fleet_at` says every live replica runs migration 457. N stamps each cursor
+     `machines.fleet_at` says every live replica runs migration 465. N stamps each cursor
      write with a digest of the state it writes; N-1 rewrites the cursor and keeps the old
      digest, and N then walks that namespace's links again, which rebuilds each row's
      removals, and replays the tail from where N-1 left it, so a link N-1 never saw
      retracted is tombstoned. Until that walk ends N's report reads rows N-1 wrote with no
      removals, as N-1's report does, and answers `complete: false` from its first read of
-     a cursor N-1 wrote. A rollback below 457 is refused while a check row carries a
+     a cursor N-1 wrote. A rollback below 465 is refused while a check row carries a
      removal (`rollback_link_check_labels`, [upgrades](../operations/upgrades.md)); a
      rollback it lets through needs no step, and N walks each namespace N-1 touched again
      when it returns. Erasure reaches the columns through the derived-table registry, and
