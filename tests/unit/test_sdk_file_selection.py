@@ -1642,3 +1642,23 @@ async def test_the_module_may_repeat_the_first_word_of_a_joined_name(path, leaf,
     )
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == (target,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find tests for read_frame and send_frame.",
+        "Who calls read_frame and send_frame?",
+        "Where are read_frame and send_frame used?",
+        "Find callers of read_frame and send_frame.",
+        "Locate the documentation for read_frame and send_frame.",
+    ],
+)
+async def test_the_implementation_pair_is_not_the_requested_artifact(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert not result.shortlist

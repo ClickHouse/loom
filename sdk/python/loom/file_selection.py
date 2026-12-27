@@ -476,9 +476,36 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_OTHER_INTENT = re.compile(
+    r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
+    re.I,
+)
+_OTHER_OWNER = re.compile(
+    r"\b(?:(?:callers?|callees?|users?|consumers?) of|references? to|usages? of"
+    r"|(?:who|what|which (?:functions?|methods?|files?|class(?:es)?)) (?:calls?|invokes?|uses?)"
+    r"|where (?:are|were) .+ (?:called|invoked|used|referenced|tested))\b",
+    re.I,
+)
+
+
+def _context_only(query: str) -> bool:
+    """Named operations can be inputs to a request for another artifact."""
+    if len(query) > 256 or len(_ordered_anchors(query)) < 2:
+        return False
+    # A segment in a qualified name is not part of the request.
+    prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", query)
+    if _OTHER_INTENT.search(prose):
+        return True
+    # "Find X, the caller of Y" already names the caller.
+    question = " ".join(query.split())
+    return any(
+        len(_ordered_anchors(question[m.start() :])) >= 2 for m in _OTHER_OWNER.finditer(question)
+    )
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Withhold suggestions that conflict with the number of requested locations."""
-    if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
+    if not paths or (len(paths) > 1 and (_EXCLUSION.search(query) or _context_only(query))):
         return ()
     # Count only requested results. A decoder reading two files is one operation.
     if requested := _requested_count(query):

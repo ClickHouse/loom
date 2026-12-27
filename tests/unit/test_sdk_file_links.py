@@ -803,3 +803,42 @@ def test_registering_a_pattern_requires_adding_the_returned_value(action, expect
     assert local.shortlist(q, expected_commit=_HEAD) == (
         ("stream.go", "wire.go") if expected else ()
     )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find the tests for send_batch and packet_encoder.",
+        "Find the caller of send_batch and packet_encoder.",
+        "Find the callers of send_batch and packet_encoder.",
+        "Locate the documentation for send_batch and packet_encoder.",
+        "Who calls send_batch and packet_encoder?",
+        "Show me the examples for send_batch and packet_encoder.",
+        "Where are send_batch and packet_encoder used?",
+        "Show me references to send_batch and packet_encoder.",
+        "Which function invokes send_batch and packet_encoder?",
+        "Find the callers of packet_encoder and send_batch.",
+        "Where are both send_batch and packet_encoder tested?",
+    ],
+)
+def test_naming_an_operation_and_its_helper_does_not_find_other_artifacts(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find the send_batch and packet_encoder implementations.",
+        "Trace send_batch to packet_encoder.",
+        "Where does send_batch invoke packet_encoder?",
+        "Which files define send_batch and packet_encoder?",
+        "Show the caller send_batch and its callee packet_encoder.",
+        "Show send_batch, the caller of packet_encoder.",
+        "Find send_batch and its helper packet_encoder.",
+        "Trace send_batch to packet_encoder, its callee.",
+    ],
+)
+def test_a_named_call_can_still_identify_both_endpoints(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
