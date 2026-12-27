@@ -10,11 +10,17 @@ so the newest record's own write leaves the links, under its own writer, and a
 confirmation never outlives the rewrite that moved its link or gave the key another
 user's record. A links read resolves a finding to its record (`resolve_records`), titled
 with the record's own text.
+
+Every record read here is the namespace's own active version under the request's label
+scope (`memory_records.target_records`), so a record the scope hides reads as missing to
+the links read and the confirmation alike, and a version stored under another name links
+nothing. Each link carries the removal entries of the version it was asserted from.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
@@ -23,7 +29,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from server.auth import machines
-from server.core import label_scope, leases
+from server.core import leases
 from server.core.ch import decision_reads, get_client, own_write_reads, query_tag
 from server.core.errors import (
     NotFoundError,
@@ -257,14 +263,22 @@ async def _owner_lease(org: str, owner: str, *, busy: str) -> AsyncIterator[None
         yield
 
 
+async def _head(org: str, ref: FindingRef) -> RecordHead | None:
+    """The finding's record as the request reads it: the namespace's own active version
+    of the key, when the request's label scope admits it."""
+    return (await memory_records.target_records(org, [ref.key])).get(ref.key)
+
+
 async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
     """Assert the finding of the record `record_id` just stored, under its lease, while
-    that record is the key's newest: the link as the class of agent assertions, then the
-    retraction of each person's confirmation of another link or of another user's record.
-    The link asserted; None, asserting nothing, when the key's newest active record is
-    another (a later write of the key, which links it under its own writer) or none (an
-    erasure or a status change since the store). 503 `finding_unlinked` when the link
-    store refuses the link (a relation retired since `prepare`, the item's cap), and 503
+    that record is the version of the key the namespace itself holds and the writer's
+    label scope admits: the link as the class of agent assertions, carrying the record's
+    removal entries, then the retraction of each person's confirmation of another link or
+    of another user's record. The link asserted; None, asserting nothing, when that
+    version is another (a later write of the key, which links it under its own writer)
+    or none (an erasure or a status change since the store, or a record stored under
+    another name or hidden from the writer). 503 `finding_unlinked` when the link store
+    refuses the link (a relation retired since `prepare`, the item's cap), and 503
     `finding_busy` while the other writer holds the lease; raises as `assert_links` does."""
     org = f.item.org
     with query_tag("findings.assert"):
@@ -272,24 +286,27 @@ async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
             # This call or the lease's last holder wrote the head and the links, maybe on a
             # replica a plain read does not reach, and what the read finds is asserted.
             with own_write_reads(), decision_reads():
-                head = (await memory_records.key_heads(org, [f.ref.key])).get(f.ref.key)
+                head = await _head(org, f.ref)
                 if head is None or head.record_id != record_id:
                     return None
+                # The link carries the record's removal entries: a reader the record is
+                # hidden from is not served its link either.
+                item = dataclasses.replace(f.item, reach_removed=head.reach_removed)
                 counts = await links_write.assert_links(
-                    f.item, [f.assertion], asserters=AGENT_ASSERTERS, writer=f.writer
+                    item, [f.assertion], asserters=AGENT_ASSERTERS, writer=f.writer
                 )
-                owned = await links_store.live_owned(org, f.item.namespace, [f.item.owner_uri])
+                owned = await links_store.live_owned(org, item.namespace, [item.owner_uri])
                 # A confirmation carries the user of the record it confirmed, and a user
                 # erasure finds it by that user: a record of another user does not keep it.
                 stale = [
                     k
-                    for k, r in owned.get(f.item.owner_uri, {}).items()
+                    for k, r in owned.get(item.owner_uri, {}).items()
                     if not r.removed
                     and r.asserter.startswith("person:")
                     and (r.user_id != f.writer.user_id or not same_triple(r, f.assertion))
                 ]
                 if stale:
-                    await links_write.assert_exact(f.item, (), retract=stale, writer=f.writer)
+                    await links_write.assert_exact(item, (), retract=stale, writer=f.writer)
     if dropped(counts) is not None:
         raise _unlinked()
     metrics.record_finding("written", f.assertion.relation)
@@ -382,12 +399,13 @@ async def handle_knowledge_links_confirm(
     input: KnowledgeLinksConfirmInput,
 ) -> KnowledgeLinksConfirmOutput:
     """`knowledge.links.confirm`: a person who administers the namespace adds their
-    decided assertion of a finding's link, carrying the record's identity tuple, so the
-    erasure of the record's user removes it too, and a write of the key by another user
-    retracts it (`record_written`). A finding outside the namespace, of a namespace whose
-    rows the caller's label scope may leave out, or with no active schema or record,
-    answers 404 as a missing one; the record is read under the finding's lease, so a
-    rewrite that moved the link answers 409 `finding_changed`; a link the link store
+    decided assertion of a finding's link, carrying the record's identity tuple and
+    removal entries, so the erasure of the record's user removes it too, a write of the
+    key by another user retracts it (`record_written`), and a reader the record is hidden
+    from is not served it. A finding outside the namespace, whose record the caller's
+    label scope hides, or with no active schema or record, answers 404 as a missing one,
+    before the finding's lease and again under it; the record is read under the lease, so
+    a rewrite that moved the link answers 409 `finding_changed`; a link the link store
     refuses (a relation retired meanwhile) answers 422 with its reason."""
     with query_tag("knowledge.links.confirm"):
         document_rules.require_person("link_confirm")
@@ -395,23 +413,24 @@ async def handle_knowledge_links_confirm(
         ref = parse_finding_address(input.finding)
         if ref is None or ref.namespace != ns:
             raise _missing()
-        # A record's own label columns are not read: a namespace whose rows the caller's
-        # label scope may leave out shows none of its findings, as the links read.
-        if (await label_scope.scope(org, [ns])).leaves_out(ns):
-            raise _missing()
         schema = await memory_records.schema_row(org, ns, ref.schema)
         if schema is None or str(schema.get("status")) != "active":
             raise _missing()
         link = loads_link(str(schema.get("link_json") or ""))
         if link is None:
             raise _refused(_not_a_finding(), "")
+        # A record hidden from the caller answers before the lease, so a write of it in
+        # progress is no answer of its own.
+        with own_write_reads(), decision_reads():
+            if await _head(org, ref) is None:
+                raise _missing()
         ix = await load_relations(org, ns)
-        item = ItemRef(org, ns, input.finding, 0)
         async with _owner_lease(org, input.finding, busy="finding_busy_confirm"):
             with own_write_reads(), decision_reads():
-                head = (await memory_records.key_heads(org, [ref.key])).get(ref.key)
+                head = await _head(org, ref)
                 if head is None:
                     raise _missing()
+                item = ItemRef(org, ns, input.finding, 0, reach_removed=head.reach_removed)
                 n = _confirmed_link(link, ref, item.owner_uri, head, input.from_address, ix)
                 actor = writer_actor()
                 authority = relations.settle_authority(
@@ -463,12 +482,14 @@ async def resolve_records(
 ) -> dict[str, RecordNode | None]:
     """Each finding address of `addresses`, by address: the record it names, titled with
     the record's own text, or None when the reader sees none. A record is seen only in
-    `namespaces`, the reader's own (a mirror or a shadow holds no record), only by a
-    request that reads whole namespaces, since records are keyed with no user, and only
-    while it is active; none is seen when the records cannot be read, and a links read
-    then drops their links, still answers and names `knowledge: finding_records_unread` in
-    `degraded`. One keyed head read and one schema read per distinct schema, gathered; none
-    without a finding address."""
+    `namespaces`, the reader's own (a finding address names its namespace, and a finding
+    links only from the version the namespace itself holds), only by a request that reads
+    whole namespaces, since records are keyed with no user, only while it is active, and
+    only when the request's label scope admits it (`memory_records.target_records`); none
+    is seen when the records cannot be read, and a links read then drops their links,
+    still answers and names `knowledge: finding_records_unread` in `degraded`. One keyed
+    record read and one schema read per distinct schema, gathered; none without a finding
+    address."""
     refs = {a: r for a in addresses if (r := parse_finding_address(a)) is not None}
     out: dict[str, RecordNode | None] = dict.fromkeys(refs)
     readable = {a: r for a, r in refs.items() if r.namespace in namespaces}
@@ -477,7 +498,7 @@ async def resolve_records(
     schemas = sorted({(r.namespace, r.schema) for r in readable.values()})
     try:
         heads, *rows = await asyncio.gather(
-            memory_records.key_heads(org, [r.key for r in readable.values()]),
+            memory_records.target_records(org, {r.key for r in readable.values()}),
             *(memory_records.schema_row(org, ns, name) for ns, name in schemas),
         )
     except Exception as e:  # noqa: BLE001 — a links read answers without the findings it cannot read

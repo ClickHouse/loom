@@ -785,14 +785,16 @@ The other labelled tables follow the same placement:
   serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
   condition admits the row, so a record whose writer's row is hidden reads as headless,
   as one whose row is gone. A record write reads that row whatever its label
-  (`held_writer_heads`).
+  (`held_writer_heads`). A finding's record read takes the condition over the namespaces'
+  own rows alone, never their shadows': a finding links only from the version its
+  namespace holds.
 - A Postgres record head holds no label column. Its record is a typed copy of its
   writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
-  `writer_records`, `heads_of_pairs`, and `heads_by_ids` for a record query) leave out a
-  head whose writer's `memory_current` head carries an entry the request does not hold,
-  and a record history or a record query at a past time serves nothing of a record whose
-  head is left out that way (`hidden_heads`). A write reads every head
-  (`live_writer_head`).
+  `writer_records`, `heads_of_pairs`, `scoped_heads`, and `heads_by_ids` for a record
+  query) leave out a head whose writer's `memory_current` head carries an entry the
+  request does not hold, and a record history or a record query at a past time serves
+  nothing of a record whose head is left out that way (`hidden_heads`). A write reads
+  every head (`live_writer_head`).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -1449,7 +1451,10 @@ carry its head's label:
   takes them from the item's record, since the item-keyed facet copy holds none. An owner
   whose head took other label columns since its record was written writes its links and
   facet values again, and a board listing writes again a member link whose owner's label
-  columns changed. A link target check (`link_target_checks`) carries the removals of its
+  columns changed. A finding's links, which a typed record owns, copy the removals of the
+  record version the namespace itself holds with `label_set_id = 0`, the agent's link and
+  a person's confirmation alike; a version stored under another name links nothing
+  ([links](links.md#resolution-and-visibility)). A link target check (`link_target_checks`) carries the removals of its
   one link row with `label_set_id = 0`, and in `holder_removed` those of the rows that
   hold its target, which decide per reader whether the link resolves and never hide the
   row ([links](links.md#target-checks)). These eight tables are the `carries_removals`

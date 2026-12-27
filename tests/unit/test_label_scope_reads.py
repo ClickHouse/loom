@@ -995,11 +995,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "either row carries a label, and publishes the head's closed version with the head's "
         "label and the record with its own writer's"
     ),
-    "server.memory.store.records:key_heads": (
-        "a finding's keyed head read: its record write decides on every row, and the links "
-        "read and the confirmation read none of a namespace whose rows the request's label "
-        "scope may leave out (`LabelScope.leaves_out`)"
-    ),
     **dict.fromkeys(
         (
             "server.memory.store.graph_support:support_sql",

@@ -1,7 +1,9 @@
 """A record of a schema that declares a link, through `memory.record.write`: every check
 of the link refuses before the record is written; a stored record asserts the agent's
-lead link under the finding's lease while it is the key's newest, reading the record's
-head and the owner's links there with sequential consistency as decision statements; a
+lead link under the finding's lease while it is the version of the key its namespace holds
+and the writer's label scope admits, reading the record and the owner's links there with
+sequential consistency as decision statements, and the link carries the record's removal
+entries; a version stored under another name or hidden from the writer links nothing; a
 revised record moves its link and retracts the confirmations of the old one, or of
 another user's record; and a failure after the record is stored, a link the store
 refuses included, says so. A record of a schema without a link answers as before and
@@ -18,6 +20,7 @@ import pytest
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import ch
 from server.core.errors import OverloadedError, ValidationError
+from server.core.naming import shadow_of
 from server.knowledge.app import findings, item_links_write
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.item_links import (
@@ -30,9 +33,7 @@ from server.knowledge.domain.item_links import (
 )
 from server.memory.app import records
 from server.memory.app.records import RecordHead
-from server.memory.store import records as record_store
 from server.observability import metrics
-from tests.unit.ch_fake import RecordingCH
 from tests.unit.findings_world import (
     AGENT,
     ISSUE_2,
@@ -46,6 +47,7 @@ from tests.unit.findings_world import (
 )
 
 LEAD = ("agent:process:bot", "suspected_cause")
+KEY = (NS, SCHEMA, "k1")
 
 
 @pytest.fixture
@@ -387,11 +389,54 @@ def test_a_relation_retired_under_the_lease_answers_unlinked_and_the_record_stan
     assert world.live(world.owner("k1")) == [] and events == []
 
 
-def test_the_head_read_binds_every_key_on_the_sort_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store's statement: the tuple key after `org`, active and untombstoned, one row
-    per key, as a decision read under the lease."""
-    fake = RecordingCH(strict=False)
-    asyncio.run(record_store.key_heads(ORG, [(NS, SCHEMA, "b"), (NS, SCHEMA, "a")], ch=fake))
+def prepared(world: World, key: str = "k1") -> findings.Finding:
+    """The finding a record write of `key` naming ISSUE_2 asserts once it is stored."""
+    finding = asyncio.run(findings.prepare(record(key=key), world.link_json, key))
+    assert finding is not None
+    return finding
 
-    (statement,) = fake.statements("FROM loom.memory_records FINAL")
-    assert statement.params == {"org": ORG, "keys": [(NS, SCHEMA, "a"), (NS, SCHEMA, "b")]}
+
+def test_a_stored_record_s_link_carries_its_removal_entries(world: World) -> None:
+    """Fails when a finding's link is stored without the entries of the record it was
+    asserted from: a reader the record is hidden from would be served the link row."""
+    removals = ("ops#1:everyone",)
+    out = asyncio.run(records.write_record(record(key="k1"), removals=removals))
+
+    assert out.finding is not None
+    ((row),) = world.links.newest_links().values()
+    assert (row["namespace"], row["label_set_id"], row["reach_removed"]) == (NS, 0, list(removals))
+
+
+@pytest.mark.parametrize("name", [shadow_of(NS), "eng-alice"])
+def test_a_version_stored_under_another_name_links_nothing(world: World, name: str) -> None:
+    """A version the namespace's derived shadow holds, or one stored in the writer's own
+    scope, is no version of the namespace: its write asserts nothing and answers no
+    finding, and the namespace's own version keeps its link as it was."""
+    shared = write(record(key="k1"))
+    owner = world.owner(shared.memory_key)
+    calls = len(world.links.calls)
+    world.put_head((name, SCHEMA, "k1"), ISSUE_3, record_id="elsewhere")
+
+    assert asyncio.run(findings.record_written(prepared(world), record_id="elsewhere")) is None
+
+    assert len(world.links.calls) == calls
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+
+
+def test_a_namespace_holding_no_version_links_nothing(world: World) -> None:
+    """Only the shadow holds the key: nothing is asserted, so no reader is shown a link of
+    a key the namespace holds no version of."""
+    world.put_head((shadow_of(NS), SCHEMA, "k1"), ISSUE_2, record_id="shadowed")
+
+    assert asyncio.run(findings.record_written(prepared(world), record_id="shadowed")) is None
+    assert world.links.calls == []
+
+
+def test_a_record_hidden_from_its_writer_links_nothing(world: World) -> None:
+    """The writer's label scope leaves the record out (it carries a removal the writer does
+    not hold): it is not linked, as a record that is gone."""
+    world.on_take.append(lambda: world.hidden.update(r["record_id"] for r in world.active(KEY)))
+
+    out = write(record(key="k1"))
+
+    assert out.finding is None and world.links.calls == []

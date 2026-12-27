@@ -149,7 +149,8 @@ async def schema_row(org: str, namespace: str, name: str) -> dict[str, Any] | No
 
 
 class RecordHead(NamedTuple):
-    """A key's newest active record, with its writer, as a finding reads it."""
+    """A key's newest active record in its namespace, with its writer and removal entries,
+    as a finding reads it."""
 
     namespace: str
     schema_name: str
@@ -161,13 +162,18 @@ class RecordHead(NamedTuple):
     record_json: str
     # The class the record stores; '' for one written before records stored a class.
     source_class: str = ""
+    # The removal entries a read judges the record by, which a link it asserts carries.
+    reach_removed: tuple[str, ...] = ()
 
 
-async def key_heads(
-    org: str, keys: Sequence[tuple[str, str, str]]
+async def target_records(
+    org: str, refs: Collection[tuple[str, str, str]]
 ) -> dict[tuple[str, str, str], RecordHead]:
-    """The newest active record of each (namespace, schema_name, memory_key) of `keys`,
-    with its writer, from whichever store holds record heads; a key with none is absent."""
+    """The newest active record of each (namespace, schema_name, memory_key) of `refs`
+    that the namespace itself holds and the request's label scope admits, with its writer,
+    from whichever store holds record heads (`record_store.scoped_record_rows`). A key
+    with none is absent, and so is one whose record the scope hides or that only the
+    namespace's derived shadow holds."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -179,8 +185,9 @@ async def key_heads(
             r["session_id"],
             r["record_json"],
             str(r.get("source_class") or ""),
+            tuple(str(e) for e in r.get("reach_removed") or ()),
         )
-        for r in await record_store.key_heads(org, keys)
+        for r in await record_store.scoped_record_rows(org, refs)
     }
 
 
