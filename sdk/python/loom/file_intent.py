@@ -94,10 +94,6 @@ def inline_names(query: str, owners: Collection[str]) -> str:
     return query.replace("`", "")
 
 
-def source_command(query: str, owners: Collection[str]) -> str:
-    return command_text(inline_names(query, owners))
-
-
 class Sentence(NamedTuple):
     """Retain spelling and word order, including the object of a negation."""
 
@@ -186,3 +182,28 @@ def paired_locations(query: str) -> LocationPair | None:
             return None
         second = role[0] + second[reference.end() :]
     return LocationPair(report, first, second)
+
+
+_BOUNDARY = re.compile(r"(?:\? +(?:and +)?|; +|,? +and +)(where|which|how|what) +", re.ASCII | re.I)
+
+
+def pair_text(query: str) -> str:
+    """Read two location questions under one report without changing either argument."""
+    if len(query) > 256 or not ("?" in query[:-1] or ";" in query or "  " in query):
+        return query
+    joins = list(_BOUNDARY.finditer(query))
+    # An infinitive such as "determine how to display it" belongs to its verb.
+    if len(joins) != 1 or len(_REQUEST.findall(re.sub(r"\bhow to ", "", query))) != 2:
+        return query
+    join = joins[0]
+    before, after = query[: join.start()], query[join.end() :]
+    # Do not interpret punctuation in a string, code sample or URL as a connective.
+    actions = before.rpartition(". ")[2] + " " + after
+    if not re.fullmatch(r"[\w ,.?'’-]+", actions, re.ASCII) or re.search(
+        r"(?<!\w)['’]|['’](?!\w)", actions, re.ASCII
+    ):
+        return query
+    candidate = before + " and " + join[1].lower() + " " + after
+    # Two standalone questions can ask for an explanation of a single location.
+    pair = paired_locations(candidate)
+    return candidate if pair and pair.report else query

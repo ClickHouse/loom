@@ -3159,6 +3159,19 @@ The SQL surface and analyst must refuse access to these logs. Loom's statement-c
 files, provider and extractor telemetry, and caller-readable exports remain subject to
 the mirror rule.
 
+A memory written from what a copy said carries the copy as a per-item item when Loom can
+attribute the write to the read: the copy was read in the write's run, in its MCP
+session's run, or by its writer identity (the sign-in session, the bot or the token)
+within `labels_token_run_window_s`
+([per-item reads and attribution](labels.md#per-item-reads-and-attribution)). The memory
+is then served only to the readers every such copy's list admits, or kept for its person
+and served to that person alone ([per-item labels](per-item-labels.md)). Content carried
+where Loom cannot attribute it is outside the technical guarantee by design: what a person
+remembers of a copy or retypes from it, a write made through a credential other than the
+one that read the copy, and a write from another run or session once that window has
+passed since the read. The read audit records who read which item: each copy served leaves
+a [read receipt](read-receipts.md) that names the request, the run and the reader.
+
 A deployment with auth off (`LOOM_AUTH_REQUIRED=false`) has no reader identity to check,
 and refuses to add any mirrored source. A deployment with sign-in refuses one until
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set, a chat source's private channels kept

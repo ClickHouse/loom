@@ -92,6 +92,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/sdk_signin_header.py`     | `assert_refusal(...)`, `Op` and `blocking_get(...)`: the SDK's refusal of a sign-in token, an op that keeps each header, one blocking request                                                           |
 | `tests/unit/served_routes.py`         | `flattened(...)`: the app's routes, each included router's own in its place; `every_route()`: those and the routes of routers a setting attaches; `route_bodies()`: each non-op route's declared body   |
 | `tests/unit/journey_answers.py`       | `journey_answers(...)`: each request of the `loom` command or a worker answered from its op's queue and recorded; `served`, `refused`, `whoami`, `evidence_pack`: answers their models accept           |
+| `tests/unit/okf_fakes.py`             | `FakeLoom`, `Deployment`, `entry`, `bundle`, `TOKEN`: the memory ops `loom export` and `loom import` call, one per namespace, and the bundle an export of listed rows writes                            |
 | `tests/knowledge_factory_example.py`  | `comparable(...)`: an example result without the values that differ between runs                                                                                                                        |
 | `tests/knowledge_factory_scripted.py` | `ScriptedLoom`: a scripted server for the knowledge factory example, with `run(...)` and `cleanup(...)` of its two commands                                                                             |
 

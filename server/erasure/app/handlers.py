@@ -19,7 +19,7 @@ from typing import Any, cast
 
 import pydantic
 
-from server.auth import aliases, authz, machines, pg_service_accounts, sharing
+from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified, noting_failures
@@ -940,15 +940,15 @@ async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | N
 
 async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _Page:
     """The read receipts of the scope the caller reads, as `audit.reads` decides who reads
-    which: a namespace's, a list's names', a user's under every spelling the directory ties
-    to it, or a person's identifiers in the namespaces the preview searched."""
+    which: a namespace's, a list's names', a user's under each of their spellings
+    (`folded_spellings`), or a person's identifiers in the namespaces the preview searched."""
     request = export.request
     org, scope_type, scope_value = request.org, request.scope_type, request.scope_value
     namespace = scope_value if scope_type == "namespace" else None
     names: list[str] | None = None
     people: list[str] | None = None
     if scope_type == "user_id":
-        people = sorted({s.lower() for s in await aliases.spellings(org, scope_value)})
+        people = await folded_spellings(org, scope_value)
     elif export.person is not None:
         names = list(export.person.namespaces)
         people = await person_export.receipt_people(export.person)

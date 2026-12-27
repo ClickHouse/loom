@@ -15244,7 +15244,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      builds; every other token's digest is the one N-1 computes. N records a person
      audience by login handle
      (`user:<handle>`), and its user erasure scrubs a ledger row whose audience names the
-     user under any spelling the directory ties to them, where N-1's matches
+     user under any of their spellings, where N-1's matches
      `user:<user id>` as given. N therefore writes the audience to the ledger only once
      `ops.capabilities.audience` reads `enforced`, when no N-1 process is left to run a
      user erasure that would miss it, and `''` before. N also names in each ledger row
@@ -24219,7 +24219,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_erasure_export_pages.py` check N's side; the mixed-version gate does
      not check this rule.
 
-980. **The `Server-Timing` header of a marked request has no `ch` and no `pg` part** (no
+980. **A user erasure selects by the spellings the directory ties to the user that name
+     no other account, read by the build that runs each step** (no migration; nothing
+     stored changes form): N's user steps that select by a spelling, its census, a
+     replay, `loom erasure-re-verify`, the hold reads and the receipts of
+     `erasure.export` select a row by the user id and by each spelling the directory
+     ties to the id that names no other account: of those spellings, the login handle of
+     the one account that holds the id, or that alone stores it, where no other account
+     holds it as a verified email, each address that account alone holds, and each
+     address no account holds unless another person holds it as a verified alias; the id
+     alone where no one account is the user's or the directory ties nothing to the id,
+     or the id is itself an address no account holds that another person holds as a
+     verified alias. Each build reads its own list when its step or its census runs, and
+     the build that resumes a saga runs the steps again by its own list. A user saga
+     keys the person hashes its row pins, whichever build pinned them. Nothing is gated.
+     Where N's list is wanted for an erasure, request it once every replica runs N. A
+     rollback needs no step. `tests/unit/test_alias_erasure.py` checks N; the
+     mixed-version gate does not check this rule.
+
+981. **The `Server-Timing` header of a marked request has no `ch` and no `pg` part** (no
      migration, no stored form, no wire field): N leaves the two parts out for a request
      marked as one that touched a mirror, whose answer carries `mirrored: true`, on
      `POST /v1/{op}`, where the header carries `app`, `handler` and `provider`, and on

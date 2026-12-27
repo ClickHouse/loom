@@ -1684,6 +1684,16 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         prefixes=["01234567-89ab"] if c["prefixes"] else (),
         ch=ch,
     )
+    # Two shadows' sets that carry items.
+    await instructions.locate_per_item_keys(
+        ORG,
+        {f"{NS}~derived": frozenset({21, 22}), "n2~derived": frozenset({23})},
+        "repo:0123456789",
+        user_id="u1",
+        scope=own if c["narrowed"] else WHOLE_NAMESPACE,
+        cap=20,
+        ch=ch,
+    )
     await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
     await instructions.refs_for_memories(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
     await instructions.org_has_refs(ORG, ch=ch)

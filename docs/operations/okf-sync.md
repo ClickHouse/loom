@@ -303,6 +303,32 @@ refuses it. Pruning retains version history and does not refuse the removed valu
 later bundle that holds it is written again. Content that must leave the public Loom
 goes through [erasure](../features/memory/retention-and-erasure.md).
 
+## Rows that drew on per-item items
+
+A row whose label carries a [per-item item](../architecture/labels.md#per-item-entries),
+or that was kept for a person because it drew on one, is served only to the readers every
+item's access list admits. A bundle is a file its readers open without that check, so
+every read `loom export` makes sends `include_per_item: false`: the bundle holds no such
+row, none of its raw chunks or session digests and no typed edge to or from it, and a row
+the export's own token or login wrote is no exception. The bundle is still marked
+complete, so the next `loom import --prune` withdraws the copy of a key whose current
+version came to carry an item since an earlier run, as it withdraws the copy of a deleted
+row.
+
+The summary line counts what that left out without naming an item: the rows left out that
+the caller's own per-item check admits, as `memory.list` counts them over its whole
+listing. A caller no list admits sees no count. No file of the bundle holds the count.
+
+```text
+wrote 40 concepts, 12 raw chunks, 3 session digests, 9 typed edges read to bundle/NS (0 new files, 2 changed, 38 unchanged, 0 removed), 3 rows that drew on items only some readers may open left out as restricted
+```
+
+The `loom export` of an earlier release sends no `include_per_item`, and a bulk read that
+sends none serves the per-item rows its caller wrote: such a bundle holds the rows the
+export's own token or login wrote after a read the items' lists admitted, and no other
+writer's. A principal that writes nothing into the namespace, such as the scheduled copy's
+`viewer` token, has no such row to carry.
+
 ## Network
 
 The NetworkPolicy allows no ingress. Egress is limited to DNS, the private Loom's web pods
