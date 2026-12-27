@@ -339,17 +339,17 @@ Such a check judges only the rows stored before its own row, and pinned rows. Of
 writes that both answer before their verdict, on any Loom process, the later is judged
 against the earlier once the earlier's search document is stored, which its write does right
 after its embed, and the earlier is never judged against the later. A row counts as stored
-when its value was written, so a revision of a key is later than a row written before it,
-however long ago its key was first written. A write that changes a row or how it is held (a
-lock, a label, a demotion, an unpin, a reopen) dates it too, so a row written that way in a
-later second than the write, before its check, is left out of that check; a verdict and a
-verification keep its date. When the earlier's embed ends after the later's check, neither
-flags the other, as with two writes sent at once, and `memory.consolidate` finds the pair as
-it finds other near-duplicates ([duplicates](#duplicates)). A write that waits for its
-verdict is judged against the search documents stored when its check runs, those of later
-writes that answered first included. A write never retires the row that retired its own
-since its check, nor is marked a duplicate of a row marked a duplicate of it, so two writes
-that each refine or duplicate the other leave one of them served.
+at its `updated_at`, which `memory.get` serves: a revision of its key sets it, so a revision
+is later than a row written before it however long ago its key was first written, and a
+lock, a label, a demotion, an unpin or a reopen sets it too. A row whose `updated_at` falls
+in a later second than the write's, before its check, is left out of that check. When the
+earlier's embed ends after the later's check, neither flags the other, as with two writes
+sent at once, and `memory.consolidate` finds the pair as it finds other near-duplicates
+([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
+documents stored when its check runs, those of later writes that answered first included. A
+write never retires the row that retired its own since its check, nor is marked a duplicate
+of a row marked a duplicate of it, so two writes that each refine or duplicate the other
+leave one of them served.
 
 ### Namespace conflict policy
 
