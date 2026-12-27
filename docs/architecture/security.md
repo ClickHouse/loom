@@ -1704,6 +1704,16 @@ namespace is refused before any grant is read, since no token names it, and a re
 fails refuses without naming a cause
 ([the owner's standing](copy-rules.md#the-owners-standing)).
 
+That standing, and a person's standing behind their connected accounts
+(`connected_accounts._standing`), read the revocation list under each spelling of the
+account, so both take the spellings from a read that says when it may be short
+(`aliases.whole_ties`). The directory read takes at most eight accounts that name a
+subject, in no order. Sign-up and sign-in tie a subject to an account or two, and nothing
+in the store holds the count under eight, so a read that returns eight is taken as cut.
+The rule's standing then answers `unverified`, and the connected account is refused with
+`CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
+loss that stops the account.
+
 ### Restricted namespaces
 
 A namespace classified `restricted` (in `loom.namespaces` or its repository entry; either

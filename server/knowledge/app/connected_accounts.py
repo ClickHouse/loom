@@ -176,7 +176,13 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
     identity = await resolve_reader(org, subject)
     if identity is None or identity.subject != subject:
         raise OwnerUnavailable()
-    spellings = await aliases.account_spellings(org, subject, fresh=True)
+    try:
+        # The cutoffs below are read under these spellings, so a read that may have left
+        # one out decides nothing.
+        with aliases.whole_ties():
+            spellings = await aliases.account_spellings(org, subject, fresh=True)
+    except aliases.TieCut:
+        raise unavailable() from None
     # The owner's accounts under any spelling; its grants under those that hold an
     # account's. An owner with no spelling but `public` holds no grant, and no token
     # carries its name: it is not in standing, whatever namespaces it owns.

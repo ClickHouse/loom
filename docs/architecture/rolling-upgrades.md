@@ -24322,6 +24322,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+975. **A standing check takes a directory read that may be short as unread on N only**
+     (no migration, no stored form, no statement): N's copy rule standing and N's
+     connected account standing read the owner's spellings inside `aliases.whole_ties`,
+     so a read that returns eight accounts, the most one read takes, answers `unverified`
+     for the rule and refuses the account with `CONNECTION_UNAVAILABLE`. N-1 decides
+     from the accounts the read returned. While both builds serve, a scheduled run or a
+     live read of such an owner is refused on an N replica and can be served on an N-1
+     one, and a rollback restores N-1's answer. Neither build stores anything for it.
+     `tests/unit/test_auth_aliases.py`, `tests/unit/test_copy_rule_standing.py` and
+     `tests/unit/test_connected_account_cleanup.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

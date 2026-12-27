@@ -37,7 +37,8 @@ async def standing(
     `consented_at`:
 
     - `unverified`: sign-in is not required here, so nothing vouches for a person, or a
-      read the decision needs failed. Never a refusal that names a cause.
+      read the decision needs failed or did not read every account that names the owner
+      (`aliases.whole_ties`). Never a refusal that names a cause.
     - `restricted`: the source or the destination is restricted. A restricted namespace
       opens only to a token that names it or the person's own sign-in, and a run with
       nobody present has neither, so this is decided before any grant is read. A source
@@ -56,6 +57,7 @@ async def standing(
         login.SignInUnavailable,
         LoomServerError,
         ClickHouseError,  # a server error, which the client raises as the driver gave it
+        aliases.TieCut,
     ) as e:
         log.warning(
             "copy rule standing: a read failed (%s); the owner's access is unverified",
@@ -80,7 +82,10 @@ async def _decided(
         is_service_account=False,
         issued_at=issued_at,
     )
-    spellings = await aliases.account_spellings(org, owner, fresh=True)
+    # The revocations are read under these spellings, so a read that may have left one
+    # out is a failed read.
+    with aliases.whole_ties():
+        spellings = await aliases.account_spellings(org, owner, fresh=True)
     if await revocation.subjects_revoked(spellings, issued_at=issued_at, org=org):
         return "owner_revoked"
     try:
