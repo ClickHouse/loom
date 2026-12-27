@@ -1,0 +1,108 @@
+"""A nested function has a lexical address, never a repository-wide call name."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+from server.code.domain.extract.lang_typescript import parse_typescript
+from server.code.domain.extract.name_scope import gate_name_table
+from server.code.domain.extract.ts_call_sites import script_calls
+from server.code.store.index import CodeRepo
+from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl, view
+
+_FACTORY = b"""export function factory() {
+    /** Decode a frame. */
+    function readFrame(io) {
+        function* parts() { yield 1 }
+        return io.read(parts())
+    }
+    return { readFrame, subscribe() {
+        function update() { return readFrame() }
+        return update()
+    } }
+}
+export function other(io) { return io.readFrame() }
+"""
+
+
+@pytest.mark.parametrize("ext", ["js", "ts", "jsx", "tsx"])
+def test_a_nested_body_is_addressable_through_its_lexical_owner(ext: str) -> None:
+    pf = parse_typescript(f"src/lib.{ext}", _FACTORY)
+    local = {s.name: s for s in pf.symbols if s.kind == "local_function"}
+    assert set(local) == {"factory::readFrame", "readFrame::parts", "subscribe::update"}
+    target = local["factory::readFrame"]
+    assert (target.qualified_name, target.start_line, target.end_line) == (
+        "src.lib::factory::readFrame",
+        3,
+        6,
+    )
+    assert target.has_body and target.signature == "(io)"
+    assert "Decode a frame." in target.doc_comment
+    assert local["readFrame::parts"].qualified_name == "src.lib::factory::readFrame::parts"
+    assert local["subscribe::update"].qualified_name == "src.lib::factory::subscribe::update"
+
+
+def test_local_declarations_do_not_add_chunks_or_capture_unrelated_calls() -> None:
+    factory = parse_typescript("src/lib.ts", _FACTORY)
+    client = parse_typescript("src/other.ts", b"function check(io: any) { return io.readFrame() }")
+    outer = replace(factory, symbols=[s for s in factory.symbols if s.kind != "local_function"])
+    assert len(factory.symbols) > len(outer.symbols)
+    assert chunk_file(factory) == chunk_file(outer)
+    table = gate_name_table(
+        {s.name: [(s.id, s.qualified_name, s.kind)] for s in factory.symbols}, "typescript"
+    )
+    assert "factory::readFrame" not in table
+    for pf in (factory, client):
+        edges, _ = script_calls(pf, *extract_edges_and_misses(pf, table, None))
+        assert not [e for e in edges if e.to_qualified_name.endswith("::readFrame")]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        b"function f(){ if (true) { function h(){} } }",
+        b"function f(){ list.map(() => { function h(){} }) }",
+        b"function f(){ function h(){} function h(){} }",
+        b"function f(){ function h(){} } function f(x){ function h(){} }",
+        b"function f(){ function h(){} } namespace f { export function h(){} }",
+        b"function f(){ return { [key](){ function h(){} } } }",
+        b"function f(){ function h(){ return + } }",
+    ],
+)
+def test_unaddressable_or_ambiguous_owners_do_not_publish_a_local(source: bytes) -> None:
+    assert not [s for s in parse_typescript("lib.ts", source).symbols if s.kind == "local_function"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("written", "ids"),
+    [
+        ("readFrame", ["public"]),
+        ("other.readFrame", []),
+        ("factory.readFrame", ["local"]),
+        ("factory::readFrame", ["local"]),
+        ("src.lib::factory::readFrame", ["local"]),
+    ],
+)
+async def test_only_an_explicit_owner_finds_a_lexical_definition(
+    written: str, ids: list[str]
+) -> None:
+    ch = RecordedCH(
+        ddl("code_symbols"),
+        ddl("code_symbol_names"),
+        view("code_symbol_names_mv"),
+        """
+        INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name, kind, path)
+        VALUES
+            ('o', 'n', 'treesitter', 'src.lib::factory::readFrame', 'local', 'factory::readFrame', 'local_function', 'src/lib.ts'),
+            ('o', 'n', 'treesitter', 'api::readFrame', 'public', 'readFrame', 'function', 'api.ts')
+        """,
+    )
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    rows = await repo.symbols_by_name("o", "n", written)
+    assert [row["symbol_id"] for row in rows] == ids
+    assert len(ch.answers) == 1
