@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from itertools import permutations
+from itertools import pairwise, permutations
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -506,6 +506,7 @@ async def test_file_links_use_only_positions_in_the_returned_declarations(connec
     call = repo.edges_for_symbols.await_args
     assert call.args == (*SCOPE, ["start", "run"])
     assert call.kwargs["with_revision"] and call.kwargs["direction"] == "callees"
+    assert call.kwargs["ordered"] is False
     assert call.kwargs["min_confidence"] == 0.9
     assert call.kwargs["edge_kinds"] == ["calls", "inherits"]
     assert files.schedule_code_trace.call_args.kwargs["tokens_returned"] == estimate_json_tokens(
@@ -699,11 +700,20 @@ async def test_a_later_batch_that_exceeds_the_shared_site_limit_drops_all_links(
     repo, edge = connected
     monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
     monkeypatch.setattr(file_links, "_MAX_SITES", 1)
-    repo.edges_for_symbols.side_effect = [[edge], [edge]]
+    reverse = {
+        **edge,
+        "path": MODULE,
+        "from_symbol_id": "run",
+        "from_qualified_name": "pkg.run::run",
+        "to_symbol_id": "start",
+        "to_qualified_name": "entry::start",
+        "indexed_commit": REV,
+    }
+    repo.edges_for_symbols.side_effect = [[reverse], [edge]]
     out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
     batches = repo.edges_for_symbols.await_args_list
-    assert [c.args[2] for c in batches] == [["start"], ["run"]]
+    assert [c.args[2] for c in batches] == [["run"], ["start"]]
     assert [c.kwargs["limit"] for c in batches] == [2, 1]
 
 
@@ -730,18 +740,36 @@ def _extra_callers(repo, count, *, tied=False):
             rows[ROOT].append({**row, "tier": "scip"})
 
 
+async def test_link_order_does_not_depend_on_edge_order(connected):
+    repo, edge = connected
+    _extra_callers(repo, 1)
+    other = {**edge, "from_symbol_id": "other1", "from_qualified_name": "entry::other1"}
+    repo.chunk_tag_owners.return_value.append(
+        {"symbol_id": "other1", "path": ROOT, "indexed_commit": HEAD}
+    )
+    for order in permutations([edge, other, {**edge, "line": 3}]):
+        repo.edges_for_symbols.return_value = list(order)
+        out = await _call(include_declarations=True, include_links=True)
+        assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"], [1, 1, 0, "calls"]], []]
+
+
 @pytest.mark.parametrize("count", [2560, 3500, 3501])
 async def test_sparse_links_can_spend_seven_reads_on_edges(connected, count):
     repo, edge = connected
     _extra_callers(repo, count - 2)
-    repo.edges_for_symbols.side_effect = [[edge]] + [[]] * 6
+    ch = AsyncMock()
+    ch.query_all.side_effect = lambda sql, params: [edge] if "start" in params["ids"] else []
+    repo.edges_for_symbols = CodeRepo(ch).edges_for_symbols
     out = await _call(include_declarations=True, include_links=True)
     if count > 3500:
         assert all("links" not in f and f["declarations"] for f in out.files)
-        repo.edges_for_symbols.assert_not_awaited()
+        ch.query_all.assert_not_awaited()
         return
-    batches = [c.args[2] for c in repo.edges_for_symbols.await_args_list]
+    reads = ch.query_all.await_args_list
+    batches = [c.args[1]["ids"] for c in reads]
     assert max(map(len, batches)) <= 500 and sum(map(len, batches)) == count
+    assert all(max(a) < min(b) for a, b in pairwise(batches))
+    assert all("ORDER BY" not in c.args[0] for c in reads)
     assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
     assert repo.chunk_tag_owners.await_count == 1
 
@@ -751,7 +779,7 @@ async def test_optional_ties_do_not_expand_an_ordinary_four_batch_graph(connecte
     monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
     _extra_callers(repo, 2)
     _extra_callers(repo, 1, tied=True)
-    repo.edges_for_symbols.side_effect = [[edge], [], [], []]
+    repo.edges_for_symbols.side_effect = [[], [], [], [edge]]
     repo.chunk_tag_owners.side_effect = [[r] for r in repo.chunk_tag_owners.return_value]
     out = await _call(include_declarations=True, include_links=True)
     assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
@@ -763,7 +791,7 @@ async def test_more_endpoints_than_owner_slots_skips_verification(connected, mon
     monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 2)
     _extra_callers(repo, 11)
     other = {**edge, "from_symbol_id": "other1", "from_qualified_name": "entry::other1"}
-    repo.edges_for_symbols.side_effect = [[edge, other]] + [[]] * 6
+    repo.edges_for_symbols.side_effect = [[other]] + [[]] * 5 + [[edge]]
     out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in f and f["declarations"] for f in out.files)
     repo.chunk_tag_owners.assert_not_awaited()

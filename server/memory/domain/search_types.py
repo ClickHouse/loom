@@ -297,8 +297,9 @@ class SearchQuery:
     # Whether the fact leg records how it ranked the namespace in the request's report and
     # its notes (`memory_vector_leg.record`). A supplemental leg over a namespace the main
     # leg searched (a sub-query, a set-expansion phrase) does not, nor does a pass merged
-    # into its parent's answer (the quality recipe's retry), so coverage and `degraded`
-    # say how the answer's own fact statement was ranked.
+    # into its parent's answer (the quality recipe's retry) or the count of a namespace
+    # the request's audience cut (`audience_count`), which serves none of its rows, so
+    # coverage and `degraded` say how the answer's own fact statement was ranked.
     reports_vector_leg: bool = True
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",

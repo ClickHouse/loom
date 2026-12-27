@@ -231,7 +231,9 @@ When a topic includes a condition such as “while writes stay ordered” or
 name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
-The count alone cannot tell which path answers each question.
+A request such as “which two files” also rules out a list of one or
+three paths. A request for two methods needs more than one filename
+match. The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
@@ -257,16 +259,40 @@ and full checkout commit first. Supply unmodified UTF-8 text with the
 original line endings. Byte and line counts can detect a truncated file
 but cannot prove that its contents match the commit.
 
+To defer the read, give the catalog a synchronous `read_at_commit`
+function. It takes the full commit hash and a tuple of paths. It checks
+access and returns a mapping from every requested path to its unmodified
+text. The reader must also work in a worker thread during a live lookup.
+
 ```python
-def local_picker(catalog, checkout_sha, checkout_text):
-    if catalog is None or catalog.commit != checkout_sha:
-        return None
-    paths = catalog.source_paths
-    if not paths or not all(path in checkout_text for path in paths):
-        return catalog
-    sources = {path: checkout_text[path] for path in paths}
-    return catalog.with_sources(sources, expected_commit=checkout_sha) or catalog
+local = catalog.defer_sources(read_at_commit, expected_commit=checkout_sha) if catalog else None
+for question in questions:
+    index = local or catalog
+    paths = index.shortlist(question, expected_commit=checkout_sha) if index else ()
+    if not paths:
+        choice = await bot.code.file_selection(question, namespace="code-repo", sources=local)
+        paths = choice.shortlist
+    print(paths)
 ```
+
+The catalog checks declarations first. When only a pair of files could
+answer, the client waits for the live preview before it reads the checkout.
+It skips the read if the preview already answers or rules out a pair.
+The first successful read builds the full source index. Reuse it only for
+the same reader, grants, repository, index and checkout.
+
+An eligible `shortlist` call reads synchronously. During `file_selection`,
+the client runs the reader in a worker thread and waits asynchronously.
+Overlapping lookups on the same deferred reader share that read. Cancelling
+one lookup leaves the read running for the others. In both APIs a reader
+error reaches each waiting caller. An incomplete mapping yields no source
+suggestion. A later lookup can retry either failure.
+
+To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
+returns the entire eligible list or an empty tuple without making requests.
+It plans for a possible pair before the preview arrives. An empty tuple
+applies only to that question. To load the checkout before the first
+question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
@@ -297,7 +323,8 @@ or a limit violation. The catalog covers up to 500 files. Source limits
 are 256 KiB and 65,536 indexed terms per file, 4 MiB and 524,288 terms
 in total, and 65,536 distinct term and identifier hashes.
 
-The helper reads no files and sends nothing. It keeps hashes and word
+`with_sources` uses the text supplied by the caller. `defer_sources` calls
+the supplied reader when needed. The source index keeps hashes and word
 positions in memory and discards the text and questions. Treat the index
 as sensitive and discard it with the catalog when access or contents change.
 

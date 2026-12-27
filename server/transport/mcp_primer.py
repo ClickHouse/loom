@@ -28,7 +28,7 @@ from server.code.domain.scope import current_code_scope
 from server.core import request_work
 from server.core.ch import stops_when_cut
 from server.core.errors import AuthInsufficientError
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, shown_name
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 from server.observability import invocation
@@ -40,6 +40,7 @@ from server.transport.mcp_config import (
     _LOOM_PROMPT_NAME,
     INVALID_PARAMS,
     PRIMER_TTL_MS,
+    RESOURCE_NOT_FOUND,
     _err,
     _ok,
     cache_hints,
@@ -138,11 +139,18 @@ async def _read_resource(
     auth: Any,
     toolset: str | None = None,
     schema_profile: str | None = None,
+    *,
+    modern: bool = False,
 ) -> dict[str, Any]:
-    """Render the base primer shared by the prompt, resource and activation tool."""
+    """Render the base primer shared by the prompt, resource and activation tool. Any
+    other URI is not found: RESOURCE_NOT_FOUND on the session-based revisions,
+    INVALID_PARAMS on the stateless one (``modern``), with the URI in the error's data
+    when it can be listed."""
     uri = params.get("uri")
     if uri != _LOOM_PRIMER_RESOURCE_URI:
-        return _err(req_id, INVALID_PARAMS, f"Unknown resource: {quoted_name(uri)}")
+        code = INVALID_PARAMS if modern else RESOURCE_NOT_FOUND
+        data = {"uri": uri} if shown_name(uri) is not None else None
+        return _err(req_id, code, f"Resource not found: {quoted_name(uri)}", data)
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
     return _ok(
         req_id,

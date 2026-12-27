@@ -759,7 +759,8 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_keys: list[str] = Field(..., min_length=1, max_length=1000)
     # Whitelist of output field names applied to every entry in `results`, each of which
     # also keeps what a memory.get answer keeps under `fields`. Empty = every field. See
-    # MemoryGetInput.fields.
+    # MemoryGetInput.fields, except that a decision's people fields (`owner`,
+    # `decision_maker` and the rest) are a 422: only a read of one row serves them.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Record time and world time, as on memory.get: every key is answered from its
     # version history, each entry with its verdict, under one coverage block.

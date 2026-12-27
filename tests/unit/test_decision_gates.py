@@ -2,8 +2,9 @@
 mark is the decision lineage migration, the people mark needs it and the person erasure's
 decision migration, the revision and removals marks are each their own migration, whose
 file the constant names, the maker backfill mark is the decision categories migration,
-and the links mark needs the versions mark and the lineage links migration, whose file the
-constant names. Every other unit test reads them unset (`conftest`)."""
+the versions mark needs the people marks and the versions migration, and the links mark
+needs the versions mark and the lineage links migration, the files of both named by their
+constants. Every other unit test reads them unset (`conftest`)."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from server.memory.domain.decision_schema import (
     DECISION_REMOVALS_MIGRATION,
     DECISION_REVISION_MIGRATION,
 )
+from server.memory.domain.decision_versions import DECISION_VERSIONS_MIGRATION
 
 Gate = Callable[[], Awaitable[bool]]
 # Each mark that reads its own migration alone: its place in `_decision_marks_unset`'s
@@ -127,6 +129,41 @@ def test_the_maker_backfill_mark_reads_the_categories_migration(
     monkeypatch.setattr(decision_gates, "maker_backfill_ready", _decision_marks_unset[3])
     ready = asyncio.run(decision_gates.maker_backfill_ready())
     assert (ready, asked) == (DECISION_CATEGORIES_MIGRATION in ran, [DECISION_CATEGORIES_MIGRATION])
+
+
+@pytest.mark.parametrize(
+    ("people", "ran", "want"),
+    [(False, True, False), (True, False, False), (True, True, True)],
+    ids=["people-unset", "versions-unset", "both"],
+)
+def test_the_versions_mark_needs_the_people_marks_and_its_own_migration(
+    _decision_marks_unset: tuple[Gate, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    people: bool,
+    ran: bool,
+    want: bool,
+) -> None:
+    """Fails when a placement is open while a live server runs below the versions
+    migration or before the people marks hold."""
+
+    async def people_ready() -> bool:
+        return people
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return ran and migration == DECISION_VERSIONS_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    monkeypatch.setattr(decision_gates, "versions_ready", _decision_marks_unset[4])
+    assert asyncio.run(decision_gates.versions_ready()) is want
+
+
+def test_the_versions_mark_names_its_comment_only_file() -> None:
+    """Fails when the constant names another file than the versions gate's, so a renumber
+    that misses it would open placements on another build."""
+    gate = MIGRATIONS_DIR / f"{DECISION_VERSIONS_MIGRATION}_decision_versions_gate.sql"
+    lines = [ln for ln in gate.read_text().splitlines() if ln.strip()]
+    assert lines and all(ln.startswith("--") for ln in lines)
 
 
 @pytest.mark.parametrize(

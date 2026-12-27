@@ -1782,6 +1782,14 @@ exist:
   restricted, and a check that fails withholds the name and marks the request. A preview
   or run refused for the source says the caller cannot read the rule's source and does not
   name it.
+- The namespaces of a default label are named by the same rule in the audit row of a
+  label settings change (`namespace.label_settings`): `audit.list`, `erasure.export` and
+  a snapshot's audit tail name in its `default_label`, before and after, only the ones
+  the caller reads, with each distinct name checked once per answer, and count the
+  others in `default_label_hidden`, as `namespace.get` answers the settings
+  ([default label](labels.md#setting-it)). A row that leaves a name out carries the
+  change's `preview_sha256`, a hash over the names, as its length alone. A check that
+  fails withholds the name and marks the request.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -2688,7 +2696,9 @@ answer unchanged after the credential and server it asked, so the two always agr
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
 checked without one) and the UserInfo reply for the ID token's `sub`, sends PKCE to the
-provider, and refuses a callback whose `iss` names another issuer (RFC 9207). An ID
+provider, and refuses a callback whose `iss` is not the discovery document's `issuer`,
+compared exactly with no trailing-slash folding, or that leaves `iss` out when discovery
+advertises `authorization_response_iss_parameter_supported` (RFC 9207). An ID
 token that lacks `email_verified`, or `groups` while a platform-admin group is set, is
 completed from the issuer's UserInfo endpoint with the access token issued beside it
 (`oidc.with_userinfo`): the reply counts only for the ID token's `sub` (OpenID Connect

@@ -31,6 +31,7 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
 from server.memory.domain.clean_up import GROUPS
+from server.tasks.store.rows import NONE_LEFT_OUT, LeftOut
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
@@ -1645,6 +1646,7 @@ async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
+    from server.memory.store import ask_precedents as P
     from server.memory.store import blacklist as B
     from server.memory.store import conflicts as C
     from server.memory.store import lifecycle as L
@@ -1701,6 +1703,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
+    # The classes of a stored answer's typed records, which memory.ask reads beside the
+    # marks before retrieval: by memory key, and by id for a record that names no key.
+    await P.record_classes(ORG, [NS], ["k1", f"record:ticket:{_UUID}"], ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
@@ -2312,8 +2317,10 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     bloom reads), the open questions of the runs `run.active` lists, a namespace's open
     questions for its caller and the counts of several namespaces (both by the question
     inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
-    wait on a person (by the whole key), `task.list` and `task.counts` with `for_me`, and
-    the decision record versions a served answer reads."""
+    wait on a person and the labelled lines of a cursor page's tasks (each by the whole
+    key), `task.list` with `for_me` and with refused labelled lines left out by set and
+    every one, `task.counts` with `for_me` and the labelled lines it subtracts per item
+    set and per group, and the decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
@@ -2326,8 +2333,12 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     task_id = "00000000-0000-4000-8000-000000000001"
     await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
     await repo.task_waits(ORG, [("work", task_id)], ch=ch)
-    await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
+    await repo.task_line_sets(ORG, [("work", task_id)], ch=ch)
+    for left in (NONE_LEFT_OUT, LeftOut((7, 9)), LeftOut(every=True)):
+        await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch, left_out=left)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.labelled_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.labelled_counts(ORG, inbox=f"questions-{NS}", me=me, per_set=False, ch=ch)
     await records.decision_record_versions(
         ORG, NS, [("decision:k", "00000000-0000-4000-8000-000000000002")], ch=ch
     )

@@ -304,6 +304,10 @@ async def _derive_edges(
             lane_context,
             chains,
         )
+        if pf.lang in TS_LANGS:
+            from server.code.domain.extract.ts_call_sites import script_calls
+
+            edges, misses = await off_loop(script_calls, pf, edges, misses)
         parser_count = len(edges)
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))

@@ -50,6 +50,7 @@ from server.core.errors import NotFoundError, OverloadedError, PreconditionFaile
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.discussion import TurnMap
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_current, decision_lineage
 from server.memory.app import decisions as svc
@@ -70,7 +71,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
 )
-from server.memory.domain.quote_turns import said_time
+from server.memory.domain.quote_turns import said_time, speaker_keys
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
@@ -160,6 +161,9 @@ class PlaceContext:
     # The removals each decision mined from the source carries: a target's row carries
     # every one (`carries`).
     removals: frozenset[str] = frozenset()
+    # The source's turn map, which names the person keys of a quote's speaker; None for a
+    # source with none.
+    turn_map: TurnMap | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -871,10 +875,12 @@ async def _add_edge(
 ) -> bool:
     """This document's edge on the target, supporting `record_id` (whose record is
     `fields`, which its check flags are found in), then the key's lineage folded to
-    `memory_decision_lineage_max_sources` unfolded edges. False, with nothing folded,
-    when the edge did not land: this document's stored edge moved since its read (an
-    erasure stamp, or another writer's rewrite), so the write missed it or left it as it
-    is."""
+    `memory_decision_lineage_max_sources` unfolded edges. A current version marked
+    `source_gone` that the edge supports loses the mark: it has a live source again, and
+    one that moved since its read keeps it until the decision's next removal plan. False,
+    with nothing folded or unmarked, when the edge did not land: this document's stored
+    edge moved since its read (an erasure stamp, or another writer's rewrite), so the
+    write missed it or left it as it is."""
     from server.settings import settings
 
     tagged = tuple(replace(q, record_id=record_id) for q in quotes)
@@ -895,6 +901,7 @@ async def _add_edge(
         doc_user_id=ctx.doc_user_id,
         said_at=said,
         speaker=tagged[0].speaker if tagged else "",
+        speaker_keys=speaker_keys(tagged, ctx.turn_map),
         record_ids=(record_id,),
         scope=ctx.scope.value,
         stance=stance,
@@ -914,6 +921,8 @@ async def _add_edge(
         and record_id in here.record_ids
     ):
         return False
+    if record_id == target.record_id and target.record.get("source_gone"):
+        await decision_current.unmark_source_gone(ctx.org, target.row.namespace, target.key, [here])
     cap = settings.memory_decision_lineage_max_sources
     _kept, folding = decision_versions.fold([e for e in edges if e.state in SUPPORTING_STATES], cap)
     if folding:

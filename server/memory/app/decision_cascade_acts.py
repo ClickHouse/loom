@@ -47,7 +47,7 @@ from server.memory.domain.decision_removal import (
     decide_versions,
     marks_restore,
 )
-from server.memory.domain.decision_versions import VersionRead
+from server.memory.domain.decision_versions import VersionRead, tagged
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
@@ -492,11 +492,14 @@ async def act_versions(
     applied or while a lock holds the row against a removal with no privacy cause (the
     row's live edge at the gone document brings the key back at the namespace's next
     sweep); None leaves the key for the next pass (a busy lease, a head or edge moved
-    since the read, an erase not sent, a purge left for a later pass, which
-    `batch.purge_waits` names, a write contended or failed)."""
+    since the read, an own edge that names no version pinned before a settle that makes
+    another version active (`_pinned`), an erase not sent, a purge left for a later pass,
+    which `batch.purge_waits` names, a write contended or failed)."""
     head = batch.heads[memory_key]
     try:
-        async with review_lease(batch.org, str(head.memory_id), wait_s=0):
+        async with decision_lineage_links.holding(
+            batch.org, batch.namespace, memory_key, str(head.memory_id), wait_s=0
+        ) as held:
             stored = await _unmoved(batch, memory_key)
             if stored is None:
                 return None
@@ -510,7 +513,10 @@ async def act_versions(
                 return _whole(plan) if plan.cause in PRIVACY_CAUSES else Verdict("none")
             if plan.idle and not _to_keep(plan, int(head.version)):
                 return Verdict("none")
-            links = await _held_links(batch, memory_key)
+            if plan.current != plan.active and await _pinned(batch, memory_key, plan.active):
+                return None  # planned again next pass, over edges that name their version
+            # Before the gates open no link row is written.
+            links = held if await decision_lineage_links.ready() else None
             if links is not None and removed is not None:
                 with pipeline_actor(CASCADE_ACTOR):
                     await links.send(without=removed, erase=True)
@@ -531,15 +537,6 @@ async def act_versions(
     return Verdict("none")
 
 
-async def _held_links(batch: Batch, memory_key: str) -> decision_lineage_links.Held | None:
-    """The sends of the decision's lineage link set under the review lease `act_versions`
-    holds for its row; None before the gates open, when no link row is written."""
-    if not await decision_lineage_links.ready():
-        return None
-    memory_id = str(batch.heads[memory_key].memory_id)
-    return decision_lineage_links.Held(batch.org, batch.namespace, memory_key, memory_id)
-
-
 async def _send_left(links: decision_lineage_links.Held) -> None:
     """The decision's lineage link set as the plan left it, as the cascade's; a set not
     sent waits for the key's next lineage event."""
@@ -548,6 +545,18 @@ async def _send_left(links: decision_lineage_links.Held) -> None:
             await links.send()
     except Exception as e:  # noqa: BLE001 — the plan landed; its links wait for the next event
         log.warning("decision_cascade: lineage links of %s not sent: %s", links.memory_key, e)
+
+
+async def _pinned(batch: Batch, memory_key: str, active: str | None) -> bool:
+    """Whether an own edge names no version (`tagged`) and was pinned to the `active` one,
+    as a placement pins it: such an edge supports whichever version is active, so once a
+    settle made another active, a replay of the plan would read it as a source of that
+    one."""
+    untagged = [e for e in batch.own(memory_key) if not tagged(e)]
+    if active is None or not untagged:
+        return False
+    await store.pin_edges(batch.org, untagged, active)
+    return True
 
 
 def _whole(plan: VersionPlan) -> Verdict:
@@ -725,7 +734,7 @@ async def _apply(
             batch.counts["purge_deferred"] += 1
         return False
     if plan.dropped:
-        await store.drop_edges(batch.org, plan.dropped, wait=True, removed=True)
+        await store.drop_edges(batch.org, plan.dropped, wait=True, any_state=True)
     batch.counts["versions_purged"] += len(plan.purged)
     batch.counts["versions_retired"] += len(plan.retired)
     batch.counts["kept"] += bool(kept)

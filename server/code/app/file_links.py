@@ -114,7 +114,9 @@ async def _read(
     observations: set[tuple[str, str, str]] = set()
     disputed: set[str] = set()
     remaining = _MAX_SITES
-    for ids in batched(nodes, EDGE_READ_IDS_MAX):
+    # Adjacent source IDs share granules of the by_from projection.
+    sources = sorted(nodes) if len(nodes) > EDGE_READ_IDS_MAX else nodes
+    for ids in batched(sources, EDGE_READ_IDS_MAX):
         edges = await repo.edges_for_symbols(
             org,
             ns,
@@ -123,6 +125,7 @@ async def _read(
             edge_kinds=["calls", "inherits"],
             with_revision=True,
             min_confidence=0.9,
+            ordered=False,
             limit=remaining + 1,
         )
         remaining -= len(edges)

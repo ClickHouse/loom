@@ -539,6 +539,11 @@ per method for Ruby, C#, Kotlin, Swift, PHP and Scala, and one per C#, Kotlin, S
 Scala type that holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
 It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
 skips it without a lookup. Identical chunks in one file get an ordinal suffix.
+A change to a declaration can give the same body a different symbol id.
+Ingest and snapshot import compare the ordered symbol tags of matching chunks.
+A tag change writes a new version of the row with the same body and vector.
+Comparison and repair use the table that holds the served model's chunks.
+A mirrored row advances the stored version even if the writer's clock lags.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -614,11 +619,25 @@ Path shipments carry the ranges in format 3. Use a producer and receiver with
 matching formats. A writer that only knows the line leaves the array empty.
 Reparse a file to recover its parser ranges.
 
-A symbol id is `treesitter.symbol_id(qualified_name, signature)`: the first 128 bits of
-SHA-256 over the name and a normalized signature (whitespace collapsed, defaults
-stripped, so overloads differ). The fast tier, the SCIP converter and the read path all
-call it, so both tiers land a shared symbol under one id. Python and shell qualify names
-by module path, so the many `main()` functions in a test tree stay distinct.
+A symbol id comes from `treesitter.symbol_id(qualified_name, signature)`. It uses
+the first 128 bits of SHA-256 over the name and a normalized signature. The
+normalizer collapses whitespace and strips default arguments. The parser,
+compiler index converter and read path use the same function. Their ids agree
+when the inputs match. Python and shell qualify names by module path, so the
+many `main()` functions in a test tree stay distinct.
+
+A Rust method keeps its type-qualified name. A method in a trait implementation
+also carries the trait and receiver types in its signature, including type
+arguments and references. This distinguishes methods such as `Display::fmt`
+and `Debug::fmt` on one type. The implementation comes before the method
+parameters so default stripping cannot hide it. The parser uses a digest
+when the type text and its separator exceed 192 characters or contain an
+equals sign, a double quote, an exclamation mark, an opening brace or a
+whitespace character literal. This keeps associated type bindings and
+literal values distinct.
+For existing indexes, run `loom code backfill --paths-file` on the affected
+Rust files and their callers. Include the second edge pass so callers see all
+the updated definitions.
 
 Fast-tier edges (`edges_treesitter.py`, `tier='treesitter'`) are resolved by name and
 graded:
@@ -636,6 +655,31 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `T::T`. Receiver-type modules (`cpp_receivers.py`, `py_receivers.py`, `ts_receivers.py`,
 `go_receivers.py`) bind member calls. Edge kinds are `calls`, `includes`, `inherits`,
 `overrides`, `uses_type`, `fixture_use`, `reads` and `writes`.
+
+For a TypeScript function or method with overloads, the syntax parser keeps the
+implementation under the declared name, even when a signature repeats its exact
+parameters and return type. Only adjacent overloads in the same declaration list
+and on the same side of a class (static or instance) share that body. Calls and
+source locations then point to the implementation. Each namespace has its own
+declaration list, whether or not the enclosing module exports it.
+In the absence of a body, the parser retains the declarations. Repeated signatures
+in a declaration file and separate bindings in a script keep distinct symbol ids.
+
+For TypeScript and JavaScript, ingest and the pull request overlay check
+repository-wide guesses and unresolved calls against the syntax at each call
+site. A callback parameter, a nested function or a known built-in method
+can rule out a name match. An import, an alias or a shadowed global can
+leave the target uncertain. The check preserves stronger edges and keeps
+a mixed group of unresolved calls together for a fresh parse. When the
+receiver walk recognizes a local callback, it also rejects the return
+type of a namesake in another file. Each walk checks assignments for up
+to 32 names and inspects up to 128 occurrences per name. Beyond those
+limits a name match or an inferred type can still be wrong.
+
+The script call check belongs to the edge stage. A change to it also
+refreshes chunks and guards. With recorded language stamps, that work
+covers the TypeScript family, including JavaScript. A namespace without
+language stamps can require a wider pass.
 
 For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
 owner's source at the indexed commit. A public static method with one matching fixed
@@ -2586,7 +2630,12 @@ word for how sure it is:
   rely on its units, make no call. Neither does a reply whose page carries no pick with
   text among its first three, with or without time left: a short deadline does not mark
   it `partial`.
-  A second call of the pick model then reads the
+  A caller that needs only the ranking and confidence can set `omit_pick_cause: true`.
+  This skips the second call before the deadline check, including on a report.
+  `retrieval_work.pick_cause_omitted` is 1 when a confident pick has text to explain
+  and the caller declined the explanation. The reply stays eligible for the memo under
+  a separate key. The cursor identifies the same ranking either way.
+  With the default `false`, a second call of the pick model reads the
   report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
   symptom, or the word `NONE` when the code shown does not let it tell. The instruction

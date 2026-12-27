@@ -1427,17 +1427,20 @@ the four tables in each scope:
 - **Namespace:** every row of the namespace.
 - **User:** `CODE_CALLER` (`server/erasure/store/predicates.py`): the rows filed under the
   user id or whose `actor` is one of the user's spellings. A coding plugin's run carries
-  `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicates
-  bound it in time, so a person who keeps running agents still passes the residue
-  census: `RUN_STATE_CALLER_UP_TO` by `updated_at`, `RUN_ROW_CALLER_UP_TO` by the
-  `recorded_at` of a check or a link, and `RUN_INTENT_CALLER_UP_TO` by the `first_seen`
-  of an intent, since an intent row first seen after the step was written after it. A
-  link copies the run's person whoever reported it, so the person's user erasure reaches
-  every link but a trailer marker, which carries no person and is reached only when the
-  run is filed under their user id. A check a CI job reported on a person's run carries
-  the job's principal, so the person's user erasure reaches it only when the run is
-  filed under their user id. A coding plugin's run is filed under none: the erasure of
-  its session and of its namespace find such a check.
+  `user_id` `-`, so the `actor` arm is what finds a person's runs. The step then blanks
+  the texts of each line kept for the user on another run's live state, check or intent,
+  and clears the line (`KEPT_LINE`, [labels](labels.md#tasks-and-the-run-board)); the row
+  stays. The census predicates count both and bound them in time, so a person who keeps
+  running agents still passes the residue census: `RUN_STATE_CALLER_UP_TO` by
+  `updated_at`, `RUN_CHECK_CALLER_UP_TO` by the `recorded_at` of a check,
+  `RUN_ROW_CALLER_UP_TO` by that of a link, and `RUN_INTENT_CALLER_UP_TO` by the
+  `first_seen` of an intent, since an intent row first seen after the step was written
+  after it. A link copies the run's person whoever reported it, so the person's user
+  erasure reaches every link but a trailer marker, which carries no person and is reached
+  only when the run is filed under their user id. A check a CI job reported on a person's
+  run carries the job's principal, so the person's user erasure reaches it only when the
+  run is filed under their user id. A coding plugin's run is filed under none: the erasure
+  of its session and of its namespace find such a check.
 - **Session:** the rows of the session (`SESSION_TABLES` in
   `server/erasure/domain/scopes.py`).
 
