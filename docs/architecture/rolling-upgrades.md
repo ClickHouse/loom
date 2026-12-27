@@ -22828,8 +22828,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      every name gets the row as stored. N-1 answers the subject as stored. While both
      builds serve, and after a rollback, a reader of the namespace is told every name and
      the hash by an N-1 replica, and only the names it reads by an N one. Both builds
-     store the same row, so a rollback leaves nothing behind
-     ([labels](labels.md#setting-it)).
+     store the same row, so for it a rollback leaves nothing behind
+     ([labels](labels.md#setting-it)). N's three readers write a
+     `namespace.restricted_access` row for a restricted label namespace the caller reads,
+     where N-1 writes none; those rows stay after a rollback.
      `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
      does not check this rule.
 
@@ -23713,15 +23715,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      dashboard and `loom audit document` word a move whose `to_namespace` is blank "Moved
      to another namespace"; a dashboard bundle or an SDK a release behind words it with
      the namespace the documents were in. Both builds store the same rows of the two
-     events, so a rollback leaves nothing behind
+     events, so for them a rollback leaves nothing behind
      ([reading the trail](../features/observability/audit.md#reading-the-trail)). The
      `namespace.restricted_access` row a read of a restricted namespace leaves differs:
      N's snapshot writes it with the transport `op` for a namespace its audit tail or a
      memory row's lineage names, where N-1's writes `copy_lineage`, and N's three readers
      write one for a restricted namespace a row of either event names, where N-1 writes
-     none. No reader of either build reads the transport.
-     `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     none. Those rows stay after a rollback, and no reader of either build reads the
+     transport. `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 965. **A worker or push source's issue thread is composed only once every live build
      composes it** (`481_issue_thread_shape_gate.sql`, no statement). N-1 refuses the
