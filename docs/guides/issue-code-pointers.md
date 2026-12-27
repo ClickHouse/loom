@@ -230,6 +230,9 @@ What the plugins do and the SDKs do not:
   answer can carry one sentence that states the cause (`pick_cause`), and a plugin
   prints it as the last line of the block, under a label that calls it unchecked:
   `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+  Set `LOOM_PROMPT_PACK_CAUSE=off` to keep the ranking and omit the sentence.
+  The hook asks the server to skip the second model call. Servers that ignore
+  `omit_pick_cause` can still make that call.
   An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
 - **Count a first pick outside the definitions as a place.** The first result of an
