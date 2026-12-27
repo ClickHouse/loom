@@ -12,7 +12,7 @@ configuration once every org C held has moved away or been deleted. At C it read
   no row names them, since a move refuses an org whose rows name an object in C's bucket.
 
 Then, under C's control claim, the router records C `retired` (`directory.retire`), refused
-unless C is a serving later cell, closed, with no org counted on it, no unfinished move, no
+unless C is a serving later cell, closed, with no org counted on it, no move holding it, no
 placement but deleted orgs' and no configured org. Each refusal names what clears it. The
 operator then stops C's processes and deletes C's Postgres service and document bucket (or
 C's prefix in a shared one); C's ClickHouse service keeps the moved orgs' audit rows to

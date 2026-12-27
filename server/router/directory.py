@@ -2255,16 +2255,15 @@ async def retire(cell_name: str, *, expected: Control) -> Cell:
     """`POST /cells/v1/operator/cells/<cell>/retire` (`loom cell retire`): take an emptied
     later cell out of service, audited: its row reads `retired`, so its hosts and issuers
     leave the routing table, no placement, move or attach names it again and its
-    fingerprints reserve nothing. Refused unless `retire_refusal` passes, no move holds
-    the cell (`move_cells`: an unfinished move, or an aborted one not yet released, as one
-    a restore stopped stays until `recover` settles it), and every placement left on it is
-    a deleted org's. The router cannot read the cell's stores: `loom cell retire` reads
-    them first (each org it ever held moved away or deleted, none of their rows or objects
-    left), and a direct call skips that read."""
+    fingerprints reserve nothing. Refused unless `retire_refusal` passes, no move holds the
+    cell and every placement left on it is a deleted org's. The router cannot read the
+    cell's stores, which `loom cell retire` reads first and a direct call skips."""
 
     async def change(conn: Any, row: Cell) -> dict[str, Any]:
         if reason := retire_refusal(cell_name, vars(row)):
             raise OperatorRefused(reason)
+        # An unfinished move holds its cells, and so does an aborted one until `release`,
+        # which refuses an aborted move a restore stopped until `recover` settles it.
         move = await conn.fetchval(
             "SELECT move_id FROM loom_router.move_cells WHERE cell = $1", cell_name
         )

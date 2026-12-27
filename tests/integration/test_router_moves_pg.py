@@ -527,10 +527,10 @@ async def _observed(name: str) -> directory.Control:
 @pytest.mark.asyncio
 async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
     """A serving later cell retires once closed, with no org counted on it, no unfinished
-    move, no aborted move holding it (one a restore stopped holds it until `recover`
-    settles it), no placement but deleted orgs' and no configured org, each refusal naming
-    what clears it. The deleted org's placement stays, so its name stays retired; the
-    router routes nothing to the cell, and it takes part in no move again."""
+    move, no aborted move not yet released (`release` refuses one a restore stopped until
+    `recover` settles it), no placement but deleted orgs' and no configured org, each
+    refusal naming what clears it. The deleted org's placement stays, so its name stays
+    retired; the router routes nothing to the cell, and it takes part in no move again."""
     from datetime import timedelta
 
     import asyncpg
