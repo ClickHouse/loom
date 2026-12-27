@@ -452,8 +452,10 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
         left_out = [r for r in left_out if r["memory_key"] in asked]
     else:
         served.sort(key=lambda r: str(r["memory_key"]))
-    if left_out and scope.counts:
-        # Under `admitted` a section is left out for the documents a limit refuses alone.
+    # Under `admitted` a section is left out for the documents a limit refuses alone, and
+    # nothing is counted when those could not be read: the answer names no count then
+    # (`_refused_sets`).
+    if left_out and scope.counts and refused_mirrors is not None:
         counted = refused_mirrors if scope.rows is Rows.ADMITTED else None
         per_item_scope.note_left_out(await _left_out_keys(input.org, left_out, counted))
     per_item_scope.note_own_sections(
@@ -552,14 +554,14 @@ async def _section_sets(
 
 async def _refused_sets(
     org: str, label: LabelScope
-) -> tuple[frozenset[tuple[str, int]], frozenset[str]]:
+) -> tuple[frozenset[tuple[str, int]], frozenset[str] | None]:
     """The (shadow, label set) of the scope's `per_item` sets that carry an item whose
     collection's limit the request's clamp refuses the caller, and the mirrors of those
     items, the limits that refuse them named on the request's answer (`note_clamped`):
     decided by the sets the caller reads, never by the sections found. Reads nothing under
     a scope no limit clamps. A failed read of the sets' items or of the limits refuses
-    every one of those sets, names no mirror, marks the answer the server's and names no
-    count (`note_uncounted`), as a failed item check does."""
+    every one of those sets, answers None for the mirrors, marks the answer the server's
+    and names no count (`note_uncounted`), as a failed item check does."""
     if not per_item_scope.current().clamp:
         return frozenset(), frozenset()
     sets = [(shadow, s) for shadow, ids in label.per_item.items() for s in ids]
@@ -576,7 +578,7 @@ async def _refused_sets(
         )
         note_answered_unverified()
         per_item_scope.note_uncounted()
-        return frozenset(sets), frozenset()
+        return frozenset(sets), None
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
     refused_sets = frozenset(

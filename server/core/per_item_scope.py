@@ -427,7 +427,8 @@ def note_rows_left_out(items: frozenset[Hashable]) -> None:
 @contextmanager
 def counting_rows() -> Iterator[None]:
     """Around a read whose answer counts the per-item rows its label scopes leave out
-    (`note_rows_left_out`): `memory.list` and `context.pack`."""
+    (`note_rows_left_out`), or names no count when one left rows out unchecked
+    (`note_uncounted`): `memory.list` and `context.pack`."""
     token = _rows_counted.set(True)
     try:
         yield
@@ -468,11 +469,16 @@ def note_clamped(limit: str) -> None:
 def note_uncounted() -> None:
     """Record that a count of what this request's scope leaves out failed, or that a read
     left per-item content out without counting it: the answer's entry then names no count,
-    since a partial one would read as exact. A scope that does not count answers no entry,
-    and records it all the same for the binding around it (`bound`)."""
+    since a partial one would read as exact. Inside a read whose answer counts the rows its
+    label scopes leave out (`counting_rows`) it marks the request counted too: a label
+    scope whose load left rows out unchecked gives that answer an entry with no count,
+    never no entry. A scope that does not count answers no entry, and records it all the
+    same for the binding around it (`bound`)."""
     held = _bound.get()
     if held is not None:
         held.uncounted = True
+        if held.scope.counts:
+            held.counted |= _rows_counted.get()
 
 
 def note_own_sections(labels: Iterable[str]) -> None:

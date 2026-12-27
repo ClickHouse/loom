@@ -4,22 +4,25 @@ request serves (`namespace_labels`, `label_scope`).
 Under a limit that refuses the caller, a set whose items' lists admit the caller is read on
 the caller's own rows alone (`LabelScope.own_only`), and each read that takes the scope
 counts the items the limit refuses and names it, the same whether or not a row matched; a
-check that fails, and a set a bound leaves unchecked, name no count. A request that serves
-only its own rows of items its check admits (an earlier client's keyed read) counts the
-items of the sets whose other writers' rows it leaves out; one whose items are `none` is
-admitted no item, so it serves no row that carries one, and one whose rows are `none`
-checks none. The count reaches the answer of a read that counts rows (`memory.list`,
-`context.pack`) or of another read of the request that counts, never of a read that
-counts nothing. `memory.list` by score with its total, the pinned and recent sections of
+check that fails, and a set a bound leaves unchecked, name no count, which a read that
+counts rows answers even where nothing else counted. A request that serves only its own
+rows of items its check admits (an earlier client's keyed read) counts the items of the
+sets whose other writers' rows it leaves out; one whose items are `none` is admitted no
+item, so it serves no row that carries one, and one whose rows are `none` checks none. The
+count reaches the answer of a read that counts rows (`memory.list`, `context.pack`) or of
+another read of the request that counts, never of a read that counts nothing.
+`memory.list` by score with its total, the pinned and recent sections of
 the memory stack and `memory.for_file` name `loom.memory`, so they read those rows on the
 rows the request's writer wrote, as the recency order of `memory.list` does; the score
 page and `memory.for_file` under the Postgres authority look each row's head up under the
-namespace it is stored under, a shadow's included; and the stack's and `memory.for_file`'s
+namespace it is stored under, a shadow's included, and `memory.for_file` counts a private
+note of its namespace's shadow for the team; and the stack's and `memory.for_file`'s
 statements select each row's label columns, so each row they and `memory.list` serve is
 noted on the run's record with its label set. Every render of a request is bounded by the
 per-item rows the request serves (`per_item_scope.rows_served`), which a cached answer
-keys on. The cases over the listing and bulk statements and the labels `memory.list` and
-`memory.bulk_get` answer are regression cover for the label columns those reads select."""
+keys on, with the request's writer only where a term binds it. The cases over the listing
+and bulk statements, the labels `memory.list` and `memory.bulk_get` answer and the score
+page's head lookup are regression cover for what those reads already did."""
 
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, fail_closed, namespace_labels
+from server.auth import authz, fail_closed, namespace_labels, reader_identity
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import label_scope, per_item_scope, pg, request_work
 from server.core.label_scope import ItemRef, ItemsChecked, LabelScope, Removal
@@ -234,6 +237,38 @@ async def test_a_check_that_fails_reads_no_per_item_set_and_names_no_count(world
     kept, entry = await _read(world, rows, documents=())
     assert kept == [_row(SHADOW, 24, OTHER)] and world.unverified == 1
     assert entry is not None and entry.left_out is None
+
+
+@pytest.mark.parametrize(
+    "cause", ["failed", "SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX", "capped"]
+)
+async def test_a_listing_whose_scope_left_rows_out_unchecked_names_no_count(
+    world: Any, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """Fails when a read whose answer counts the rows its scope leaves out (`memory.list`),
+    and no other read of the request, answers no entry once the scope's load left rows out
+    unchecked and counted none: a check that fails, every set that carries items past a
+    bound, or the refused set past a capped shadow's loaded sets. The answer would read as
+    served as asked though rows were hidden."""
+    if cause == "failed":
+        world.fail = True
+    elif cause == "capped":
+
+        async def capped(org: str, shadows: Any) -> dict[str, ShadowSets]:
+            return {s: ShadowSets(SETS[2:] if s == SHADOW else (), capped=True) for s in shadows}
+
+        async def no_person(*_: Any) -> tuple[str, str, str]:
+            return "", "", ""
+
+        monkeypatch.setattr(namespace_labels, "shadow_sets", capped)
+        # A capped shadow's statement judges sets that may name a person.
+        monkeypatch.setattr(namespace_labels, "_person_context", no_person)
+        monkeypatch.setattr(reader_identity, "writer_identity", lambda *_, **__: "")
+    else:
+        monkeypatch.setattr(label_scope, cause, 0)
+    kept, entry = await _read(world, [_row(SHADOW, 21, OTHER)])
+    assert kept == [] and entry is not None
+    assert (entry.reason, entry.left_out) == ("left_out", None)
 
 
 async def test_a_read_that_counts_nothing_answers_no_entry_under_a_limit(world: Any) -> None:
@@ -529,6 +564,32 @@ async def test_for_file_serves_a_shadow_row_with_its_label_set(
     assert asked_heads == ([(ORG, SHADOW, "a", "-", "-", "k")] if authority else [])
 
 
+async def test_for_file_counts_a_private_note_of_the_namespaces_shadow_for_the_team(
+    clamped: LabelScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the team's part of a `memory.for_file` answer, what a ledger row filed in
+    the namespace counts, drops a private note stored in the namespace's derived shadow as
+    a note of another namespace: the row is of the namespace the request names."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file, private_notes
+    from server.memory.app.instruction_hide import NOTHING
+    from server.memory.domain.record_kinds import PRIVATE_TO
+
+    async def nothing_stated(*_: Any, **__: Any) -> Any:
+        return NOTHING
+
+    row = _own_row(files=["src/a.py"], tags=[f"{PRIVATE_TO}team"])
+    row |= {"status_text": "active", "matched_files": ["src/a.py"], "value_truncated": 0}
+    ch = RecordingCH(strict=False).on("FROM loom.memory FINAL", [row])
+    monkeypatch.setattr(for_file, "get_client", lambda: ch)
+    monkeypatch.setattr(for_file, "present_refs", nothing_stated)
+    asked = MemoryForFileInput(org=ORG, namespace="c", path="src/a.py")
+    with per_item_scope.bound(_scope()):
+        out = await for_file.handle_memory_for_file(asked)
+    assert [(h.memory_key, h.namespace, h.private) for h in out.hits] == [("k", SHADOW, True)]
+    assert private_notes.team_part(out) is out
+
+
 async def test_a_bulk_key_read_serves_each_row_with_its_label_columns(clamped: LabelScope) -> None:
     """Fails when `memory.bulk_get`'s fetch, which also serves a search's bodies and
     `procedure.match`, serves a row without its label columns: its reader would note the
@@ -814,3 +875,17 @@ def test_requests_that_read_different_rows_key_their_answers_apart() -> None:
     assert _held().cache_key == keys[True]
     with label_scope.per_item_ceiling(Rows.NONE):
         assert _held().cache_key == keys[False]
+
+
+def test_readers_of_the_same_sets_key_apart_only_where_a_term_binds_their_writer() -> None:
+    """Fails when a scope keys on its writer where no term of it binds one: readers who
+    hold the same per-item sets under `admitted` would each pay for an answer a cache keyed
+    by the scope (an ask's precedents) could share. Under `own`, and beside a set read on
+    the reader's own rows alone, the term binds the writer, so their keys differ."""
+    theirs = replace(_held(), own_actor=OTHER)
+    own_only = {SHADOW: frozenset({22})}
+    for sent, apart in ((True, False), ("own", True), (False, False)):
+        with per_item_scope.bound(_scope(sent, CensusClass.READ)):
+            assert (_held().cache_key != theirs.cache_key) is apart
+            mine, other = (replace(s, own_only=own_only) for s in (_held(), theirs))
+            assert mine.cache_key != other.cache_key

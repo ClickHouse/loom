@@ -395,21 +395,28 @@ async def test_a_failed_read_of_the_limits_leaves_out_other_writers_sections_unc
 ) -> None:
     """Fails when a failed read of the collection limits fails the render, which the primer
     and the pack then serve with no profile at all; when it serves another writer's section
-    of a set no limit was read for; or when the answer names a count or reads as verified."""
+    of a set no limit was read for; when the answer names a count or reads as verified; or
+    when it reads the left-out sections' documents again to count none behind no count."""
     from server.memory.app import profile
 
     unverified: list[bool] = []
+    asked: list[set[Any]] = []
 
     async def unread(org: str, names: Any) -> dict:
         raise RuntimeError("the limits are unread")
 
+    async def items_of_sets(org: str, wanted: Any) -> dict:
+        asked.append(set(wanted))
+        return {pair: (1, (_doc(pair[1]),)) for pair in wanted}
+
     _store(monkeypatch, lambda *_: list(ROWS))
     monkeypatch.setattr(per_item_limits, "limits_for", unread)
+    monkeypatch.setattr(labels, "items_of_sets", items_of_sets)
     monkeypatch.setattr(profile, "note_answered_unverified", lambda: unverified.append(True))
     out, entry = await _render(RECALL_CLAMPED)
     assert out.labels == ["notes", "persona", "style"]
     assert entry is not None and (entry.setting, entry.left_out) == (None, None)
-    assert unverified == [True]
+    assert unverified == [True] and len(asked) == 1
 
 
 async def test_the_label_scope_is_loaded_for_every_row_with_no_limit(

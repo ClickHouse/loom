@@ -2066,7 +2066,9 @@ the loader loads and checks no item, so its scope is kept apart from the request
 The rows the request's per-item scope serves (`PerItemScope.rows`,
 `per_item_scope.rows_served`) bound every read of the request the same way, and a cached
 answer keyed by a scope that holds sets that carry items, the only rows the bound decides,
-keys on that bound too (`LabelScope.cache_key`). A request that serves none of those rows
+keys on that bound too (`LabelScope.cache_key`). It keys on the request's writer only
+where the own term binds it, under `own` or beside `own_only` sets, so readers who hold the
+same sets under `admitted` share a cached answer. A request that serves none of those rows
 checks no item, and neither does one whose items are `none`, whose check admits none. One
 that serves the caller's own rows of the items its check admits, an earlier release's
 client's keyed read, holds those items in its scope, since it leaves out the other

@@ -321,8 +321,9 @@ leave rows out that no count holds, so the answer names no count.
 A label scope counts toward the answer of a read that counts the rows it leaves out,
 `memory.list` and `context.pack` (`per_item_scope.counting_rows`), and of any other read
 of the call that counts, such as a search's document count, which then holds the memories
-its memory legs left out. A read that counts nothing, such as `knowledge.get`, answers no
-entry for what its label scope leaves out.
+its memory legs left out. The first two answer the entry with `left_out: null` when the
+scope's load left rows out unchecked, even where it counted none. A read that counts
+nothing, such as `knowledge.get`, answers no entry for what its label scope leaves out.
 
 A content op that serves a mirrored copy makes a per-item read of it, whatever the call
 sent and whichever client made it: the request's record takes the copy as an item read,

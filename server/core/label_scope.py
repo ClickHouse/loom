@@ -1065,14 +1065,18 @@ class LabelScope:
         binds the org and what the request holds (`admit`, its person entries and its writer
         identity's kept entry too), so both are part of it, and a read under a mode other
         than `admitted` leaves out the sets of `per_item`, so they are part of it too, as
-        are the sets read on the reader's own rows and the writer they bind (`own_only`,
-        `own_actor`). So is the mode a read that asks for every row renders under, the
-        stricter of the block's ceiling and the rows the request serves (`request_mode`),
-        when the scope holds either kind of set, the only rows it decides: two requests of
-        one principal can read under different modes. A caller that caches by the key and
-        reads under a narrower `per_item` keys on that as well. It holds no set, only
+        are the sets read on the reader's own rows (`own_only`). So is the mode a read that
+        asks for every row renders under, the stricter of the block's ceiling and the rows
+        the request serves (`request_mode`), when the scope holds either kind of set, the
+        only rows it decides: two requests of one principal can read under different modes.
+        The writer an own-row term binds (`own_actor`) is part of it only where a term can
+        bind it, beside `own_only` sets or `per_item` sets under `own`, so readers who hold
+        the same sets under `admitted` share a key. A caller that caches by the key and
+        reads under a narrower `per_item` keys on that as well, and under `own` on
+        `own_actor` too. It holds no set, only
         tuples, strings, numbers, booleans and None, so its JSON is the same in every
         process."""
+        mode = request_mode() if self.per_item or self.own_only else None
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -1084,8 +1088,8 @@ class LabelScope:
             None if self.admit is None else _admit_key(self.admit),
             tuple((s, tuple(sorted(ids))) for s, ids in sorted(self.per_item.items())),
             tuple((s, tuple(sorted(ids))) for s, ids in sorted(self.own_only.items())),
-            self.own_actor,
-            request_mode() if self.per_item or self.own_only else None,
+            self.own_actor if self.own_only or mode is Rows.OWN else "",
+            mode,
         )
 
     @property
