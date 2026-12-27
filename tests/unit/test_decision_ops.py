@@ -1361,17 +1361,18 @@ def test_a_rewrite_stores_the_copied_class_its_record_is_read_by(
         ("asserted", "asserted", None),
         ("observed", "asserted", None),
         ("derived", "asserted", "derived"),
+        ("asserted", "derived", "derived"),
         ("imported", "asserted", "imported"),
         ("external", "derived", "external"),
     ],
-    ids=["asserted", "observed", "derived", "imported row", "external row"],
+    ids=["asserted", "observed", "derived", "derived record", "imported row", "external row"],
 )
-def test_a_rewrite_of_a_record_written_in_loom_stores_its_rows_class(
+def test_a_rewrite_of_a_record_written_in_loom_stores_the_stricter_of_its_two_classes(
     monkeypatch: pytest.MonkeyPatch, row: str, record: str, written: str | None
 ) -> None:
-    """Fails when the class a record written in Loom stores changes what a rewrite
-    declares: the decision is read by its row's class, a copied row's or a model's
-    inference, and a row and a record both written in Loom declare none."""
+    """Fails when a rewrite over a record written in Loom declares another class than the
+    stricter of its row's and its record's: a copied row's, else `derived` when either is
+    a model's inference, and a row and a record that are both statements declare none."""
     assert _rewritten_class(monkeypatch, row=row, record=record) == written
 
 

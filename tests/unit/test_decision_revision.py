@@ -441,6 +441,7 @@ async def test_a_version_of_a_copied_decision_keeps_its_copied_class(
         ("derived", "derived", "derived", "derived"),
         ("derived", "derived", "", "derived"),
         (None, "asserted", "asserted", None),
+        (None, "derived", "derived", "derived"),
         ("imported", "derived", "derived", "imported"),
         ("external", "derived", "derived", "external"),
     ],
@@ -448,11 +449,12 @@ async def test_a_version_of_a_copied_decision_keeps_its_copied_class(
         "an inference",
         "unclassed record",
         "no class declared",
+        "no class declared over an inference",
         "imported source",
         "external source",
     ],
 )
-async def test_a_version_of_a_decision_written_in_loom_stores_its_sources_class(
+async def test_a_version_of_a_decision_written_in_loom_stores_the_strictest_class(
     monkeypatch: pytest.MonkeyPatch,
     history: bool,
     declared: str | None,
@@ -461,8 +463,9 @@ async def test_a_version_of_a_decision_written_in_loom_stores_its_sources_class(
     stored: str | None,
 ) -> None:
     """Fails when a version of a decision read as written in Loom is stored with another
-    class than the one its source declares. A record that stores no class is read by its
-    row alone."""
+    class than the strictest of the one its source declares, its row's and its record's:
+    a source that declares none over a model's inference stores `derived`. A record that
+    stores no class is read by its row alone."""
     kept, _scenario = await _version_class(
         monkeypatch, history=history, declared=declared, row=row, record=record
     )

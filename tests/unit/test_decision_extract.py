@@ -436,9 +436,12 @@ class _World:
         return r
 
     def record(self, key: str, fields: dict[str, Any], **row: Any) -> None:
-        """A row and the key's active record, written by that row's identity."""
+        """A row and the key's active record, written by that row's identity and stored
+        with the row's class, `derived` for a row that names none: a decision write stores
+        the two alike."""
         r = self.add(key, **row)
-        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, "derived")  # type: ignore[arg-type]
+        stored = getattr(r, "source_class", "derived")
+        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored)  # type: ignore[arg-type]
         self.records[key] = (writer, fields)
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
@@ -1764,8 +1767,8 @@ async def test_a_moved_section_or_a_dropped_constraint_revises_the_row(monkeypat
 @pytest.mark.asyncio
 async def test_a_row_recorded_again_stores_the_class_of_its_document(monkeypatch) -> None:
     """Fails when a run that records its own row again, here for a moved section, stores
-    the words its document still states with the class the row held: they are that
-    document's words, and a first run over it would store them with its class."""
+    the words its document still states with the class the row and its record held: they
+    are that document's words, and a first run over it would store them with its class."""
     c = _candidate()
     world = _World(monkeypatch, [c])
     world.record(

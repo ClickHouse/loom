@@ -24185,29 +24185,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `decision.outcome`, a correction or an accept of `decision.review` writes over a
      decision stores, on its row and on its typed record, the stricter of the class of the
      writer's live row at the key and, where the live record stores one, of that record:
-     `imported` when either stores it, else `external`, else `derived`; a version a later
-     statement mined from a document writes of its decision, current or past, stores the
-     strictest of those two and its own source's class; and the memory row a settle of a
-     mined decision's versions moves to another version stores the stricter of the row's
-     class and that version's record's. N-1 writes the first and the third with the class
-     of the row alone and the second with its source's class alone, whatever the row and
-     the record store. So over a record a copy wrote, whose writer's row a write in Loom
-     replaced, N's version stays copied and N fences its text over MCP, where N-1's
-     version stores no copied class and both builds then read it as written in Loom (rule
-     961); a version N-1 writes from a later statement of a `derived` source, over a
-     decision a copy wrote, stores `derived` with that decision's category and scenario;
-     and a row N-1's settle moves to a version a copy wrote keeps the row's class, so a
-     read of the row alone, such as `memory.get`, serves that version's text as written in
-     Loom. On a decision row, a row of `decision.review_queue` and a question's `answer`
-     the two builds read alike what either wrote: each reads a version by the classes its
-     row and its record store. They differ on two reads. N's `decision.review` answer
-     names, beside its `stored_people`, the copied class of the record that stores them as
-     well as of the row, and a version `memory.chain` serves names the copied class of the
-     decision's row as well as of its own record, with no outcome in a link's sentence;
-     N-1 names the row's class alone on the first and the record's alone on the second. N
-     reads the record's class in the reads of the live record and of a key's held versions
-     it already makes and writes no column N-1 does not, so nothing stored differs in
-     shape and a rollback needs no step. `tests/unit/test_decision_ops.py`,
+     `imported` when either stores it, else `external` when either does, else `derived`
+     when either is a model's inference; a version a later statement mined from a document
+     writes of its decision, current or past, stores the strictest of those two and its
+     own source's class; and the memory row a settle of a mined decision's versions moves
+     to another version stores the stricter of the row's class and that version's
+     record's. N-1 writes the first and the third with the class of the row alone and the
+     second with its source's class alone, whatever the row and the record store. So over
+     a record a copy wrote, whose writer's row a write in Loom replaced, N's version stays
+     copied and N fences its text over MCP, where N-1's version stores no copied class and
+     both builds then read it as written in Loom (rule 961); a version N-1 writes from a
+     later statement of a `derived` source, over a decision a copy wrote, stores `derived`
+     with that decision's category and scenario; and a row N-1's settle moves to a version
+     a copy wrote keeps the row's class, so a read of the row alone, such as `memory.get`,
+     serves that version's text as written in Loom. On a decision row, a row of
+     `decision.review_queue` and a question's `answer` the two builds read alike what
+     either wrote: each reads a version by the classes its row and its record store. They
+     differ on two reads. N's `decision.review` answer names, beside its `stored_people`,
+     the copied class of the record that stores them as well as of the row, and a version
+     `memory.chain` serves names the copied class of the decision's row as well as of its
+     own record, with no outcome in a link's sentence; N-1 names the row's class alone on
+     the first and the record's alone on the second. N reads the record's class in the
+     reads it already makes of the live record, of a key's held versions and of each named
+     writer's newest record, and writes no column N-1 does not, so nothing stored differs
+     in shape and a rollback needs no step. `tests/unit/test_decision_ops.py`,
      `tests/unit/test_decision_review_revisions.py`,
      `tests/unit/test_decision_revision.py`, `tests/unit/test_decision_retirement.py` and
      `tests/unit/test_chain_decision_leg.py` check N's side; the mixed-version gate does
