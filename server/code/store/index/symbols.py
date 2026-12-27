@@ -479,11 +479,15 @@ class SymbolsMixin(CodeRepoBase):
         # span, and the caller serves the first rows.
         # A parser can key mod::Outer.Inner.run by run. Keep the dotted key
         # for SQL objects too. The qualified predicate still checks the scope.
+        names = {bare, written.rsplit("::", 1)[-1]}
+        if "::" in name:
+            # A local function is keyed by its immediate owner and name.
+            names.add("::".join(name.rsplit("::", 2)[-2:]))
         key_limit = 4000
         params: dict[str, Any] = {
             "org": org,
             "ns": ns,
-            "names": sorted({bare, written.rsplit("::", 1)[-1]}),
+            "names": sorted(names),
             "bare": bare,
             "full": name,
             "suffix": "::" + name,

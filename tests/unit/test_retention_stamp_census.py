@@ -78,6 +78,11 @@ COMPUTED_TARGETS = {
         "the entity pairs, outside namespace retention: a user erasure writes each pair "
         "row that names the user again in its own (org, namespace)"
     ),
+    ("server/memory/store/vector_copy.py", "<module>"): (
+        "the memory coded copies' back-fill from their base tables: a `memory_ivf` row takes "
+        "its `memory_embeddings` row's own stamps, and `memory_chunk_ivf` is under no "
+        "namespace retention"
+    ),
     ("server/erasure/store/steps_memory.py", "<module>"): (
         "the alias map, outside namespace retention: a user erasure maps a mention as "
         "itself in its own (org, namespace)"

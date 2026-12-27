@@ -84,14 +84,13 @@ from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.vectors.index import budget, build, ivf, methods, thresholds
+from server.core.vectors.index import budget, build, ivf, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import ivf_routers, vector_ivf_maintenance
+from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
 from server.workers import pass_context
@@ -257,7 +256,7 @@ class _Turn:
             )
         if held is None:
             raise GenerationGone(f"generation {g} of the build is gone")
-        return ivf_routers.centroids_of(
+        return vector_centroids.centroids_of(
             held, g, {**self.detail, vector_ivf_maintenance.FRESH_ROWS: fresh_rows}
         )
 

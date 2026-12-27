@@ -512,6 +512,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
         # each part one user's rows sit in.
         "loom.chunk_ivf",
+        # The coded copies of memory's `ivf` scopes, for the same reason.
+        "loom.memory_ivf",
+        "loom.memory_chunk_ivf",
         # Every generation of a namespace's centroids: a rewrite would rewrite the
         # centroids of every namespace whose generations share the part.
         "loom.vector_centroids",

@@ -155,6 +155,18 @@ _MEMORY_CHUNK_VECTORS_USER = (
     (("OTHER", "INSERT"), *_MEMORY_CHUNK_DROP, ("OTHER", "INSERT")),
 )
 _MEMORY_CHUNK_VECTORS_NS = ("memory_chunk_vectors.drop", _MEMORY_CHUNK_DROP)
+# The memory coded copies and memory centroids, by lightweight delete: a user erasure
+# writes a reset request before the deletes and after them.
+_MEMORY_COPIES = (
+    (L, "loom.memory_ivf"),
+    (L, "loom.memory_chunk_ivf"),
+    (L, "loom.vector_centroids"),
+)
+_MEMORY_COPIES_USER = (
+    "memory_copies.delete",
+    (("OTHER", "INSERT"), *_MEMORY_COPIES, ("OTHER", "INSERT")),
+)
+_MEMORY_COPIES_NS = ("memory_copies.delete", _MEMORY_COPIES)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
 # deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
 # the user's namespaces in a user erasure's `memory.retire`.
@@ -425,6 +437,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
     _CHUNK_VECTORS_NS,
+    _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -666,6 +679,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
     _MEMORY_CHUNK_VECTORS_USER,
+    _MEMORY_COPIES_USER,
     (
         "source_links.tombstone",
         (

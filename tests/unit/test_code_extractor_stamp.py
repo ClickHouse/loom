@@ -282,6 +282,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "TypeScript / JavaScript type, value and member reference edges, the "
         "TypeScript lane's own; applied by the same targeted backfill as lang_typescript.py"
     ),
+    "lang_typescript_locals.py": (
+        "Lexically scoped declarations, applied by the same targeted backfill as lang_typescript.py"
+    ),
     "lang_typescript_nodes.py": (
         "TypeScript / JavaScript syntax-tree helpers the TypeScript parser walks "
         "with; applied by the same targeted backfill as lang_typescript.py"

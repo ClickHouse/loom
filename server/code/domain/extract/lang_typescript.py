@@ -60,6 +60,7 @@ from typing import Any
 
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.lang_typescript_locals import local_functions
 from server.code.domain.extract.lang_typescript_nodes import (
     _TS_GRAMMAR_BY_EXT,
     _callee_root,
@@ -189,6 +190,7 @@ class _Walker:
     imports: list[str] = field(default_factory=list)
     _bases: list[tuple[int, str]] = field(default_factory=list)
     _overloads: dict[int, bool] = field(default_factory=dict)
+    _local_roots: list[tuple[str, Any]] = field(default_factory=list)
     # The local names a later `export { X, Y as Z }` clause or `export default X`
     # exports — a declaration of one is exported
     exported: set[str] = field(default_factory=set)
@@ -251,6 +253,9 @@ class _Walker:
     def walk_program(self, root: Any) -> None:
         for child in root.named_children:
             self._statement(child, ())
+        self.pf.symbols.extend(
+            local_functions(self._local_roots, self.pf.symbols, self.source, self.pf.path)
+        )
         _number_duplicates(self.pf.symbols)
         self.pf.inherits.extend(
             (self.pf.symbols[i].qualified_name, base) for i, base in self._bases
@@ -476,6 +481,8 @@ class _Walker:
                     doc,
                     fn=node,
                 )
+                if self.source.find(b"function", name.end_byte, node.end_byte) >= 0:
+                    self._local_roots.append((self.pf.symbols[-1].qualified_name, node))
         elif t == "function_signature":
             name = node.child_by_field_name("name")
             if name is not None and not self._is_overload(node):

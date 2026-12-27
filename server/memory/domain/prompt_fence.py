@@ -514,9 +514,11 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # call sends them back (`at`, `procedure.record_run`'s `path`). The node itself
     # (`active`) holds its text under `text`
     "hops": frozenset({"dst_text", "condition", "guidance", "pitfalls"}),
-    # the note of a failed run on a transition ahead, which `procedure.locate` serves
-    # inside the answer that names the procedure's class
-    "failure_notes": frozenset({"note"}),
+    # a failed run on a transition ahead, which `procedure.locate` serves inside the
+    # answer that names the procedure's class: its note, the agent that reported it and
+    # the step it left (`src`), each as the run's recorder wrote it. The node the run
+    # ended on (`dst`) is an id of the graph, left as a transition's is
+    "failure_notes": frozenset({"note", "agent", "src"}),
     # what the row a correction plan's item changes holds now (`CorrectionPlanExisting`),
     # by the class that row is read by: a procedure's serving graph, every string value of
     # it, and its steps; a row's `value` is of `UNTRUSTED_TEXT_FIELDS`
