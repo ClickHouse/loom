@@ -12,6 +12,7 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_intent import command_text
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -268,7 +269,10 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     """A name only in the target of a later action may identify the wrong file."""
     # In "find the batch exporter that writes to the ledger", a file named
     # ledger needs some declaration evidence for the exporter itself.
-    if description := _DESCRIBED.match(query) or _WALK.fullmatch(query):
+    # A request preface must not hide the subject. Strip it for this veto
+    # only, since two bare words can also match a file and a declaration.
+    command = command_text(query)
+    if description := _DESCRIBED.match(command) or _WALK.fullmatch(command):
         subject = _parts(description[1])
         if (
             len(subject) >= 2

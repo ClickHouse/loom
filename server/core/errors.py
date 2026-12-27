@@ -2895,19 +2895,31 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 )
 
 
+# How a write held for good by reads a run lost passes (`DerivationPendingError`); the
+# messages that hold it end with these words.
+RUN_INCOMPLETE_NEXT_STEP = (
+    "Write from a new run that neither continues nor cites a run that lost reads, and from "
+    "a new MCP session when the MCP session's own run lost them."
+)
+
+
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
     built from could not be read (the record of the run's reads, the label state of a
     namespace the write read, an item it names, a grant to everyone, a personal
     collection's owner or the writer's reach on a namespace), so the write's label is
-    unknown and nothing was stored. Retryable after `retry_after_s`, but for a person's
-    write, into a namespace that labels people's writes, from a run that lost reads, that
-    continues one or that cites one (`run_incomplete`): that one passes only from a new run
-    that neither continues nor cites such a run (the message says so), so it carries no
-    retry hint and is classed `configuration`, which no SDK resends. A write held by its
-    writer's reads within `labels_token_run_window_s` that were not all recorded passes,
-    from any run, only once they have left that window: its retry hint is how long that
-    may take (`held_s`), and its `next_step` says so."""
+    unknown and nothing was stored. Retryable after `retry_after_s`, but not when reads a
+    run lost hold it (`run_incomplete`): any content write, a bot's too, whose run, a run
+    it continues, the run it cites or its MCP session's run lost item reads, or read a
+    mirror while items may have gone unrecorded; and a person's write, into a namespace
+    that labels people's writes, whose run, a run it continues or the run it cites lost
+    reads. That one passes only from a new run that neither continues nor cites such a
+    run, and from a new MCP session when the session's own run lost them (its `next_step`,
+    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
+    `configuration`, which no SDK resends. A write held by its writer's reads within
+    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
+    they have left that window: its retry hint is how long that may take (`held_s`), and
+    its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
@@ -2924,9 +2936,7 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = (
-            "Write from a new run that neither continues nor cites a run that lost reads."
-        )
+        self.extra["next_step"] = RUN_INCOMPLETE_NEXT_STEP
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

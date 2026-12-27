@@ -2197,15 +2197,17 @@ the shutdown drain (`run_reads.unrecorded_until`, read from `instances.read_belo
 every 30 seconds, and only for a write whose records hold a mirror read). Two holds
 follow, each answered 503 `derivation_pending` with nothing stored:
 
-- A run's hold lasts as long as the run's record. A run key of the run's or the cited
-  run's record lost item reads, or the run read a mirror whose items its record may lack:
-  one with no item entry of that mirror under the same run, or one first read by that
-  time, whatever entries the run recorded since. An item read in another run, or under
-  the writer identity key alone, does not cover the read, since a read records its items
-  under the run that holds its read rows, and an entry recorded later says nothing of
-  the documents an earlier read served. No resend passes: the refusal is not
-  `retryable`, sends no `Retry-After`, is classed `configuration`, and its `next_step`
-  says to write from a new run that neither continues nor cites such a run.
+- A run's hold lasts as long as the run's record. A run key of the run's, the cited run's
+  or the MCP session's run's record lost item reads, or the run read a mirror whose items
+  its record may lack: one with no item entry of that mirror under the same run, or one
+  first read by that time, whatever entries the run recorded since. An item read in
+  another run, or under the writer identity key alone, does not cover the read, since a
+  read records its items under the run that holds its read rows, and an entry recorded
+  later says nothing of the documents an earlier read served. No resend passes: the
+  refusal is not `retryable`, sends no `Retry-After`, is classed `configuration`, and its
+  `next_step` says to write from a new run that neither continues nor cites such a run,
+  and from a new MCP session when the MCP session's own run lost them, since every run of
+  that session reads it.
 - The writer identity's hold lasts until the reads leave `labels_token_run_window_s`.
   Its key lost item reads within the window, or a bot's token run read a mirror first by
   that time while the time is within the window. A token run records its items under its
@@ -2216,11 +2218,12 @@ follow, each answered 503 `derivation_pending` with nothing stored:
   of it the window holds, and once the time has left the window every read within it
   did, so a token run's mirror read then holds nothing and only the item entries within
   the window attribute the write. A new run does not pass it sooner: the refusal stays
-  `retryable`, its `Retry-After` is the seconds until that time leaves the window, or the
-  whole window for a lost read, whose marker's time is not read, and its `next_step`
-  says so. After an upgrade from a build below `PER_ITEM_MIGRATION`, a bot whose token
-  run read a mirror before the last such process stopped is held on each content write
-  for up to the window and the margin after that process's last beat.
+  `retryable`, and its `next_step` says so. Its `Retry-After` is the seconds until that
+  time leaves the window, or for a lost read until the key's newest marker leaves it; it
+  is the whole window when that marker's time cannot be read. After an upgrade from a
+  build below `PER_ITEM_MIGRATION`, a bot whose token run read a mirror before the last
+  such process stopped is held on each content write for up to the window and the margin
+  after that process's last beat.
 
 A beat that cannot be read holds the write 503 `derivation_pending`, retryable after 5
 seconds. While some live process records no item entries (`run_reads.items_recorded`) no
@@ -3065,8 +3068,10 @@ selection was read, or a document another write holds at that moment, is left as
 so `declassified` counts fewer rows than `count` and the next dry run shows it. A row
 counts as rewritten once its new version is stored. A memory row's version under the other
 name that fails to retire is logged and left, and the confirm goes on: reads resolve the
-two names by the version served. A moved memory row whose embedding fails to queue stops
-the confirm, counted as rewritten; a document the move refuses for any reason but another
+two names by the version served. A later confirm that selects such a version, older than
+the key's live one under the other name, retires it as the write over it would have and
+counts it as not rewritten. A moved memory row whose embedding fails to queue stops the
+confirm, counted as rewritten; a document the move refuses for any reason but another
 write holding it stops the confirm with nothing of it changed. A failed relabel of a row's
 vectors or chunks, or of the rows a document owns, is logged and leaves them under the old
 label, which serves fewer readers. The confirm writes one `governance.declassified` audit

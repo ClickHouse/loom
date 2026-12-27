@@ -17,7 +17,9 @@ a failure part-way leaves the rows written so far declassified, a row that chang
 the confirm's selection was read is left as it was (`declassified` then counts fewer
 rows than `count`), and the next dry run shows the rest under a new hash. The audit row
 and the journal record count the rows written, and are written for those rows even when
-a later row fails.
+a later row fails. A journal record that cannot be written is logged and counted
+(`governance_journal.record_widening`), as for any widening record written after its
+change: the rows stand, and the answer, or a row's refusal, is what the caller gets.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
 reads, decided once per request, the title an answer gives a row, a document's as a read
@@ -149,7 +151,8 @@ async def declassifies(org: str, namespace: str) -> bool:
 
 async def authorize_drop(org: str, names: Iterable[str]) -> None:
     """Each of `names` is read by the caller, else 404 as a missing namespace, and its
-    declassify role is held, else 403 naming the role."""
+    declassify role is held, else 403 naming the role. The roles come from the org's
+    cached settings: the confirm reads the names' incarnations once, after this check."""
     wanted = sorted(set(names))
     for name in wanted:
         verdict = await authz.row_reach(org, name, Role.VIEWER)
@@ -157,7 +160,7 @@ async def authorize_drop(org: str, names: Iterable[str]) -> None:
             if verdict is None:
                 note_answered_unverified()
             raise NotFoundError(f"namespace {quoted_name(name)} not found")
-    roles = await namespace_labels.facts(org, wanted)
+    roles = await namespace_labels.settings_of(org, wanted)
     for name in wanted:
         role = roles[name].declassify_role
         if not await holds_role(org, name, role):
