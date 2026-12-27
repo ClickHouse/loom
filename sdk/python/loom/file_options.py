@@ -109,7 +109,10 @@ def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
     if not stage:
         return None
     subject = text[: stage.start()]
-    picks = rf"(?:it|the {consumer}) (?:chooses|selects|uses)"
+    picks = (
+        rf"(?:it|the {consumer})(?: (?:chooses|selects|uses)"
+        rf"|(?: is|'s) (?:choosing|selecting|using))"
+    )
     subject = re.sub(
         rf"^(?:(?:(?:the|its) )?(?:choice|selection) of|choosing|selecting|using"
         rf"|which|what|how(?: is|'s| {picks})) ",
