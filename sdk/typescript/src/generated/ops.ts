@@ -110,7 +110,7 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
-  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. */
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace on */
   namespaces?: string[] | null;
   /** Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its s */
   live?: boolean | null;

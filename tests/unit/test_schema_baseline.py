@@ -583,6 +583,7 @@ def test_the_journal_files() -> None:
         "471_code_ingest_refusals.sql",
         "472_reserved_names_org_layer.sql",
         "473_scoped_advice.sql",
+        "474_sql_views_leave_out_org_layer.sql",
         "474_link_check_labels.sql",
     ]
 
