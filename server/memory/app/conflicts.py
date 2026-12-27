@@ -36,7 +36,7 @@ import dataclasses
 import functools
 import logging
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -46,6 +46,7 @@ from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
 from server.core.naming import is_anonymous_user, is_shadow
+from server.core.per_item_scope import Rows
 from server.core.vectors.index import methods
 from server.core.vectors.index.classes import Method
 from server.identity.app.request_scope import request_narrowed, request_scope
@@ -709,10 +710,16 @@ async def check_on_commit(
     ended: bool = False,
     label_set_id: int = 0,
     inserted: tuple[int, int] | None = None,
+    per_item: Rows | None = None,
 ) -> ConflictResult:
     """Run the 4-step algorithm. A caller that waits raises 409 on verdict=='rejected' and
     applies merge/conflict flags on insert; one judging after its answer flags the row
     `conflicted` with the pinned peer instead.
+
+    `per_item`: the most per-item rows the check's reads let in
+    (`label_scope.per_item_ceiling`), None for the request's own mode. A dry run passes
+    `none`: it serves and records nothing per-item, so its verdict is reached as if no row
+    whose label carries items were there.
 
     `write_scope`: the new row's `fact_scope.scope_key`. Only rows of that key are peers:
     an everywhere fact is never absorbed by a session row, and a one-time override never
@@ -777,43 +784,44 @@ async def check_on_commit(
         if resolved_threshold is not None
         else await _resolve_threshold(org, namespace, memory_type=memory_type)
     )
-    scope = _writer_scope(new_user_id)
-    # Rows passed in (`peer_rows`) carry their pinned arm already; a decision needs none.
-    if candidate_rows is not None:
-        rows = [dict(r) for r in candidate_rows]
-    else:
-        rows = await _read_peers(
-            org,
-            namespace,
+    with _ceiling(per_item):
+        scope = _writer_scope(new_user_id)
+        # Rows passed in (`peer_rows`) carry their pinned arm already; a decision needs none.
+        if candidate_rows is not None:
+            rows = [dict(r) for r in candidate_rows]
+        else:
+            rows = await _read_peers(
+                org,
+                namespace,
+                memory_type=memory_type,
+                memory_key=memory_key,
+                embedding=new_embedding,
+                threshold=threshold,
+                scope=scope,
+                write_scope=write_scope,
+                label_set_id=label_set_id,
+                inserted=inserted,
+            )
+        rows = await without_erased(org, namespace, rows)
+        rows = fact_scope.peers_for(rows, write_scope)
+        result = await _verdict_on(
+            rows,
+            org=org,
+            namespace=namespace,
             memory_type=memory_type,
             memory_key=memory_key,
-            embedding=new_embedding,
+            new_value=new_value,
+            new_run_id=new_run_id,
+            new_valid_at=new_valid_at,
             threshold=threshold,
             scope=scope,
-            write_scope=write_scope,
-            label_set_id=label_set_id,
-            inserted=inserted,
+            resolved_policy=resolved_policy,
+            resolved_duplicate_threshold=resolved_duplicate_threshold,
+            allowlisted_keys=allowlisted_keys,
+            write_tags=write_tags,
+            undecided=undecided,
         )
-    rows = await without_erased(org, namespace, rows)
-    rows = fact_scope.peers_for(rows, write_scope)
-    result = await _verdict_on(
-        rows,
-        org=org,
-        namespace=namespace,
-        memory_type=memory_type,
-        memory_key=memory_key,
-        new_value=new_value,
-        new_run_id=new_run_id,
-        new_valid_at=new_valid_at,
-        threshold=threshold,
-        scope=scope,
-        resolved_policy=resolved_policy,
-        resolved_duplicate_threshold=resolved_duplicate_threshold,
-        allowlisted_keys=allowlisted_keys,
-        write_tags=write_tags,
-        undecided=undecided,
-    )
-    return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
+        return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
 
 
 async def _verdict_on(
@@ -1638,6 +1646,7 @@ async def peer_rows(
     write_scope: tuple[str, ...],
     from_heads: bool = False,
     label_set_id: int = 0,
+    per_item: Rows | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `check_on_commit` would read for this write, fetched by the caller so it
     can pass them back (`candidate_rows`) and add what commits next: the writer's peers
@@ -1646,7 +1655,7 @@ async def peer_rows(
     `label_set_id`, with their distances. A key-identified type, which no pinned row
     refuses, reads no pinned row past its candidates (`_pinned_past`), as `_read_peers`
     reads it. `from_heads`: the scoped peers' rows come from the Postgres heads
-    (`nearest_peer_rows`)."""
+    (`nearest_peer_rows`). `per_item`: as `check_on_commit` takes it."""
     ch = get_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1657,15 +1666,21 @@ async def peer_rows(
         "max_dist": max_distance,
         "dim": len(embedding),
     }
-    return await _scoped_and_pinned_peers(
-        ch,
-        params,
-        _writer_scope(user_id),
-        write_scope=write_scope,
-        from_heads=from_heads,
-        pinned=memory_type not in KEY_IDENTIFIED_TYPES,
-        label_set_id=label_set_id,
-    )
+    with _ceiling(per_item):
+        return await _scoped_and_pinned_peers(
+            ch,
+            params,
+            _writer_scope(user_id),
+            write_scope=write_scope,
+            from_heads=from_heads,
+            pinned=memory_type not in KEY_IDENTIFIED_TYPES,
+            label_set_id=label_set_id,
+        )
+
+
+def _ceiling(per_item: Rows | None) -> AbstractContextManager[None]:
+    """The per-item ceiling a conflict read runs under: `per_item`, or the request's own."""
+    return label_scope.per_item_ceiling(per_item) if per_item is not None else nullcontext()
 
 
 async def without_erased(

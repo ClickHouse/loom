@@ -91,12 +91,12 @@ def test_a_finding_s_record_names_the_class_of_its_title(
     """Fails when a finding's record node names no class for a copied record: its title is
     the record's own text, which the fence reads by the node's class, and a record written
     before records stored a class reads as copied."""
-    from server.knowledge.app.item_links_read import _finding_end
+    from server.knowledge.app.item_links_read import _node_end
 
     address = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY}, source_class=stored_class)
     node = resolve((NS,), [address])[address]
     assert node == RecordNode(NS, SUMMARY, named)
-    assert _finding_end(address, node).source_class == named
+    assert _node_end(address, node, "record").source_class == named
 
 
 def test_a_finding_resolves_to_its_record_titled_with_its_own_text(stored: Records) -> None:

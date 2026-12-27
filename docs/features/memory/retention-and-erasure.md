@@ -325,6 +325,12 @@ the same namespace overrides and no warm tier. An index row carries its source r
 `created_at`, so it expires at the same instant. The index build copies no row past its
 expiry, and builds a namespace's index again when its hourly audit finds rows a TTL
 merge left past it ([document vector search](../document-vector-search.md#retention)).
+`memory_chunk_vectors` and its staging table hold copies of `memory_chunks`, which keeps
+no window, so they keep none either: their rows leave with the chunks they copy. An
+erasure of a user or a namespace drops the namespace's partitions of both tables, and a
+redaction, a decision purge or a label erasure that deletes chunks asks the chunk index
+to be built again without them
+([the memory chunk index](../../architecture/clickhouse.md#the-memory-chunk-index)).
 
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever
@@ -2312,7 +2318,10 @@ then `place`, and `update` adding one, answer 503 `OVERLOADED`, `detail.reason`
 | `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion or erasure waits, `if_removed` those removing targets lets go. |
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
-numbers restart in each namespace, so a hold is addressed by its namespace and id.
+numbers restart in each namespace, so a hold is addressed by its namespace and id. A
+titled document's `title` in a hold's answers reads `masked` where a
+[field class](../../architecture/sharing.md#field-classes) of the namespace is hidden
+from the request, and its address is always answered.
 
 **On each surface.** MCP lists `place`, `list` and `get`, and hides `update` and
 `release`: a release lets deferred deletions run, and a person decides that.

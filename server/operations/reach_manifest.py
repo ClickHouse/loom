@@ -1173,8 +1173,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.suites.add_draft": ("sdk_method",),
-    "knowledge.suites.decision_label": ("sdk_method",),
-    "knowledge.suites.decision_sample": ("sdk_method",),
+    "knowledge.suites.decision_label": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.suites.decision_sample": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.suites.dismiss_drafts": (
         "sdk_method",
         "dashboard",
@@ -1753,6 +1759,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "namespace.list_ontology": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
+    ),
+    "namespace.list_ontology_starters": (
+        "sdk_method",
         "dashboard",
     ),
     "namespace.mark_seen": (

@@ -142,6 +142,12 @@ can take precedence over a broader filename when the opening repeats the phrase
 and the file ranks first in text search. A question about two declarations can
 match one by name and the other by the words in its name.
 
+A single name cannot settle an exclusion or a separate follow-up.
+A preview can support a question with one condition when its opening
+matches the action and a word specific to the condition. A name such
+as `Query.when` in a definition question still names a method. The preview
+keeps its evidence in every case.
+
 For a topic such as `read frame`, the host can suggest a Go package function
 such as `ReadFrame` or a TypeScript module function such as `readFrame`. The
 function name must match two distinct words in the topic. The host checks the
@@ -205,11 +211,24 @@ whole code namespace.
 The SDK requests `code.files` with `include_declarations=true` and up to
 500 files. An incomplete or stale listing returns `None`. An empty tuple
 means the commit differs or the catalog could not settle the question.
-A name can identify an implementation file, two named endpoints can
-identify two files, and a topic can match a module and its declarations.
+A name can identify an implementation file. A question such as
+“Where is `read_frame` defined?” uses the same local lookup as
+`read_frame`. The name must contain a capital letter or underscore or
+be qualified, and all matching declarations must belong to one file.
+A question that asks for an implementation also requires every match
+to be a function. A declaration alone can point to an interface that
+another file implements. A condition or follow-up in the question
+rules out this shortcut.
+Two named endpoints can identify two files. A topic can match a
+module and its declarations. A filename that only names the destination
+of a later action does not suffice. For example, “decode a frame and save it
+in the ledger” can refer to a decoder outside the ledger module.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
+When a topic includes a condition such as “while writes stay ordered” or
+“without blocking”, the catalog leaves it to a source lookup. A matching
+name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
 The count alone cannot tell which path answers each question.
@@ -255,6 +274,21 @@ source index can suggest one file for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
+
+For a question about two locations, pass the result of `with_sources`
+as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
+The live call sends the usual query. The client can check an undecided
+preview against the local ranking without sending source, hashes or paths.
+Use the same authorized reader, repository and checkout throughout.
+
+For example, “Where does checkout record the invoice currency and where
+does the notification queue resume delivery?” asks about two operations.
+This check handles plain prose. It skips calls and quoted expressions.
+The rankings must agree on the first two files. The live reply must match
+the catalog scope and commit. Both files need matching declarations and
+support for the two operations. If the same words appear in both files,
+a relevant link can distinguish the pair. A suggestion follows the live
+ranking. Check the code before inferring a call or its direction.
 
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`
@@ -355,8 +389,30 @@ to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
 
 Pass `compact=True` to omit weak matches for a second method or a called
-helper. In a long body, repeated words in the question can narrow the
-window around matching identifiers. This can hide useful context, and
+helper. When you describe a class in prose, the helper can pick a single
+method whose docstring agrees with the code. It looks for a repeated term
+in the method name and a value the method reads, or a phrase from the
+question in an error the method raises. If several methods match, it keeps
+the usual ranking.
+
+For a display change, name two fields the string representation reads.
+Compact mode can show a unique matching `__str__` method and a helper
+it calls directly. An action such as "normalize titles" can also
+select a matching import. Check the binding before calling the helper.
+
+When a dispatcher calls several functions in its file, compact mode
+can show just the short helper for one field. The field must appear
+repeatedly in the question, in an equality check, in the helper name
+and in its code or docstring. Pass `compress_callers=False` to keep
+the dispatcher alongside that helper when both fit. A phrase like
+`preserve labels` or `change the guard` keeps the usual selection.
+
+If the window misses all calls to a helper shown in the same file,
+compact mode can show the calls and their guards alongside the matching
+lines when both fit.
+
+In a long body, repeated words in the question can narrow the window
+around matching identifiers. This can hide useful context, and
 reallocating space between methods can yield a longer excerpt. Leave
 `compact` off for the usual selection. The `compress_callers` option
 works independently.

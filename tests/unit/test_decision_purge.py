@@ -20,6 +20,7 @@ from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
 from tests.unit.ch_fake import RecordingCH
@@ -139,6 +140,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note(f"embeddings:{kw['vectors']}")
+
+    async def request_index_purge(spec: Any, org: str, ns: str, **kw: Any) -> None:
+        assert spec is MEMORY_CHUNK_INDEX
+        note(f"chunk_vectors:{kw['vectors']}")
 
     async def delete_rows(
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
@@ -306,6 +311,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "shared_keys": shared_keys,
         "delete_embeddings": delete_embeddings,
         "delete_rows": delete_rows,
+        "request_index_purge": request_index_purge,
         "graph_owned_only": graph_owned_only,
         "delete_graph": delete_graph,
         "delete_links": delete_links,
@@ -468,6 +474,8 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "sends@fence",
         "embeddings:window@fence",
         "rows@fence",
+        # The chunk index's purge, once the chunks it copies are gone.
+        "chunk_vectors:window@fence",
         "graph_owned_only@fence",
         "graph_delete@fence",
         "graph_owned_only@fence",
@@ -869,6 +877,19 @@ async def test_a_kept_decisions_proposals_are_deleted_only_while_one_is_stored()
     assert len(ch.calls) == 3
 
 
+async def test_the_census_counts_the_edges_naming_a_deleted_proposal() -> None:
+    """Fails when the census of a kept decision with deleted proposals and no scrubbed
+    version leaves out the edges whose quotes support only those proposals."""
+    ch = RecordingCH().on("SELECT count() AS n FROM loom.decision_sources", [{"n": 1}])
+    ch.on("SELECT count() AS n FROM loom.decision_proposals", [{"n": 0}])
+    key = _key("team", "decision:a")
+    left = await store.scrub_left(ORG, "team", [], [], [], [(key, "p1")], ch=ch)
+    assert left == {"loom.decision_sources": 1}
+    edges, _proposals = ch.statements()
+    assert edges.params["stamped"] == ["p1"] and edges.params["stamped_keys"] == ["decision:a"]
+    assert "IN {stamped:Array(String)}" in edges.sql
+
+
 async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -991,6 +1012,29 @@ async def test_a_failed_focus_leaves_the_purge_confirmed(world: _World) -> None:
     keys = [_key("team", "decision:a")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
     assert len(world.edge_writes) == 1 and world.focused == [(ORG, "team", ["decision:a"])]
+
+
+async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a key is confirmed purged, its edges written `deleted`, while a link row
+    of its decision may still name it, or when the links are erased without the id of the
+    row each key held before its deletes, which names the lease they are erased under."""
+    asked: list[tuple[list[str], dict[str, str]]] = []
+
+    async def erase_purged(org: str, ns: str, keys: list[str], ids: dict[str, str]) -> list[str]:
+        asked.append((list(keys), dict(ids)))
+        return [k for k in keys if k != "decision:b"]
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    world.heads = {
+        (ORG, "team", EXTRACTOR_AGENT, "-", "-", k): _head(m)
+        for k, m in (("decision:a", "m-a"), ("decision:b", "m-b"))
+    }
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert asked == [(["decision:a", "decision:b"], {"decision:a": "m-a", "decision:b": "m-b"})]
+    assert world.focused == [(ORG, "team", ["decision:a"])]
 
 
 DUE = datetime(2026, 12, 4, tzinfo=UTC)

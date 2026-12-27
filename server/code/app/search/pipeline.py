@@ -11,8 +11,7 @@ from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.preview import _MAX_FILES
-from server.code.app.search.preview_delegation import preview_terms
+from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
@@ -82,6 +81,7 @@ async def search(
     focus_paths: list[str] | None = None,
     delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
+    allow_source_pick: bool = False,
     embedder: Any = None,
     abstain_threshold: float = 0.30,
     noise_floor: float = 0.22,
@@ -199,8 +199,7 @@ async def search(
         abstain_threshold=abstain_threshold,
         confident_similarity=confident_similarity,
     )
-    # The units are this namespace's code, judged by it: a search over several namespaces
-    # or for a bound index (memory.ask's code grounding) is made for another namespace.
+    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
         ranked = await _rank_units(
             repo,
@@ -219,6 +218,16 @@ async def search(
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
+            preview=preview and not track_path,
+            allow_source_pick=(
+                allow_source_pick
+                and plain
+                and sort_by == "score"
+                and connectivity == "off"
+                and not (
+                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
+                )
+            ),
         )
         ranked = await _order_window(
             repo,
@@ -238,7 +247,7 @@ async def search(
             ),
         )
         if preview:
-            result.preview_terms = preview_terms(st, asked, report)
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
         section_tokens = await _serve_page(
             repo,
             org,

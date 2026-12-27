@@ -1829,12 +1829,12 @@ and shared duplicate selection by phrase completion.
    concurrently. Across several unordered namespaces, private ones are searched first
    and public ones only when no private hit clears the relevance floor.
 
-   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-   | ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply, or over the keys a graph proposed: [vector methods](#vector-methods-of-memory-scopes)), rank computed beside it. |
-   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                                                                                    |
-   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+   | ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply, or over the keys a graph proposed: [vector methods](#vector-methods-of-memory-scopes)), rank computed beside it.                                                          |
+   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply. A word the query writes inside a run of Chinese, Japanese or Thai is no index token, so the pool, the lexical predicate and the `bm25_hybrid` predicate OR in a substring test of the lowercase excerpt (`search_sql.UNSPACED_HIT`), which no index serves; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark. |
+   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
    Every chunk statement excludes a known parent that the read would not serve, using
    the canonical memory row's status and time predicates. The parent match includes
@@ -2021,6 +2021,33 @@ reason. A namespace admin sets the memory `method` row with `knowledge.vector_se
 and `vector_class` `memory`, which queues the graph's build for `hnsw`
 ([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
 record time runs its own statement over the versions held then and reads no graph.
+
+The chunk leg follows the same method. Its stage 1 reads the namespace's chunk graph in
+[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when the namespace's
+memory method is `hnsw` and that graph is ready and vouched for
+(`memory_vector_leg.chunk_candidates`): the graph's nearest rows, `vector_hnsw_rescore_multiplier`
+per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
+one candidate per chunk row key `(session_id, chunk_index, content_sha256)` at its
+nearest distance. Stage 1 then reads the rows of `memory_chunks` with those keys under
+every term of its scan (no tombstone, the model, the read's identity and the parent
+tests), each ranked by the distance the graph measured on its own text, and stage 2 is
+unchanged. A chunk revised since its index row was written has a new key, so the dead
+row of its old text proposes no live row. A page
+shorter than stage 1's limit, from a graph that gave every candidate it was asked for,
+is read again by the scan. The scan serves stage 1 when the request reads a readable
+shadow or names a run, a required tag, a pack's repositories or a private note, when its
+label removals hide rows of the namespace, when the chunk graph is not built, vouched
+for or readable, when stage 1's limit passes the ceiling, and when the request's agent,
+user and session bounds keep less than `vector_filter_postfilter_min_share` of the
+graph's rows: a count of the partition's rows under those bounds over its rows, kept
+and sent as the fact leg's counts are. A share below 1 asks for
+`vector_filter_fetch_multiplier` times the candidates. A chunk graph whose state, or the
+fleet's beat, cannot be read (`unverified`), or whose read failed in the last 30 seconds
+(`failed`), is noted in `degraded` as `memory.search: chunk_index_fallback (<reason>)`, by the request's
+own leg alone, as the fact leg's skips are. Coverage names no entry for the chunk plan:
+`coverage.legs[].vector` holds one entry for each namespace searched, which the fact
+statement's plan fills, and a second entry of the same namespace for the chunk leg would
+need a new field on that wire model, and in both SDKs, to tell the two apart.
 
 ### Raw turns beside memories
 

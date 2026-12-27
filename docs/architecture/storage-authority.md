@@ -2686,10 +2686,11 @@ those that mark nothing (`idempotency.delete`, a user erasure's
 those runs in that run; a record that cannot be written or a ledger row that cannot be read
 ends the run before any other write.
 `loom reconcile` clears an abandonment likewise, after the checkpoint of each erasure it
-leaves to the recovery worker: after a ClickHouse restore those include one abandoned since
-the point when it was requested in the last 88 days, the last five for a session erasure (a
-day inside the days the recovery worker resumes), and an older one is printed for a new
-request ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
+leaves to the recovery worker: after a ClickHouse restore those are the erasures with no
+terminal state, or abandoned since the point, that were requested in the last 88 days, the
+last five for a session erasure (a day inside the days the recovery worker resumes), and an
+older one of either kind is printed for a new request, its ledger row left as it is
+([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
@@ -2746,11 +2747,12 @@ lists and cites only what the authority's head still shows: a lost proposal leav
 worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
 `total`, the audit's summary, the inventory's sections). An audit finding lists a
-sample read from the memory tables only while the authority holds a head under the
-sample's key, live or deleted, judged in one statement for every finding
-(`namespace_audit.drop_unheld_samples`): the sample of a key the authority never held is
-left out, the finding keeps its count and answers `samples_complete: false`, and a
-judgement Postgres does not answer leaves out every such sample and names `samples` in
+sample from the memory tables if the authority holds a live or deleted head for the
+key that the caller may read. The audit waits for publication in the target and its
+readable shadows. One statement checks the keys of all findings under the same label
+scope (`namespace_audit.drop_unheld_samples`). A key with no visible head leaves the
+sample list. The finding keeps its count and reports `samples_complete: false`.
+If Postgres cannot answer, the audit omits all such samples and lists `samples` in
 `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
 from the call ledger, and are listed whatever the authority holds. `memory.get` answers
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
@@ -3342,7 +3344,11 @@ absent or an earlier row. So when a read finds such a source live, it reads that
 again with sequential consistency; the text read does so in the statement that already
 confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
 the text read first reads the `purged` privacy removal records at its address, with
-sequential consistency, as `knowledge.get` does (above).
+sequential consistency, as `knowledge.get` does (above). A draft's lookup of documents
+by source link reads without sequential consistency too, and a document's head newer
+than the row it found answers whether the document still carries the link, so a link a
+write replaced no longer resolves; a link only a head carries is found once the replica
+that answers holds its commit.
 
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a

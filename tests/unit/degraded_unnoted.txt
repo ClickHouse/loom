@@ -39,6 +39,7 @@ server/code/app/common.py::record_code_shunt::1                                 
 server/code/app/common.py::record_hook_events::1                                       telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/file_links.py::attach::1                                               answer  # links are leads (docs/guides/code-tools.md): left out, no row gets a links list; a note would drop the listing's declarations (keepable) and make the SDK catalog refuse the reply
 server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
 server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
@@ -458,6 +459,9 @@ server/knowledge/app/unfurl.py::_fetch::1                                       
 server/knowledge/app/unfurl.py::_quoted::1                                             noted_by_caller  # a page the extractor cannot read, in time or at all, is Unusable: apply logs its host and counts it failed in the item's unfurled.skipped, which knowledge.get answers, and, on a sync turn, in the sync status's unfurl counts; the item is written without the page
 server/knowledge/app/vector_copy_state.py::_write.write::1                             logged_only_nonanswer  # the index worker's copy count: one namespace's failed write is noted on the pass and counted, and its row stays as it is until the next count
 server/knowledge/app/vector_copy_state.py::run_once::1                                 logged_only_nonanswer  # the index worker's copy count: an unread count is noted on the pass, the rows stay as they are, and it is read again after COUNT_RETRY_SECONDS
+server/knowledge/app/vector_index_discovery.py::_settled::1                            logged_only_nonanswer  # an unread source state: the discovery queues nothing and writes no org row, the earlier row's lists stand, and the org is tried again after RETRY_SECONDS
+server/knowledge/app/vector_index_discovery.py::run_once::1                            logged_only_nonanswer  # the index worker's discovery: an unread state is noted on the pass and counted, and the builds run
+server/knowledge/app/vector_index_discovery.py::run_once::2                            logged_only_nonanswer  # the index worker's discovery: one org's failure is noted on the pass and counted, and the org takes a later turn after the others
 server/knowledge/app/vector_index_read.py::_group_page::1                              noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
 server/knowledge/app/vector_index_read.py::_kept_share::1                              full_answer_fallback  # a failed count of the rows the label removals or a filter keep: the scan answers in full, and `vector_index_read.record` names the namespace `permission` or `filtered`
 server/knowledge/app/vector_index_read.py::_whole_page::1                              noted_by_caller  # a graph read past `vector_index_read_timeout_ms`: the scan answers in full in the same request, and `vector_index_read.record` names the namespace `cold`
@@ -607,8 +611,11 @@ server/memory/app/decision.py::_link_causes::1                                  
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
 server/memory/app/decision_backfill.py::maker_leg::1                                   logged_only_nonanswer  # the lineage worker's maker backfill: a failure is noted on the pass and ends the backfill's share, and the next pass goes on from the cursor
+server/memory/app/decision_cascade.py::_act_privately::1                               logged_only_nonanswer  # the lineage worker's cascade: the erase landed, so the set as the act left it waits for the key's next lineage event
+server/memory/app/decision_cascade.py::_act_privately::2                               logged_only_nonanswer  # the lineage worker's cascade: a key whose lineage links were not erased is left unacted for the next pass
 server/memory/app/decision_cascade.py::_fingerprints::1                                logged_only_nonanswer  # the lineage worker's pass: an unread fingerprint sweeps every namespace of the org
 server/memory/app/decision_cascade.py::_namespaces::1                                  logged_only_nonanswer  # the lineage worker's discovery: the namespaces found before stand
+server/memory/app/decision_cascade.py::_relink::gather::1                              logged_only_nonanswer  # the lineage worker's cascade: a lineage link set not sent waits for its decision's next lineage event
 server/memory/app/decision_cascade.py::_review_leg::1                                  logged_only_nonanswer  # the lineage worker's review leg: unread review orgs leave the ring's orgs alone, noted on the pass
 server/memory/app/decision_cascade.py::_review_leg::2                                  logged_only_nonanswer  # the lineage worker's review leg: one org's failure is noted on the pass and the next org goes on
 server/memory/app/decision_cascade.py::sweep_namespace::1                              logged_only_nonanswer  # the lineage worker's pass: the namespace is retried at the next
@@ -617,14 +624,21 @@ server/memory/app/decision_cascade_acts.py::act::1                              
 server/memory/app/decision_cascade_acts.py::act_deletes::1                             logged_only_nonanswer  # the lineage worker's derived purge: the keys keep their mark, the failure is noted on the pass and their derived rows are purged later
 server/memory/app/decision_cascade_acts.py::act_deletes::2                             logged_only_nonanswer  # the lineage worker's purge: the keys keep their mark, the failure is noted on the pass and they are purged later
 server/memory/app/decision_cascade_acts.py::retire_for_privacy::1                      logged_only_nonanswer  # the lineage worker's privacy retire: one key's failure is noted on the pass and the key left for the next
+server/memory/app/decision_extract.py::_assert_links::gather::1                        logged_only_nonanswer  # the extract run (CLI, source sync): a lineage link set not sent waits for its decision's next lineage event
 server/memory/app/decision_extract.py::_backfill_pr::1                                 write  # the extract run's edge backfill: the run stops with the failure as its error, before any model call
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
 server/memory/app/decision_extract.py::_delete_row::1                                  write  # the extract run's edge drop: the row stays with its edge, reported as refused
+server/memory/app/decision_extract.py::_link_state.unlinked::1                         logged_only_nonanswer  # the extract run: unread, no decision it leaves standing as stored sends its lineage link set, none is compared with the link scopes again, and a run with link scopes is refused, so a mining of the same revision compares them
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_put_back::1                                    write  # the extract run's edge put-back: the race is reported as refused and the run goes on
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
+server/memory/app/decision_extract.py::_supersede_proposals::1                         write  # the extract run's proposal supersede after a delete: reported as refused; a proposal left pending reads stale
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
+server/memory/app/decision_lineage_links.py::_erase_one::1                             write  # a decision purge's read of the decisions linking to a purged one: those links name a key no read resolves, and each holder's next lineage event sends its set
+server/memory/app/decision_lineage_links.py::erase_purged::gather::1                   write  # a decision purge's link erase: the key is left out of those answered gone, so the purge reads it again
+server/memory/app/decision_lineage_write.py::_search_scopes::gather::1                 logged_only_nonanswer  # the extract run's scope search: a link scope that cannot be searched defers the comparison, and the document is left for a mining of the same revision
+server/memory/app/decision_lineage_write.py::link_scopes::1                            logged_only_nonanswer  # the extract run's link scopes: unread, every comparison is deferred, and the document is left for a mining of the same revision
 server/memory/app/decision_purge.py::_downgrade_and_announce::1                        write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
 server/memory/app/decision_purge.py::_send_mutations::1                                logged_only_nonanswer  # the lineage worker's derived purge: the rows' mutations were not sent; it is noted on the pass and the rows, found again by their history, wait for the next

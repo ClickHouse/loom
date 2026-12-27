@@ -1071,7 +1071,8 @@ authenticated call, from `gates.authorize` in both transports:
    the grant map serves a cached entry younger than
    `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s, [above](#tokens)) that no grant
    change has superseded, and otherwise answers 503; the single grant lookup
-   (`authz.grant_role_for`) counts a failed read as no grant.
+   (`authz.grant_role_for`) counts a failed read as no grant, and a service account
+   whose own grant could not be read does not read its creator's.
 
 Both transports call the gate through `authorize_op` (`server/code/app/member_writes.py`),
 which may admit a call the gate refused for its role. An agent of a workload trust calls
@@ -3712,11 +3713,11 @@ which says only that a change is running. In use means a `loom.namespaces` row, 
 configured code-plane repository or tracker namespace, any row in a table the erasure
 census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
 a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
-webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
-there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces it read
-(`loom.run_reads`) does not count: it is read back only by run key. Every other table keyed
-by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`), which a new
-table cannot skip. A namespace can hold such rows without a registry row when
+webhooks, task inboxes, sources, decision strata and the like), or, on the Postgres
+authority, a memory there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces
+it read (`loom.run_reads`) does not count: it is read back only by run key. Every other
+table keyed by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`),
+which a new table cannot skip. A namespace can hold such rows without a registry row when
 auto-registration failed or was off, for data older than it, and for a grant made before
 the first write. The ClickHouse read is one statement with a branch per table
 (`server/identity/store/namespace_census.py`, `in_use`). A branch stops at its first row; a
@@ -5286,9 +5287,9 @@ The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
 audience out of an answer that reaches one. With `outbound_screen_enabled`, the
 assistant runtime holds every text frame of an answer whose audience reaches past its
 asker, screens the whole text with the searches and names it lists, every field of text
-or names its citations show, the names its coverage shows and its charts' titles, columns
-and values, and sends the screened answer or none. An answer for the asker alone is not
-held.
+or names its citations show, their quotes included, the names its coverage shows, its
+charts' titles, columns and values and its clarification's question and choices, and
+sends the screened answer or none. An answer for the asker alone is not held.
 
 - **Citations.** The screen reads every field of a citation but its addresses and those
   that hold no text a source or a person wrote: its kind and verdict, its dates, digests,
@@ -5312,6 +5313,10 @@ held.
   masked chart would plot values its result does not hold, and `charts_dropped` lists it
   with the reason `screened` and its title as screened. The titles of the charts the
   answer left out for other reasons are screened as text.
+- **Clarifications.** An answer that asks which reading is meant is left with no
+  `clarification` when the screen masked anything in its question or choices, since a
+  masked choice would ask a question nobody wrote; its text, the question and the
+  numbered choices, is sent as screened.
 - **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
   with what it asked for and does not show them, and a masked name would fail that
   check.
@@ -5845,19 +5850,20 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   a memory row or a decision record (a point write's value and `relations`, an update's, a
   lock's, an expiry's or an apply's reason, a link's label, explanation and evidence, a
   promotion's rationale, an observation's tool input and output, a profile section, a
-  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer
-  to a question, the text of a decision, hypothesis, requirement or experiment record, and
-  a review's reason and note), but an amend's reason, which its audit row keeps as sent
-  and no row holds, and a redaction's reason and redactor, which `memory.history` serves
-  as written; a revision's, a batch's, a merge's or a restore's value; a run's
-  requirements, what its progress reports it doing, its last action, checks and commits,
-  and a declared intent's summary, which the run stores masked; a question's texts, which
-  its inbox stores masked; and the text and reason of a change an agent asks a person for,
-  which a request refuses for a `high` memory, are withheld always: the screen reads the
-  source's settings, the blacklist that empties a run's text the namespace's patterns, a
-  write that restates a held row (a refused one included) and a revision keep the stored
-  row's tier, a change request reads the memory's, and a record's tier reads a statement
-  the server composes, none of which the call tells.
+  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer to
+  a question, the text of a decision, hypothesis, requirement or experiment record, a
+  review's reason and note, and an assistant question and its history, whose answer can
+  keep the ad hoc statements it cited as proven queries), but an amend's reason, which its
+  audit row keeps as sent and no row holds, and a redaction's reason and redactor, which
+  `memory.history` serves as written; a revision's, a batch's, a merge's or a restore's
+  value; a run's requirements, what its progress reports it doing, its last action, checks
+  and commits, and a declared intent's summary, which the run stores masked; a question's
+  texts, which its inbox stores masked; and the text and reason of a change an agent asks a
+  person for, which a request refuses for a `high` memory, are withheld always: the screen
+  reads the source's settings, the blacklist that empties a run's text the namespace's
+  patterns, a write that restates a held row (a refused one included) and a revision keep
+  the stored row's tier, a change request reads the memory's, and a record's tier reads a
+  statement the server composes, none of which the call tells.
   `tests/unit/test_ledger_withheld_text.py` holds each place of the input, a field of a
   record the input holds included, of an op whose handler reaches `handle_memory_set`,
   `handle_decision_record`, a memory row's builder or insert, a redaction that rewrites a
@@ -6095,10 +6101,15 @@ read as people is disabled again first, which revokes any consent its disable le
 none carries over to the principal's name.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
-with the roles the principal's token endpoint would issue; a setup token, writer on A and
-admin on B, which seeds a memory in B and the probe document in A and registers the
-webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
-mirror name alone, for the mirror probe. No request reads or writes outside A and B.
+with the roles the principal's token endpoint would issue; a setup token, admin on B,
+which seeds a memory in B and registers the webhook probes; a document token, writer on A,
+which writes the probe document; a revoked copy of the probe token; and a token that is
+viewer on a fresh mirror name alone, for the mirror probe. The document token reads
+nothing and declares the document as content from outside Loom (`labels: []`): a bot's
+write carries the label of the namespaces its token read
+([writer rules](labels.md#writer-rules)), and a document labelled B is not served to the
+probe token. The memory's text names the round that seeded it, since an erasure refuses
+the text it erased and `--remove` erases B. No request reads or writes outside A and B.
 
 | Check                        | Request                                                                                                                                                | Holds when                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |

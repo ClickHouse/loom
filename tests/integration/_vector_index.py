@@ -6,8 +6,9 @@ Postgres authority); and the build's turns for that one namespace, run in the te
 process against the test's stores. Each is called inside `tests.integration._in_process`,
 which connects the client and closes the Postgres pool. `build_until_ready` runs the
 build's turns until the index is `ready`, `build_until` until the state is as a test
-needs it. `audit_due` makes the ready index's hourly audit due at its next turn, and
-`restarted` makes its graphs read as every replica reads them after a restart.
+needs it, and `turn` runs one. `audit_due` makes the ready index's hourly audit due at
+its next turn, and `restarted` makes its graphs read as every replica reads them after a
+restart.
 `ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
 cluster below the scan threshold, past it once its clusters pass their recall check.
 `ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours
@@ -25,7 +26,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from server.core import instances, pg
+from server.core import pg
 from server.core.ch import get_client
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
@@ -105,22 +106,17 @@ def _no_waits() -> Iterator[None]:
         vi.MERGE_SETTLE_SECONDS = settle
 
 
-async def _turn(
+async def turn(
     org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
 ) -> str:
     """One turn of the namespace's build of `plane`, as a pass gives it; what it left the
     build as."""
-    ch, spec = get_client(), plane.spec
-    below_age_ms, below_live, staging_live = await instances.read_below_both(
-        ch, spec.migration, spec.staging_migration
-    )
+    spec = plane.spec
     env = engine.Pass(
         plane=plane,
         model=model,
         width=await index_state.declared_width(spec),
-        below_age_ms=below_age_ms,
-        below_live=below_live,
-        staging_live=staging_live,
+        fleet=await engine.read_fleet(spec),
         limit=await budget.limit_bytes(),
     )
     state = await index_state.build_state(spec, org, namespace)
@@ -138,7 +134,7 @@ async def build_until_ready(
         while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
             if outcomes:
                 await asyncio.sleep(0.5)
-            outcomes.append(await _turn(org, namespace, model=model, plane=plane))
+            outcomes.append(await turn(org, namespace, model=model, plane=plane))
     assert outcomes[-1] == vi.READY, outcomes[-10:]
     return await index_state.build_state(plane.spec, org, namespace)
 
@@ -155,7 +151,7 @@ async def build_until(
     state after one is `done`."""
     with _no_waits():
         for _ in range(120):
-            await _turn(org, namespace, model=model, plane=plane)
+            await turn(org, namespace, model=model, plane=plane)
             state = await index_state.build_state(plane.spec, org, namespace)
             if done(state):
                 return state
@@ -179,15 +175,31 @@ async def audit_due(org: str, namespace: str) -> None:
     )
 
 
+# How long the helper waits for ClickHouse to apply the deletes of a rewrite's moved rows.
+REWRITES_APPLIED_S = 120.0
+
+
 async def ivf_until_ready(org: str, namespace: str, *, turns: int = 8) -> list[str]:
     """The `ivf` build's turns for a namespace until it is `ready`: below the scan
     threshold `ready` as one cluster; past it a training, the rewrite into the clusters
-    and the recall check first."""
+    and the recall check first. The check begins once ClickHouse applied the rewrite's
+    deletes, which a pass's interval gives it time for: the turns here follow one another
+    at once, so each waits for them first."""
     outcomes: list[str] = []
     while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+        await _rewrites_applied(org, namespace)
         outcomes.append(await ivf_turn(org, namespace))
     assert outcomes[-1] == vi.READY, outcomes
     return outcomes
+
+
+async def _rewrites_applied(org: str, namespace: str) -> None:
+    """Wait until ClickHouse applied every delete of the rows the namespace's rewrite
+    moved into their clusters."""
+    deadline = time.monotonic() + REWRITES_APPLIED_S
+    while unapplied := await copy_repo.rewrites_unapplied(org, namespace):
+        assert time.monotonic() < deadline, unapplied
+        await asyncio.sleep(0.5)
 
 
 async def ivf_turn(org: str, namespace: str) -> str:
