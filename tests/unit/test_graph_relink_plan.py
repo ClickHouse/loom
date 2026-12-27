@@ -1228,15 +1228,15 @@ async def test_the_pair_leg_reads_a_row_s_value_of_any_depth(
 
 class _Read:
     """A client whose first read answers `rows`, in its table's order, and whose later
-    reads answer none."""
+    reads answer none; `params` holds each read's parameters."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
-        self.reads = 0
+        self.params: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        self.reads += 1
-        return self.rows if self.reads == 1 else []
+        self.params.append(dict(params or {}))
+        return self.rows if len(self.params) == 1 else []
 
 
 def _copies(
@@ -1267,6 +1267,8 @@ async def test_a_page_of_key_links_names_each_key_once_and_reads_on_after_a_full
     )
 
     assert (page.more, page.after) == (more, (*keys[-1], ""))
+    # The rows of the page's keys are read with each key bound once.
+    assert ch.params[1]["keys0"] == keys
 
 
 @pytest.mark.parametrize(
@@ -1311,7 +1313,43 @@ async def test_a_page_of_sort_keys_names_each_key_once_and_reads_on_after_a_full
     written = await store.written_keys(
         _Read(_copies(*keys, columns=_SORT)), **scope, since=datetime(2031, 5, 1)
     )
-    retired = await store.retired_page(_Read(_copies(*keys, columns=_SORT)), **scope, since=None)
+    ch = _Read(_copies(*keys, columns=_SORT))
+    retired = await store.retired_page(ch, **scope, since=None)
 
     assert written == (keys, more)
     assert (retired.more, retired.after) == (more, keys[-1])
+    # The heads of the page's keys are read with each key bound once.
+    assert ch.params[1]["keys"] == keys
+
+
+@pytest.mark.parametrize("whole", [True, False])
+async def test_a_row_legs_page_reads_on_when_its_read_filled_however_few_rows_it_names(
+    monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    # Fails when the carried or declared leg decides whether more follow from the rows a
+    # page names rather than from the read: a page of rows with many links each, or of
+    # keys read in several versions, names fewer than its size, and the leg would end there.
+    from server.memory.app import graph_relink
+    from server.memory.store import graph_relink as store
+
+    key = ("bot", "u1", "s1", "k1")
+
+    async def link_page(*_a: Any, **_k: Any) -> tuple[list[str], bool]:
+        return [ROW_ID], True
+
+    async def written_keys(*_a: Any, **_k: Any) -> tuple[list[tuple[str, ...]], bool]:
+        return [key], True
+
+    async def none(*_a: Any, **_k: Any) -> list[Candidate]:
+        return []
+
+    monkeypatch.setattr(store, "link_page", link_page)
+    monkeypatch.setattr(store, "written_keys", written_keys)
+    monkeypatch.setattr(store, "rows_linking_another_value", none)
+    monkeypatch.setattr(store, "written_rows_linking_another_value", none)
+    at = Cursor(2, "acme", "team", plan.CARRIED, (), _BEGAN, _BEFORE, keyed=1)
+    progress = graph_relink.Progress(at, whole=frozenset({"acme"} if whole else ()))
+
+    read = await graph_relink._rows_page(object(), store.PAIRS, at, progress, 10)
+
+    assert read == store.Page(True, (ROW_ID,) if whole else key, [])

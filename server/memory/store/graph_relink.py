@@ -4,15 +4,16 @@ covers, the rows that link a fact at a value they no longer hold, and the rows r
 behind another. Every statement is scoped to one org and namespace, but the list of the
 namespaces that hold links, and none of them deletes or updates.
 
-A page is the next rows of one table in its own order, cut at the page's size with
-`LIMIT` alone, so ClickHouse reads that key range in order and each part stops once it
-has read the page's size. A `LIMIT BY` between the order and the limit keeps every part
-reading to the end of the namespace, which makes a sweep's reads grow with the square of
-its size. The copies of one key a merge has not collapsed yet are read next to each
-other and dropped as read (`_distinct`), so a page can hold fewer keys than its size,
-and whether more follow is decided by the rows read. A later statement takes the page's
-keys bound as parameters, each cut to what one form field carries (`ch_params`), and
-does not read them again."""
+A page is the next rows of one table in its own order, cut with `LIMIT` alone, so
+ClickHouse reads that key range in order and each part stops once it has read the page's
+size. A `LIMIT BY` between the order and the limit keeps every part reading to the end
+of the namespace, which makes a sweep's reads grow with the square of its size. The rows
+a page repeats, copies of one key a merge has not collapsed yet or a row's several
+links, are read next to each other and dropped as read (`_distinct`), so a page can hold
+fewer keys than the rows it read, and whether more follow is decided by the rows read. A
+page of row ids (`link_page`) reads as many row links as a key leg's slice and keeps at
+most a page of ids. A later statement takes the page's keys bound as parameters, each
+cut to what one form field carries (`ch_params`), and does not read them again."""
 
 from __future__ import annotations
 
@@ -71,8 +72,11 @@ async def namespaces_from(
 ) -> list[tuple[str, str]]:
     """The first `limit` (org, namespace) pairs holding a key link or a row link, in
     order, from (`org`, `namespace`) on. An erasure removes key links by key name and
-    can leave a namespace with row links alone. Each table is read as a page: the
-    primary key takes the bound only spelled as `org > x OR (...)`, not as a tuple."""
+    can leave a namespace with row links alone. Each table is read from the bound, which
+    the primary key takes only spelled as `org > x OR (...)`, not as a tuple, with
+    `LIMIT 1 BY`: a namespace holds many links, and a plain `LIMIT` would name one. So
+    each read goes on to the end of its table, and a sweep runs one per `limit`
+    namespaces."""
     tables = "\n            UNION DISTINCT\n            ".join(
         f"""(SELECT org, namespace FROM {table}
             WHERE org > {{org:String}} OR (org = {{org:String}} AND namespace >= {{ns:String}})
@@ -94,7 +98,7 @@ async def namespaces_from(
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
-def _distinct(rows: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
+def _distinct[T](rows: list[T]) -> list[T]:
     """`rows`, read in their table's order, without the second and later copies of one
     key, which that order reads next to each other."""
     return [row for i, row in enumerate(rows) if not i or row != rows[i - 1]]
@@ -301,7 +305,7 @@ async def link_page(
         """,
         params=params,
     )
-    ids = [id_ for (id_,) in _distinct([(str(r["id"]),) for r in rows])]
+    ids = _distinct([str(r["id"]) for r in rows])
     return ids[:limit], len(rows) == links or len(ids) > limit
 
 
@@ -425,9 +429,9 @@ async def retired_page(
     and not deleted, after the row `after` names (its agent, user, session and memory
     key; the first ones when it is empty), in the memory table's order. With `since`,
     only the rows retired from then on, and a row retired as of a later date until that
-    date.
-    Two reads: the sort keys of the next `limit` stored versions that read so, without
-    FINAL, then the heads of those keys under FINAL, which keeps those that still do."""
+    date. Two reads: the sort keys of the next `limit` stored versions that read so,
+    without FINAL, then the heads of those keys under FINAL, which keeps those that
+    still do."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
     if len(after) == len(_KEY_COLUMNS):

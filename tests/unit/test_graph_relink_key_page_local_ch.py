@@ -1,9 +1,10 @@
-"""A relink sweep's pages on clickhouse-local against the production tables: a first
-sweep's page of key links (`store.unlinked_page`) or of row ids (`store.link_page`) reads
-about one page of its table, not the rest of the namespace. A later sweep's page of key
-links reads its key-link table once, in the granules the index on `seen_at` keeps, and
-finds the rows of those key links that lack a link with the key links bound. A full page of long names binds its key links, or its rows' sort keys, in
-parameters that each fit one form field (`FieldBoundCH`)."""
+"""A relink sweep's pages on clickhouse-local against the production tables: a first sweep's
+page of key links (`store.unlinked_page`) or of row ids (`store.link_page`) reads about one
+page of its table, not the rest of the namespace. A later sweep's page of key links reads
+its key-link table once, in the granules the index on `seen_at` keeps, and finds the rows of
+those key links that lack a link with the key links bound. A full page of long names binds
+its key links, or its rows' sort keys, in parameters that each fit one form field
+(`FieldBoundCH`)."""
 
 from __future__ import annotations
 
@@ -122,6 +123,14 @@ def parted(tmp_path_factory: pytest.TempPathFactory) -> Path:
             f"{_ID}, 'u', '', concat('a', toString(number)), 'b' {of_part}",
         ]
     run(setup, "SELECT 1", path=path)
+    parts = run(
+        [],
+        "SELECT table, toUInt32(count()) AS n FROM system.parts WHERE database = 'loom'"
+        " AND active GROUP BY table",
+        path=path,
+    )
+    held = {str(r["table"]): int(r["n"]) for r in parts}
+    assert held == {"entity_edge_memories": PARTS, "entity_edge_rows": PARTS}, held
     return path
 
 
