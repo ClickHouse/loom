@@ -41,8 +41,8 @@ C1's row back to `held`, its dirty and claimed rows deleted, C2's verified units
 move kept (exit 3). Any other stop there lifts the same way and exits by its cause: a
 refusal 2, a blocker 5, SIGTERM or an unknown error 4, with "run the same command again",
 which Ctrl-C prints too before it ends the command. A reader whose row is older than its own
-refresh (it stopped reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a C2
-reader, checked in 7 and 9a) would hold it past `--max-window`; one that keeps reading is
+quiet bound (it stopped reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a
+C2 reader, checked in 7 and 9a) would hold it past `--max-window`; one that keeps reading is
 waited for, at the seal until `--max-window`. A refused call at 9a lifts too; any other
 failed call there leaves C1 sealed (exit 4), since the router may still commit the flip.
 From 9a on no failure lifts, and every one, a router's refusal included, leaves C1 sealed
@@ -405,28 +405,32 @@ async def ch_differs(
 async def copy_ch(run: Run, units: list[Unit]) -> list[Unit]:
     """Copy each unit, recorded with its part sets, through the run's staging table where
     its table is staged: created once before the units, as `copy_ch_table` does, and
-    dropped after them. Returns the units C1 changed during their read, which stay
-    unrecorded for a later pass (`cell_move_copy.copy_ch_unit`)."""
+    dropped after them, after a failed unit too. Returns the units C1 changed during their
+    read, which stay unrecorded for a later pass (`cell_move_copy.copy_ch_unit`)."""
     cells, owner = run.cells, run.ident.owner
     staged = {t.name: t for t, _ in units if t.staged}
-    for t in staged.values():
-        await cell_move_copy.create_staging(cells.target_ch, t, t.staging(owner))
     changed: list[Unit] = []
-    for t, p in units:
-        recorded = await cell_move_copy.copy_ch_unit(
-            cells.source_ch,
-            cells.target_ch,
-            cells.target_pg,
-            run.ident,
-            t,
-            p,
-            threads=run.sets.threads,
-            sets=run.sets,
-        )
-        if recorded is None:
-            changed.append((t, p))
-    for t in staged.values():
-        await cell_move_copy.drop_staging(cells.target_ch, t.staging(owner))
+    try:
+        for t in staged.values():
+            await cell_move_copy.create_staging(cells.target_ch, t, t.staging(owner))
+        for t, p in units:
+            recorded = await cell_move_copy.copy_ch_unit(
+                cells.source_ch,
+                cells.target_ch,
+                cells.target_pg,
+                run.ident,
+                t,
+                p,
+                threads=run.sets.threads,
+                sets=run.sets,
+            )
+            if recorded is None:
+                changed.append((t, p))
+    finally:
+        # A unit that failed between its insert and its move to the table leaves the org's
+        # rows in the staging table, which no erasure or removal reads.
+        for t in staged.values():
+            await cell_move_copy.drop_staging(cells.target_ch, t.staging(owner))
     return changed
 
 
@@ -713,14 +717,14 @@ async def seal(run: Run) -> int:
 
 def _stopped(waiting: list[org_registry.Unacknowledged], left: float) -> list[str]:
     """The readers among `waiting` that a wait would hold past `left`: each one whose row is
-    older than the refresh bound it records (its own `org_registry.refresh_s()`), so it
+    older than the quiet bound it records (its own `org_registry.quiet_s()`), so it
     stopped reading, and whose window ends later. One that keeps reading is not named,
     whatever its window: it acknowledges once it has applied the change and no
     `ch.mutate_org` call of its own may still mutate a fenced org."""
     return [
         w.participant
         for w in waiting
-        if w.age_s > w.refresh_s and (w.window_s or 0.0) - w.age_s > left
+        if w.age_s > w.quiet_s and (w.window_s or 0.0) - w.age_s > left
     ]
 
 
@@ -1104,6 +1108,9 @@ async def apply(
     ident = cell_move_copy.Move(taken["move_id"], owner["owner"], org)
     await cell_move.put_fences(cells)
     await cell_move.own_rows(cells, ident, taken)
+    # The staging tables of the runs it replaced, whose statements the takeover ended; a
+    # cell takes part in one move at a time, so every one at C2 is this move's.
+    await cell_move.drop_staging_tables(cells)
     result: dict[str, Any] = {"org": org, "move_id": ident.move_id, "owner": ident.owner}
     if taken["state"] != "open":
         again = Mover(cells, directory, ident, Pause(limits.max_window))

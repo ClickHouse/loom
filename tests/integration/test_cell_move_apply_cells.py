@@ -278,15 +278,16 @@ async def _other_org_writes(database: str, stop: asyncio.Event) -> int:
 
 async def _lifted_at_the_window(fleet: dict[str, Any], org: str) -> None:
     """A C1 reader that read the move's last change and then stopped reading (its row older
-    than the refresh it records), whose window would hold the seal for five minutes: `apply
-    --max-window 90s` lifts at the seal, and gives C1 the org back."""
+    than the quiet bound it records), whose window would hold the seal for five minutes:
+    `apply --max-window 90s` lifts at the seal, and gives C1 the org back."""
     import asyncpg
 
     c1 = await asyncpg.connect(fleet["alpha"]["dsn"])
     c2 = await asyncpg.connect(fleet["beta"]["dsn"])
     try:
         await c1.execute(
-            "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+            "INSERT INTO loom.cell_readers "
+            "(participant, read_at, orgs_seq, window_s, quiet_s) "
             "SELECT 'slow-reader', now(), max(change_seq), 300, 1 FROM loom.tenancy"
         )
         code, _, _ = await _move(fleet, org, "apply", "--max-window", "90s")

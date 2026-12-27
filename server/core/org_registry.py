@@ -72,16 +72,16 @@ _DELTA = (
     "FROM loom.tenancy WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"
 )
 _ACK = (
-    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, quiet_s) "
     "VALUES ($1, now(), $2, $3, $4) ON CONFLICT (participant) DO UPDATE SET "
     "read_at = excluded.read_at, orgs_seq = excluded.orgs_seq, window_s = excluded.window_s, "
-    "refresh_s = excluded.refresh_s"
+    "quiet_s = excluded.quiet_s"
 )
 _ENROLL = (
-    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, quiet_s) "
     "VALUES ($1, now(), 0, $2, $3) ON CONFLICT (participant) DO UPDATE SET "
     "read_at = excluded.read_at, orgs_seq = 0, window_s = excluded.window_s, "
-    "refresh_s = excluded.refresh_s"
+    "quiet_s = excluded.quiet_s"
 )
 # The first org a move lists in a state that refuses a ClickHouse mutation of $1, for a
 # process that holds no map; with $2 (a mutation of any org) also any org `FENCES_ANY`
@@ -422,32 +422,39 @@ def skip_window() -> float:
     return settings.tenancy_mode_cache_s + settings.pg_statement_timeout_ms / 1000
 
 
-def refresh_s() -> float:
-    """The longest this process goes between two writes of its reader row while it keeps
-    reading, written on the row. A refresh whose read or acknowledgement fails writes
-    nothing, so after a write may come a cache period, that refresh (two connection waits
-    and up to three statements), another cache period and the next enrolment's connection
-    wait; in the refresh loop each wait and statement ends at the statement timeout."""
-    return 2 * settings.tenancy_mode_cache_s + 6 * settings.pg_statement_timeout_ms / 1000
+def quiet_s() -> float:
+    """How long this process may leave its reader row unwritten while it keeps reading,
+    written on the row: it covers one failed refresh, which writes nothing. In the refresh
+    loop each step below ends within the pool's command timeout: half a connection wait (a
+    place, then the pool's connection), a round trip, a rollback or a release. From a row
+    an enrolment wrote at its BEGIN come 20 steps and a cache period to the next
+    enrolment's BEGIN. A refresh that skips its enrolment starts within a cache period and
+    a statement timeout of the start of the acknowledgement before it (`skip_window`), so
+    a gap across it is shorter than two cache periods and 20 steps."""
+    # The enrolment's statement and COMMIT (2); the read's connection, BEGIN, RESET ALL, the
+    # state row, one delta page, the required flag and COMMIT (8); the acknowledgement's
+    # connection, BEGIN, LOCAL_COMMIT, the statement that fails, its rollback and the
+    # release (7); the next enrolment's connection and BEGIN (3).
+    return 2 * settings.tenancy_mode_cache_s + 20 * pg.command_timeout_s()
 
 
 @dataclasses.dataclass(frozen=True)
 class Unacknowledged:
     """A reader row a writer's fence still waits on: it acknowledges a seq below the
     writer's, and it is younger than its own window (None: a build that writes none). Its
-    `refresh_s` is its writer's `refresh_s()`, 0 where the row records none."""
+    `quiet_s` is its writer's `quiet_s()`, 0 where the row records none."""
 
     participant: str
     orgs_seq: int
     age_s: float
     window_s: float | None
-    refresh_s: float
+    quiet_s: float
 
 
 # The rows below $1 younger than their writer's window, on this Postgres's clock; a row with
 # no window (an earlier build's) counts while it is younger than a day.
 _UNACKNOWLEDGED = (
-    "SELECT participant, orgs_seq, window_s, coalesce(refresh_s, 0) AS refresh_s, "
+    "SELECT participant, orgs_seq, window_s, coalesce(quiet_s, 0) AS quiet_s, "
     "extract(epoch FROM now() - read_at)::float8 AS age_s FROM loom.cell_readers "
     "WHERE orgs_seq < $1 AND read_at > now() - make_interval(secs => "
     f"coalesce(window_s, {READER_ROW_DAYS * 86400})) ORDER BY participant"
@@ -468,7 +475,7 @@ async def unacknowledged(conn: Any, seq: int) -> list[Unacknowledged]:
             int(r["orgs_seq"]),
             float(r["age_s"]),
             None if r["window_s"] is None else float(r["window_s"]),
-            float(r["refresh_s"]),
+            float(r["quiet_s"]),
         )
         for r in rows
     ]
@@ -493,7 +500,7 @@ async def enroll() -> None:
     if skip:
         return
     async with pg.transaction() as conn:
-        await conn.execute(_ENROLL, str(process_identity()), window_s(), refresh_s())
+        await conn.execute(_ENROLL, str(process_identity()), window_s(), quiet_s())
 
 
 async def acknowledge() -> bool:
@@ -504,7 +511,7 @@ async def acknowledge() -> bool:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
             await conn.execute(
-                _ACK, str(process_identity()), acknowledged_seq(), window_s(), refresh_s()
+                _ACK, str(process_identity()), acknowledged_seq(), window_s(), quiet_s()
             )
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)

@@ -218,10 +218,11 @@ async def test_the_seal_waits_for_a_reader_below_it_until_its_window_passes(
         c1 = run.cells.source_pg
         for frm, to in (("held", "draining"), ("draining", "moving")):
             assert await apply.write_state(c1, "x", MOVE.move_id, MOVE.owner, (frm,), to)
-        # One reader keeps up; one stopped at seq 0 (its row is older than its refresh), a
-        # second into its window of three, which ends within the pause: it is waited for.
+        # One reader keeps up; one stopped at seq 0 (its row is older than its quiet bound),
+        # a second into its window of three, which ends within the pause: it is waited for.
         await c1.execute(
-            "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+            "INSERT INTO loom.cell_readers "
+            "(participant, read_at, orgs_seq, window_s, quiet_s) "
             "VALUES ('keeps-up', now(), 1000000, 30, 10), "
             "('stopped', now() - interval '1 second', 0, 3, 0.5)"
         )

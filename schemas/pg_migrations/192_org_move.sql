@@ -22,13 +22,13 @@ ALTER TABLE loom.tenancy
     ADD COLUMN IF NOT EXISTS change_seq bigint NOT NULL DEFAULT 0;
 
 -- Each reader row carries the fence window of the process that wrote it, its own
--- `org_registry.fence_window()` plus `ch.write_limit_s()`, and its refresh bound,
--- `org_registry.refresh_s()`, the longest it goes between two writes of the row while it
--- keeps reading; so a move judges a row by the settings of its writer, not the mover's.
+-- `org_registry.fence_window()` plus `ch.write_limit_s()`, and its quiet bound,
+-- `org_registry.quiet_s()`, how long it may leave the row unwritten while it keeps
+-- reading; so a move judges a row by the settings of its writer, not the mover's.
 -- NULL: written by an earlier build.
 ALTER TABLE loom.cell_readers
     ADD COLUMN IF NOT EXISTS window_s double precision,
-    ADD COLUMN IF NOT EXISTS refresh_s double precision;
+    ADD COLUMN IF NOT EXISTS quiet_s double precision;
 
 -- The rows written for an org in `draining` or `moving`, by table and primary key, which
 -- the move copies again (`tenancy_fence` marks them).

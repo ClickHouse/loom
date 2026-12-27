@@ -683,22 +683,26 @@ async def copy_ch_table(
     source: Any, target: Any, target_pg: Any, move: Move, table: ChTable, *, threads: int
 ) -> tuple[int, int]:
     """Copy every unit of `table` C1 lists, delete each unit C2 records that C1 no longer
-    lists, and drop the run's staging table; returns the units copied and, of them, the
-    ones left unrecorded for the next pass or the delta after the hold."""
+    lists, and drop the run's staging table, after a failed unit too; returns the units
+    copied and, of them, the ones left unrecorded for the next pass or the delta after the
+    hold."""
     listed = await ch_units(source, table, move.org, threads=threads)
-    if table.staged and listed:
-        # Once a pass: a replicated cell's database logs every CREATE for each replica to
-        # run, even of a table that exists.
-        await create_staging(target, table, table.staging(move.owner))
     unrecorded = 0
-    for p in listed:
-        if await copy_ch_unit(source, target, target_pg, move, table, p, threads=threads) is None:
-            unrecorded += 1
-    gone = await recorded(target_pg, move, table.name) - {("", p) for p in listed}
-    for _, p in sorted(gone):
-        await drop_ch_unit(target, target_pg, move, table.name, table.at_target, p)
-    if table.staged:
-        await drop_staging(target, table.staging(move.owner))
+    try:
+        if table.staged and listed:
+            # Once a pass: a replicated cell's database logs every CREATE for each replica
+            # to run, even of a table that exists.
+            await create_staging(target, table, table.staging(move.owner))
+        for p in listed:
+            copied = await copy_ch_unit(source, target, target_pg, move, table, p, threads=threads)
+            if copied is None:
+                unrecorded += 1
+        gone = await recorded(target_pg, move, table.name) - {("", p) for p in listed}
+        for _, p in sorted(gone):
+            await drop_ch_unit(target, target_pg, move, table.name, table.at_target, p)
+    finally:
+        if table.staged:
+            await drop_staging(target, table.staging(move.owner))
     return len(listed), unrecorded
 
 

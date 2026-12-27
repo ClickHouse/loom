@@ -1892,9 +1892,10 @@ and an abort writes `moved` there; [apply](#apply) takes C1 through `draining`, 
   namespace on a cell (by halves elsewhere), so each part fits the limit. A test lists,
   each with why, every module that holds a ClickHouse mutation and calls `execute`.
 - **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
-  `org_registry.fence_window()` plus `ch.write_limit_s()`, and `refresh_s`, its writer's own
-  `org_registry.refresh_s()`, the longest it goes between two writes of the row while it
-  keeps reading: two cache periods and one failed refresh, which writes nothing. A move
+  `org_registry.fence_window()` plus `ch.write_limit_s()`, and `quiet_s`, its writer's own
+  `org_registry.quiet_s()`, how long it may leave the row unwritten while it keeps reading:
+  two cache periods and the steps of one failed refresh, which writes nothing, and of the
+  enrolments around it, each step bounded by the Postgres pool's command timeout. A move
   judges a row that has not acknowledged by the settings of the process that wrote it.
 - **Workers.** `org_registry.work_refused` lists, beside the orgs that are not active, every
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
@@ -2074,13 +2075,14 @@ in `tests/unit/test_cell_move_copy_rules_model.py`.
   (`server/core/schema/staging_tables.py`): a copy of C2's table with the codec settings a
   coded vector table needs, created only if no table of that name exists. A pass creates it
   once, before its first unit, since a `Replicated` database logs every CREATE for each of
-  its replicas to run, even one that finds the table. In a replicated cell's `Replicated`
-  databases it is a copy of the table's engine, under a Keeper path the database gives it,
-  since a partition moves only between tables of one engine family. An attach
-  (`ATTACH PARTITION ... FROM`) is no substitute: a replicated table drops a part it
-  attached before as a duplicate, even after its rows were deleted, so the re-copy of an
-  unchanged unit would land nothing. A pass answers the units it copied and, of them, the
-  ones left unrecorded.
+  its replicas to run, even one that finds the table, and drops it after its last unit or a
+  failed one, which may leave the org's rows in it, out of every erasure's reach. In a
+  replicated cell's `Replicated` databases it is a copy of the table's engine, under a
+  Keeper path the database gives it, since a partition moves only between tables of one
+  engine family. An attach (`ATTACH PARTITION ... FROM`) is no substitute: a replicated
+  table drops a part it attached before as a duplicate, even after its rows were deleted, so
+  the re-copy of an unchanged unit would land nothing. A pass answers the units it copied
+  and, of them, the ones left unrecorded.
 - **Refreshable views.** An `APPEND` refresh folds only source rows past the high-water mark
   its target keeps, and the copied sources' rows, written at C1 earlier, fall below it: its
   target waits on the clock rule (`refresh`), so `plan` refuses an org with rows there, and
@@ -2159,7 +2161,7 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
 
 - **The lift.** Before 9a, a step past `--max-window` (10 minutes by default, counted from
   the `moving` commit), a C1 reader row that has not acknowledged the seal, is older than
-  the refresh it records (`refresh_s`, its writer's own `org_registry.refresh_s()`) and
+  the quiet bound it records (`quiet_s`, its writer's own `org_registry.quiet_s()`) and
   whose window would hold the seal past `--max-window` (a reader that keeps reading is
   waited for, until `--max-window`), a C2 reader row that would hold 9c past it the same way
   (checked before the seal and before 9a), or a failed check gives C1 the org back: the
@@ -2185,11 +2187,14 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
 - **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
   takeover and before any check that may refuse it (both cells' versions and builds, the
   tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
-  drain. From 9a on a run never lifts: the next one finishes the flip, each step finding its
-  own write done (9a's row already written or C2 `held`, 9c committed, the `org.move_in` row
-  present, the placement moved). It copies nothing, so it runs none of the copy's checks: a
-  cell's ClickHouse upgraded after 9a does not hold the flip. It writes nothing at C2 unless
-  C1's row is `sealed` or `moved` under the move, and stops (exit 5) on any other C1 row.
+  drain. Right after the takeover, before the lift, `apply` drops every staging table at C2,
+  as `precopy` does: a cell takes part in one move at a time, and the takeover ended the
+  statements of the runs it replaced. From 9a on a run never lifts: the next one finishes
+  the flip, each step finding its own write done (9a's row already written or C2 `held`, 9c
+  committed, the `org.move_in` row present, the placement moved). It copies nothing, so it
+  runs none of the copy's checks: a cell's ClickHouse upgraded after 9a does not hold the
+  flip. It writes nothing at C2 unless C1's row is `sealed` or `moved` under the move, and
+  stops (exit 5) on any other C1 row.
 - **What the org's users see.** Writes answer 503 `ORG_MOVING` from the `moving` commit, and
   every call from the seal, until C2's switch. Tokens are valid in the cell that minted
   them, so a C1 token then answers 409 `WRONG_CELL` naming C2 and its host: people sign in
