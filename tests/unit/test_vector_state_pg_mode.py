@@ -141,37 +141,46 @@ async def test_the_document_index_state_is_postgres_s_alone(ch: RecordingCH, db:
     assert await index_state.pending_drops(DOCUMENT_INDEX, ORG) == []
 
 
-async def test_the_graph_slot_is_read_with_the_build_states_through_the_method_rows(
+async def test_the_graph_slot_is_read_with_the_build_states_through_the_method_or_build_rows(
     ch: RecordingCH, db: FakePg
 ) -> None:
     """The build's state reads name each namespace's graph table from its graph slot
     in the same statement, and the graph slots' own read, as both reach the slot,
-    reaches it from the namespace's `method` row: the slot is outside the partial
-    index's predicate, so a read of it alone would read every row. Fails on a separate
-    statement for the slot, or on a slot read with no `method` row to reach it."""
+    reaches it from the namespace's `method` or `build` row: the slot is outside the
+    partial index's predicate, so a read of it alone would read every row, and a graph
+    of no override is asked for by its reset and `build` row alone. Fails on a separate
+    statement for the slot, on a slot read with neither row to reach it, or on the slot
+    of a namespace with no `method` row left out."""
     placed = DOCUMENT_INDEX.tables[2]
+    default = DOCUMENT_INDEX.tables[3]
     db.put(ORG, "a", vi.METHOD, vi.HNSW)
     db.put(ORG, "a", vi.BUILD, vi.READY)
     db.put(ORG, "a", pg_state.GRAPH_SLOT, placed)
-    db.put(ORG, "b", pg_state.GRAPH_SLOT, DOCUMENT_INDEX.tables[1])  # no `method` row
+    db.put(ORG, "b", pg_state.GRAPH_SLOT, DOCUMENT_INDEX.tables[1])  # neither row
+    db.put(ORG, "c", vi.RESET, "", {"reason": vi.RESET_AUTO})
+    db.put(ORG, "c", vi.BUILD, vi.READY, {"method": vi.HNSW})
+    db.put(ORG, "c", pg_state.GRAPH_SLOT, default)
 
-    assert [(s.namespace, s.placed) for s in await index_state.build_states(DOCUMENT_INDEX)] == [
-        ("a", placed)
-    ]
+    states = await index_state.build_states(DOCUMENT_INDEX)
+    assert [(s.namespace, s.placed) for s in states] == [("a", placed), ("c", default)]
     assert (await index_state.build_state(DOCUMENT_INDEX, ORG, "a")).placed == placed
     org = await index_state.org_build_states(DOCUMENT_INDEX, ORG)
-    assert [s.placed for s in org] == [placed]
-    assert await index_state.graph_slots(DOCUMENT_INDEX) == {(ORG, "a"): placed}
+    assert [s.placed for s in org] == [placed, default]
+    assert await index_state.graph_slots(DOCUMENT_INDEX) == {
+        (ORG, "a"): placed,
+        (ORG, "c"): default,
+    }
     assert db.statements() == [
         pg_state.BUILD_STATES,
         pg_state.BUILD_STATE,
         pg_state.ORG_BUILD_STATES,
         pg_state.GRAPH_SLOTS,
     ]
-    method_rows = (
-        f"IN (SELECT org, namespace FROM loom.chunk_vector_state WHERE slot = '{vi.METHOD}'"
+    reached = (
+        "IN (SELECT org, namespace FROM loom.chunk_vector_state "
+        f"WHERE slot IN ('{vi.METHOD}', '{vi.BUILD}')"
     )
-    assert all(method_rows in sql for sql in db.statements())
+    assert all(reached in sql for sql in db.statements())
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 
@@ -287,15 +296,17 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
 
-        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
-            return 10**9, False, False  # the fleet's beats are Postgres's under its authority
+        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, int, None]:
+            return 10**9, 10**9, None  # the fleet's beats are Postgres's under its authority
 
         monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0, "later_live": 0}])
+        ch.on(
+            "newest_age_ms", [{"newest_age_ms": 10**9, "later_age_ms": 10**9, "lowest_live": None}]
+        )
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(

@@ -3562,11 +3562,16 @@ class KnowledgeSettings(BaseModel):
     # a documents graph table before its new documents builds are held; 1.0 = no share.
     vector_index_parts_per_org_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Live chunks from which a graph of a namespace's documents pays off: below it a scan
-    # is as fast, and a dry run of `hnsw` warns `below_min_size`.
+    # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
+    # the documents default, `hnsw`, has its graph's build queued within an hour of
+    # passing it, once each of its sources has completed its first full listing and while
+    # its graph fits the vector index memory budget.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
     # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
-    # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it.
+    # `method` row by it. With `hnsw`, the scan serves a namespace until its graph is
+    # ready, whose build is queued past knowledge_vector_index_min_chunks or at once on a
+    # set of `default` over another method. No build begins from `ivf`.
     vector_method_default_documents: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"

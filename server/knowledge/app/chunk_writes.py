@@ -4,19 +4,21 @@ first.
 Each chunk row that carries a vector has a row in `loom.chunk_ivf`, the narrow coded
 copy of its vector (`server/knowledge/domain/vector_copy.py`), whatever its namespace's
 search method, except in a derived shadow, which a search only scans
-(`vector_copy.holds`). A namespace whose document vector search method is `hnsw` also has
-a row in its graph table for each live chunk of the serving model once its build has
-begun: the one of the four document graph tables its index was placed in,
-`loom.chunk_vectors` for an index with no graph slot (`index_state.copy_tables`). A live
-chunk with no copy or index row is a chunk a read of those tables misses, so the order is
-fixed here, for the three ways a chunk becomes live: a batch insert, a copy (a move's, a
-re-flag's or a tag rewrite's) and a restore. The copy row goes in first, then the index
-row, and the failure of either is the write's failure, before `loom.chunks` holds
-anything. A chunk statement that fails after them leaves rows with no live chunk, which
-no read returns. A namespace whose build has not begun (no `build` row, `off`, `queued`,
-or held before it was placed in a graph table) takes no index row: the build drops the
-namespace's partitions of every graph table when it begins, and its walk copies what was
-written before, so a held build adds no partition to any table.
+(`vector_copy.holds`). A namespace whose document graph is asked for (its method is
+`hnsw`, or it follows the class default `hnsw` and a set or the build's discovery queued
+its graph: `domain.asks_graph`) also has a row in its graph table for each live chunk of
+the serving model once its build has begun: the one of the four document graph tables
+its index was placed in, `loom.chunk_vectors` for an index with no graph slot
+(`index_state.copy_tables`). A live chunk with no copy or index row is a chunk a read of
+those tables misses, so the order is fixed here, for the three ways a chunk becomes
+live: a batch insert, a copy (a move's, a re-flag's or a tag rewrite's) and a restore.
+The copy row goes in first, then the index row, and the failure of either is the write's
+failure, before `loom.chunks` holds anything. A chunk statement that fails after them
+leaves rows with no live chunk, which no read returns. A namespace whose build has not
+begun (no `build` row, `off`, `queued`, or held before it was placed in a graph table)
+takes no index row: the build drops the namespace's partitions of every graph table when
+it begins, and its walk copies what was written before, so a held build adds no
+partition to any table.
 
 A row of a namespace with a serving centroid generation takes its cluster, assigned by
 the process's cached centroids; any other row the fresh tier (`cid` 0), which every read
@@ -148,9 +150,10 @@ async def _assigned(rows: list[ChunkInsertRow]) -> dict[tuple[str, str, str], iv
 async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
     """Insert a chunk batch: first its copy rows, none of a derived shadow's, each with its
     cluster in a clustered namespace (`_assigned`), then the index rows of its namespaces
-    whose method is `hnsw` (the rows of the serving document model, at the width the
-    index is declared for), then the chunks, each copied one without its vector once the
-    fleet stores none (`vectors_dropped`)."""
+    whose index takes rows, each into its graph table (`index_state.copy_tables`: the
+    rows of the serving document model, at the width the index is declared for), then
+    the chunks, each copied one without its vector once the fleet stores none
+    (`vectors_dropped`)."""
     if not rows:
         return 0
     copied = [r for r in rows if vector_copy.holds(r["namespace"])]
@@ -342,8 +345,8 @@ async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], d
 
 async def _index_of(org: str, namespace: str) -> tuple[int, str] | None:
     """The vector width the namespace's index rows have and the graph table they go to
-    (`index_state.copy_tables`); None when the namespace takes none: its method is not
-    `hnsw`, its build has not begun, or the table holds no index."""
+    (`index_state.copy_tables`); None when the namespace takes none: no graph is asked
+    for, its build has not begun, or the table holds no index."""
     table = (await index_state.copy_tables(DOCUMENT_INDEX, org)).get(namespace)
     if table is None:
         return None
@@ -353,7 +356,7 @@ async def _index_of(org: str, namespace: str) -> tuple[int, str] | None:
 
 async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]] | None:
     """The org's state rows, read now, when they show no index of the namespace that
-    takes rows: no `hnsw` method, and no `build` row that keeps a graph serving
+    takes rows: no graph asked for, and no `build` row that keeps a graph serving
     (`index_domain.indexed_namespaces`). None when they show one or cannot be read:
     only a state that was read says a namespace has no index."""
     rows = await index_state.state_rows(DOCUMENT_INDEX, org, fresh=True)
@@ -371,13 +374,16 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
     build has dropped the index) loses its partitions of the index table: no search
     reads them, and no build would empty them. The state is read once more after that
     drop: a method turned on while it ran makes what it removed the rows of an index,
-    which is then asked to be built again. A namespace whose method was turned off and
-    whose index the build has still to drop keeps its rows for that drop: a search
-    that read the method as `hnsw` may still read the index, and the build drops it
-    once none does. It is asked to be built again all the same: a method turned on
-    again before that drop would leave the build a `ready` row to vouch for, and the
-    reset makes it begin from an empty partition. Never raises: the write it follows
-    has its own answer, and the erasure's step resets the index too."""
+    which is then asked to be built again. A namespace whose index the build has still
+    to drop keeps its rows for that drop: a search that read the graph as asked for may
+    still read the index, and the build drops it once none does. One whose method was
+    turned off is asked to be built again all the same: a method turned on again before
+    that drop would leave the build a `ready` row to vouch for, and the reset makes it
+    begin from an empty partition. One with no override is not: a reset beside the
+    build row a pass wrote behind an erasure of its state would ask for that graph
+    again, and a set or the build's discovery that asks for it writes a reset of its
+    own. Never raises: the write it follows has its own answer, and the erasure's step
+    resets the index too."""
     try:
         rows = await _state_without_index(org, namespace)
         if rows is not None and not index_domain.drop_to_come(rows, namespace):
@@ -388,6 +394,8 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
                 await saga_steps.drop_chunk_vectors_without_index(org, namespace)
             if await _state_without_index(org, namespace) is not None:
                 return
+        elif rows is not None and not index_domain.overridden(rows, namespace):
+            return  # the build drops the graph no one asks for (`disable`)
         await index_state.request_reset(
             DOCUMENT_INDEX,
             org,
