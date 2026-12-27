@@ -1511,6 +1511,38 @@ async def test_an_unrelated_verdict_cannot_clear_changes_to_the_same_attribute(
 @pytest.mark.parametrize("linked", [True, False])
 @pytest.mark.parametrize("verdict", ["unrelated", "update"])
 @pytest.mark.parametrize(
+    "unit,qualifier",
+    [
+        ("ms", "in production"),
+        (" ms", "in production"),
+        ("ms", "on server 1"),
+        ("ms", "at station 1"),
+        ("ms", "in staging for billing"),
+        ("s", "during import"),
+        ("s", "after startup"),
+        ("s", "before shutdown"),
+        ("ms", "until midnight"),
+        ("ms", "with retries"),
+    ],
+)
+async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, unit: str, qualifier: str
+) -> None:
+    first = f"The retry delay is 40{unit} {qualifier}."
+    second = f"The retry delay changed from 12{unit} to 40{unit} {qualifier}."
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked and verdict == "unrelated" else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
     ("prior", "current"),
     [("12ms", "40 seconds"), ("12MB", "40GB"), ("12MB/s", "40Mb/s"), ("12.5mg", "40 kg")],
 )

@@ -525,6 +525,14 @@ def _same_prior_attribute(claim: str, previous: str) -> bool:
     )
 
 
+def _measurement_at(text: str, start: int) -> re.Match[str] | None:
+    # In “40ms in production” the compact value already contains the unit.
+    amount = _VALUE_RE.match(text, start)
+    if amount and _QUALIFIER.match(text, amount.end()):
+        return amount
+    return _MEASURED_VALUE.match(text, start)
+
+
 def _unqualified_value(m: re.Match[str]) -> bool:
     """“12 for billing” can name the service whose limit changed. Keep that context."""
     old = m["old"]
@@ -535,13 +543,8 @@ def _unqualified_value(m: re.Match[str]) -> bool:
         # A compact unit such as “12%” or “12 min” still has to match.
         if not _unit(old):
             return True
-        new = _MEASURED_VALUE.match(m.string, m.end())
-        if not new:
-            return False
-        amount = _VALUE_RE.match(m.string, m.end())
-        if amount and _QUALIFIER.match(m.string, amount.end()):
-            return _unit(old) == _unit(amount[0])
-        return _unit(old) == _unit(new[0])
+        new = _measurement_at(m.string, m.end())
+        return new is not None and _unit(old) == _unit(new[0])
     if re.match(r"[+−-]?[$€£]?\d", old):
         return False
     return len(old.split()) == 1 or _unqualified_name(old)
@@ -1295,7 +1298,7 @@ def _change_amounts(text: str) -> tuple[str, str, str] | None:
     body = _VALUE_SERVICE.sub(r"\g<value>", claim)
     if change := _CHANGE_FROM.search(body) or _WAS_NOW.search(body):
         old = change["old"]
-        current = _MEASURED_VALUE.match(body, change.end())
+        current = _measurement_at(body, change.end())
         if not current or not _MEASURED_VALUE.fullmatch(old):
             return None
         subject, new = body[: change.start()], current[0]
