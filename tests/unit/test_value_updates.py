@@ -116,6 +116,31 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
             "2",
         ),
         (
+            "The retry delay is {}ms in production. The retry delay is 3ms in staging",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay changed from 4ms to {}ms at station 1. The retry delay is 3ms at station 2",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms on node 1. The retry policy is off on node 2",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay in production is {}ms. The retry delay in staging is 3ms",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is {}ms in prod.east and the retry delay is 3ms in prod.west",
+            "1",
+            "2",
+        ),
+        (
             "The retry delay for billing is {}ms in production. The retry delay for billing is 3ms in staging",
             "1",
             "2",
@@ -204,6 +229,27 @@ def test_a_change_to_one_of_two_services_cannot_retire_the_whole_record(
         a, b = b, a
     assert not intra_batch_supersessions([a, b], ["first", "next"])
     peer = _peer("one", "first", a, "2023-05-23") | {"cos": 0.9}
+    assert not vu.decide_links("two", "next", b, "2023-05-24", [peer])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The billing gate is on.", "The shipping gate is off."),
+        ("The gate is on in production.", "The gate is off in staging."),
+        ("Check the billing gate.", "Check the shipping gate."),
+    ],
+)
+def test_different_old_amounts_cannot_retire_a_second_fact(
+    reverse: bool, first: str, second: str
+) -> None:
+    a = f"The retry delay changed from 3ms to 2ms. {first}"
+    b = f"The retry delay changed from 4ms to 2ms. {second}"
+    if reverse:
+        a, b = b, a
+    assert not vu.is_value_update(a, b)
+    peer = _peer("one", "first", a, "2023-05-23") | {"cos": 0.99}
     assert not vu.decide_links("two", "next", b, "2023-05-24", [peer])
 
 

@@ -1558,6 +1558,28 @@ async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
 
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The billing gate is on.", "The shipping gate is off."),
+        ("The gate is on in production.", "The gate is off in staging."),
+        ("Check the billing gate.", "Check the shipping gate."),
+    ],
+)
+async def test_two_previous_amounts_do_not_authorize_retirement(
+    row_env: NS, reverse: bool, first: str, second: str
+) -> None:
+    a = f"The retry delay changed from 3ms to 2ms. {first}"
+    b = f"The retry delay changed from 4ms to 2ms. {second}"
+    _pair_values(row_env, *((b, a) if reverse else (a, b)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
     "intro", ["", "The timeout is 1 ms. ", "The timeout is 1 ms, down from 2 ms. "]
 )
 @pytest.mark.parametrize(
@@ -2579,6 +2601,42 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
         (
             "The connection limit is 10 and the retry count is 3 attempts.",
             "The connection limit is 20 and the retry delay is 5 seconds.",
+        ),
+        (
+            "The retry delay is 1ms in production. The retry delay is 3ms in staging.",
+            "The retry delay is 2ms in production. The retry delay is 3ms in staging.",
+        ),
+        (
+            "The retry delay changed from 4ms to 1ms at station 1. The retry delay is 3ms at station 2.",
+            "The retry delay changed from 4ms to 2ms at station 1. The retry delay is 3ms at station 2.",
+        ),
+        (
+            "The retry delay is 1ms on node 1. The retry policy is off on node 2.",
+            "The retry delay is 2ms on node 1. The retry policy is off on node 2.",
+        ),
+        (
+            "The retry delay in production is 1ms. The retry delay in staging is 3ms.",
+            "The retry delay in production is 2ms. The retry delay in staging is 3ms.",
+        ),
+        (
+            "The retry delay is 1ms in prod.east and the retry delay is 3ms in prod.west.",
+            "The retry delay is 2ms in prod.east and the retry delay is 3ms in prod.west.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 41 attempts.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 40 seconds.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 40 attempts per user.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 40 attempts for shipping.",
         ),
         (
             "The retry delay for billing is 1ms in production. The retry delay for billing is 3ms in staging.",

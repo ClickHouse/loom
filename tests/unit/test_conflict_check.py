@@ -1832,6 +1832,42 @@ def test_a_repeated_limit_adds_no_second_change(follow_up: str, separate: bool) 
     assert conflict_rules.several_changes(new, old) is separate
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize(
+    ("short", "repeat"),
+    [
+        ("40 attempts.", True),
+        ("40.0 attempts per batch.", True),
+        ("41 attempts.", False),
+        ("40 seconds.", False),
+        ("40 attempts per user.", False),
+        ("40 attempts for shipping.", False),
+    ],
+)
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "The maximum retry count",
+        "The max retry count",
+        "The timeout is 1 ms. The retry limit for billing",
+        "The timeout is 1 ms. The request cap for billing in production",
+    ],
+)
+async def test_a_second_limit_must_agree_with_the_first(
+    env: NS, reverse: bool, policy: str, subject: str, short: str, repeat: bool
+) -> None:
+    old = f"{subject} changed from 9 to 40 attempts per batch."
+    new = f"{subject} changed from 12 to 40 attempts per batch. The new limit is {short}"
+    first, second = (new, old) if reverse else (old, new)
+    assert conflict_rules.same_content_words(first, second) is repeat
+    assert conflict_rules.several_changes(first, second) is not repeat
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(first), 0.001)]
+    verdict = await _check(json.dumps(second), memory_key="records/next", resolved_policy=policy)
+    assert verdict.verdict == ("duplicate" if repeat else "conflict")
+    assert verdict.review is not repeat
+
+
 @pytest.mark.parametrize("station", ["5", "−5"])
 def test_the_station_number_is_not_the_old_temperature(station: str) -> None:
     from server.memory.domain.conflicts import current_claims, quotes_old_value

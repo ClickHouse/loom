@@ -536,6 +536,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         several_changes,
         shares_last_unit,
         updates_value,
+        values_differ,
     )
 
     left = plain_claim(memory_repo.stored_value_text(row))
@@ -575,7 +576,11 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     if action != cr.CLEAR:
         if (a == b and left != right) or reading == "same_current_value":
             return cr.NOTHING, "same_current_value"
-        if action == cr.RETIRE and reading == "different_targets":
+        if action == cr.RETIRE and (
+            reading == "different_targets"
+            or ((a, b) != (left, right) and values_differ(left, right) and not values_differ(a, b))
+        ):
+            # Old amounts can differ while the rest of each note discusses another fact.
             return cr.NOTHING, "different_targets"
         return action, ""
     changed = (a, b) != (left, right)

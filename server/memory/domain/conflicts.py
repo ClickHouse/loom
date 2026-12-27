@@ -643,9 +643,30 @@ def _leading_targets(text: str) -> Iterator[str]:
             yield _service_name(match["scope"] + (site or ""))
 
 
+def _distinct_sites(text: str) -> bool:
+    """Two deployments can name the same property without naming a service."""
+    if not _CLAUSE_GAP.search(text) or not _QUALIFIER.search(text):
+        return False
+    sites: set[str] = set()
+    for clause in _CLAUSE_GAP.split(text):
+        statement = clause.rstrip(".!?")
+        field = _READING_FIELD.search(statement)
+        if field and (reading := _SERVICE_VALUE.match(statement, field.end())):
+            site = _TRAILING_SITE.search(statement, reading.end()) or _TRAILING_SITE.search(
+                statement[: field.start()].rstrip()
+            )
+        elif _VALUE_RE.search(statement):
+            site = _TRAILING_SITE.search(statement)
+        else:
+            continue
+        if site:
+            sites.add(_service_name(site["site"]))
+    return len(sites) > 1
+
+
 def multiple_targets(text: str) -> bool:
     """A decision about one reading or service cannot retire a whole record."""
-    if _compound_site(text):
+    if _compound_site(text) or _distinct_sites(text):
         return True
     targets = set(_applied_targets(text))
     if len(targets) > 1:
@@ -1031,6 +1052,9 @@ _CLAUSE_GAP = re.compile(
 )
 
 
+_LIMIT_TERM = re.compile(r"\b(?:min(?:imum)?|max(?:imum)?|limit|cap)\b", re.I)
+
+
 def _repeats_limit(limit: str, reading: tuple[Decimal | str, str]) -> bool:
     """After “40 attempts per batch”, “the new limit is 40 attempts”
     can repeat the amount. A different unit or denominator adds a claim."""
@@ -1041,7 +1065,8 @@ def _repeats_limit(limit: str, reading: tuple[Decimal | str, str]) -> bool:
     }
 
 
-def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]]:
+def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]] | None:
+    """Return current readings, or None when a limit contradicts its own summary."""
     claims: dict[str, set[tuple[Decimal | str, str]]] = {}
     limit = ""
     for clause in _CLAUSE_GAP.split(text):
@@ -1060,14 +1085,11 @@ def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]]:
             claims.setdefault(subject, set()).add((value.casefold(), ""))
         else:
             reading = _amount_number(value), _unit(value)
-            if (
-                previous
-                and subject in {"new limit", "current limit"}
-                and not clause[match.end() :].strip(" .!?")
-                and _repeats_limit(previous, reading)
-            ):
+            if previous and subject in {"new limit", "current limit"}:
+                if clause[match.end() :].strip(" .!?") or not _repeats_limit(previous, reading):
+                    return None
                 continue
-            if _BOUND_WORD.search(subject) or subject.split()[-1] in {"limit", "cap"}:
+            if _LIMIT_TERM.search(subject):
                 limit = value
             claims.setdefault(subject, set()).add(reading)
     return claims
@@ -1080,8 +1102,14 @@ def several_changes(left: str, right: str) -> bool:
         return True
     if not (_CLAUSE_GAP.search(left) or _CLAUSE_GAP.search(right)):
         return False
-    left, right = current_claims(left, right)
+    return _separate_readings(*current_claims(left, right))
+
+
+def _separate_readings(left: str, right: str) -> bool:
+    """A shared reading does not account for a second, independent claim."""
     a, b = _joined_readings(left), _joined_readings(right)
+    if a is None or b is None:
+        return True
     disputed = {name for name in a.keys() & b.keys() if a[name] != b[name]}
     return bool(disputed) and (len(disputed) > 1 or a.keys() != b.keys())
 
@@ -1366,10 +1394,15 @@ def different_readings(a: str, b: str) -> bool:
         return False
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
         return False
-    if separate_facts_reason(a, b) or different_targets(*current_claims(a, b)):
+    left, right = current_claims(a, b)
+    # Two accounts can give different histories for the same current value.
+    if (
+        not values_differ(left, right)
+        or separate_facts_reason(a, b)
+        or different_targets(left, right)
+    ):
         return False
     if _MINUS.search(a) or _MINUS.search(b):
-        left, right = current_claims(a, b)
         if opposite_signs(left, right):
             # A minus in structured data can distinguish two record identifiers.
             # The prose rule cannot tell which fields are measurements.
@@ -1565,6 +1598,8 @@ def same_content_words(a: str, b: str) -> bool:
     ):
         return False
     a, b = left, right
+    if a != b and (_CLAUSE_GAP.search(a) or _CLAUSE_GAP.search(b)) and _separate_readings(a, b):
+        return False
     # Counts and durations can share a number without repeating a fact.
     if separate_facts_reason(a, b) or compatible_bounds(a, b) is True:
         return False
