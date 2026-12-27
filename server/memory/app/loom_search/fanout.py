@@ -1847,8 +1847,8 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
 
 
 def _note_legs(payload: dict[str, Any], results: Iterable[SectionResult]) -> None:
-    """What the served legs applied and their past-time reads, and what every leg looked
-    at."""
+    """Set what the served sections applied and their past-time blocks, and what of its
+    scope each section did not read (`SectionResult.looked`)."""
     results = list(results)
     served = [r for r in results if r.leg.state in SERVED_STATES]
     payload[SERVED_APPLIED] = [a for r in served for a in r.applied]

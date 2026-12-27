@@ -37,7 +37,6 @@ if TYPE_CHECKING:  # source_rules imports this module
     from server.knowledge.domain.source_rules import Rule
 
 ADDRESS_PREFIX = "slack://"
-QUIET_S = 6 * 3600  # not a setting: how long a conversation stays quiet before it is mined
 RELIST_S = 2 * 86400  # not a setting: leg 1 lists the last two UTC days again every turn
 CHANNEL_STATUSES = (
     "ok",
@@ -135,7 +134,7 @@ ENTRY_DEFAULTS = {
 # Whether a read channel's members were told that a language model reads its messages to
 # find decisions: the notice they were last told named it, did not, or did not and the
 # source's mining was turned on since, so the channel waits for a notice that names it.
-# Only `named` lets the mining leg read the channel's documents (`mining_hold`).
+# Only `named` lets the decision mining worker read the channel's documents (`mining_hold`).
 MINING_NOTICE = ("named", "not_named", "pending")
 # The status a read channel shows while the source mines and the channel waits for a
 # notice that names mining: it is read, and none of its documents is mined.
@@ -148,7 +147,8 @@ MINING_CONFIRMED = "mining_confirmed"
 # second), written by that update alone: a read channel waits for a notice that names
 # mining since then, or since its reading started when that is later (`mining_since`).
 MINING_ON_AT = "mining_on_at"
-# Why a mining leg must not mine a Slack document now (`mining_hold`): '' when it may.
+# Why the decision mining worker must not mine a Slack document now (`mining_hold`): ''
+# when it may.
 MiningHold = Literal["", "no_entry", "notice"]
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
@@ -1387,13 +1387,6 @@ def stored_ts(turn_map: TurnMap) -> frozenset[str] | None:
     return frozenset(found)
 
 
-def quiet_enough(revision: str, now: datetime) -> bool:
-    """Whether a document's last message (its revision stamp) is QUIET_S old: mined only
-    then. A stamp that does not parse does not wait."""
-    at = parse_iso_aware(revision)
-    return at is None or (now - at).total_seconds() >= QUIET_S
-
-
 def day_meta(
     *,
     item_id: str,
@@ -1771,7 +1764,6 @@ __all__ = [
     "MINING_ON_AT",
     "MINING_PENDING_NOTICE",
     "NOTICE_AUDIENCES",
-    "QUIET_S",
     "RELIST_S",
     "REMOVAL_CAUSE",
     "RULE_SCOPES",
@@ -1822,7 +1814,6 @@ __all__ = [
     "parse_ts",
     "people_label",
     "permalink",
-    "quiet_enough",
     "reaction_names",
     "read_floor",
     "read_floor_days",

@@ -4805,9 +4805,10 @@ settings:
   # pass asks again soon after the hold's backoff (at most 300 s) ends. [restart]
   # knowledge_source_sync_held_interval_seconds: 60
 
-  # Seconds one sync pass may run before it is cancelled; it stops starting sources at
-  # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
-  # document's extraction and 30 for its writes before the deadline. [restart]
+  # Seconds one sync pass, and one decision mining pass, may run before it is cancelled;
+  # the sync stops starting sources at three quarters of it. At least 180: a mining
+  # pass's scans may take half of it, which leaves 60 of read time for one document's
+  # extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
@@ -4838,8 +4839,8 @@ settings:
   # Documents one sync turn fetches, writes or retires, at most (unchanged listed
   # documents do not count); the turn then ends with cut_reason `documents` and its next
   # turn goes on. Every turn has its own, and so has a pass's retirement of removed
-  # sources and its decision mining. Also the documents the turns sync requests start
-  # may handle in one sync interval, all of them together. [live]
+  # sources. Also the documents the turns sync requests start may handle in one sync
+  # interval, all of them together. [live]
   # knowledge_source_sync_documents_per_turn: 500
 
   # Sync turns one process runs at once. The sync worker runs on every workers pod under
@@ -4935,10 +4936,14 @@ settings:
   # Bytes of one file a sync downloads or exports; a larger file is not ingested. [live]
   # knowledge_source_sync_max_file_bytes: 67108864
 
-  # The share of a namespace's daily LLM cost cap the sync may spend mining changed
-  # documents for decisions, counted over its own calls; the rest stays for requests.
+  # The share of a namespace's daily LLM cost cap the decision mining worker may spend
+  # mining sources' documents, counted over its own calls; the rest stays for requests.
   # [live]
   # knowledge_source_sync_cap_share: 0.25
+
+  # Seconds a chat, issue or email thread waits after its last message before it is
+  # mined; 0 mines at once. A thread already waiting keeps its time. [live]
+  # knowledge_mining_quiet_period_seconds: 21600
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]
@@ -6702,8 +6707,9 @@ settings:
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
   # per key); otherwise synthesize and store. An ask whose prompt holds its run's
   # working-memory blocks neither reuses nor stores one, nor does an ask that shows
-  # source passages while memory_ask_exclude_unverified_external is on. A per-request
-  # precedents field overrides. [live]
+  # source passages while memory_ask_exclude_unverified_external is on, and an ask that
+  # read a raw session turn stores none. A per-request precedents field overrides.
+  # [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone

@@ -227,6 +227,7 @@
  "knowledge_mail_mailboxes_per_source_max",
  "knowledge_mail_messages_per_thread_max",
  "knowledge_mail_thread_window_days",
+ "knowledge_mining_quiet_period_seconds",
  "knowledge_mode_advice_cache_repeat_share",
  "knowledge_mode_advice_demote_min_cost_usd",
  "knowledge_mode_advice_demote_reads_per_week",
