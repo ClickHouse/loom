@@ -11,6 +11,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import type { WhoAmI } from "../../api";
 import { getOrgOwner, setOrgOwner } from "../../api/orgOwner";
 import { ApiError } from "../../lib/errors";
+import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { useAbortableEffect } from "../../lib/hooks";
 import { toast, toastError } from "../../components/Toast";
 import { TableSkeleton } from "../../components/Skeleton";
@@ -21,13 +22,6 @@ import { Panel, SectionHeading } from "../../components/ui";
  *  configuration change ends it. */
 function noDirectory(e: unknown): boolean {
   return e instanceof ApiError && e.code === "ORG_REGISTRY_UNAVAILABLE";
-}
-
-/** Whether org.owner.set can take the token: one minted with org_admin itself
- *  (`authz.holds_org_admin`), never a scoped or delegated one. */
-function changesOwner(whoami: WhoAmI | null): boolean {
-  if (!whoami?.authenticated || whoami.delegated || whoami.ns_roles) return false;
-  return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");
 }
 
 export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
@@ -67,11 +61,7 @@ export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | nu
 
   return (
     <Panel>
-      <SectionHeading
-        label="Owner address"
-        level={2}
-        caption="The email the org's owner claim was made for. Only the org's admins change it."
-      />
+      <SectionHeading label="Owner address" level={2} caption="The email the org's owner claim was made for." />
       {noDirectory(error) ? (
         <p className="mt-3 text-sm text-text-muted">
           This deployment keeps no org directory, so no owner address: under the Postgres storage authority a router
@@ -88,7 +78,7 @@ export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | nu
               {owner ? <span className="font-mono">{owner}</span> : `${org} has no owner address.`}
             </p>
           )}
-          {changesOwner(whoami) ? (
+          {holdsOrgAdmin(whoami, org) ? (
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <TextField
                 id="owner-address"
@@ -109,7 +99,7 @@ export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | nu
             </div>
           ) : (
             <p className="mt-3 text-sm text-text-muted">
-              Only an org admin of {org} changes it, signed in on their own token: a platform admin's token cannot.
+              Only an org admin of {org}, signed in on their own token, changes it.
             </p>
           )}
         </>

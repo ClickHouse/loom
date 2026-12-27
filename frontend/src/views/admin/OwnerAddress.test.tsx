@@ -47,15 +47,22 @@ describe("OwnerAddress", () => {
     const platformAdmin: WhoAmI = { ...orgAdmin, roles: ["platform_admin"], wielded_roles: ["org_admin"] };
     render(<OwnerAddress org="acme" whoami={platformAdmin} />);
     expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
-    expect(screen.getByText(/a platform admin's token cannot/)).toBeInTheDocument();
+    expect(
+      screen.getByText("Only an org admin of acme, signed in on their own token, changes it."),
+    ).toBeInTheDocument();
     expect(screen.queryByLabelText("New owner address")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save address" })).toBeNull();
   });
 
-  it("offers a delegated org admin token no change", async () => {
+  it.each([
+    ["a delegated", { ...orgAdmin, delegated: true }],
+    ["a scoped", { ...orgAdmin, ns_roles: { team: "admin" } }],
+    ["another org's", { ...orgAdmin, org: "other" }],
+  ])("offers %s org admin token no change", async (_, whoami: WhoAmI) => {
     vi.mocked(api.getOrgOwner).mockResolvedValue({ org: "acme", owner_email: "ann@x.com" });
-    render(<OwnerAddress org="acme" whoami={{ ...orgAdmin, delegated: true }} />);
+    render(<OwnerAddress org="acme" whoami={whoami} />);
     expect(await screen.findByText("ann@x.com")).toBeInTheDocument();
+    expect(screen.queryByLabelText("New owner address")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save address" })).toBeNull();
   });
 
