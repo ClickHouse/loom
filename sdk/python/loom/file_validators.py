@@ -204,15 +204,15 @@ _GOAL = re.compile(
 )
 _CONTRAST = re.compile(r",? (?:even (?:when|if|though)|although) ")
 _MISMATCH = re.compile(r" (?:does(?:n't| not) match|fails to match) ")
+_ACCEPTANCE = re.compile(r" (?:accepts? (.+)|lets? (.+) through)$")
 
 
 def _accepted(clause: str) -> tuple[str, str, str] | None:
     """Keep the receiver, the checked part and the complete input distinct."""
-    parts = re.split(r" accepts? ", clause)
-    if len(parts) != 2 or "@" not in parts[1]:
+    if "@" not in clause or not (action := _ACCEPTANCE.search(clause)):
         return None
-    owner = _OWNER.fullmatch(parts[0])
-    value = _value(parts[1])
+    owner = _OWNER.fullmatch(clause[: action.start()])
+    value = _value(action[1] or action[2])
     if not owner or not value:
         return None
     return owner[1] or owner[2] or "", value[0], value[1]
@@ -237,9 +237,6 @@ def _request(query: str, owner: str) -> _Request | None:
         text = re.sub(r"^(?:for|in) #,? | (?:in|for) #$", "", " ".join(text.split()))
         for clause in re.split(r",? and ", text):
             clause = _GOAL.sub("", clause)
-            if not re.search(r" accepts? ", clause):
-                clauses.append(clause)
-                continue
             # Only an acceptance tied to a failed match implies a bypass.
             if link := _CONTRAST.search(clause):
                 failed = _MISMATCH.split(clause[link.end() :])
@@ -248,10 +245,13 @@ def _request(query: str, owner: str) -> _Request | None:
                     return None
                 clauses.append(clause)
                 clause = clause[why.end() : link.start()]
-            elif sentence.asked:
+            outcome = _accepted(clause)
+            if not outcome and not link:
+                clauses.append(clause)
+                continue
+            if not outcome or report or (sentence.asked and not link):
                 return None
-            if report or not (report := _accepted(clause)):
-                return None
+            report = outcome
             terms.update(_parts(report[0]))
     if len(clauses) != 2:
         return None
