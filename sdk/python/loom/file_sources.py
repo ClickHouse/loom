@@ -17,6 +17,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_scopes import LocalFunction, leading_error
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -254,15 +255,23 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
-def _can_use_single(query: str, paths: tuple[str, ...]) -> bool:
-    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
+def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, str] | None:
+    if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
+        return request if _question(query) else None
+    return None
 
 
-def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
+def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    return bool(_locations(query, paths[:1])) and (
+        _source_query(query) is not None or _ordering(query, catalog) is not None
+    )
+
+
+def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
         return True
-    return _can_use_single(query, paths)
+    return _can_use_single(query, paths, catalog)
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -396,11 +405,18 @@ def source_catalog(
     memo: dict[str, _Spelling] = {}
     pending = _guard_candidates(catalog)
     errors: dict[str, tuple[str, frozenset[bytes]]] = {}
+    sites: dict[str, list[OrderSite]] = defaultdict(list)
+    for site in catalog._orders:
+        sites[site.path].append(site)
+    orders: dict[OrderSite, frozenset[bytes]] = {}
     for module in catalog._modules:
         source = sources[module.path]
         doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
         if doc is None:
             return None
+        if module.path in sites:
+            for site, operands in order_operands(source, sites[module.path]):
+                orders[site] = frozenset(_terms(operands))
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -424,6 +440,7 @@ def source_catalog(
         max(1, total / count),
         owners,
         MappingProxyType(errors),
+        MappingProxyType(orders),
     )
 
 
@@ -581,7 +598,7 @@ class DeferredSources:
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_single(query, self._paths):
+        if paths or not _can_use_single(query, self._paths, self._catalog):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -612,6 +629,7 @@ class SourceCatalog:
     _owners: Mapping[tuple[bytes, ...], frozenset[str]] = field(repr=False)
 
     _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
+    _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
 
     def _match(
         self,
@@ -869,9 +887,18 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
-        request = _source_query(query)
-        if request is None:
-            return ()
+        if request := _source_query(query):
+            if paths := self._single(query, request):
+                return paths
+        if order := _ordering(query, self.catalog):
+            site, operand = order
+            if site in self._orders and (
+                not operand or self._orders[site].intersection(_terms(operand))
+            ):
+                return _locations(query, (site.path,))
+        return ()
+
+    def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
         parts, modifiers, terms, anchor, prose = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0

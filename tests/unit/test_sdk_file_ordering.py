@@ -1,0 +1,230 @@
+"""Default ordering needs an indexed Rust implementation on the requested type."""
+
+from typing import Any
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+
+_COMMIT = "d" * 40
+_PATH = "src/ranks.rs"
+_TYPE = "#[derive(Eq, PartialEq)]\npub struct TaskRank { urgent: bool }\nmod ranks;\n"
+_SOURCE = """use crate::TaskRank;
+use std::cmp::Ordering;
+
+impl PartialOrd for TaskRank {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TaskRank {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Archived tasks are not special.
+        match (self.urgent, other.urgent) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            _ => Ordering::Equal,
+        }
+    }
+}
+"""
+_REQUEST = "When sorting TaskRank values, where are urgent tasks ordered before others?"
+
+
+def _file(path: str, text: str, *rows: tuple[str, str, int, int]) -> dict[str, Any]:
+    return {
+        "path": path,
+        "indexed_commit": _COMMIT,
+        "loc": text.count("\n") + 1,
+        "size_bytes": len(text.encode()),
+        "declarations": [
+            {
+                "qualified_name": name,
+                "name": name.split("::")[-1],
+                "kind": kind,
+                "tier": "treesitter",
+                "start_line": start,
+                "end_line": end,
+            }
+            for name, kind, start, end in rows
+        ],
+    }
+
+
+def _rows(source: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    texts = {"src/lib.rs": _TYPE, _PATH: source}
+    rows = [
+        _file("src/lib.rs", _TYPE, ("crate::TaskRank", "struct", 2, 2)),
+        _file(
+            _PATH,
+            source,
+            ("crate::ranks::TaskRank::partial_cmp", "function", 5, 7),
+            ("crate::ranks::TaskRank::cmp", "function", 11, 18),
+        ),
+    ]
+    return rows, texts
+
+
+def _catalog(source: str = _SOURCE, *, extra: str = "") -> tuple[FileCatalog, dict[str, str]]:
+    rows, texts = _rows(source)
+    if extra:
+        texts["src/shadow.rs"] = f"pub struct {extra};"
+        rows.append(
+            _file(
+                "src/shadow.rs", texts["src/shadow.rs"], ("crate::shadow::" + extra, "struct", 1, 1)
+            )
+        )
+    return _listing(rows), texts
+
+
+def _listing(rows: list[dict[str, Any]]) -> FileCatalog:
+    reply = {
+        "files": rows,
+        "total": len(rows),
+        "truncated": False,
+        "as_of": {"commit": _COMMIT, "status": "fresh"},
+    }
+    catalog = from_files("org", "code-a", reply, extension=".rs")
+    assert catalog is not None
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REQUEST,
+        "Sorting task rank places 4 after 9. Where are urgent tasks compared?",
+        "Where is the default ordering for TaskRank defined?",
+        "Where is Ord implemented for TaskRank?",
+    ],
+)
+def test_ordering_needs_source_and_reuses_the_verified_checkout(query: str) -> None:
+    catalog, texts = _catalog()
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(texts)
+    reads = []
+
+    def read(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        reads.append((commit, paths))
+        return texts
+
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(query, expected_commit="f" * 40)
+    assert not reads
+    for _ in range(2):
+        assert local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+    assert reads == [(_COMMIT, tuple(texts))]
+
+
+def test_grouped_import_and_member_expression_on_an_enum() -> None:
+    text = """#[derive(Eq, PartialEq)]
+pub enum Parcel { Regular, Fragile }
+impl Parcel { fn is_fragile(&self) -> bool { matches!(self, Self::Fragile) } }
+mod ranks;
+"""
+    source = (
+        _SOURCE.replace("TaskRank", "Parcel")
+        .replace("use crate::Parcel;", "use crate::{Parcel};")
+        .replace("std::cmp", "core::cmp")
+        .replace(".urgent", ".is_fragile()")
+    )
+    rows, texts = _rows(source)
+    rows[0] = _file("src/lib.rs", text, ("crate::Parcel", "enum", 2, 2))
+    texts["src/lib.rs"] = text
+    for row in rows[1]["declarations"]:
+        row["qualified_name"] = row["qualified_name"].replace("TaskRank", "Parcel")
+    catalog = _listing(rows)
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    query = "When sorting Parcel values, where is a fragile shipment ranked above another?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+
+
+@pytest.mark.parametrize("case", ["duplicate", "unpaired", "tier", "module", "crossing", "short"])
+def test_unreliable_declarations_cannot_locate_the_method(case: str) -> None:
+    rows, texts = _rows(_SOURCE)
+    declarations = rows[1]["declarations"]
+    partial, cmp = declarations
+    if case == "duplicate":
+        declarations.append(dict(cmp))
+    elif case == "unpaired":
+        declarations.remove(partial)
+    elif case == "tier":
+        cmp["tier"] = "scip"
+    elif case == "module":
+        for row in declarations:
+            row["qualified_name"] = row["qualified_name"].replace("ranks", "other")
+    elif case == "crossing":
+        partial.update(start_line=10, end_line=12)
+    else:
+        cmp["end_line"] = rows[1]["loc"]
+    local = _listing(rows).with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("impl Ord for TaskRank", "impl CustomOrd for TaskRank"),
+        ("impl Ord for TaskRank", "impl Ord for Task"),
+        ("impl PartialOrd for TaskRank", "impl PartialOrd for Other"),
+        ("Some(self.cmp(other))", "Some(other.cmp(self))"),
+        ("other: &Self", "other: &TaskRank"),
+        ("use crate::TaskRank;", "use crate::*;"),
+        ("use crate::TaskRank;", "use other::TaskRank;"),
+        ("use crate::TaskRank;", "use crate::TaskRank; use custom::Ord;"),
+        ("use std::cmp::Ordering;", "use other::{Ordering, Ord};"),
+        ("Ordering;\n\n", "Ordering;\nuse other::Ord;\n"),
+        ("Ordering;\n\n", "Ordering;\nuse other::Comparison as Ord;\n"),
+        ("Ordering;\n\n", "Ordering;\n#[cfg(test)]\n"),
+        ("// Archived tasks are not special.", 'let fake = "self.urgent";'),
+        ("impl Ord for TaskRank", "/* anything */ impl Ord for TaskRank"),
+        ("impl Ord for TaskRank", "// impl Ord for TaskRank"),
+        ("impl Ord for TaskRank", "\nimpl Ord for TaskRank"),
+    ],
+)
+def test_a_matching_method_name_cannot_prove_an_order(old: str, new: str) -> None:
+    catalog, texts = _catalog(_SOURCE.replace(old, new))
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("name", ["TaskRank", "Ord", "PartialOrd", "Ordering"])
+def test_shadowed_types_or_traits_do_not_trigger_a_checkout(name: str) -> None:
+    catalog, texts = _catalog(extra=name)
+    assert not catalog.source_paths_for(_REQUEST, expected_commit=_COMMIT)
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REQUEST.replace("urgent", "archived"),
+        _REQUEST.replace("urgent", "customer"),
+        _REQUEST.replace("values", "values by key"),
+        _REQUEST.replace("values", "values in reverse"),
+        _REQUEST.replace("values", "values and Priority"),
+        _REQUEST.replace("values", "values with sort_by"),
+        _REQUEST.replace("others", "others using a key"),
+        _REQUEST.replace("others", "others and saved"),
+        _REQUEST.replace("others", "others within range checks"),
+        _REQUEST.replace("others", "others during batch uploads"),
+        "Sorting TaskRank puts one first and posts notifications. Where are urgent jobs ranked?",
+        _REQUEST.replace("values", "results"),
+        _REQUEST.replace("where are", "where are tests for"),
+        _REQUEST.replace("TaskRank", "rank"),
+        _REQUEST[:-1] + " and where are errors stored?",
+        "Where is the default ordering for TaskRank and Team defined?",
+        "Where is the custom sort order for TaskRank implemented?",
+    ],
+)
+def test_unsupported_order_or_missing_operand_yields_to_live_search(query: str) -> None:
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(query, expected_commit=_COMMIT)
