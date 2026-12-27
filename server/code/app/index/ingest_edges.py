@@ -661,7 +661,7 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
-    wanted = candidate_method_keys(pf, name_table)
+    wanted = candidate_method_keys(pf, name_table, lane_context["go_packages"])
     if wanted:
         # At most 500 keys a file, so one file's read stays bounded
         rows = await repo.symbols_by_keys(org, ns, wanted[:500])

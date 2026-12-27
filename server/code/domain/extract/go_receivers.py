@@ -397,6 +397,10 @@ class GoReceiverTyper:
         if self._factory_results:
             types = (*self._bound_types(), *self._returns.values())
             foreign = {t.rsplit(".", 1)[-1] for t in types if "." in t}
+            # Imported functions can supply an unqualified result after type rows
+            # were requested. Their embeds and ours would share the same key.
+            if self.has_imports:
+                foreign.update(t for name, t in self._returns.items() if "." in name)
             self._factory_results = {
                 site: t for site, t in self._factory_results.items() if t not in foreign
             }

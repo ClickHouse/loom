@@ -193,12 +193,14 @@ func New() *Unrelated { return nil }
 
 
 @pytest.mark.parametrize("declaration", ["type Sheet struct{Good}", "type Sheet = Good"])
-@pytest.mark.parametrize("attach", ["none", "local", "imported", "call", "other_import"])
+@pytest.mark.parametrize("attach", ["none", "local", "imported", "call", "other_import", "mixed"])
 @pytest.mark.parametrize("foreign_first", [False, True])
 def test_factory_result_can_use_only_its_packages_embeds_and_aliases(
     declaration, attach, foreign_first
 ) -> None:
-    prefix = b'import "example.com/print/other"\n' if attach in ("imported", "call") else b""
+    prefix = (
+        b'import "example.com/print/other"\n' if attach in ("imported", "call", "mixed") else b""
+    )
     if attach == "other_import":
         prefix = b'import "fmt"\n'
     files = {
@@ -222,7 +224,6 @@ func (Bad) Flush() int { return 2 }
         files["printer.go"] += b"func (p *Printer) Attach(x Sheet) {}\n"
     if attach == "other_import":
         files["printer.go"] += b"func Attach(x *Sheet) int { fmt.Println(x); return x.Flush() }\n"
-        files["other/page.go"] = b"package other\ntype Sheet struct{}\n"
     if attach == "imported":
         files["printer.go"] += b"func Attach(x other.Sheet) int { return x.Flush() }\n"
     if attach == "call":
@@ -231,6 +232,16 @@ func (Bad) Flush() int { return 2 }
 func (Good) Flush() int { return 3 }
 func New() *Sheet { return &Sheet{} }
 """
+    if attach == "mixed":
+        files["printer.go"] += b"""func Attach(x *Sheet) int { return x.Flush() }
+func Load() int { return other.New().Flush() }
+"""
+        files["other/page.go"] = b"""package other
+type Sheet struct{Remote}
+type Remote struct{}
+func (Remote) Flush() int { return 2 }
+func New() Sheet { return Sheet{} }
+"""
     if not foreign_first:
         files = dict(reversed(list(files.items())))
     parsed, table, index = _module(files)
@@ -238,7 +249,7 @@ func New() *Sheet { return &Sheet{} }
     names = collect_call_names(pf)
     rows = {s.id: s for f in parsed.values() for s in f.symbols}
     table = {name: entries for name, entries in table.items() if name in names}
-    keys = candidate_method_keys(pf, table)
+    keys = candidate_method_keys(pf, table, go_package_context(pf, index))
     ctx = {
         "go_packages": go_package_context(pf, index),
         "go_struct_embeds": {
@@ -248,13 +259,24 @@ func New() *Sheet { return &Sheet{} }
             q: type_alias_target(rows[k].signature) for q, k in keys if rows[k].kind == "type"
         },
     }
-    returns = {"other.New": "Sheet"} if attach == "call" else None
+    returns = {"other.New": "Sheet"} if attach in ("call", "mixed") else None
     edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
+    if attach == "mixed":
+        assert GoReceiverTyper(pf, returns).type_of(4, "p.Page()") == ""
+        assert {(e.line, e.to_qualified_name, e.confidence) for e in edges if e.line >= 8} >= {
+            (8, "/.print::Good::Flush", 0.9),
+            (9, "other.other::Remote::Flush", 0.9),
+        }
+        return
     if attach == "other_import":
-        assert any(
-            e.line == 8 and e.to_qualified_name == "/.print::Good::Flush" and e.confidence == 0.9
+        assert {
+            (e.line, e.to_qualified_name, e.confidence)
             for e in edges
-        )
+            if e.to_qualified_name.endswith("::Flush")
+        } == {
+            (4, "/.print::Good::Flush", 0.9),
+            (8, "/.print::Good::Flush", 0.9),
+        }
         return
     if attach == "call":
         assert not any(e.line == 8 and e.to_qualified_name.endswith("::Good::Flush") for e in edges)
