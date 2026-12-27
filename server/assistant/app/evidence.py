@@ -391,12 +391,12 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
     else:
         items = ((r, node, ok) for r in pool.reads for node, ok in _candidates(citation, r))
     wanted = quotes.quote_forms(citation.quote)
-    found: Failure = "not_read"
+    failure = "not_read"
     for receipt, node, held in items:
         if not held:
             # The source was read, though not the section it names.
-            if found == "not_read":
-                found = "section_not_returned"
+            if failure == "not_read":
+                failure = "section_not_returned"
             continue
         if not citation.quote:
             if require_quotes and citation.kind in QUOTED_KINDS:
@@ -409,8 +409,8 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
             folded = pool.folded[id(node)] = quotes.fold(text_of(node))
         if quotes.quote_held(wanted, folded):
             return Match(None, receipt, node, quote=quotes.held_form(citation.quote, folded))
-        found = "quote_not_found"
-    return Match(found)
+        failure = "quote_not_found"
+    return Match(failure)
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:

@@ -146,6 +146,7 @@ _PROMQL_NOT_RUN: Final = Recoverable(
 # not a setting: the least time worth sending a live call in, before the answer's
 # wrap-up threshold; with less left, the call is refused
 LIVE_MIN_DEADLINE_MS: Final = 1000
+_NO_TIME_LEFT: Final = Recoverable("NO_TIME_LEFT", "no time is left for a live operation")
 # The refusal of a chart declaration past the tool budget, uncounted: it spends nothing,
 # so it never ends the answer as an op call past the budget does.
 _NO_CALLS_LEFT: Final = Recoverable("TOOL_BUDGET", "the answer has no tool calls left")
@@ -231,15 +232,15 @@ class Prepared:
     """A call that passed every check and is ready to send: its record (outcome and
     result filled when it ran), the tool name, its repeat key, the key of the search it
     runs or continues, whether its send ended, answered or refused as the model can
-    correct (`Tools.dispatch`), and what the host adds to its arguments as it sends them:
-    a live request's `deadline_ms`, which shrinks as the answer runs, so it is in no key."""
+    correct (`Tools.dispatch`), and whether it is a live request that runs calls, which
+    the host sends with a `deadline_ms` worked out as it sends it, so it is in no key."""
 
     record: CallRecord
     tool: str
     key: str
     search: str
     ended: bool = False
-    timing: dict[str, int] = field(default_factory=dict)
+    timed: bool = False
 
 
 @dataclass(frozen=True)
@@ -588,18 +589,14 @@ class Tools:
             raise AssistantUpstreamError(
                 "the answer exceeded its tool budget", reason="tool_budget"
             )
-        timing: dict[str, int] = {}
-        counted = 1
-        if live:
-            checked = self._live_checked(record, args, key)
-            if isinstance(checked, CallRecord):
-                return checked
-            counted, timing = checked
+        if live and (refused := self._live_checked(record, args, key)) is not None:
+            return refused
         handle = _live_handle(args) if live else page_handle(args)
         search = self.pages.get(handle, key) if handle else key
         self.seen[key] = Sent(call_id, search)
-        self.calls_used += counted
-        return Prepared(record, name, key, search, timing=timing)
+        self.calls_used += _counted(args) if live else 1
+        # A page read of a stored result runs nothing upstream and takes no deadline.
+        return Prepared(record, name, key, search, timed=live and "handle" not in args)
 
     def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
         """A host declaration (`charts.CHART_TOOL`, or a `clarify.CLARIFY_TOOL` call the
@@ -636,21 +633,18 @@ class Tools:
 
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str
-    ) -> tuple[int, dict[str, int]] | CallRecord:
-        """A live request checked before it is sent (`_live_refusal`): the tool calls it
-        counts and what the host adds as it sends it, or the record of its refusal. Refused
-        unsent, it counts as one call, held by what it sent, as a refusal of the op is, so
-        only an identical resend repeats it; `loom.assistant.recoverable` counts it once the
-        answer keeps its record (`agent._send_checked`)."""
-        # Read once: the refusal and the deadline sent judge the same time left.
-        left_ms = self._live_time_ms()
-        if refusal := self._live_refusal(args, left_ms):
-            self.seen[sent_key(record.op, args)] = Sent(record.call_id, key)
-            self.calls_used += 1
-            return _refused(record, "recoverable", refusal)
-        # A page read of a stored result runs nothing upstream and takes no deadline.
-        timing = {} if "handle" in args else {_LIVE_DEADLINE: _live_deadline_ms(left_ms)}
-        return _counted(args), timing
+    ) -> CallRecord | None:
+        """A live request checked before it is sent (`_live_refusal`): the record of its
+        refusal, or None to send it. Refused unsent, it counts as one call, held by what it
+        sent, as a refusal of the op is, so only an identical resend repeats it;
+        `loom.assistant.recoverable` counts it once the answer keeps its record
+        (`agent._send_checked`)."""
+        refusal = self._live_refusal(args, self._live_time_ms())
+        if refusal is None:
+            return None
+        self.seen[sent_key(record.op, args)] = Sent(record.call_id, key)
+        self.calls_used += 1
+        return _refused(record, "recoverable", refusal)
 
     def _live_time_ms(self) -> int | None:
         """The time a live request may use: what is left before the answer's wrap-up
@@ -712,7 +706,7 @@ class Tools:
         if counted > (most := settings.live_query_max_calls):
             return Recoverable("TOO_MANY_CALLS", f"a live request holds at most {most} calls")
         if left_ms is not None and left_ms < LIVE_MIN_DEADLINE_MS:
-            return Recoverable("NO_TIME_LEFT", "no time is left for a live operation")
+            return _NO_TIME_LEFT
         return None
 
     def _live_answered(
@@ -755,6 +749,15 @@ class Tools:
         other refusal ends the answer (`_ending`)."""
         record, started = p.record, time.monotonic()
         live = record.op == LIVE_OP
+        arguments = record.arguments
+        if p.timed:
+            # Worked out as it is sent: a request that waited for a free send slot behind
+            # its turn's other calls (`agent._bounded`) has less time left than when it was
+            # checked.
+            left_ms = self._live_time_ms()
+            if left_ms is not None and left_ms < LIVE_MIN_DEADLINE_MS:
+                return self._late(p)
+            arguments = {**arguments, _LIVE_DEADLINE: _live_deadline_ms(left_ms)}
 
         # The tool's cost and its waits on model providers are the answer's too.
         async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
@@ -764,7 +767,7 @@ class Tools:
                 endpoint_posture.watch_quotes() as quoted,
                 audience_label.watch_refined_labelled() as labelled,
             ):
-                answered = await self._request(p.tool, {**record.arguments, **p.timing})
+                answered = await self._request(p.tool, arguments)
             return answered, watch, quoted, labelled
 
         (reply, ifc), watch, quoted, labelled = await _isolated(requested())
@@ -820,6 +823,18 @@ class Tools:
         )
         p.ended = True
         return record
+
+    def _late(self, p: Prepared) -> CallRecord:
+        """A live request the sends before it left less than `LIVE_MIN_DEADLINE_MS` before
+        the answer's wrap-up threshold: refused unsent as a check before sending refuses it
+        (`_live_checked`), so it counts as one call and is held by what it sent."""
+        record = p.record
+        metrics.record_assistant_recoverable(_NO_TIME_LEFT.code)
+        self.calls_used -= _counted(record.arguments) - 1
+        self.seen.pop(p.key, None)
+        self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
+        p.ended = True
+        return _refused(record, "recoverable", _NO_TIME_LEFT)
 
     async def _withheld(
         self,

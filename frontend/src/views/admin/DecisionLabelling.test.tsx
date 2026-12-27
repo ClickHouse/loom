@@ -297,7 +297,9 @@ describe("Decision labelling, writer", () => {
   });
 
   it("says once that the server lacks the op, and offers nothing", async () => {
-    vi.mocked(decisionLabel).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such op" }));
+    vi.mocked(decisionLabel).mockRejectedValue(
+      new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such op" }),
+    );
     page();
     expect(await screen.findByText(LABELLING_ABSENT)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Take sets" })).toBeNull();

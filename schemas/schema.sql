@@ -5238,6 +5238,9 @@ CREATE TABLE IF NOT EXISTS loom.link_target_checks
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `holder_removed` Array(String) DEFAULT [],
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX owner_bloom owner_uri TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX from_key_bloom from_key TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -9427,7 +9430,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
         UNION ALL
         SELECT
             ts,
@@ -9486,9 +9489,9 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
     ) AS raw
-    WHERE NOT match(raw.namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
+    WHERE NOT match(raw.namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')
 )
 WHERE (((org, namespace) IN (
     SELECT
@@ -9508,7 +9511,7 @@ WHERE (((org, namespace) IN (
         org,
         namespace
     FROM restricted
-)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)));
+)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)));
 
 -- loom.sql_v1_conversations
 CREATE VIEW IF NOT EXISTS loom.sql_v1_conversations
@@ -9586,7 +9589,7 @@ WHERE (((org, namespace) IN (
         org,
         namespace
     FROM restricted
-)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'))
+)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'))
 GROUP BY
     org,
     namespace,
@@ -9701,7 +9704,7 @@ WHERE (tombstoned_at IS NULL) AND (status NOT IN ('rejected', 'tombstoned')) AND
         org,
         namespace
     FROM restricted
-)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'));
+)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'));
 
 -- loom.sql_v1_memory_history
 CREATE VIEW IF NOT EXISTS loom.sql_v1_memory_history
@@ -9809,7 +9812,7 @@ FROM
             org,
             namespace
         FROM restricted
-    )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'))
+    )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'))
 )
 WHERE status != 'rejected';
 
@@ -9892,7 +9895,7 @@ WHERE (((org, namespace) IN (
         org,
         namespace
     FROM restricted
-)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'));
+)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'));
 
 -- loom.sql_v1_usage_daily
 CREATE VIEW IF NOT EXISTS loom.sql_v1_usage_daily
@@ -10040,7 +10043,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
         UNION ALL
         SELECT
             ts,
@@ -10099,7 +10102,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
     ) AS raw
     WHERE (((org, namespace) IN (
         SELECT
@@ -10119,7 +10122,7 @@ FROM
             org,
             namespace
         FROM restricted
-    )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+    )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
 )
 GROUP BY
     day,

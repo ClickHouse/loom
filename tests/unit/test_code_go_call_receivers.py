@@ -123,6 +123,7 @@ def _derive(parsed, table, index, path):
             dict(
                 qualified_name=s.qualified_name,
                 symbol_id=s.id,
+                name=s.name,
                 kind=s.kind,
                 tier="treesitter",
                 signature=s.signature,
@@ -352,6 +353,7 @@ func (p Printer) Next() *Page {{return nil}}
             return [
                 dict(
                     qualified_name=method.qualified_name,
+                    name=method.name,
                     symbol_id=method.id,
                     tier="treesitter",
                     kind=method.kind,
@@ -725,6 +727,7 @@ func (p Printer) Next() *Page {return nil}
                     tier="treesitter",
                     kind="function",
                     qualified_name=qn,
+                    name="Flush",
                     symbol_id="wrong",
                     path=path,
                     signature="func (p Page) Flush()",

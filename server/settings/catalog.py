@@ -3664,7 +3664,9 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet.
+    # The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past
+    # which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf`
+    # read's probes are cut to it.
     vector_method_threshold_memory: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )

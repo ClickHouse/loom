@@ -85,10 +85,8 @@ async def test_accept_writes_the_revision_and_decline_leaves_the_decision(org: s
     pid = await rv.propose(org, NS, key, MONDAY, said=said, owner="Ben Ode", owner_basis="asserted")
     out = await rv.review(org, NS, mid, "accept", proposed_revision_id=pid)
     assert out.changed and out.confirmation.state == "corrected"
-    assert out.people is not None and (out.people.owner, out.people.owner_basis) == (
-        "Ben Ode",
-        "reviewed",
-    )
+    people = out.stored_people
+    assert people is not None and (people.owner, people.owner_basis) == ("Ben Ode", "reviewed")
     record = await _active(org, key)
     assert record["record"]["outcome"] == MONDAY
     assert as_aware_utc(record["valid_at"]) == said

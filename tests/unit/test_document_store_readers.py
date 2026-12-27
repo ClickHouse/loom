@@ -352,7 +352,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
@@ -535,7 +535,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # names a mention by, each then checked by `visible`
     "knowledge.app.item_links_read.head_rows": (
         "inner",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_audits._readable",

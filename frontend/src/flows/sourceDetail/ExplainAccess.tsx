@@ -26,7 +26,7 @@ import { callReason } from "../../lib/callReason";
 import { asSentence, firstFieldError, humanizeError } from "../../lib/errorWords";
 import type { SourceCaller } from "../../lib/knowledgeSources";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
 
 type Field = "item" | "principal";
@@ -42,7 +42,7 @@ type Shown =
 
 /** The refusal of a failed call: a field's own message under it, else the server's words. */
 function refusalOf(e: unknown): Shown {
-  if (isOpAbsentNotMissing(e)) return { kind: "absent" };
+  if (isOpAbsent(e)) return { kind: "absent" };
   const first = firstFieldError(e);
   const field = first?.loc[0];
   if (first && (field === "item" || field === "principal"))

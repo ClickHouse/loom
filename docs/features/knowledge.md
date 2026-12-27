@@ -10022,7 +10022,10 @@ stand in the draft:
 
 A marker stays on one line. An address, a section, a memory key and a path hold no
 square bracket, so a marker left open is not a citation and the next marker is found on
-its own. A bare link ends at the first space, quote, square or angle bracket,
+its own. An address or a section never runs on into a `| "` that opens a quote, so a
+marker whose quote holds a double quote or runs past 2,000 characters is not a citation,
+nor is a `[help:...]` marker with a quote; a link inside such a marker reads as a bare
+link. A bare link ends at the first space, quote, square or angle bracket,
 parenthesis or backtick, at a character no URL holds (`{`, `}`, `|`, `\`, `^`), and at a
 typographic quote or a full-width punctuation mark or bracket, such as `”` or `。`. So a
 link in a code span, in emphasis or before a full-width full stop reads as the bare

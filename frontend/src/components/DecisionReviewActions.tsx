@@ -286,7 +286,7 @@ export function DecisionReviewActions({
           }}
           onSave={async (changed) => {
             const r = await send("correct", { fields: changed }, true);
-            return r?.people ?? {};
+            return r?.stored_people ?? {};
           }}
           onRefused={onReviewed}
         />

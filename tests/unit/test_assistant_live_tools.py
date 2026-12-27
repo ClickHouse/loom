@@ -268,6 +268,37 @@ def test_a_request_waits_no_longer_than_the_setting_or_the_answer_s_wrap_up(
     assert _refused_unsent(refused) and len(offline) == 2
 
 
+def test_a_request_s_wait_is_worked_out_as_it_is_sent(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request that waited for a free send slot behind its turn's other calls
+    is sent with the wait worked out when it was checked, past the wrap-up threshold."""
+    monkeypatch.setattr(settings, "live_query_deadline_s", 30.0)
+    monkeypatch.setattr(settings, "assistant_answer_ttl_s", TTL_S)
+    monkeypatch.setattr(settings, "assistant_wrap_up_share", SHARE)
+
+    async def queued(waited: float) -> tuple[tools.CallRecord, int]:
+        loop = asyncio.get_running_loop()
+        clock = ManualClock(t=100.0)
+        with idle_time(loop, clock):
+            # Checked 10 s before the threshold, then sent once `waited` seconds passed.
+            tool = tools.Tools("acme", HOME, "t", "r", ends=loop.time() + AFTER_S + 10.0)
+            checked = tool.prepare("c1", LIVE, _calls(3), origin="model_tool", wrapped=False)
+            assert isinstance(checked, tools.Prepared)
+            clock.t += waited
+            return await tool.dispatch(checked), tool.calls_used
+
+    sent, used = asyncio.run(queued(6.0))
+    assert sent.outcome == "ok" and offline[-1][1]["deadline_ms"] == 4000 and used == 3
+    # Less than a second left by then: refused unsent, and counted as one call.
+    late, used = asyncio.run(queued(9.5))
+    assert _refused_unsent(late) and late.result["error"] == {
+        "code": "NO_TIME_LEFT",
+        "message": "no time is left for a live operation",
+    }
+    assert len(offline) == 1 and used == 1
+
+
 def test_a_setting_under_a_second_is_the_wait_and_never_refuses_for_time(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1265,8 +1296,6 @@ def test_a_chat_answer_sends_its_live_citation_as_json(
     played = ScriptedModel([Turn(calls=[(LIVE, _calls(1))]), f"T-1 [live:{DIGEST[:12]}]."])
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
-    # Room for the closing turn, which the price model reserves whole before it is sent.
-    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     _serve_catalogue(monkeypatch, _card())
     http, _rows = client
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": streamed})
@@ -1344,10 +1373,6 @@ def test_the_chat_route_s_row_counts_the_live_calls_and_holds_no_row(
     played = ScriptedModel([Turn(calls=[(LIVE, asked)]), "One ticket is open."])
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
-    # Room for both turns, which the price model reserves whole before each is sent: at
-    # the default ceiling the first turn's reservation crosses the cost wrap-up share and
-    # the live call is refused unsent.
-    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     rows: list[dict[str, str]] = []
     monkeypatch.setattr(
         routes,

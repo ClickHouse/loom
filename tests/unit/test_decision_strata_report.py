@@ -8,6 +8,7 @@ the gauge probe of the reports below the gate with its runbook's query."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1134,21 +1135,30 @@ async def test_a_report_holds_a_bounded_number_of_texts_while_it_cuts_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the texts of every item a report compares names in are read and held at
-    once: at a rule's limits one report would hold thousands of documents."""
+    once: at a rule's limits one report would hold thousands of documents. Fails too when
+    the reads run one after another, each a round trip of its own."""
     held: list[list[str]] = []
+    running = most = 0  # the reads running now, and the most at once
 
     async def item_texts(org: str, rows: Iterable[Mapping[str, Any]]) -> dict:
+        nonlocal running, most
         part = [str(r["item_id"]) for r in rows]
         held.append(part)
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
         return {(NS, f"doc://{i}"): ds.ItemText(f"{i} owns it.", "") for i in part}
 
     monkeypatch.setattr(app, "NAME_TEXTS_HELD", 2)
+    monkeypatch.setattr(app, "NAME_READS_AT_ONCE", 2)
     monkeypatch.setattr(app, "item_texts", item_texts)
     ids = ("d1", "d2", "d3", "d4", "d5")
     names = app._Names(ORG, {i: _row("item", i) for i in ids}, {})
     asked = [(i, ds.Span(0, 0, 2)) for i in ids] + [("d1", ds.Span(0, 3, 7))]
     await names.read(asked)
     assert held == [["d1", "d2"], ["d3", "d4"], ["d5"]], "each text is read once"
+    assert most == 2, "two reads at once, never three"
     assert [names(i, span) for i, span in asked] == [*ids, "owns"]
     await names.read(asked)
     assert len(held) == 3, "a name cut once is not read again"
