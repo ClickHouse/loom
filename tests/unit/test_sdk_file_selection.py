@@ -174,6 +174,81 @@ def _preview(*rows: tuple[str, str], **changes: Any) -> dict[str, Any]:
     }
 
 
+def _package(name: str, **changes: Any) -> dict[str, Any]:
+    result = _preview(("reader.go", name), route="symbol_exact")
+    result["results"][0].update(kind="symbol", via="symbol", body="1\tfunc Read() {}\n")
+    result.update(changes)
+    return result
+
+
+@pytest.mark.parametrize("name", ["/.stream::Read", "src.io-core::Reader.Read"])
+async def test_exact_package_preview_can_suggest_a_file_without_another_read(name: str):
+    answer = _package(name)
+    agent = _agent(answer)
+    result = await CodeClient(agent).file_selection(name, namespace="code-lib")
+    assert result.shortlist == ("reader.go",)
+    assert result.definition is None and result.path is None
+    assert result.preview is answer
+    agent.transport.post.assert_awaited_once()
+    assert agent.transport.post.await_args.args[0] == "/v1/code.search"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"route": "hybrid"},
+        {"next_cursor": "more"},
+        {"note": 'Preview omits results. Use bodies="auto" to page the ranking.'},
+        {"retrieval_work": {"preview_omitted": 1}},
+        {"coverage": {"audience": "partial"}},
+        {"as_of": {"status": "behind", "commit": "a" * 40}},
+        {"namespace": "code-b"},
+        {"partial": True},
+    ],
+)
+async def test_incomplete_package_preview_needs_review(changes: dict[str, Any]):
+    name = "/.stream::Read"
+    agent = _agent(_package(name, **changes))
+    result = await CodeClient(agent).file_selection(name, namespace="code-lib")
+    assert not result.shortlist
+    agent.transport.post.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"via": "both"},
+        {"kind": "chunk"},
+        {"next": "code.read expected_commit=" + "b" * 40},
+        {"symbol": "src.io-core::Reader::Read"},
+        {"symbol": "other.src.io-core::Reader.Read"},
+        {"path": "tests/reader.go"},
+    ],
+)
+async def test_package_suggestion_requires_the_verified_declaration(changes: dict[str, Any]):
+    name = "src.io-core::Reader.Read"
+    answer = _package(name)
+    answer["results"][0].update(changes)
+    result = await CodeClient(_agent(answer)).file_selection(name, namespace="code-lib")
+    assert not result.shortlist
+
+
+async def test_hybrid_package_hit_keeps_the_agreement_between_search_legs():
+    name = "/.stream::Reader::Read"
+    answer = _package(name, route="hybrid")
+    answer["results"][0].update(via="both", kind="function")
+    result = await CodeClient(_agent(answer)).file_selection(name, namespace="code-lib")
+    assert result.shortlist == ("reader.go",)
+
+
+async def test_second_package_owner_keeps_the_preview_open():
+    name = "/.stream::Read"
+    answer = _package(name)
+    answer["results"].append(dict(answer["results"][0], path="other.go"))
+    result = await CodeClient(_agent(answer)).file_selection(name, namespace="code-lib")
+    assert not result.shortlist
+
+
 @pytest.mark.parametrize(
     ("query", "rows", "expected"),
     [
@@ -1026,6 +1101,49 @@ async def test_a_declaration_must_add_evidence_to_an_incidental_module(
     )
     assert result.shortlist == expected
     assert result.preview is preview
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Which two files implement read_frame and send_frame?", ("pkg/frames.py", "pkg/utils.py")),
+        ("Find the 3 files behind read_frame and send_frame", ()),
+        ("List both files for frames", ()),
+        ("Where does frames list both files in the output?", ("pkg/frames.py",)),
+        ("Which frames helper can find two files to merge?", ("pkg/frames.py",)),
+        ("What are the two files behind frames?", ()),
+        ("Please list the two files behind frames", ()),
+        ("Consider frames. Find both files for that feature", ()),
+        ("Which single file defines read_frame and send_frame?", ()),
+        (
+            "Which one file defines read_frame and which one file defines send_frame?",
+            ("pkg/frames.py", "pkg/utils.py"),
+        ),
+        ("Show me one path for read_frame and send_frame", ()),
+        ("Which two files handle frames?", ()),
+        ("Where are two files compared in frames?", ("pkg/frames.py",)),
+        ("Where are both paths normalized in frames?", ("pkg/frames.py",)),
+        ("Where are both files for frames?", ()),
+        ("Show me exactly 2 source files that handle frames", ()),
+        ("Name 12 files that handle frames", ()),
+        ("Follow frames to the writer. Where are those two methods defined?", ()),
+        ("Where are frames read from two files?", ("pkg/frames.py",)),
+        ("Which frames reader merges three files?", ("pkg/frames.py",)),
+    ],
+)
+async def test_an_explicit_file_count_applies_to_the_answer_only(
+    query: str, expected: tuple[str, ...]
+) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == expected
+    assert tool_files(query, "code-lib", preview) == (None, expected)
 
 
 async def test_distinct_named_owners_can_settle_two_location_questions() -> None:

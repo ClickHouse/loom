@@ -31,7 +31,8 @@ from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
-from server.memory.app import curation, decision_purge, decision_versions_read
+from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
+from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decisions import parse_record_json
@@ -53,26 +54,16 @@ from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
-    EXTRACTOR_AGENT,
     LineageEdge,
     MemoryKey,
 )
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import (
-    MemoryRow,
-    find_history_target,
-    insert_versions_over_heads,
-    memory_rows_by_identity_keys,
-    pg_memory,
-    records,
-)
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_purge import HeldRecord
-from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.rows import build_memory_version_row, next_version, version_over
-from server.settings import settings
 
 _SERVED_EDGES = ("live", "kept")
 _EPOCH = datetime(1970, 1, 1)
@@ -391,20 +382,22 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
     busy fence, a content send that may land) are purged again once the decision tables
     run no mutation, for up to `PURGE_SETTLE_S`. Idempotent. Answers the keys still
     unconfirmed: their heads are gone, so no read finds them again, and the caller keeps
-    them for its next call."""
+    them for its next call. The lineage link erase and the holders' sets the purge sends
+    are the speaker erasure's (`SPEAKER_ERASURE_ACTOR`)."""
     left = sorted(set(keys))
     deadline = time.monotonic() + PURGE_SETTLE_S
     while left:
         done = 0
         for i in range(0, len(left), PURGE_BATCH):
-            done += await decision_purge.purge_decisions(
-                org,
-                left[i : i + PURGE_BATCH],
-                cause="erasure",
-                pass_id=erasure_id,
-                vectors="now",
-                saga=erasure_id,
-            )
+            with pipeline_actor(SPEAKER_ERASURE_ACTOR):
+                done += await decision_purge.purge_decisions(
+                    org,
+                    left[i : i + PURGE_BATCH],
+                    cause="erasure",
+                    pass_id=erasure_id,
+                    vectors="now",
+                    saga=erasure_id,
+                )
         if done >= len(left):
             return []
         left = await _unconfirmed(org, left)
@@ -503,7 +496,7 @@ _FIRST_RECORD: Final = "00000000-0000-0000-0000-000000000000"
 def purgeable(key: MemoryKey) -> bool:
     """Whether a decision is the extractor's, the one writer whose decisions an erasure
     purges with every version and copy; another writer's is kept and changed."""
-    return key[1:4] == (EXTRACTOR_AGENT, "-", "-")
+    return key[1:4] == purge_store.EXTRACTOR
 
 
 async def holding_pages(
@@ -677,27 +670,10 @@ async def scrub_versions(
     await store.stamp_versions(org, key, ids, active_id=active_id, cause=ERASURE_CAUSE)
     with decision_reads():
         left = await store.unstamped(org, key, ids, active_id=active_id)
-        targets = sorted({(key, v) for versions in scrub.values() for v in versions})
-        memory_ids = await purge_store.version_ids(org, targets)
-    for (_key, version), memory_id in sorted(memory_ids.items()):
-        # A decision statement: a version it reads as absent or redacted is left as it is.
-        with decision_reads():
-            target = await find_history_target(org, memory_id, version)
-        if target is None or target.redacted_at is not None:
-            continue
-        out = await curation.redact_version(
-            org,
-            target,
-            version,
-            memory_id=memory_id,
-            reason=ERASURE_SCRUB_REASON,
-            redacted_by=redacted_by,
-            gated=False,
-            stated_only=True,
-        )
-        if out.refused_head:
-            left += 1
-    return left
+    versions = {v for held in scrub.values() for v in held}
+    return left + await decision_purge.redact_decision_versions(
+        org, key, versions, reason=ERASURE_SCRUB_REASON, redacted_by=redacted_by
+    )
 
 
 async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]) -> int:
@@ -715,40 +691,6 @@ async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]
         return left
     await purge_store.delete_proposals(org, key, proposal_ids)
     return 0
-
-
-async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:
-    """The person's people tags out of every live row of the decision's key: one memory
-    version over each head with the head's content and said time, so no decision version
-    is added. Under the Postgres authority a head written since its read answers a
-    contention, and the heads are read and written again. Answers the rows written."""
-    tags = set(key_tags(sorted(set(person_keys))))
-    # A decision statement: a row it misses keeps the person's tags.
-    with decision_reads():
-        idents = await purge_store.tagged_heads(org, key[0], [key[4]], sorted(person_keys))
-    if not idents:
-        return 0
-    version = next_version()
-    for _ in range(settings.pg_admission_rounds):
-        # A decision statement too: a head it misses keeps the person's tags.
-        with decision_reads():
-            heads = await memory_rows_by_identity_keys(idents, sequential=True)
-        rows, read = [], []
-        for ident in idents:
-            head = heads.get(ident)
-            if head is None or tags.isdisjoint(head.tags or ()):
-                continue
-            kept = [t for t in head.tags or () if t not in tags]
-            rows.append(
-                build_memory_version_row(head, version=version_over(head, version), tags=kept)
-            )
-            read.append(head)
-        try:
-            await insert_versions_over_heads(rows, read)
-            return len(rows)
-        except AdmissionContendedError:
-            continue
-    raise AdmissionContendedError("a kept decision's heads kept changing")
 
 
 async def kept_residue(

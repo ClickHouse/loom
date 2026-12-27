@@ -39,6 +39,10 @@ import pytest
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, ch_client_from_env, ch_target, unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
 NOTES, RESTRICTED, LABELLED = "notes", "restricted", "labelled"
@@ -252,7 +256,7 @@ def test_claude_codes_note_cites_the_connections_run_and_is_labelled_with_what_i
         assert json.loads(sent["body"])["derived_from_run"] == run
         assert sent["status"] == 200, sent.get("answer")
     note = json.loads(notes[-1]["body"])
-    assert _stored(note) == [(f"{NOTES}~derived", [RESTRICTED], run)]
+    assert _stored(note) == [(f"{NOTES}~derived", [f"{RESTRICTED}#0"], run)]
     # Served to the person, who reads `restricted`, and withheld from the teammate, who does not.
     block = _block(note)
     assert _ok(world["url"], world["token"], "working_memory.get", block)["found"] is True

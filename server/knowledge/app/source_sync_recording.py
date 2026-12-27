@@ -1398,22 +1398,20 @@ async def _write_summary(
     copies: Mapping[str, dict[str, str]] | None,
     permissions: access_list.AccessList | None,
 ) -> recording_summaries.Judged:
-    """`recording_summaries.write_summary` of one instance, answering what it came to: with
-    no `turn_map`, its stored map is judged with the instance's participants read from
-    the store now, when it needs them, since the speaker suppression and the opt-out
-    relabel took the people they remove out of it. `permissions`: the access list its
-    transcript was just written with; None takes the stored one, which only a mirrored
-    source's copy holds. A summary never undoes its transcript's write: a rate limit or a
-    refused token fails the turn, so the next request is not sent; the org's documents
-    limit, reached since its room was read, holds it back as `sync.room_for_new` does; a
-    secret policy that refuses its text settles the meeting, as a refused transcript is
-    given up; any other failure, participants that cannot be read included, is logged and
-    read again on a later turn (a `derived_from` refused by a replica the transcript's
-    write has not reached yet among them)."""
+    """`recording_summaries.write_summary` of one instance, answering what it came to:
+    with no `turn_map`, its stored map is judged with the instance's participants read
+    from the store now, when it needs them, since the speaker suppression and the
+    opt-out relabel took the people they remove out of it. `permissions`: the access
+    list its transcript was just written with; None takes the stored transcript's. A
+    summary never undoes its transcript's write: a rate limit or a refused token fails
+    the turn, so the next request is not sent; the org's documents limit, reached since
+    its room was read, holds it back as `sync.room_for_new` does; a secret policy that
+    refuses its text settles the meeting, as a refused transcript is given up; any other
+    failure, participants that cannot be read included, is logged and read again on a
+    later turn (a `derived_from` refused by a replica the transcript's write has not
+    reached yet among them)."""
     if meta.starts_at is None:
         return ""  # no start to date or title the summary by
-    if permissions is None and not recording_mirrored(src):
-        permissions = access_list.UNREAD  # every reader of the namespace reads its copies
     uuid = str(f["id"])
     try:
         return await recording_summaries.write_summary(

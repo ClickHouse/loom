@@ -445,11 +445,11 @@ superseded in the record plane and does not keep the record.
   row. The condition is on the row's value, not its pin or status: a `memory.unpin` or a supersession that lands
   between the outcome's read and its write is undone, as the outcome writes the row pinned and serves it again.
 
-| Operation             | Role   | Does                                                                                                                                                           |
-| --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
-| `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
-| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                  |
+| Operation             | Role   | Does                                                                                                                                                                                 |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                                            |
+| `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category`, `with_outcome_only` or the decision filters, in the call's namespace and up to 10 readable `namespaces`. |
+| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                                        |
 
 `memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
@@ -484,6 +484,51 @@ by similarity and `top_k` counts them all. Each row names its `namespace` and th
 reads: a later decision on the same key supersedes that version, which stays readable by its id. A server a release
 behind searches `namespace` alone and names `namespaces` in `ignored_args`, and the Python SDK raises
 `NotAppliedError` for it.
+
+### Filtering decisions
+
+`decision.precedents` and `memory.list` keep only the decisions that pass the decision filters, each ANDed with the
+others and with the op's own filters:
+
+| Filter           | Keeps the decisions                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `owner`          | the person owns: a person address (`entity:<kind>/<key>`) or an email a Loom account holds verified                      |
+| `decision_maker` | the person made, named as `owner` names one                                                                              |
+| `origin`         | mined from a `meeting`, `chat`, `email`, `issue` or `document` through a source still read or kept, or `recorded` ones   |
+| `since`, `until` | said at or after, or at or before, the time (ISO 8601 with an offset): a decision's `valid_at`, else when it was written |
+
+```python
+from datetime import UTC, datetime
+
+mine = await agent.decision.precedents("retention", owner="dana@example.com")
+met = await agent.decision.precedents("how long do we keep transcripts?", origin="meeting")
+# applied: memory_type served as decision
+listed = await agent.memory.list(since=datetime(2026, 3, 1, tzinfo=UTC))
+```
+
+- **A person** is matched through the people tags of the decisions that link them ([who decided, who owns
+  it](#who-decided-who-owns-it)): the keys your own access finds at the person address, or those of every spelling the
+  directory ties verified to the account that holds the email, a deactivated account's included. A decision that names
+  the person as a name alone links no one and is not kept. Any other value, a name among them, is refused before
+  anything is read with `reason` `person_filter_format`, naming both forms: a decision row serves `owner_address` and
+  `decision_maker_address`, and `knowledge.get` of a discussion serves each participant's `person`. A person Loom
+  cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none.
+- **`recorded`** keeps the decisions `decision.record` wrote and mined decisions whose sources are all gone; a mined
+  origin keeps a decision while one of its sources of that origin is still read or kept.
+- **The served `origin`** is the source that speaks for the decision, whose quote it serves: a source of the text
+  the decision serves before a source of an earlier version, then its live sources before its kept ones before the
+  others, among those one that holds a quote before one that holds none, then the latest said. A source whose change
+  waits for a reviewer is none, for the filter as for the served origin. A meeting decision restated later in a chat
+  serves `chat` under `origin="meeting"`, unless an erasure emptied the chat's quotes, and a mined decision kept by
+  `recorded` because its sources are all gone serves the origin of a gone source.
+- **`top_k`** of `decision.precedents` counts the decisions the filters keep.
+- **`memory.list`** lists decisions only under a filter: sent with no `memory_type`, a filter narrows the list to
+  `decision` and the answer says so in `applied` (`field` `memory_type`, `served` `decision`, `reason`
+  `decision_filters`); sent beside another `memory_type`, it is refused with `reason`
+  `decision_filters_need_decisions`. `total` counts what the filters keep. A list at another time refuses them.
+- **During an upgrade**: a server a release behind ignores the filters: `decision.precedents` answers with every
+  decision and `memory.list` with every row its other filters keep, and each names the filters in `ignored_args`; the
+  SDKs raise their not-applied error.
 
 ### Superseding a decision
 
@@ -634,32 +679,41 @@ known, which the server sets:
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
 `decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, its
-`decision_maker` `""`, as it blanks the outcome. `memory.get` and `memory.get_by_id` of a decision serve them too, read
-from its record; when that read fails they are left out and `degraded` holds `decision_trust: people_unread`. A field
-not stored is left out, except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded
-names no decision maker unless a quote of its conversation says who decided
+`decision_maker` `""`, as it blanks the outcome. A field not stored is left out, except `decision_maker`, which is `""`
+when no one is known. Every read that serves rows of any type carries them on a decision too (`memory.get`,
+`memory.get_by_id`, `memory.search`, `memory.list`, `search.query`'s memory section, `context.pack`, the worklist and
+the other row reads), read from the decisions' records in one statement per namespace, and leaves out every field not
+stored, `decision_maker` included; a read of the records that fails leaves them all out and names
+`decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
+work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
+whitelist that names none of them reads no record for them, `search.query`'s included, and one that names only them
+reads no lineage. One that keeps `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to
+tell a name a source gave from one a writer gave. A decision the
+extractor recorded names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
   keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
   linked, so typing a name never links a decision to a person. `people.unlinked` in the answer names the people fields
-  stored as a name alone. Each read that serves the people fields also serves `decision_maker_address` and
-  `owner_address`: the linked person's address as your own access resolves it, left out when the field is a name, no
-  record you can read holds the person, or the lookup failed. When a lookup fails, `degraded` holds
-  `decision_people: person_unread`.
+  stored as a name alone, a `self` decision maker excepted. A decision row, `memory.get` and `memory.get_by_id` also
+  serve `decision_maker_address` and `owner_address`: the linked person's address as your own access resolves it, left
+  out when the field is a name, no record you can read holds the person, or the lookup failed. A read of many rows of
+  any type, `memory.list` and `memory.search` among them, serves no address, and the `owner` and `decision_maker`
+  filters take one. When a lookup fails, `degraded` holds `decision_people: person_unread`.
 - **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
   or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
   its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
   6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
   field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
-  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. Each
-  document is read as `knowledge.get` serves it: the namespace's own document only where your labels let you read it,
-  else, for a document the namespace holds only in a mirror of one of its sources, only a copy your access list admits
-  now. An entry in a namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a
-  document your labels or your list do not let you read, or a document that is gone or holds no turns states nothing and
-  is not named back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass
-  the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
+  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. No turn
+  says a person address, so a field sent as one is not asked about and stays `asserted`. Each document is read as
+  `knowledge.get` serves it: the namespace's own document only where your labels let you read it, else, for a document
+  the namespace holds only in a mirror of one of its sources, only a copy your access list admits now. An entry in a
+  namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a document your
+  labels or your list do not let you read, or a document that is gone or holds no turns states nothing and is not named
+  back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass the blacklist
+  before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
   copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
   the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
@@ -712,10 +766,13 @@ decision of a run `code.why` and `code.review_brief` list, answers `quote`, and 
 `content_sha256` and `version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not
 read).
 
-- **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
-  `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
-  `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when the quote was not
-  found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
+- **`quote`**: the decision's outcome quote, the first quote of the source that speaks for it, with the turn it was said
+  in. That source is never one that supports a proposal waiting for review; a source that supports the decision's
+  current version comes first, so the quote states the text served; then a live source before a kept one, a source that
+  holds a quote before one that holds none (such as a folded one or one whose quotes an erasure emptied), and the newest
+  said. The quote block holds `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a
+  Slack message, and `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when
+  the quote was not found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
 - **Said by**: `offset_text` is how far into the recording the turn starts, written for people:
   `12:34 into the recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat quote or one with
   no turn. A meeting that was stopped and started has one recording file per part, and each plays from 0:00, so an
@@ -730,6 +787,11 @@ read).
   document in another namespace than the decision's serves its link and file count only to a caller who may read that
   namespace; anyone who may read the decision reads its quote's words. When that grant cannot be read, the link and
   file count are left out and `degraded` names `identity: decision_source_unverified`.
+  A quote from a later source than the one the decision's row cites has that document's facts read next; when that read
+  fails or the read's time bound is spent, the link and file count are left out and `degraded` names
+  `decision_trust: quoted_facts_unread`. A read that serves the review actions judges the caller's part on that later
+  source's attendee list, as `decision.review` does, so when that read fails it offers no action and names
+  `decision_trust: item_facts_unread`.
 - **`source_gone`**: true when the decision's document was removed while a person kept the decision (pinned,
   attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
   ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
@@ -758,6 +820,51 @@ An agent's `context.pack` decision line names where a mined decision's outcome w
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
+### A decision's history
+
+`memory.history` of a decision key lists the key's memory versions in `rows`, newest first, as it does for any key. Its
+first page (no `cursor`) with no `since` or `until` also answers `decision_versions`: every version of the decision,
+oldest said first, ingest time breaking a tie. A version said before the current one but mined after it (a meeting
+mined after the chat that changed its decision) takes its place by said time and holds no memory version, since it was
+never the decision's text.
+
+| Field             | What it holds                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version_id`      | The version's record id                                                                                                                                                             |
+| `said_at`         | When it was said; null for a record that stores no said time                                                                                                                        |
+| `current`         | The version the decision serves now                                                                                                                                                 |
+| `superseded`      | A later version replaced it                                                                                                                                                         |
+| `statement`       | The version as its memory row states it, a recorded outcome and a proposed stage included; empty where its text is not returned (an expiry anonymized it, or it matches a deletion) |
+| `changed_by`      | Who wrote it: the writer of its first memory version; empty for a version mined after a later one, whose record names no writer                                                     |
+| `lineage`         | The documents that said it, by said time                                                                                                                                            |
+| `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                                                                           |
+| `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
+
+Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
+recording or the transcript), `offset_ms` (how far into the recording the quoted turn starts) and `address`, and its
+`stance`: `states` (it stated the decision's first version), `changes` (it changed the decision into this version) or
+`restates` (it said this version again). A source folded past the lineage limit is left out and counted in the
+decision's `lineage_folded`. The title, address and link are served only to a caller who reads the document's
+namespace; the speaker, said time and offset are the decision's own copy, served to anyone who reads the decision. A
+version a person erasure scrubbed names no speaker.
+
+The versions come under the checks the page's rows passed: they are served only when the page lists the decision's
+newest row, so a key whose history lists no version (gone, past its retention window, reached by an unfinished erasure)
+or whose writer the caller's history does not read answers none. A decision deleted and recorded again lists only the
+versions written since, whatever its earlier life left. A later page answers none, and so does a page of a period
+(`since` or `until`): the versions are ordered by said time, which a period of record time does not bound. A server a
+release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows are: each
+served statement is a `memory.sensitive_read`, on the page's rows or not. `limit` bounds the `rows`, not the versions.
+Past a reply budget the oldest `rows` are cut first, then the newest versions, and a first version too long alone is
+clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
+cut kept none.
+
+When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
+history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
+namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
+`decision_history: source_reach_unread`. When the versions themselves cannot be read, the page serves its `rows` with
+no `decision_versions` and names `decision_history: versions_unread`.
+
 ### Check flags
 
 Speech recognition mishears names and numbers more often than other words. When the extractor mines a decision from a
@@ -780,13 +887,16 @@ a flag in another field takes the outcome quote's. `recording_file` and `offset_
 quote's do: `0:05 into recording 2 of 2`, or empty when no turn holds the words.
 
 A confirm or an edit of the decision at its current content reviews every flag: each reads `reviewed: true`, the
-`decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names
-`check_flags_open`. A new version of the decision opens them again. A Slack decision has none, since its words were
-typed, and neither does a document or a recorded decision. A meeting decision an older build mined gets its flags the
-next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
-`decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds;
-a new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A decision
-the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
+`decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names `check_flags_open`. A
+new version of the decision opens them again. A Slack decision has none, since its words were typed, and neither does a
+document or a recorded decision. A decision serves the flags on its text of the source that stated that text, else
+of the one that speaks for it, and the flags on its quote of the source that speaks for it, whose quote it serves, each
+a meeting's alone: a meeting decision restated later in a chat keeps the flags on its outcome, and a chat decision
+restated later in a meeting serves that meeting's flags on its quote alone. A meeting decision an older build mined gets
+its flags the next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
+`decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds; a
+new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A
+decision the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
 
 Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
 section and evidence lists of `context.pack`, the hit lines and reader block of `loom_search`, the reader block of
@@ -824,7 +934,9 @@ Every read serves the decision's `confirmation`
 - A person who took part confirms a meeting, chat, email or issue decision with read access: Loom matches the verified emails tied
   to their account (an SSO account's email, or one linked through an invitation,
   [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the attendee or Slack emails the
-  item recorded, case ignored, and never by display name. A person whose email is not on the list reads which email
+  item recorded, case ignored, and never by display name. The item is the source that speaks for the decision, whose
+  origin and quote it serves: a later meeting that restated it is judged on that meeting's attendees, and a later
+  document makes it a document decision, which only a writer confirms. A person whose email is not on the list reads which email
   Loom tried, so one signed in under another address knows to link it. Correcting or marking wrong needs write access:
   the participant sends the decision's link to someone who can edit there.
 - The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark.
@@ -886,7 +998,12 @@ listed without its outcome, scenario, `content_sha256` and check flags, and with
 words of its quotes, which usually hold the same words: its quote keeps the speaker, the
 time and the link. Its row refuses each review that names the hash, with reason
 `sensitive`; the decision's read by id, which is audited, serves its text, its hash and
-those reviews. A read that could not decide the actions offers none and names
+those reviews. A row is served, judged and kept by `origin`, `has_check_flags` and
+`participant_mine` as the source that speaks for its decision, which may be a later one than
+the meeting or conversation that lists it: its origin, its quote, its check flags and the
+attendee list a confirm is offered on are that source's, and `total` counts the row by the
+one that lists it. A read that could
+not decide the actions, the read of that source among them, offers none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
@@ -927,7 +1044,9 @@ reads.
   (`(undecided, unconfirmed meeting)`) and before a scope
   (`(unconfirmed chat, this session only)`). An out-of-date, contradicted or
   upstream-changed label takes its place, as it does an undecided one. A confirmed or
-  corrected decision, and a recorded or document decision, prints none.
+  corrected decision, and a recorded or document decision, prints none. A decision takes
+  the origin of the source that speaks for it, so a meeting decision restated later in a
+  document prints none.
 - **Source gone.** A decision a person kept after its document was removed carries the
   bracket label `source_gone=true`: its quote can no longer be checked.
 - **The legend.** A block that prints one of these labels opens with one sentence on each,
@@ -1142,9 +1261,10 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
     goes in with `--into repo`. A document in the trunk itself gets untagged rows, read there by every editor.
   - `--into repo` (the default for a document in a code namespace): the repository's trunk code namespace, where every
     reader of the repository gets the row before an edit. `source_resource_id` still cites the document in its own
-    namespace; there is no per-document access, so a repository reader who cannot read the document's namespace sees
-    the row's decision but is refused the document it cites. The rows are the trunk's: erasing the document's namespace
-    leaves them, and `memory.delete` in the trunk removes them.
+    namespace. A document outside the trunk is mined there only when every reader of the trunk reads its namespace
+    anyway (**Labels** below): a namespace of the trunk's default label, one granted to the public, or one everyone in
+    the org reads (granted to everyone, or an org-readable code namespace). The rows are the trunk's: erasing the
+    document's namespace leaves them, and `memory.delete` in the trunk removes them.
   - **Tags**: under `--into source` for a document outside the trunk, a row of the extractor's that the run keeps as it
     is (pinned, attested or with a recorded outcome, still stated or not judged, or one the retire step keeps because it
     is still stated or was not judged), and a row it tags `source-changed`, gains the `repo:<id>` tag by a tags-only
@@ -1170,6 +1290,20 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
     - `--into source` for a document in another repository's code namespace (its rows would link to the named
       repository's code and be read in the other's);
     - the repositories added from the dashboard could not be read.
+
+- **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
+  ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
+  default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
+  Postgres memory authority a record read judges the record by its row, and the record history carries no removals).
+  A decision the document still states whose row lacks one of them is revised with it the next time the document is
+  mined: a new revision the source sync mines, or a run of this command. The sync does not mine a document again for
+  this alone, so a decision mined before its document passed the removals on, from a document unchanged since, gains
+  them when this command runs on that document. When the label names a namespace (the document's own label does, or
+  the document is outside the namespace the rows go to and not every reader there reads its namespace), nothing is
+  mined and the run exits 1 before any model call, since a decision is stored only where every reader of its namespace
+  may read it. Nor is a document of an access mirror mined. A decision that would carry removals also waits until every
+  live build keeps them on its record, and a document written again while the run read it waits for the next run,
+  which reads the new revision and its label: the run exits 1 before any model call and says what it waits for.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a
@@ -1399,11 +1533,13 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   whose decisions pass grounding by construction: a keyed provider (`LOOM_LLM_PROVIDER=openai` or `anthropic`)
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
   A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
-  again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, no
-  chunks, no usable model, a refusal under **Repository** above, the extractor's own rows unreadable before any model
-  call, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed, was
-  refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
-  readably while others were read), else 0; a race or an unwritten lineage edge does not change the exit code.
+  again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, a
+  document of an access mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot be
+  stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
+  **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
+  lineage edge yet, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads
+  count too, and so does a window or a support check the model could not answer readably while others were read),
+  else 0; a race or an unwritten lineage edge does not change the exit code.
 
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted

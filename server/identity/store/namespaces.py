@@ -17,6 +17,7 @@ from typing import Any, Literal
 from server.core import pg, pg_grants, pg_registry
 from server.core.ch import decision_reads, decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.pg_registry import each_spelling, equals, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
 
@@ -202,6 +203,22 @@ async def answer_defaults(
             params={"org": org, "ns": names, "n": len(names)},
         )
     return {str(r["namespace"]): list(r["assistant_default_namespaces"] or []) for r in rows}
+
+
+async def per_item_limits(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, str]]:
+    """{namespace: {limit name: its stored value}} of the per-item limits (`LIMIT_NAMES`)
+    of each of `namespaces` that has a directory row, read from a replica that has every
+    change of it. Its answer decides whether a read serves per-item content."""
+    rows = await directory_columns(
+        org,
+        namespaces,
+        ("namespace", *LIMIT_NAMES),
+        settings={"select_sequential_consistency": 1, **decision_settings()},
+        ch=ch,
+    )
+    return {ns: {name: str(r[name] or "") for name in LIMIT_NAMES} for ns, r in rows.items()}
 
 
 async def unclaimed_rows(

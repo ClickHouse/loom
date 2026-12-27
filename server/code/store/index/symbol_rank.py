@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+
 _SIG_RETURN_RE = re.compile(r"\)\s*:\s*(?:Promise<)?\s*([A-Za-z_$][\w$]*)")
 
 
@@ -82,6 +84,7 @@ SYMBOL_NOISE_PATH_RE = (
     r"(^|/)(tests?|examples?|fuzzers|benchmarks|ci|contrib|third[_-]party|vendor|__tests__|__mocks__)(/|$)"
     r"|(^|/)(test_[^/]+|[^/]+_(test|fuzz))\.(h|hpp|cpp|cc|cxx|py|go|rs|ts|js)$"
     r"|\.(test|spec|servertest|clienttest|stories)\.(ts|tsx|js|jsx|mjs)$"
+    rf"|{TS_TEST_VARIANT.pattern}"
     r"|\.d\.ts$"
     r"|\.pyi$"  # A stub declares what its implementation defines
 )

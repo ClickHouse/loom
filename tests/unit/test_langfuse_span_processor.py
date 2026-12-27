@@ -109,13 +109,13 @@ def test_background_roots_are_dropped_but_their_children_are_kept(
     """One unit of process background work is a root like a worker pass, with no
     generation of its own; the generations it makes still arrive."""
     proc, inner = _proc(monkeypatch)
-    root = _FakeSpan("background.retrieval-judge", parent=None)
-    child = _FakeSpan("background.retrieval-judge", parent="root")
+    root = _FakeSpan("background.retrieval_judge", parent=None)
+    child = _FakeSpan("background.retrieval_judge", parent="root")
     for span in (root, child):
         span.attributes = {"loom.root": "background"}
     proc.on_end(root)
     proc.on_end(child)
-    assert inner.ended == ["background.retrieval-judge"]
+    assert inner.ended == ["background.retrieval_judge"]
     assert proc.dropped == 1
 
 

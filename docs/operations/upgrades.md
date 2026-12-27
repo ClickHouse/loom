@@ -1928,6 +1928,17 @@ ORDER BY chunks DESC
 The same test on `content_excerpt` of `loom.memory_embeddings FINAL`, with
 `tombstoned_at IS NULL`, lists the memory namespaces.
 
+## MCP protocol revisions
+
+`/mcp` serves the stateless `2026-07-28` revision beside the session revisions
+([revisions](../reference/mcp.md#revisions)). A replica of an earlier release answers a
+`2026-07-28` request 400 with error `-32022` naming its session revisions, and a client
+that then sends `initialize` is served by either release. That replica does not know
+`mcp_protocol_versions` and serves its own revisions whatever the override holds, and it
+reads `mcp_toolset` at startup alone, where this release adopts a change of either live.
+So change either setting (`loom settings set`) only once every replica runs this release
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 935).
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -4299,6 +4310,14 @@ Follow its lines:
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
+- `rollback_task_lines`, below the release that stores task and run lines with their
+  per-item entries (migration 466), fails while a task, a task event, a run, a run intent,
+  a run board row or a run check carries such a line: the older build reads no line, so it
+  serves a task outcome, reason, progress note, run board line, final response, run
+  summary or check output kept for its author, or labelled for the readers its items
+  admit, to every reader of the inbox or run. Under the Postgres memory authority it also
+  reads the tasks Postgres holds and the task events its outbox has not sent yet. Erase
+  those tasks and runs first, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

@@ -813,6 +813,11 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.list:private_namespace"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:applied"
+    );
 }
 #[test]
 fn memory_related() {
@@ -2734,44 +2739,14 @@ fn memory_get_by_id() {
         "memory.get_by_id:kind_state"
     );
     assert_eq!(
-        encoded["decision_maker"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:decision_maker"
-    );
-    assert_eq!(
-        encoded["decision_maker_basis"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:decision_maker_basis"
-    );
-    assert_eq!(
         encoded["decision_maker_address"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:decision_maker_address"
     );
     assert_eq!(
-        encoded["owner"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:owner"
-    );
-    assert_eq!(
-        encoded["owner_basis"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:owner_basis"
-    );
-    assert_eq!(
         encoded["owner_address"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:owner_address"
-    );
-    assert_eq!(
-        encoded["due"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:due"
-    );
-    assert_eq!(
-        encoded["due_basis"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:due_basis"
     );
     assert_eq!(
         encoded["origin"],
@@ -2787,6 +2762,36 @@ fn memory_get_by_id() {
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:check_flags"
+    );
+    assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_basis"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due_basis"
     );
     assert_eq!(
         encoded["code_state"],
@@ -3514,6 +3519,11 @@ fn memory_history() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.history:coverage"
     );
+    assert_eq!(
+        encoded["decision_versions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.history:decision_versions"
+    );
 }
 #[test]
 fn memory_changes() {
@@ -4098,6 +4108,36 @@ fn memory_evidence() {
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.evidence:check_flags"
+    );
+    assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:owner_basis"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:due_basis"
     );
     assert_eq!(
         encoded["memory_key"],
@@ -13815,6 +13855,16 @@ fn namespace_get() {
         "namespace.get:label_person_writes"
     );
     assert_eq!(
+        encoded["recall_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:recall_per_item"
+    );
+    assert_eq!(
+        encoded["bulk_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:bulk_per_item"
+    );
+    assert_eq!(
         encoded["label_settings"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:label_settings"
@@ -15496,6 +15546,16 @@ fn collection_settings_set() {
         encoded["label_person_writes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:label_person_writes"
+    );
+    assert_eq!(
+        encoded["recall_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:recall_per_item"
+    );
+    assert_eq!(
+        encoded["bulk_per_item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:bulk_per_item"
     );
     assert_eq!(
         encoded["label_preview"],
@@ -17938,6 +17998,21 @@ fn run_complete() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.complete:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.complete:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.complete:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["already_closed"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.complete:already_closed"
@@ -18045,6 +18120,21 @@ fn run_progress() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.progress:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.progress:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.progress:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["state_recorded"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.progress:state_recorded"
@@ -18080,6 +18170,21 @@ fn run_intent() {
         serde_json::from_str("{\"run_id\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.intent:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.intent:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.intent:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -24827,6 +24932,21 @@ fn task_accept() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.accept:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.accept:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.accept:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.accept:audience"
@@ -24871,6 +24991,21 @@ fn task_claim() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.claim:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.claim:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.claim:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.claim:audience"
@@ -24893,6 +25028,21 @@ fn task_heartbeat() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.heartbeat:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.heartbeat:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.heartbeat:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.heartbeat:audience"
@@ -24911,6 +25061,21 @@ fn task_progress() {
     let value: clickhouse_loom::TaskOutput = serde_json::from_str("{\"task\":{\"task_id\":\"sample\",\"org\":\"sample\",\"inbox\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"priority\":1,\"disclosure\":\"confidential\",\"status\":\"triage\",\"title\":\"sample\",\"from_agent\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\",\"version\":1}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.progress:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.progress:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.progress:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -24931,6 +25096,21 @@ fn task_defer() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.defer:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.defer:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.defer:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.defer:audience"
@@ -24949,6 +25129,21 @@ fn task_block() {
     let value: clickhouse_loom::TaskOutput = serde_json::from_str("{\"task\":{\"task_id\":\"sample\",\"org\":\"sample\",\"inbox\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"priority\":1,\"disclosure\":\"confidential\",\"status\":\"triage\",\"title\":\"sample\",\"from_agent\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\",\"version\":1}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.block:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.block:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.block:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -24972,6 +25167,21 @@ fn task_unblock() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.unblock:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.unblock:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.unblock:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.unblock:audience"
@@ -24993,6 +25203,21 @@ fn task_resume() {
     let value: clickhouse_loom::TaskOutput = serde_json::from_str("{\"task\":{\"task_id\":\"sample\",\"org\":\"sample\",\"inbox\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"priority\":1,\"disclosure\":\"confidential\",\"status\":\"triage\",\"title\":\"sample\",\"from_agent\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\",\"version\":1}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.resume:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.resume:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.resume:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -25016,6 +25241,21 @@ fn task_complete() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.complete:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.complete:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.complete:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.complete:audience"
@@ -25035,6 +25275,21 @@ fn task_fail() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.fail:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.fail:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.fail:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.fail:audience"
@@ -25047,12 +25302,27 @@ fn task_fail() {
 }
 #[test]
 fn task_wont_do() {
-    let value: clickhouse_loom::TaskReasonInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"task_id\":\"sample\",\"reason\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::TaskWontDoInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"task_id\":\"sample\",\"reason\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::TaskOutput = serde_json::from_str("{\"task\":{\"task_id\":\"sample\",\"org\":\"sample\",\"inbox\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"priority\":1,\"disclosure\":\"confidential\",\"status\":\"triage\",\"title\":\"sample\",\"from_agent\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\",\"version\":1}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.wont_do:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.wont_do:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.wont_do:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -25073,6 +25343,21 @@ fn task_cancel() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.cancel:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.cancel:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.cancel:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.cancel:audience"
@@ -25091,6 +25376,21 @@ fn task_reopen() {
     let value: clickhouse_loom::TaskOutput = serde_json::from_str("{\"task\":{\"task_id\":\"sample\",\"org\":\"sample\",\"inbox\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"priority\":1,\"disclosure\":\"confidential\",\"status\":\"triage\",\"title\":\"sample\",\"from_agent\":\"sample\",\"created_at\":\"sample\",\"updated_at\":\"sample\",\"version\":1}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.reopen:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.reopen:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "task.reopen:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

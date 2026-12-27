@@ -4,15 +4,17 @@ branch, title and labels give, the checks an apply runs on the rules, the source
 that may hold them and the fleet gate before one is stored. Defects these fail on: a
 match that names the pull request itself or a later one, a rule that matches without its
 labels, a rule this build cannot compile that retracts the stored link or lets a later
-rule decide, a refusal that does not name the rule's part at fault, backport rules stored
-on another kind, a profile with them stored while a replica would retract their links,
-and a profile without them digesting otherwise than before. Every repository and pull
-request is made up here."""
+rule decide, a rule this build cannot compile compiled again at every wave, a check
+that compiles on the event loop, a refusal that does not name the rule's part at fault,
+backport rules stored on another kind, a profile with them stored, or a dry run of them
+answered, while a replica would retract their links, and a profile without them
+digesting otherwise than before. Every repository and pull request is made up here."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import threading
 from typing import Any
 
 import pytest
@@ -22,6 +24,7 @@ from server.auth import machines
 from server.core.errors import OverloadedError, ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceAddInput, KnowledgeSourceAddOutput
 from server.knowledge.app import source_profile, sources
+from server.knowledge.domain import reference_rules
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.item_links import (
     Authority,
@@ -165,6 +168,37 @@ def test_a_rule_this_build_cannot_compile_holds_its_link_and_no_later_rule_decid
     assert made.links[0].to_address == _uri(12345) and made.held == frozenset()
 
 
+def _compiled(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    """Each backport pattern compiled from now, with its thread, the cache emptied."""
+    compiled: list[tuple[str, int]] = []
+    real = reference_rules.compile_pattern
+
+    def compile_pattern(pattern: str, **kw: Any) -> Any:
+        compiled.append((pattern, threading.get_ident()))
+        return real(pattern, **kw)
+
+    monkeypatch.setattr(reference_rules, "compile_pattern", compile_pattern)
+    github._backport_regex.cache_clear()
+    return compiled
+
+
+def test_a_rule_this_build_cannot_compile_is_compiled_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cache keeps only the patterns that compile, so a stored rule this
+    build cannot compile is compiled again at every derive wave."""
+    compiled = _compiled(monkeypatch)
+    later = {**BRANCH, "head_branch": r"backport/(?=v)[^/]+/(?P<n>[0-9]+)"}
+    rules = [BackportRule.model_validate(later)]
+    for _ in range(3):
+        assert [c.patterns for c in github.compiled_backports(rules)] == [None]
+    # a check refuses it from the cache as it does from its compile
+    with pytest.raises(ValidationError) as e:
+        github.check_backports(rules)
+    assert e.value.extra["field"] == "profile.backports[0].head_branch"
+    assert [pattern for pattern, _ in compiled] == [later["head_branch"]]
+
+
 # ---- the checks an apply runs ----
 
 
@@ -225,6 +259,20 @@ def test_only_a_github_source_holds_backport_rules() -> None:
         source_profile.validate_backports(p, "linear", own=False)
     source_profile.validate_backports(p, "github")
     source_profile.validate_backports(SourceProfile(), "linear")
+
+
+async def test_a_check_compiles_its_backport_rules_off_the_loop(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pattern the cache does not hold costs milliseconds to compile: a check of a
+    change compiles it in a worker thread, never on the event loop."""
+    compiled = _compiled(monkeypatch)
+    p = SourceProfile.model_validate({"backports": [BRANCH, TITLE]})
+    await source_profile.validate_all("acme", "eng", p, kind="github")
+    assert sorted(pattern for pattern, _ in compiled) == sorted(
+        [BRANCH["head_branch"], TITLE["title"]]
+    )
+    assert threading.get_ident() not in {thread for _, thread in compiled}
 
 
 # ---- the stored rows and the gate ----
@@ -362,6 +410,36 @@ async def test_a_dry_run_while_the_fleet_cannot_be_read_is_refused(
     with pytest.raises(OverloadedError) as e:
         await source_profile.preview(GITHUB, SourceProfile.model_validate({"backports": [BRANCH]}))
     assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+
+
+async def test_a_dry_run_of_changed_rules_before_the_gate_is_refused(
+    profile_world: ProfileWorld,
+    links: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a dry run of new backport rules before every replica runs them answers
+    with the rules added and none of their links, while its apply answers 503. A dry run
+    that keeps or removes the stored rules is answered."""
+
+    async def shut(_: int) -> bool:
+        return False
+
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", shut)
+    profile_world.source = GITHUB
+    _sampling(monkeypatch, [])
+    sent = SourceProfile.model_validate({"backports": [BRANCH]})
+    with pytest.raises(OverloadedError) as e:
+        await source_profile.preview(GITHUB, sent)
+    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    profile_world.store(sent, 1)
+    for kept in (
+        SourceProfile.model_validate({"trust": TRUSTED}),
+        SourceProfile.model_validate({"backports": []}),
+    ):
+        assert (await source_profile.preview(GITHUB, kept)).items == []
+    other = {**BRANCH, "name": "carried"}
+    with pytest.raises(OverloadedError):
+        await source_profile.preview(GITHUB, SourceProfile.model_validate({"backports": [other]}))
 
 
 async def test_an_add_checks_its_rules_under_the_kind_it_stores_before_the_gate(

@@ -160,9 +160,10 @@ Block = (
     | Section
 )
 
-# The sections of an answer's header and of its sources, which a later read of the
-# answer finds them by.
+# The sections of an answer's header, of the line in place of the end of its body and of
+# its sources, which a later read of the answer finds them by.
 HEADER_BLOCK: Final = "loom_header"
+OMITTED_BLOCK: Final = "loom_omitted"
 SOURCES_BLOCK: Final = "loom_sources"
 
 

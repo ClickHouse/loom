@@ -23,7 +23,12 @@ candidate written as its own decision is compared with the extractor's decisions
 one more placement call, and a `same` or `changes` verdict joins the two by a `restates`
 or `revises` link, owned by the one said later (`scope_match`). A comparison that could
 not be made is deferred as a placement is. That search keeps none of the candidate's
-words in the other scope."""
+words in the other scope.
+
+A source whose decisions carry removals (`PlaceContext.removals`, the label derived from
+its document) is placed only onto a decision whose row carries every one of them, so its
+edge, version or proposal reaches no reader its label leaves out, and its decisions are
+joined to no decision of another scope."""
 
 from __future__ import annotations
 
@@ -45,6 +50,7 @@ from server.core.errors import NotFoundError, OverloadedError, PreconditionFaile
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.discussion import TurnMap
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_current, decision_lineage
 from server.memory.app import decisions as svc
@@ -65,7 +71,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
 )
-from server.memory.domain.quote_turns import said_time
+from server.memory.domain.quote_turns import said_time, speaker_keys
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
@@ -152,6 +158,12 @@ class PlaceContext:
     # The check flags of this document's edge, as a mined edge of its origin gets them
     # (a meeting's words to check against the recording); None: the edge carries none.
     check_flags: FlagsOf | None = None
+    # The removals each decision mined from the source carries: a target's row carries
+    # every one (`carries`).
+    removals: frozenset[str] = frozenset()
+    # The source's turn map, which names the person keys of a quote's speaker; None for a
+    # source with none.
+    turn_map: TurnMap | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +217,12 @@ class _Target:
     @property
     def memory_key(self) -> MemoryKey:
         return decision_lineage.memory_key_of(self.row)
+
+
+def carries(row: MemoryRow, removals: Collection[str]) -> bool:
+    """Whether the decision `row` carries every one of `removals`, so each reader it serves
+    passes them: a source whose decisions carry them may add to it."""
+    return not removals or set(removals) <= set(row.reach_removed)
 
 
 def _texts(inp: DecisionRecordInput) -> dict[str, Any]:
@@ -405,15 +423,15 @@ async def scope_match(
     owns the link: the one whose current version was said later, `memory_key` on a tie.
     `inp` is the candidate the caller writes as its own decision, said when its `quotes`
     were, or, with `said_at`, the active version of a decision compared again, said then.
-    None when there is none, before the versions gate and for a source that places
-    nothing; with no scope, no search and no call. A comparison that could not be made
-    answers why, as `_classify` does, so a mining of the same revision makes it: '' for a
-    lost call, which `classify` reports, else that a scope could not be searched or the
-    reply could not be read. Nothing is written in another scope, and no text of the
-    candidate is kept there: the link is the caller's to send once the candidate is
-    written."""
+    None when there is none, before the versions gate, for a source that places nothing
+    and for one whose decisions carry removals; with no scope, no search and no call. A
+    comparison that could not be made answers why, as `_classify` does, so a mining of the
+    same revision makes it: '' for a lost call, which `classify` reports, else that a scope
+    could not be searched or the reply could not be read. Nothing is written in another
+    scope, and no text of the candidate is kept there: the link is the caller's to send
+    once the candidate is written."""
     classify = ctx.classify
-    if not ctx.widened or classify is None or not scopes:
+    if not ctx.widened or classify is None or not scopes or ctx.removals:
         return None
     found = await _search_scopes(ctx.org, inp, scopes)
     if found is None:
@@ -478,14 +496,20 @@ async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> li
 
 
 async def _found_in(
-    org: str, namespace: str, similarity: Mapping[str, float], *, scope: str, first: str = ""
+    org: str,
+    namespace: str,
+    similarity: Mapping[str, float],
+    *,
+    scope: str,
+    first: str = "",
+    removals: Collection[str] = (),
 ) -> list[_Found]:
     """The decisions a candidate may be placed onto, or joined to, in `namespace`: the
     extractor's active decisions of the scope value `scope` among the keys of
     `similarity` (key -> its row's similarity, closest first), `first` when it is one,
     then the `LINEAGE_CANDIDATES` closest others, most similar first, each with when its
     current version was said (its ingest time when it stores none); a row a person marked
-    wrong is left out."""
+    wrong is left out, and so is one that lacks one of `removals` (`carries`)."""
     if not similarity:
         return []
     held = {
@@ -513,6 +537,7 @@ async def _found_in(
         for k, r in picked.items()
         if (row := rows.get((org, namespace, *EXTRACTOR_WRITER, k))) is not None
         and row.status != "rejected"
+        and carries(row, removals)
     ]
     return sorted(found, key=lambda f: f.similarity, reverse=True)
 
@@ -591,7 +616,7 @@ async def _search(ctx: PlaceContext, inp: DecisionRecordInput, hits: CandidateHi
     """The extractor's decisions of the candidate's scope that may be it (`_found_in`):
     the row under the candidate's own key, then the closest by meaning among the
     extractor's `hits`, each at its own row's similarity. A key this document holds an
-    edge on is left out."""
+    edge on is left out, and so is a row that lacks one of the source's removals."""
     own = svc.decision_key(inp.category, inp.scenario)
     similarity = {own: 1.0}
     for h in await hits.extractors(ctx.cited):
@@ -602,6 +627,7 @@ async def _search(ctx: PlaceContext, inp: DecisionRecordInput, hits: CandidateHi
         {k: s for k, s in similarity.items() if k not in ctx.cited},
         scope=ctx.scope.value,
         first=own,
+        removals=ctx.removals,
     )
 
 
@@ -646,7 +672,8 @@ async def _reread(ctx: PlaceContext, hit: _Found) -> _Target | None:
     """The found decision read again under its lease: its row (the one the search found),
     its active record (the one the model judged, when it judged one), its edges and who
     wrote its current text; None when it is gone, moved to another row or record, no
-    longer the extractor's, or marked wrong by a person since the search."""
+    longer the extractor's, marked wrong by a person or short of one of the source's
+    removals since the search."""
     ns = ctx.scope.store
     ident = decision_current.extractor_identity(ctx.org, ns)
     with decision_reads(), own_write_reads():
@@ -654,7 +681,12 @@ async def _reread(ctx: PlaceContext, hit: _Found) -> _Target | None:
         if writer is None or (writer.agent, writer.user_id, writer.session_id) != EXTRACTOR_WRITER:
             return None
         row = await get_by_key(ident, hit.key, scope=WHOLE_NAMESPACE, fresh=True, strong=True)
-        if row is None or str(row.memory_id) != hit.memory_id or row.status == "rejected":
+        if (
+            row is None
+            or str(row.memory_id) != hit.memory_id
+            or row.status == "rejected"
+            or not carries(row, ctx.removals)
+        ):
             return None
         rec = next(
             (
@@ -843,10 +875,12 @@ async def _add_edge(
 ) -> bool:
     """This document's edge on the target, supporting `record_id` (whose record is
     `fields`, which its check flags are found in), then the key's lineage folded to
-    `memory_decision_lineage_max_sources` unfolded edges. False, with nothing folded,
-    when the edge did not land: this document's stored edge moved since its read (an
-    erasure stamp, or another writer's rewrite), so the write missed it or left it as it
-    is."""
+    `memory_decision_lineage_max_sources` unfolded edges. A current version marked
+    `source_gone` that the edge supports loses the mark: it has a live source again, and
+    one that moved since its read keeps it until the decision's next removal plan. False,
+    with nothing folded or unmarked, when the edge did not land: this document's stored
+    edge moved since its read (an erasure stamp, or another writer's rewrite), so the
+    write missed it or left it as it is."""
     from server.settings import settings
 
     tagged = tuple(replace(q, record_id=record_id) for q in quotes)
@@ -867,6 +901,7 @@ async def _add_edge(
         doc_user_id=ctx.doc_user_id,
         said_at=said,
         speaker=tagged[0].speaker if tagged else "",
+        speaker_keys=speaker_keys(tagged, ctx.turn_map),
         record_ids=(record_id,),
         scope=ctx.scope.value,
         stance=stance,
@@ -886,6 +921,8 @@ async def _add_edge(
         and record_id in here.record_ids
     ):
         return False
+    if record_id == target.record_id and target.record.get("source_gone"):
+        await decision_current.unmark_source_gone(ctx.org, target.row.namespace, target.key, [here])
     cap = settings.memory_decision_lineage_max_sources
     _kept, folding = decision_versions.fold([e for e in edges if e.state in SUPPORTING_STATES], cap)
     if folding:

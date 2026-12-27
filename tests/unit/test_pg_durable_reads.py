@@ -141,7 +141,8 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
-    "its key unconfirmed for a later pass",
+    "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
+    "read, and a head written since answers a contention",
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",

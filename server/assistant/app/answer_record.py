@@ -30,7 +30,10 @@ def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
     carries (`answer.citations`), read from the items that verified them
     (`evidence.cited_items`), so it is built after that check and the outbound screen: a
     withheld answer carries none, and a citation the screen left out or masked is not
-    recorded."""
+    recorded. A delivered citation is known by its whole marker, so one whose quote alone
+    the screen masked is left out too: its source does not tell it apart, since two
+    citations of one source can differ in a namespace or link, which the screen reads as
+    addresses and may leave one of them out for."""
     text = "".join(answer.text)
     checked = answer.state.checked if answer.state else None
     delivered = {c.text for c in answer.citations}
@@ -41,7 +44,7 @@ def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
         answer_sha256=answer_digest(text),
         namespaces_read=ticket.members,
         citations=evidence.cited_items(checked, home=ticket.namespace, delivered=delivered)
-        if checked
+        if checked is not None
         else (),
         audience=ticket.answer_set.audience,
     )

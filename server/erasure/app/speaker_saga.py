@@ -149,7 +149,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_purge, speaker_decisions
 from server.memory.domain.decision_verdicts import Judged, Kept
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import MemoryKey, pr_citation
@@ -206,7 +206,10 @@ _RECORD_GONE = (
     "This preview can no longer be confirmed: it is more than 89 days old, Loom no longer "
     "holds it, or an earlier release made it. Preview again; your choices are kept."
 )
-_CONFIRMED_IN_UPGRADE = "This erasure was confirmed during an upgrade. Preview again and confirm."
+_CONFIRMED_ON_EARLIER_BUILD = (
+    "An earlier Loom build confirmed this erasure without the person keys its decisions "
+    "step needs. Preview again and confirm."
+)
 _NO_PREVIEW_ID = (
     "This request carries no preview_id: the client that built it is older than this "
     "server. Reload the dashboard, or upgrade the Loom CLI or SDK, then preview again."
@@ -338,7 +341,7 @@ class SpeakerRun:
     code_logins: tuple[str, ...] | None = None
     # The keys a decision's owner and decision maker are matched by, drawn once a run
     # (`person_keys`).
-    _person_keys: frozenset[str] | None = field(default=None, repr=False)
+    owner_keys: frozenset[str] | None = field(default=None, repr=False)
     # Each address's `aliases.held_by_loom_principal` answer, read once per run: the step
     # and the census share it. Kept in memory only, as the scope stores hashes.
     principals: dict[str, bool] = field(default_factory=dict)
@@ -411,18 +414,18 @@ class SpeakerRun:
         return self.code_logins
 
     async def person_keys(self) -> frozenset[str]:
-        """The keys a decision's owner and decision maker are matched by (`_person_keys`):
+        """The keys a decision's owner and decision maker are matched by (`owner_keys`):
         the entity person keys of the stored scope's emails (`scope_entity_keys`), and the
         person keys of the records the upstream ids name, as the preview recorded them
         (none in a scope a build before PERSON_DECISION_MIGRATION stored).
         EntityKeyUnavailable while the entity hash key cannot be loaded: the step fails,
         and the saga runs it again."""
-        if self._person_keys is None:
+        if self.owner_keys is None:
             from server.erasure.app.saga_steps import scope_entity_keys  # it imports this module
 
             emails = await scope_entity_keys(self.scope.emails) if self.scope.emails else ()
-            self._person_keys = frozenset((*emails, *(self.scope.person_keys or ())))
-        return self._person_keys
+            self.owner_keys = frozenset((*emails, *(self.scope.person_keys or ())))
+        return self.owner_keys
 
     async def selection(self, ns: str) -> Mapping[str, tuple[str, ...]]:
         """address -> the labels (name hashes) the erasure removes in each document of `ns`
@@ -1853,7 +1856,7 @@ async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None
             f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
         )
     if kept.clear:
-        await speaker_decisions.clear_people(org, k, pkeys)
+        await decision_purge.clear_people(org, k, pkeys)
 
 
 async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[str], Counter[str]]:
@@ -1889,7 +1892,7 @@ async def step_decisions(run: SpeakerRun) -> int:
     `preview_stale` before it reads anything, unless `replay_steps` started it, whose
     erasure judged its decisions on that build."""
     if run.scope.person_keys is None and not run.restored:
-        raise PreconditionFailedError(_CONFIRMED_IN_UPGRADE, reason="preview_stale")
+        raise PreconditionFailedError(_CONFIRMED_ON_EARLIER_BUILD, reason="preview_stale")
     pkeys = await run.person_keys()
     if "decisions_started_at" not in run.detail:
         # On the clock that stamps an edge's `changed_at`, to its millisecond: an edge
@@ -3342,10 +3345,16 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
             keys |= wanted
     changed: set[str] = set()
-    for se, _mine, quoting, _turns in found:
-        changed |= await _keep_quoting(org, se, {k: q for k, q in quoting.items() if k not in keys})
-    if keys or changed:
-        await drop_answer_caches(org, {namespace, *(k[0] for k in keys), *changed})
+    try:
+        for se, _mine, quoting, _turns in found:
+            await _keep_quoting(
+                org, se, {k: q for k, q in quoting.items() if k not in keys}, changed
+            )
+    finally:
+        # Also when a keep raises: the purges and the keeps before it changed rows a
+        # cached answer may quote, and the next try may not reach them again.
+        if keys or changed:
+            await drop_answer_caches(org, {namespace, *(k[0] for k in keys), *changed})
     if left:
         raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
@@ -3366,16 +3375,20 @@ def _quoting_earlier(
 
 
 async def _keep_quoting(
-    org: str, se: SuppressionEntry, quoted: Mapping[MemoryKey, frozenset[str]]
-) -> set[str]:
+    org: str,
+    se: SuppressionEntry,
+    quoted: Mapping[MemoryKey, frozenset[str]],
+    changed: set[str],
+) -> None:
     """The decisions of `quoted` (key -> the ids of its versions and proposals quoting the
     person the entry keeps out) judged over every version and proposal, and each the
     erasure keeps changed as `speaker.decisions` changes one (`_keep`): its earlier
     versions quoting the person scrubbed and its proposals quoting them deleted. One
-    judged to purge since the read is the next mining's, which finds it again. Answers
-    the namespaces changed."""
+    judged to purge since the read is the next mining's, which finds it again. Adds each
+    changed decision's namespace to `changed` before its change, so a change that raises
+    partway still names it."""
     if not quoted:
-        return set()
+        return
     judged = await speaker_decisions.judge_keys(
         org,
         quoted,
@@ -3384,14 +3397,12 @@ async def _keep_quoting(
         needles=se.person.needles,
     )
     include_naming = bool(se.include_naming_decisions)
-    changed: set[str] = set()
     for k, j in sorted(judged.items()):
         if j.purged(include_naming) or not (j.scrub or j.proposals):
             continue
         kept = Kept(k, j.scrub, j.proposals)
-        await _keep(org, speaker_text.SPEAKER_ERASURE_ACTOR, kept, frozenset())
         changed.add(k[0])
-    return changed
+        await _keep(org, speaker_text.SPEAKER_ERASURE_ACTOR, kept, frozenset())
 
 
 async def _in_reach(

@@ -338,7 +338,7 @@ def test_namespace_erasure_leaves_no_row(
         control_plane_url,
         org_admin,
         "memory.set",
-        {**kept, "agent": AGENT, "memory_key": "k", "value": "Kept."},
+        {**kept, "agent": AGENT, "memory_key": "k", "value": "Kept.", "labels": []},
     )
     _ok(
         control_plane_url,

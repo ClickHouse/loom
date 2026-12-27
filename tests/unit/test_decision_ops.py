@@ -205,9 +205,10 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
+        calls.setdefault("removals", []).append(list(removals))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
@@ -227,6 +228,8 @@ def env(monkeypatch):
             ch.proposed.discard(inp.memory_key)
         mid = f"mem-{inp.memory_key}"
         row = {"memory_id": mid, "source_class": inp.source_class or "asserted"}
+        if inp._label is not None:
+            row["reach_removed"] = list(inp._label.reach_removed)
         return SimpleNamespace(version=1, memory_id=mid, _row=row)
 
     async def fake_link(inp):
@@ -374,6 +377,28 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     assert again.superseded_prior is True and len(calls["schema"]) == 1
 
 
+def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
+    """Fails when a decision derived for no request is written without the label its
+    sources pass on, which the row write stores with its removal entries, with a record
+    that lacks the row's removals, or under a label that names a namespace, whose readers
+    its record would reach."""
+    from server.memory.domain.labels import LabelSet
+
+    _ch, calls, h = env
+    label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    asyncio.run(h.handle_decision_record(record_input(), label=label))
+    assert calls["set"][0]._label == label
+    # The record is read as its row is.
+    assert calls["removals"] == [["k#3:default_label"]]
+    with pytest.raises(ValueError, match="names a namespace"):
+        asyncio.run(
+            h.handle_decision_record(
+                record_input(), label=LabelSet(("r#2",), (), "bot", "workload")
+            )
+        )
+    assert len(calls["set"]) == 1
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
@@ -451,6 +476,23 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert calls["resting"] == []  # read only for an answer
 
 
+def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
+    env, monkeypatch
+) -> None:
+    """Fails when the record of a row whose publication is pending is written without the
+    removals Postgres holds on the row: a fold over another writer's record would quote
+    both in conflict rows, which every viewer of the namespace reads."""
+    from server.core import pg_lease
+
+    ch, calls, h = env
+    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
+    _publication_pending(monkeypatch, h, {key: held})
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["removals"] == [["k#3:default_label"]]
+
+
 def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
     """Fails when a pending row deleted before its head is read skips its record (which the
     record write retires), links and supersedes behind no row, or answers anything but a
@@ -475,8 +517,8 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     """Fails when a decision whose row was deleted before its record write, which retires
     the record it wrote, links, supersedes or answers anything but the 409 of a pending row
     found gone: a 200 would let question.answer close its question on a deleted decision.
-    The pending row's head, were it read, is the key's row written again since; the
-    retirement refuses before that read."""
+    The pending row's head, read before the record for its removals, is the key's row
+    written again since, and the retirement refuses all the same."""
     from fastapi import HTTPException
 
     from server.memory.app.decision_supersede import SupersedeResult
@@ -507,7 +549,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
-    assert asked == []
+    assert asked == ([("o", "n", "claude", "-", "-", key)] if pending else [])
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(
@@ -856,6 +898,31 @@ def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
     sequential = "SETTINGS select_sequential_consistency = 1"
     assert records._LIVE_WRITER_RECORD.rstrip().endswith(sequential)
     assert records._TOMBSTONE_KIND_RECORDS.rstrip().endswith(sequential)
+
+
+@pytest.mark.parametrize(("agent", "sends"), [("loom-decisions", True), ("claude", False)])
+def test_an_outcome_on_a_mined_decision_sends_its_lineage_links(
+    env, monkeypatch, agent: str, sends: bool
+) -> None:
+    """Fails when decision.outcome writes a mined decision's new version and leaves its
+    `supersedes` link to the decision's next lineage event; a recorded decision has none."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision_lineage_links
+
+    _, _, h = env
+    sent: list[tuple[str, str, str]] = []
+
+    async def assert_set(org, namespace, memory_key, **kw):
+        sent.append((org, namespace, memory_key))
+        return True
+
+    monkeypatch.setattr(decision_lineage_links, "assert_set", assert_set)
+    d = asyncio.run(h.handle_decision_record(record_input(agent=agent)))
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="held"
+    )
+    assert asyncio.run(h.handle_decision_outcome(outcome)).updated
+    assert sent == ([("o", "n", d.memory_key)] if sends else [])
 
 
 def test_outcome_on_unknown_decision_is_not_found(env) -> None:
@@ -2009,7 +2076,19 @@ def test_a_mined_decision_whose_writer_row_is_gone_reads_its_edges_origin(env, m
         return row.origin
 
     assert node_origin() == "document"
-    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    served_edges.append(
+        SimpleNamespace(
+            origin="meeting",
+            state="refused",
+            memory_id="id-old",
+            stance="states",
+            quotes=(),
+            said_at=None,
+            item_time=None,
+            changed_at=None,
+            record_ids=(),
+        )
+    )
     assert node_origin() == "meeting"
 
 
@@ -2087,11 +2166,8 @@ def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> N
     assert _value(fields, "decision_maker") == "claude"
     for name in ("decision_maker_basis", "decision_maker_ref", "owner", "revision"):
         assert _value(fields, name) is None
-    assert out.people.model_dump() == {
-        "decision_maker": "claude",
-        "decision_maker_basis": "self",
-        "unlinked": ["decision_maker"],
-    }
+    # The writer itself is no person a sent address could link.
+    assert out.people.model_dump() == {"decision_maker": "claude", "decision_maker_basis": "self"}
 
 
 @pytest.mark.parametrize("people", [False, True], ids=["before", "after"])
@@ -2134,7 +2210,7 @@ def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
         "owner_basis": "asserted",
         "due": date(2031, 4, 2),
         "due_basis": "asserted",
-        "unlinked": ["decision_maker", "owner"],
+        "unlinked": ["owner"],
     }
     # A named decision maker who is not the writer is asserted too.
     other = asyncio.run(h.handle_decision_record(record_input(decision_maker="Bob Lee")))
@@ -2229,6 +2305,67 @@ def test_evidence_that_states_a_field_stores_it_stated(env, monkeypatch) -> None
     assert asked == [{"owner": "Ana Ruiz", "due": date(2031, 4, 2)}]
     assert (out.people.owner_basis, out.people.due_basis) == ("stated", "asserted")
     assert "evidence could not be checked" not in out.next
+
+
+def test_a_person_address_is_never_asked_of_the_evidence(env, monkeypatch) -> None:
+    """Fails when a field sent as a person address goes to the model with the evidence: no
+    turn says an address, so the call could never find it stated."""
+    from server.memory.app import decision_evidence, person_identity
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    asked: list[dict[str, Any]] = []
+
+    async def check(org, namespace, refs, fields):
+        asked.append(dict(fields))
+        return decision_evidence.EvidenceVerdicts()
+
+    async def keys_of_address(org, address):
+        return None
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    monkeypatch.setattr(person_identity, "keys_of_address", keys_of_address)
+    evidence = [{"source_uri": "m", "turn": 1}]
+    out = asyncio.run(
+        h.handle_decision_record(record_input(owner="entity:person/bob", evidence=evidence))
+    )
+    assert asked == [] and out.people.owner_basis == "asserted"
+    sent = record_input(owner="entity:person/bob", due="2031-04-02", evidence=evidence)
+    asyncio.run(h.handle_decision_record(sent))
+    assert asked == [{"due": date(2031, 4, 2)}]
+
+
+def test_the_person_lookup_runs_beside_the_evidence_check(env, monkeypatch) -> None:
+    """Fails when the lookup of the persons sent waits for the evidence check's model call
+    instead of running beside it, or looks up a decision maker sent where the server
+    proved another, whose answer nothing uses."""
+    from server.memory.app import decision_evidence, decision_people_resolve
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    identify = decision_people_resolve.identify_sent
+    looked_up: list[list[str]] = []
+    looked = asyncio.Event()
+
+    async def identify_sent(org, values):
+        looked_up.append(list(values))
+        looked.set()
+        return await identify(org, values)
+
+    async def check(org, namespace, refs, fields):
+        await asyncio.wait_for(looked.wait(), 5.0)
+        return decision_evidence.EvidenceVerdicts(frozenset({"owner"}))
+
+    monkeypatch.setattr(decision_people_resolve, "identify_sent", identify_sent)
+    monkeypatch.setattr(decision_evidence, "check", check)
+    sent = record_input(owner="Ana Ruiz", evidence=[{"source_uri": "m", "turn": 1}])
+    out = asyncio.run(h.handle_decision_record(sent))
+    assert out.people.owner_basis == "stated"
+    proven = DecisionProvenance("cli", question_id="q1", decision_maker="process:claude")
+    sent = record_input(decision_maker="Bob Lee", owner="Ana Ruiz")
+    asyncio.run(h.handle_decision_record(sent, provenance=proven))
+    assert looked_up == [["", "Ana Ruiz"]] * 2
 
 
 def test_unread_evidence_stores_asserted_and_says_so(env, monkeypatch) -> None:

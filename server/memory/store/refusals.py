@@ -1281,6 +1281,24 @@ async def refused_sized(
     return matched
 
 
+async def refused_each(
+    ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> list[bool]:
+    """For each of `values`, whether the refusal policy of `key` (org, namespace, user_id)
+    matches it: `refused_values` with each value its own probe, all matched at once. Under
+    Postgres one `refused_values_many`; under ClickHouse one read of the scope's sizes,
+    then `refused_sized`, a few statements for any number of values. Like
+    `refused_values`, it does not wait on an unfinished erasure."""
+    probes = [read_probe(key, [value], erasure_only=erasure_only) for value in values]
+    if not probes:
+        return []
+    if pg.enabled():
+        return await refused_values_many(probes)
+    with sequential_reads():
+        sizes = await _read_sizes(ch, probes)
+    return await refused_sized(ch, list(zip(probes, sizes, strict=True)))
+
+
 # Under the Postgres authority a read of the past probes every served key at once
 # (`refused_values_many`), and the check of one key (`_matches_postgres`), a write's
 # among them, uses the same lookups. A user's own scopes (`identity`, `erased_identity`)

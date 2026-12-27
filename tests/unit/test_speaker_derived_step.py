@@ -464,10 +464,10 @@ async def test_a_confirmation_holding_a_derived_row_waits_for_the_rollout(
 async def test_the_census_reads_the_document_the_erasures_own_removal_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A writer revised the document between the judgement and the removal: the census
-    counts the rows of the doc_id this erasure's privacy record names, not the judged one.
-    One another pass removed first is counted by that pass's record, and an address with
-    no record counts as left only while a head is stored there."""
+    """The census counts the rows of the doc_id this erasure's privacy record names, the
+    head its removal took. One another pass removed first is counted by that pass's
+    record, and an address with no record counts as left only while a head is stored
+    there."""
 
     def removal(pass_id: str, doc_id: str) -> Removal:
         return Removal(
@@ -486,7 +486,7 @@ async def test_the_census_reads_the_document_the_erasures_own_removal_named(
 
     records = {
         # Newest first: an earlier removal of another pass, under this erasure's.
-        NOTES: [removal(sw.ERASURE_ID, "doc-revised"), removal("other-pass", "doc-older")],
+        NOTES: [removal(sw.ERASURE_ID, "doc-removed"), removal("other-pass", "doc-older")],
         "wiki://acme/other": [removal("other-pass", "doc-other")],
     }
     stored = {"wiki://acme/live"}
@@ -507,7 +507,7 @@ async def test_the_census_reads_the_document_the_erasures_own_removal_named(
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     uris = [NOTES, "wiki://acme/other", "wiki://acme/gone", "wiki://acme/live"]
     left = await speaker_documents.derived_residue(sw.ORG, WIKI, uris, erasure_id=sw.ERASURE_ID)
-    assert asked == {NOTES: {"doc-revised"}, "wiki://acme/other": {"doc-other"}}
+    assert asked == {NOTES: {"doc-removed"}, "wiki://acme/other": {"doc-other"}}
     assert left == {"loom.documents": 1}
 
 

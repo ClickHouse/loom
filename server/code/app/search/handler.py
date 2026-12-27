@@ -186,6 +186,8 @@ async def _single_search(
             delivered_ranges=input.delivered_ranges if not input.fresh else None,
             rerank_endpoint=rerank,
             allow_source_pick=input.allow_source_pick,
+            omit_pick_cause=input.omit_pick_cause,
+            page_offset=input._page_offset,
             embedder=embedder,
             abstain_threshold=abstain_threshold,
             kind_prior=input.kind_prior,
@@ -1012,6 +1014,7 @@ async def _page_by_research(
             "token_budget": budget * want // size,
         }
     )
+    fresh._page_offset = offset
     out = await handle_code_search(fresh)
     out.history = code_history.fit_section_budget(out.history, budget)
     history_tokens = int(out.history.get("tokens", 0))
@@ -1147,6 +1150,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "deadline_ms",
         connectivity=input.connectivity if input.connectivity != "off" else None,
         allow_source_pick=input.allow_source_pick or None,
+        omit_pick_cause=input.omit_pick_cause or None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

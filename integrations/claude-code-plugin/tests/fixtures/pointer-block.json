@@ -263,6 +263,96 @@
       "block": ""
     },
     {
+      "name": "a bare instruction to diagnose and fix the prior issue sends nothing",
+      "prompt": "Please find the bug and fix it.",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "an investigation without a subject sends nothing",
+      "prompt": "Investigate what went wrong and fix it.",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a remaining task instruction sends nothing",
+      "prompt": "Please finish the remaining tasks!",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a status question sends nothing",
+      "prompt": "What’s still pending?",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a standalone test run sends nothing",
+      "prompt": "Run the tests again.",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a standalone request to push sends nothing",
+      "prompt": "Please commit and push.",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a request to open a pull request sends nothing",
+      "prompt": "Open a draft pull request.",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a status request about checks sends nothing",
+      "prompt": "Did the tests pass?",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a progress request across lines sends nothing",
+      "prompt": "  PLEASE show\tme the\n git status. ",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a bug with a symptom keeps the search",
+      "prompt": "Find the bug and fix it. The retry loop never exits.",
+      "top_k": 1,
+      "query": "Find the bug and fix it. The retry loop never exits.",
+      "reply": null,
+      "block": ""
+    },
+    {
+      "name": "a test run with a file keeps the search",
+      "prompt": "Run the tests in src/users.test.ts.",
+      "query": "Run the tests in src/users.test.ts.",
+      "reply": null,
+      "block": ""
+    },
+    {
+      "name": "a status request with a second sentence keeps the search",
+      "prompt": "What is left? Reply with the names of the parser files.",
+      "query": "What is left?",
+      "reply": null,
+      "block": ""
+    },
+    {
+      "name": "a specific remaining task keeps the search",
+      "prompt": "Finish the remaining work on retries.",
+      "query": "Finish the remaining work on retries.",
+      "reply": null,
+      "block": ""
+    },
+    {
+      "name": "a mixed pull request instruction keeps the search",
+      "prompt": "Commit and push.\nRecheck the parser first.",
+      "query": "Commit and push. Recheck the parser first.",
+      "reply": null,
+      "block": ""
+    },
+    {
       "name": "a bare continuation sends nothing",
       "prompt": "Please continue.",
       "query": null,
@@ -1938,6 +2028,67 @@
         ]
       },
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put\n- src/uploads/errors.py:3-9 uploads.errors::TransientError\n- src/uploads/session.py:40-80 uploads.session::open"
+    },
+    {
+      "name": "type and property tests yield to an implementation with a similar suffix",
+      "prompt": "Where does the join operation handle an empty input list?",
+      "query": "Where does the join operation handle an empty input list?",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/join.test-d.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "typeCheck"
+          },
+          {
+            "path": "src/join.test-prop.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "propertyCheck"
+          },
+          {
+            "path": "src/join.test-data.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "joinValues"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/join.test-data.ts:2-9 joinValues"
+    },
+    {
+      "name": "type and property tests remain candidates for test questions",
+      "prompt": "Add tests for the join operation on an empty list",
+      "query": "Add tests for the join operation on an empty list",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "src/join.test-d.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "typeCheck"
+          },
+          {
+            "path": "src/join.test-prop.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "propertyCheck"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/join.test-d.ts:2-9 typeCheck\n- src/join.test-prop.ts:2-9 propertyCheck"
     }
   ]
 }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -12,13 +12,20 @@ from typing import Any
 from loom.file_links import Link, connected, read_links
 from loom.file_selection import (
     _complete,
+    _is_package_reference,
     _locations,
     _ordered_anchors,
     definition_reference,
     looks_named,
     repository_path,
 )
-from loom.file_sources import SourceCatalog, source_catalog, source_paths
+from loom.file_sources import (
+    DeferredSources,
+    SourceCatalog,
+    can_use_sources,
+    source_catalog,
+    source_paths,
+)
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -64,11 +71,15 @@ class FileCatalog:
 
     _links: tuple[Link, ...] = field(default=(), repr=False)
 
-    def _matches(self, name: str) -> list[_Declaration]:
+    def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
+        # A quoted method can include separators and share a qualified name
+        # with a nested declaration under a different key.
+        groups = self._owners.values() if stored else (self._owners.get(leaf, ()),)
         return [
             row
-            for row in self._owners.get(leaf, ())
+            for group in groups
+            for row in group
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
 
@@ -76,6 +87,20 @@ class FileCatalog:
     def source_paths(self) -> tuple[str, ...]:
         """All required implementation paths, or () if the listing cannot take sources."""
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
+
+    def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
+        """Return the full source list only if a local-first lookup can use it.
+
+        An empty tuple skips loading source for this question. Use the declaration
+        shortlist first and keep live search available for an unresolved question.
+        """
+        if type(query) is not str or expected_commit != self.commit:
+            return ()
+        query = query.strip()
+        if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
+            return ()
+        paths = self.source_paths
+        return paths if paths and can_use_sources(query, paths) else ()
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
@@ -86,6 +111,22 @@ class FileCatalog:
         The listing can confirm byte and line counts but cannot verify file contents.
         """
         return source_catalog(self, sources, expected_commit)
+
+    def defer_sources(
+        self,
+        read_at_commit: Callable[[str, tuple[str, ...]], Mapping[str, str]],
+        *,
+        expected_commit: str,
+    ) -> DeferredSources | None:
+        """Delay the full read until a local question or live preview can use it.
+
+        The reader must verify access to this checkout at the requested commit.
+        It can run in a worker thread during file_selection. Keep the result only
+        for this reader, scope and checkout, like the catalog itself.
+        """
+        if expected_commit != self.commit or not (paths := self.source_paths):
+            return None
+        return DeferredSources(self, paths, read_at_commit)
 
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
@@ -105,8 +146,12 @@ class FileCatalog:
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
         name, implementation = definition_reference(query)
-        if looks_named(name):
-            matches = self._matches(name.replace("::", "."))
+        # Root packages and hyphenated modules can only match their stored spelling.
+        stored = _is_package_reference(name)
+        if stored or looks_named(name):
+            matches = self._matches(name.replace("::", "."), stored=stored)
+            if stored and not any(d.qualified == name for d in matches):
+                return ()
             # A contract and the code implementing it can live in different files.
             if implementation and any(d.kind != "function" for d in matches):
                 return ()
@@ -128,7 +173,7 @@ class FileCatalog:
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
         answer = _locations(query, match(self._modules, query))
-        return answer or connected(query, (), self._owners, self._links)
+        return answer or _locations(query, connected(query, (), self._owners, self._links))
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

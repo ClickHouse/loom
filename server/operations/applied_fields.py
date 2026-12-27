@@ -18,6 +18,8 @@ and to every op with a contract each field `contract_fields` returns that its ro
 lacks and `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: an SDK checks every
 other field of a pinned op, whether or not its row here names it."""
 
+from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
+
 # The fields a labelled write declares its derivation with, and the answer field a server
 # that applies them sends.
 _LABEL_FIELDS: dict[str, str] = {
@@ -43,6 +45,11 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
 # `ignored_args`. No answer field proves it: `applied` is sent only for an outcome served
 # otherwise, and `withheld` only for a row drawn from such reads.
 _PER_ITEM_FIELDS: dict[str, str] = {"per_item_outcome": ""}
+
+# The filters a decision read keeps decisions by: who owns and made them, their origin and
+# when they were said.
+# Only `ignored_args` tells a server that did not apply them.
+_DECISION_FILTERS: dict[str, str] = dict.fromkeys(sorted(DECISION_FILTER_FIELDS), "")
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
@@ -90,13 +97,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # nothing that proves a default answer set. A call that sends only
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
-    # and stores nothing. A server that does not keep decision categories treats
+    # and stores nothing. So does a call that sends only the per-item limits, which a
+    # current server echoes. A server that does not keep decision categories treats
     # `decision_categories` alike: it names the field in `ignored_args` beside another
     # setting it writes, and refuses a call that sends only the list with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "bulk_per_item": "bulk_per_item",
         "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
@@ -104,6 +113,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "recall_per_item": "recall_per_item",
         "working_for": "",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
@@ -112,10 +122,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},
-    # A server a release behind searches `namespace` alone, and names `namespaces` in
-    # `ignored_args`. For a `page` it searches again and names `page` there: the answer is
-    # the first precedents again.
-    "decision.precedents": {"namespaces": "", "page": ""},
+    # A server a release behind searches `namespace` alone and answers every decision it
+    # finds, whoever owns or made it, wherever it came from and whenever it was said; it
+    # names `namespaces` and the decision filters in `ignored_args`. For a `page` it
+    # searches again and names `page` there: the answer is the first precedents again.
+    "decision.precedents": {**_DECISION_FILTERS, "namespaces": "", "page": ""},
     # A server a release behind writes the decision without its depends_on edges, and
     # supersedes none of the decisions `supersedes` names. It stores no owner or due date
     # and checks no evidence; a server that applies them answers the stored fields in
@@ -488,6 +499,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         **_PER_ITEM_FIELDS,
         "entries[].valid_to": "valid_to_written",
     },
+    # A server a release behind lists every row the other filters keep, of every type, and
+    # names the decision filters in `ignored_args`.
+    "memory.list": _DECISION_FILTERS,
     # A server a release behind answers every hit, whatever its date or the types of its
     # entities, any one of `tags` enough and no tag left out, and names the date window,
     # the entity type and the tag fields in `ignored_args`.
@@ -557,6 +571,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind opens the run without linking it to the run it continues,
     # and names `parent_run` in `ignored_args`; one that links it echoes it.
     "run.begin": {"parent_run": "parent_run"},
+    # A server a release behind stores a run's lines for every reader and names
+    # `per_item_outcome` in `ignored_args`; so do the task writes that store a line.
+    "run.complete": {**_PER_ITEM_FIELDS},
+    "run.intent": {**_PER_ITEM_FIELDS},
+    "run.progress": {**_PER_ITEM_FIELDS},
     # A window, the entity type and the tag fields, as for memory.search; `include_turns`
     # as for knowledge.search. A server a release behind gives the live sources its own
     # deadline and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
@@ -617,13 +636,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that has no `dry_run` on the op and does not refuse the key stores the
     # assignment a dry run asks it to judge, and answers without `dry_run`.
     "stewardship.assign": {"dry_run": "dry_run"},
+    "task.complete": {**_PER_ITEM_FIELDS},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
+    "task.fail": {**_PER_ITEM_FIELDS},
     # A server a release behind answers a task's first events again for `since_seq`, and
     # names it in `ignored_args`.
     "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
+    "task.progress": {**_PER_ITEM_FIELDS},
+    "task.wont_do": {**_PER_ITEM_FIELDS},
     # A server a release behind serves a store switch as a mapping change with no
     # `mapping`, which returns the binding to Loom's views, and names the switch fields in
     # `ignored_args`; one that switches answers the store the binding reads in `store`.

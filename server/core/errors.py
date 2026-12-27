@@ -276,6 +276,11 @@ class ValidationError(LoomServerError):
     or whose `revisions` name no revision of an item they are read from, and
     `review_in_queue` for a label of a sampled decision, which `decision.review`
     reviews.
+    `memory.list` answers it with `reason` `decision_filters_need_decisions` for a decision
+    filter sent beside a `memory_type` other than `decision`; nothing was read.
+    `memory.list` and `decision.precedents` answer it with `reason` `person_filter_format`
+    and `field` for an `owner` or `decision_maker` that is neither a person address nor an
+    email; nothing was read.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -1337,6 +1342,15 @@ class PreconditionFailedError(LoomServerError):
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.
+    `task.wont_do`, `run.progress` and `run.complete` answer it with
+    `reason: "kept_for_another"` when their text would join text another author's write
+    kept private: on the run ops, replace every text field of the line in one write, or
+    ask that author to; `task.wont_do` keeps the task's outcome, so only the author who
+    kept it, or a writer that read no restricted item, can write the reason. They answer
+    it with `reason: "items_gone"` when that text drew on restricted items an erasure or
+    a whole purge has since removed: on the run ops, replace every text field of the line
+    in one write; `task.wont_do` takes the reason only from a writer that read no
+    restricted item.
     `curator.opinions_request` answers it for a prerequisite of the curator that does
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is

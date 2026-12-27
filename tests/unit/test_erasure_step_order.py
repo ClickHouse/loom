@@ -839,9 +839,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "entity.erase_person",
         (("OTHER", "INSERT"), (D, "loom.entity_pairs"), (D, "loom.entity_records")),
     ),
+    # The reminders and questions that name the user, then the lines kept for them.
     (
         "tasks.person_delete",
-        (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
+        (("OTHER", "INSERT"), (D, "loom.tasks"), (U, "loom.tasks"), (D, "loom._migration_lock")),
     ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
@@ -856,7 +857,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     # The conversation index's reset request, while the turns still name its namespaces.
     ("class_vectors.mark_conversations", (("OTHER", "INSERT"),)),
-    ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
+    (
+        "tasks.delete",
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.task_events"),
+            (U, "loom.task_events"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     (
         "conversations.tombstone",
         (
@@ -926,6 +935,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             (D, "loom.agent_run_claims"),
             (D, "loom.agent_runs"),
+            (U, "loom.agent_runs"),
         ),
     ),
     (
@@ -935,6 +945,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.run_checks"),
             (L, "loom.run_intents"),
             (L, "loom.code_run_links"),
+            (U, "loom.run_state"),
+            (U, "loom.run_checks"),
+            (U, "loom.run_intents"),
         ),
     ),
     ("learnings_queue.delete", ((D, "loom.learnings_supporters"),)),

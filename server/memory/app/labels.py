@@ -38,6 +38,10 @@ no person alone (`withheld`, with its writer identity's kept entry) or refuses i
 answer says which (`row_fields`, `per_item_applied`). A revision keeps the items of the
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
 live build reads and erases such rows (`per_item_ready`).
+
+A derivation leg, a worker or step that writes rows built from stored rows for no request,
+labels them through `derive_label`, from what each source row passes on
+(`server.workers.derivation_census.DERIVATION_LEGS`).
 """
 
 from __future__ import annotations
@@ -62,7 +66,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, overload
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -79,6 +83,7 @@ from server.core.errors import (
     LabelTooWideError,
     LoomServerError,
     PerItemLabelOverLimitError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.label_scope import (
@@ -318,6 +323,23 @@ class Declares(Protocol):
 
     @property
     def derived_from_run(self) -> str: ...
+
+
+class SourceRef(Protocol):
+    """A stored row a derived row is built from, as `derive_label` reads it: a memory row
+    or a document head, with its namespace and label columns."""
+
+    @property
+    def namespace(self) -> str: ...
+
+    @property
+    def input_namespaces(self) -> Sequence[str]: ...
+
+    @property
+    def label_set_id(self) -> int: ...
+
+    @property
+    def reach_removed(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -978,6 +1000,210 @@ def _writer_identity(ctx: WriteContext) -> str:
     return run_reads.writer_key(ctx.principal, ctx.auth).removeprefix(WRITER_KEY_PREFIX)
 
 
+# --- Task and run board lines ----------------------------------------------------------------
+
+LINE_KEPT_FOR_ANOTHER_TEXT: Final = (
+    "This text would join text that this write leaves in place and you cannot read, so "
+    "nothing was stored. Replace every text field of the line in one write, or ask that "
+    "text's author to."
+)
+LINE_ITEMS_GONE_TEXT: Final = (
+    "This text would join text this write leaves in place, which drew on restricted items "
+    "since removed, so nothing was stored. Replace every text field of the line in one write."
+)
+# What the answer of a write that drew on no item says of the line kept for another
+# identity that its text joined: it names no holder.
+LINE_HELD_MESSAGE: Final = (
+    "Stored with text another author kept private, which this write left in place: only "
+    "that author reads the line."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """The per-item outcome a task or run board line is stored with: its item set (0 for
+    none) and the one identity that reads its text ('' for every reader its items admit),
+    with the label the answer reports (None when the write drew on no item), or, for a
+    write that drew on none over a stored line, how the answer describes the line its text
+    joined (`left`)."""
+
+    item_set_id: int = 0
+    kept_person: str = ""
+    label: LabelSet | None = None
+    left: Withheld | None = None
+
+
+NO_LINE: Final = Line()
+
+
+async def line_label(
+    ctx: WriteContext,
+    *,
+    stored: Line = NO_LINE,
+    kept_for_another: str = LINE_KEPT_FOR_ANOTHER_TEXT,
+    items_gone: str = LINE_ITEMS_GONE_TEXT,
+) -> Line:
+    """The line a task or run board text write stores: its own outcome (`resolve_outcome`
+    over the item reads that attribute it), joined with `stored`, the line of the text the
+    write leaves in place (`_joined`), and its item set stored first (`record_items`). A
+    write that drew on no item keeps `stored`, which its answer describes (`_left`). 503
+    `derivation_pending` when the reads could not be read, `rollout_incomplete` for an
+    attributed line before every live build serves lines
+    (`label_scope.LINE_PER_ITEM_MIGRATION`) and for a line its run labels that read a
+    mirror before every live replica records item entries; 422 past
+    `kept_label_max_items`; 409 `kept_for_another` when its writer does not read
+    `stored`'s text and `items_gone` when its items are gone, each saying its keyword's
+    message."""
+    own = await _own_line(ctx)
+    if own.label is None:
+        return _left(ctx, stored)
+    if stored.item_set_id:
+        line = await _joined(ctx, own, stored, kept_for_another, items_gone)
+    else:
+        line = own
+    if not ctx.dry_run:
+        await record_items(ctx.org, cast(LabelSet, line.label))
+    return line
+
+
+async def _joined(
+    ctx: WriteContext, own: Line, stored: Line, kept_for_another: str, items_gone: str
+) -> Line:
+    """`own` joined with `stored`: one line over both item sets, settled as a memory write
+    that revises a row carrying `stored`'s items is (`with_revised_items`), its answer
+    saying how it was stored. A kept side stays kept for its holder unless the holder asks
+    for `labelled`, and the holder must be the writer. A write never joins text it cannot
+    read, kept for another holder or labelled with an item whose list does not admit its
+    writer, whom a kept join would let read it (409 `kept_for_another`, saying
+    `kept_for_another`). 503 when the stored set's items cannot be read; 409
+    `items_gone`, saying `items_gone`, when an erasure or a whole purge took one
+    (`whole_item_sets`), since no set holds both."""
+    held = stored.kept_person
+    if held and (
+        (own.kept_person and own.kept_person != held)
+        or ctx.auth is None
+        or not _held_by(ctx.auth, held)
+    ):
+        raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
+    try:
+        whole = await whole_item_sets(ctx.org, (stored.item_set_id,))
+    except Exception as e:  # any failure: a line whose items are unknown is not joined
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    if (stored_items := whole.get(stored.item_set_id)) is None:
+        # No set stores the items that are left beside the write's.
+        raise PreconditionFailedError(items_gone, reason="items_gone")
+    if not held and not await _caller_admitted(ctx.org, stored_items):
+        # Labelled text a list refuses its writer: a join kept for the writer would serve it.
+        raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
+    label = cast(LabelSet, own.label)
+    known = cast(Resolved, label.resolved)
+    # The stored text is one its writer reads, so the join is the writer's person's.
+    revising = RevisedRow(stored_items, bool(held), held, ctx.target)
+    person = known.person or _write_person(ctx, rules.ItemEvidence(), revising)
+    resolved = await _resolve(ctx, {*stored_items, *label.items}, person, ctx.requested, revising)
+    if resolved.kept_in is not None:
+        # A line stays on its task or run row: it is kept as a first write is, not in place
+        # of a revised row.
+        resolved = dataclasses.replace(resolved, kept_in=(ctx.target, person or ctx.user_id))
+    label = await _settled_label(ctx, label, resolved)
+    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+
+
+async def _own_line(ctx: WriteContext) -> Line:
+    """`line_label`'s outcome of the write itself, with no stored line."""
+    p = ctx.principal
+    if p is None:
+        return NO_LINE
+    try:
+        (read, own_run), token = await asyncio.gather(
+            _once(
+                ("run", ctx.org, run_reads.request_run(), p.family, False, True),
+                lambda: _run_reads(ctx, p, person_reads=False, items=True),
+            ),
+            _once(
+                ("token", ctx.org, p.token_id, ctx.audience, True),
+                lambda: _token_reads(ctx, p, items=True),
+            ),
+        )
+        found = await item_evidence(ctx, read, token)
+        if not found.recorded and (token.mirror_reads or (own_run and read.mirror_reads)):
+            # Until every live replica records item entries a mirror read may have none: a
+            # line its run labels waits for them, as a memory write does (`rules.compute`).
+            if p.rule == "bot" or await _labels_person_writes(ctx):
+                raise machines.rollout_refusal()
+    except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    if found.truncated:
+        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+    resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
+    if resolved.outcome == "none":
+        return NO_LINE
+    if resolved.outcome != "refused":
+        await machines.require_fleet_cached(label_scope.LINE_PER_ITEM_MIGRATION)
+    label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
+    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+
+
+def _left(ctx: WriteContext, stored: Line) -> Line:
+    """`stored`, which a write that drew on no item keeps for the text it writes, with how
+    its answer describes it: stored for the readers its items admit; kept in the writer's
+    own scope, or withheld for its writer identity (a line keeps no reason: a kept one
+    answers the general one); or kept for another identity, which it does not name.
+    Nothing for no line, or with auth off."""
+    held = stored.kept_person
+    if not stored.item_set_id or ctx.auth is None:
+        return dataclasses.replace(stored, label=None, left=None)
+    if not held:
+        left = Withheld(
+            reason="derived_from_mirror",
+            message=WITHHELD_MESSAGES[("labelled", "derived_from_mirror")],
+        )
+    elif not _held_by(ctx.auth, held):
+        left = Withheld(reason="derived_from_mirror", message=LINE_HELD_MESSAGE)
+    elif run_reads.person_read_as(ctx.auth).lower() == held:
+        left = Withheld(
+            reason="derived_from_mirror",
+            message=WITHHELD_MESSAGES[("kept", "derived_from_mirror")],
+            kept_in=KeptIn(namespace=ctx.target, user_id=held),
+        )
+    else:
+        left = Withheld(
+            reason="per_item_label_too_wide",
+            message=WITHHELD_MESSAGES[("withheld", "per_item_label_too_wide")],
+            kept_in=KeptIn(namespace=ctx.target, user_id=ctx.user_id),
+        )
+    return dataclasses.replace(stored, label=None, left=left)
+
+
+def _line_holder(ctx: WriteContext, resolved: Resolved) -> str:
+    """The one identity that reads the text of a line settled as `resolved`: its person
+    when kept, its writer identity when withheld, '' when labelled."""
+    if resolved.outcome == "kept":
+        return resolved.person
+    return _writer_identity(ctx) if resolved.outcome == "withheld" else ""
+
+
+def holds_line(kept_person: str) -> bool:
+    """Whether the bound request reads the text of a line kept for `kept_person`: a line
+    kept for no one, the request's person (lower-cased, as a kept line stores it) or its
+    writer identity, and every request with auth off."""
+    if not kept_person or not settings.auth_actually_required():
+        return True
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    return auth is not None and _held_by(auth, kept_person)
+
+
+def _held_by(auth: AuthInfo, kept_person: str) -> bool:
+    """Whether `auth` is the holder of a line kept for `kept_person`: its person or its
+    writer identity."""
+    if run_reads.person_read_as(auth).lower() == kept_person:
+        return True
+    writer = run_reads.writer_key(run_reads.principal(auth), auth)
+    return writer.removeprefix(WRITER_KEY_PREFIX) == kept_person
+
+
 async def revised_row(org: str, row: Any) -> RevisedRow:
     """The row a write revises, as its outcome reads it: the items its label set carries,
     whether its label holds a kept entry and that entry's person, and its target. A row
@@ -1267,10 +1493,7 @@ async def _evidence(
     read once for every entry of the call. An ingest op's implicit `labels: []` stands only
     when neither the request's run nor its token's run recorded a read; otherwise those
     reads label the write."""
-    person_reads = p.rule == "person" and await _once(
-        ("person_writes", ctx.org, ctx.target),
-        lambda: namespace_labels.label_person_writes(ctx.org, ctx.target),
-    )
+    person_reads = p.rule == "person" and await _labels_person_writes(ctx)
     # A person's run labels a write only where the target labels people's writes; an op
     # that stores content reads it for the items it read wherever it writes.
     labels_run = p.rule == "bot" or person_reads
@@ -1341,6 +1564,14 @@ async def _evidence(
     facts = await target_facts(ctx, names, person_reads=person_reads)
     found = await item_evidence(ctx, raw, tok, cit) if items else rules.ItemEvidence()
     return ev, facts, dataclasses.replace(found, cited=await _cited_items(ctx.org, rows))
+
+
+async def _labels_person_writes(ctx: WriteContext) -> bool:
+    """Whether the write's target labels people's writes, read once per call."""
+    return await _once(
+        ("person_writes", ctx.org, ctx.target),
+        lambda: namespace_labels.label_person_writes(ctx.org, ctx.target),
+    )
 
 
 async def _run_reads(
@@ -1631,19 +1862,20 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
     caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's, its
     `WriteContext`, under its writer rules. A copy rule's copy is its owner's, the person on
     whose standing the rule runs (their subject): it is labelled as that person's
-    `memory.copy_to` would be. A writer with no principal behind it, a context with none
-    bound or an empty subject, labels the copy as a bot's, which names the source. Either
-    way the target's facts are read as the writer's `memory.set` reads them. A person's own
-    reach stands in for what it reads where the target does not label people's writes, so
-    the source namespace itself stays out of a person's copy there; every other copy passes
-    it on as a read of it does (`run_reads.served_entries`). What a reader of the row needs
-    beside it always travels: the source's default label and everything `src` carries
-    (`evidence_of`). Raises 422 `label_too_wide` or `derived_from_mirror` for a label that
-    cannot be stored, `derived_from_mirror` too for a row whose label carries items, which a
-    copy does not carry; 503 `derivation_pending` when the label state cannot be read, and
-    503 `rollout_incomplete` until every build stores what the label needs. The writer rule
-    and kind go on the call's ledger row, as `label_for_write` puts them. With auth off the
-    one user reads every namespace, so no copy is labelled, as no write is."""
+    `memory.copy_to` would be. A copy with no principal behind its writer, a context with
+    none bound or an empty subject, is derived from `src` as a derivation leg's row is
+    (`derive_label`), which names the source. Either way the target's facts are read as
+    the writer's `memory.set` reads them. A person's own reach stands in for what it reads
+    where the target does not label people's writes, so the source namespace itself stays
+    out of a person's copy there; every other copy passes it on as a read of it does
+    (`run_reads.served_entries`). What a reader of the row needs beside it always travels:
+    the source's default label and everything `src` carries (`evidence_of`). Raises 422
+    `label_too_wide` or `derived_from_mirror` for a label that cannot be stored,
+    `derived_from_mirror` too for a row whose label carries items, which a copy does not
+    carry; 503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. The writer rule and
+    kind go on the call's ledger row, as `label_for_write` puts them. With auth off the one
+    user reads every namespace, so no copy is labelled, as no write is."""
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
     p: Principal | None = None
@@ -1662,7 +1894,9 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
             delegator="",
         )
         person = writer
-    by_person = p is not None and p.rule == "person"
+    if p is None:
+        return await derive_label(org, target, (src,))
+    by_person = p.rule == "person"
     source = naming.target_of(str(src.namespace))
     if (await revised_row(org, src)).items:
         raise DerivedFromMirrorError(UNCARRIED_ITEMS_TEXT, namespaces=())
@@ -1681,11 +1915,59 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
     out = rules.compute(
         Evidence(derived_from=items, derived_from_given=True),
         facts,
-        "bot" if p is None else p.rule,
-        "workload" if p is None else p.kind,
+        p.rule,
+        p.kind,
         max_namespaces=limit,
-        family="" if p is None else p.family,
+        family=p.family,
     )
+    return await _stored(out, limit)
+
+
+async def derive_label(org: str, target: str, sources: Sequence[SourceRef]) -> LabelSet:
+    """The label of a row a derivation leg writes into `target` from the stored rows
+    `sources` (document heads, memory rows), under the removal rules that hold for `target`
+    now: the one label computation every worker-side leg reaches
+    (`server.workers.derivation_census.DERIVATION_LEGS`). A leg answers no request, so it
+    has no run, token or item evidence: each source passes on the entries of its namespace
+    with its default label's, and everything it carries (`evidence_of`), as a bot's write
+    citing it would. A removal a source carries, lapsed or not, stays in the label or in
+    its removals. Raises 422 `derived_from_mirror` for a source in an access mirror or one
+    whose label carries items, which a derived row does not carry, and `label_too_wide`;
+    503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. Within a request,
+    the writer rule and kind go on its ledger row. With auth off the one user reads every
+    namespace, so no derived row is labelled, as no write is."""
+    if not settings.auth_actually_required():
+        return LabelSet((), (), "person", "person")
+    revised = await asyncio.gather(*(revised_row(org, src) for src in sources))
+    if any(r.items for r in revised):
+        raise DerivedFromMirrorError(UNCARRIED_ITEMS_TEXT, namespaces=())
+    homes = sorted({r.home for r in revised})
+    try:
+        known = await run_reads.label_state(org, homes)
+        served = {entry_text(e) for e in run_reads.served_entries(known, homes)}
+        evidence = tuple(sorted(served.union(*map(evidence_of, sources))))
+        names = {entry_namespace(e) for e in evidence if not is_person_entry(e)}
+        facts = await _target_facts(org, target, names, "", person_reads=False)
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    limit = int(settings.write_label_max_namespaces)
+    out = rules.compute(
+        Evidence(derived_from=evidence, derived_from_given=True),
+        facts,
+        "bot",
+        "workload",
+        max_namespaces=limit,
+        family="",
+    )
+    return await _stored(out, limit)
+
+
+async def _stored(out: LabelSet | Refusal, limit: int) -> LabelSet:
+    """A copy's or a derived row's computed label, once it can be stored: the 422 its
+    refusal answers, or 503 `rollout_incomplete` until every live build stores a label
+    that names a namespace or serves one that drops one. Its writer rule and kind go on
+    the call's ledger row."""
     if isinstance(out, Refusal):
         raise _refused(out, limit)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (
@@ -1957,6 +2239,38 @@ async def item_set_for(org: str, items: Collection[label_scope.ItemRef]) -> int:
     except Exception as e:  # any failure: a set of unknown id names no row, the caller retries
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     return set_id
+
+
+async def whole_item_sets(org: str, ids: Iterable[int]) -> dict[int, tuple[ItemRef, ...]]:
+    """Those of `ids`, the item sets of task and run lines, that hold every item they were
+    stored with, each with its items, sorted. A line keeps no count of its items, as a
+    label set does (`namespace_labels.as_counted`), so a set is whole when its items give
+    its id at the first generation no whole purge had retired when it was stored
+    (`item_set_for`); a retired generation stays retired. A set holding no item or the
+    retired marker is left out, and so is one an erasure of a mirror cut short, whose
+    items give another id. A set whose items give its id at once costs no read; the rest
+    read the sets their items would be stored under, one round per generation, through
+    the request's item sets (`namespace_labels.item_sets`). Raises what a read raises."""
+    sets = await namespace_labels.item_sets(org, ids)
+    whole: dict[int, tuple[ItemRef, ...]] = {}
+    pending = {
+        i: items for i, items in sets.items() if items and label_scope.RETIRED_ITEM not in items
+    }
+    generation = 0
+    while pending:
+        at = {i: label_scope.item_set_id(items, generation) for i, items in pending.items()}
+        whole.update((i, pending.pop(i)) for i, stored_as in at.items() if stored_as == i)
+        if not pending:
+            break
+        # Another id at this generation: the set was stored past it only if it is retired.
+        earlier = await namespace_labels.item_sets(org, (at[i] for i in pending))
+        pending = {
+            i: items
+            for i, items in pending.items()
+            if label_scope.RETIRED_ITEM in earlier.get(at[i], ())
+        }
+        generation += 1
+    return whole
 
 
 async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:

@@ -549,6 +549,12 @@ that names a namespace an org-wide read hides from it, a restricted namespace wi
 grant and claim or a repository its reach does not cover, answers 404
 `NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
 ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
+When no named namespace is hidden for sure but the check of one could not be verified
+because a read it needed failed, a repository's check included, the erasure answers 403
+`AUTH_INSUFFICIENT` with `retryable: true`, starts nothing and counts as the server's
+failure. A repository registry or a repository's cached grant map that could not be read
+answers 503 `BACKEND_UNAVAILABLE` instead, once no name is refused for sure or left
+unverified.
 
 Over MCP `erasure.request` serves the `session` scope only. A call there with `scope_type`
 `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP` after the op's
@@ -843,10 +849,10 @@ flowchart TD
   writer also wrote a version of, by revising, pinning or deleting it, is not removed:
   no other writer's version is deleted, and `memory_principals.scrub` rewrites the
   user's name on it as on any memory another principal revised. The step waits for the
-  mutations that delete a record's history, which carry its tag, up to
-  `LOOM_ERASURE_MUTATION_WAIT_S` each. While another writer's mutation runs on those
-  tables the step sends none of its own and fails, and the saga runs it again without
-  counting the attempt. The census counts the rows left of the records the user alone
+  mutations that delete a record's history, which carry its tag, and for any other
+  writer's mutation on those tables, behind which it sends none of its own, up to
+  `LOOM_ERASURE_MUTATION_WAIT_S` in all. A run that outlasts the wait fails, and the
+  attempt counts. The census counts the rows left of the records the user alone
   wrote (`proven_query:<table>`, and under the Postgres authority
   `proven_query:pg:<table>`), from the same read of both stores the step makes, so a
   record either store shows another writer's version of is counted in neither. Another
@@ -1457,8 +1463,6 @@ its last run ended with: a step that run opened again and did not finish is not 
 them. A person must then escalate. An attempt that found a namespace's credit-retraction
 claim held by another erasure's step is not counted; one that found it held by a credit
 retraction is.
-An attempt whose `memory.proven_query_by_actor` step waited for another writer's mutation
-on the tables it deletes from is not counted either: that mutation ends without the saga.
 With ClickHouse alone, an attempt whose `memory.refusals` drain met a write fence left to
 expire is not counted either: that fence expires within one lease TTL, about 142 s at the
 defaults, and the next run takes it over. The server log's

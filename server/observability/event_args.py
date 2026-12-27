@@ -1321,6 +1321,14 @@ def request_work_columns(work: Any) -> dict[str, str]:
     return out
 
 
+def mcp_request_columns(owner: Any) -> dict[str, str]:
+    """`mcp_revision`, the MCP revision the request spoke (a built revision or `other`),
+    and `mcp_client_version`, a stateless client's version, from the HTTP request's owner
+    bag (`request_work.note_mcp_request`); each absent when there is none."""
+    names = ("mcp_revision", "mcp_client_version")
+    return {n: v for n in names if isinstance(v := getattr(owner, n, ""), str) and v}
+
+
 def _answer_fact_columns(work: Any) -> dict[str, str]:
     """An assistant answer's facts (`RequestWork.answer_facts`), each `out_<key>`: a key
     that is an identifier with a string value that is not empty, cut at `_MAX_MAP_CHARS`,
@@ -1702,6 +1710,8 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
 SERVED_LISTS: dict[str, tuple[str, ...]] = {
     **ASSISTANT_FOUND_FIELD,
     "memory.search": ("results", "taken_up_results"),
+    # A decision's versions are items beside its rows: the reply budget cuts both.
+    "memory.history": ("rows", "decision_versions"),
     "knowledge.search": ("results", "live.results"),
     "knowledge.get": ("items",),
     "namespace.worklist": ("items", "entries"),
@@ -1758,7 +1768,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
-    "memory.list": {"degraded": _DEGRADED, "private_entries": _PRIVATE},
+    "memory.list": {"applied": _APPLIED, "degraded": _DEGRADED, "private_entries": _PRIVATE},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",

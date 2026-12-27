@@ -1852,6 +1852,9 @@ class HistoryGuard:
     # The (memory_id, version) of each revision the retention window has removed
     # (`aged_out`): an earlier life of a key whose current life the window keeps.
     aged: frozenset[tuple[str, int]] = frozenset()
+    # Per key with a head, when its current life began: the head's `created_at`, which
+    # every version of that life carries.
+    life_began: Mapping[KeyId, datetime] = field(default_factory=dict)
 
     def _key(self, r: HistoryVersion) -> KeyId:
         return (r.agent, r.user_id, r.session_id, self.memory_key)
@@ -1890,7 +1893,8 @@ async def history_guard(
     """The guards of a read by exact version, for the versions `memory.history` lists:
     the erasure fence and the head check per key (`head_verdict`, the test a read by
     key applies), the retention window per version (`aged_out`, likewise), the newest
-    anonymized version, and the refusal probe on each text that would be returned."""
+    anonymized version, the refusal probe on each text that would be returned, and when
+    each key's current life began."""
     if not rows:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
     now = utc_now()
@@ -1919,7 +1923,8 @@ async def history_guard(
         for key, bound in bounds.items()
         if bound.anonymized_through is not None
     }
-    guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged)
+    began = {key: as_aware_utc(head.created_at) for key, head in heads.items()}
+    guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged, began)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}
@@ -1931,24 +1936,26 @@ async def history_guard(
                 continue
             retained = last_delete is not None and r.version <= last_delete
             groups.setdefault((r.user_id, retained), []).append(r)
-    ch = get_client()
     refused: set[tuple[str, int]] = set()
-
-    async def matches(user_id: str, erasure_only: bool, members: list[HistoryVersion]) -> bool:
-        return await refusal_store.refused_values(
-            ch,
-            (org, namespace, user_id),
-            [read_memory_value(r.value) for r in members],
-            erasure_only=erasure_only,
-        )
-
     for (user_id, erasure_only), members in groups.items():
-        if not await matches(user_id, erasure_only, members):
-            continue
-        for r in members:
-            if len(members) == 1 or await matches(user_id, erasure_only, [r]):
-                refused.add((r.memory_id, r.version))
+        values = [read_memory_value(r.value) for r in members]
+        for i in await refused_texts(org, namespace, user_id, values, erasure_only=erasure_only):
+            refused.add((members[i].memory_id, members[i].version))
     return replace(guard, refused_rows=frozenset(refused))
+
+
+async def refused_texts(
+    org: str, namespace: str, user_id: str, values: Sequence[Any], *, erasure_only: bool
+) -> set[int]:
+    """The positions of `values` that the refusal policy of the user's scope matches, each
+    value its own probe and every probe matched in one batch (`refusal_store.refused_each`).
+    `erasure_only` matches only what an erasure refused."""
+    if not values:
+        return set()
+    matched = await refusal_store.refused_each(
+        get_client(), (org, namespace, user_id), values, erasure_only=erasure_only
+    )
+    return {at for at, hit in enumerate(matched) if hit}
 
 
 # -- shared copies ------------------------------------------------------------------

@@ -80,7 +80,10 @@ async def _push_app(
     monkeypatch.setattr(notion, "workspace_id", AsyncMock(return_value="workspace"))
     monkeypatch.setattr(linear, "organization_id", AsyncMock(return_value="organization"))
 
-    async def probe(kind: str, config: dict[str, Any], credential: str, *, items: Any = None):
+    async def probe(
+        kind: str, config: dict[str, Any], credential: str, *, items: Any = None, **_options: Any
+    ):
+        # `_options`: what else a handler hands the probe (`source_probes.probe`).
         return source_probes.Probe(documents=0, items=items or [])
 
     monkeypatch.setattr(source_probes, "probe", probe)

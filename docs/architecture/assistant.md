@@ -347,11 +347,13 @@ JSON, and a search result's text, on a provider that takes search results, as it
 quote is compared as written and, when it reads as the body of a JSON string, as the text
 it encodes (a line break it copied as `\n` is a line break); either form verifies. The
 first such item holding the quote gives the citation its fields, and a quote held only by
-a hit of another source or section verifies nothing. A quote over 2,000 characters is no
-quote: its marker is then no citation, or one of a source the answer did not read.
-`quote` on the citation is the quote as written; a citation a provider citation span
-verified carries the read text the span cites instead ([support](#support)). Each check
-ends with one reason:
+a hit of another source or section verifies nothing. A quote over 2,000 characters, or one
+holding a double quote, is no quote, and its marker no citation: a document's source or
+section never runs on into the `| "` that opens a quote. `quote` on the citation is the
+quote as written, and on a verified one the form the item's text holds, so a quote copied
+as `\n` that verified as a line break carries the line break; a citation a provider
+citation span verified carries the read text the span cites instead ([support](#support)).
+Each check ends with one reason:
 
 | Reason                                                                | When                                                           |
 | --------------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -517,7 +519,9 @@ every read the answer made that holds the cited version
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
   (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
-  `memory.get` row names them.
+  `memory.get` row names them. Each comes from the read that names them most fully: the
+  first with the reader's address of them, else the first with their basis, which a
+  `memory.get` projected to some `fields` leaves out.
 - `version`: the memory version, as a decimal string.
 - `line`: the one line every client shows.
 
@@ -538,19 +542,21 @@ opens the recording at its start.
 The line reads:
 
 ```text
-Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)
+Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)
 ```
 
-A part the reads did not give is left out with its words. The speaker shows as the
-source labels them, in double quotes, since no read says which person a speaker is. A
-decision maker or owner shows in double quotes unless it resolved to a person, and with
-`(unconfirmed)` when its basis is `field` or `asserted`: a lead no person confirmed.
+A part the reads did not give is left out with its words. The source title shows in
+double quotes, so none of its words reads as a part of the line, such as a title
+`Q3 plan, decided by Ana Diaz` as a decision maker. The speaker shows as the source labels
+them, in double quotes, since no read says which person a speaker is. A decision maker or
+owner shows in double quotes unless it resolved to a person, and with `(unconfirmed)` when
+its basis is `field` or `asserted`: a lead no person confirmed.
 
 The `speaker`, `decision_maker`, `owner` and `source_title` fields hold their text on one
 line. The line folds each to NFKC and turns every double quote look-alike, every run of
 single quote marks, every semicolon and every combining mark on no letter into a space,
-so a name cannot close its quotes, and neither a name nor a title can open quotes or a
-part of its own, such as `; decided by`; the exact sets are in
+so neither a name nor a title can close its quotes, open quotes of its own or open a part
+with a semicolon, such as `; decided by`; the exact sets are in
 `server/assistant/domain/decision_citations.py`. A single quote alone stays, as in
 O'Brien, and the line cuts each to 80 characters.
 
@@ -802,22 +808,24 @@ call, whose `live` the model is not offered: `true` sends `live: true`, so the s
 reads the asker's connected sources and the search operations of the live sources, and
 `false` sends `live: false`; unset, a search keeps its own default and reads none.
 
-Each call of a request counts as one tool call against `assistant_max_tool_calls`, so one
-request cannot fan out past the answer's budget, and the [wrap-up](#wrap-up) share counts
-each of them too: a request whose calls would take the tool calls past it is refused with
-the rest of its turn, and the wrap-up follows. A cut live result's `next` names a read
-of the next page of the call's stored result (`handle`, `offset`, `limit` and `format`,
-which `live.query` takes and no other op does); that read holds no calls and counts as
-one. The model sends a `next` back as it came, so `live.query` offers it `calls` alone,
-each call an approved operation's (its `op`, required, and `params`) with the call's own
-options, and no `source`, `sql` or `promql`. Where the set runs ad hoc SQL, a call may
-instead be an ad hoc SQL statement's (its `source` and `sql`), and only `promql` is left
-out. A call's own `cut.next` can carry an input no offered call does, such as a capped
-reduction's wider plan (`handle` and `reduce`) or the `audience` of a page read under one;
-the host records each `next` a result names, those of its calls included, and sends one
-the model sends back with every argument it carries. An input of `live.query` sent as
-null is left out, so a null `handle` beside calls is no page read. A request that is no
-[repeat](#repeats) is checked before it is sent, in this order:
+Each call of a request counts as one tool call against `assistant_max_tool_calls`, as
+`live.query`'s description tells the model, so one request cannot fan out past the
+answer's budget, and the [wrap-up](#wrap-up) share counts each of them too: a request
+whose calls would take the tool calls past it is refused with the rest of its turn, and
+the wrap-up follows. The share is below the budget, so this refuses a request before its
+calls could pass the budget. A cut live result's `next` names a read of the next page of
+the call's stored result (`handle`, `offset`, `limit` and `format`, which `live.query`
+takes and no other op does); that read holds no calls and counts as one. The model sends a
+`next` back as it came, so `live.query` offers it `calls` alone, each call an approved
+operation's (its `op`, required, and `params`) with the call's own options, and no
+`source`, `sql` or `promql`. Where the set runs ad hoc SQL, a call may instead be an ad
+hoc SQL statement's (its `source` and `sql`), and only `promql` is left out. A call's own
+`cut.next` can carry an input no offered call does, such as a capped reduction's wider
+plan (`handle` and `reduce`) or the `audience` of a page read under one; the host records
+each `next` a result names, those of its calls included, and sends one the model sends
+back with every argument it carries. An input of `live.query` sent as null is left out, so
+a null `handle` beside calls is no page read. A request that is no [repeat](#repeats) is
+checked before it is sent, in this order:
 
 | Check                                                                    | A failure                                                                       |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
@@ -826,7 +834,7 @@ null is left out, so a null `handle` beside calls is no page read. A request tha
 | A call names neither an operation nor a live source                      | Shown to the model: `each live call names an op`                                |
 | A call's operation or live source belongs to a namespace outside the set | The answer ends, `namespace_not_in_set`, naming only the set                    |
 | It holds calls and a page input, or neither calls nor a `handle`         | Shown to the model: `send calls, or a cut result's next arguments as they came` |
-| Its calls would pass the tool budget                                     | Shown to the model: `the answer has N tool calls left`                          |
+| Its calls would pass the tool budget                                     | The answer ends, `tool_budget`; the wrap-up refuses such a request first        |
 | It holds more calls than `live_query_max_calls`                          | Shown to the model: `a live request holds at most N calls`                      |
 | Less than a second is left before the answer's wrap-up threshold         | Shown to the model: `no time is left for a live operation`                      |
 
@@ -844,11 +852,11 @@ refuse it for the `deadline_ms` the host sets. An address that does not parse as
 `<namespace>/<live source>/<operation>` names no namespace, so it is sent on, and the live
 plane answers that call `not_found` with the operations it may have meant.
 
-A refusal the host makes before sending is a [recoverable result](#recoverable-results)
-with the codes above (`TOOL_BUDGET`, `TOO_MANY_CALLS` and `NO_TIME_LEFT` for the last
-three), and counts as one tool call: the calls left that the budget refusal names are
-those after it. As a refusal of the op does, it holds the key of its arguments as sent, so
-the same request again is a repeat and its correction is checked. A request that runs
+A refusal the host shows the model before sending is a
+[recoverable result](#recoverable-results) with the codes above (`TOO_MANY_CALLS` and
+`NO_TIME_LEFT` for the last two), and counts as one tool call. As a refusal of the op
+does, it holds the key of its arguments as sent, so the same request again is a repeat
+and its correction is checked. A request that runs
 calls is sent with `deadline_ms`, the smaller of `live_query_deadline_s` and the time left
 before the answer's wrap-up threshold, `assistant_wrap_up_share` of
 `assistant_answer_ttl_s`, past which the answer is asked to finish ([wrap-up](#wrap-up)),
@@ -1793,8 +1801,9 @@ first match wins:
    `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
    `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
    candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
-   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
-   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   namespaces a `taken_up` search reads included; `memory.history`, its rows and a
+   decision's versions; `knowledge.search`, its live sources' hits included; a
+   `knowledge.get` of several documents (those found); `namespace.worklist`, the
    rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
    reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
    flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its
@@ -2538,9 +2547,9 @@ offline stand-in), its family differs from the assistant model's, and
 passes the trust thresholds. A family is read from the model's bare name, after a route
 prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a name starting
 with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or `chatgpt`, and
-otherwise the provider the model runs on. Two families served under one provider count as
-different only when one of the bare names starts so: two other models on `bedrock` read as
-one family. While the sample rate is above 0 and the judge is not ready, Health shows
+otherwise the provider the model runs on. Two models served under one provider read as
+different families only when one of their bare names starts with one of those prefixes:
+two other models on `bedrock` read as one family. While the sample rate is above 0 and the judge is not ready, Health shows
 `answer_judge_unready` with the reason and its fix. The `answer_judge` block of
 `/v1/health` gives whether the judge is on and ready, the reason, the fingerprint in
 force, the sample rate and this process's queue and counts. `loom.answer_judge.judgments`

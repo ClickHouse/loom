@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import chain
 from typing import Any, Final
 
 from pydantic import TypeAdapter, ValidationError
@@ -118,14 +117,14 @@ class Pool:
     those a memory, document or code citation is matched against (`reads`,
     `_with_parts`), each call and composite part a live citation may name with its
     receipt (`live`, `live_cites.citable_calls`), and the folded text of each item a
-    quote was checked against, by whether it was read as a live call, whose text holds
-    its page reads too, and the item's id, which no other item takes while the pool holds
-    them all."""
+    quote was checked against, by the item's id, which no other item takes while the pool
+    holds them all. A live call or part is never an item of a read, so a call's text,
+    which holds its page reads too, is never taken for a read's."""
 
     receipts: Sequence[Receipt]
     reads: Sequence[Receipt]
     live: Sequence[tuple[Receipt, dict[str, Any]]]
-    folded: dict[tuple[bool, int], str] = field(default_factory=dict)
+    folded: dict[int, str] = field(default_factory=dict)
 
     @classmethod
     def of(cls, receipts: Sequence[Receipt]) -> Pool:
@@ -193,12 +192,22 @@ def _doc_node(citation: Citation, node: dict[str, Any], result: dict[str, Any]) 
 
 
 def _section_held(citation: Citation, node: dict[str, Any]) -> bool:
-    """Whether `node` returned the section `citation` names; always, for one that names
-    none."""
-    section = node.get("section", node.get("heading_path", ""))
+    """Whether `node` returned the section `citation` names, as its own or as one of its
+    `passages` (an earlier revision's read); always, for one that names none."""
+    if not citation.section:
+        return True
+    passages = node.get("passages")
+    held = [node, *(passages if isinstance(passages, list) else ())]
+    return any(isinstance(n, dict) and _section(n) == citation.section for n in held)
+
+
+def _section(node: dict[str, Any]) -> tuple[str, ...]:
+    """The headings of the section `node` returned: its `section`, `heading_path` or, for
+    a passage, `section_path`; () for none."""
+    section = node.get("section", node.get("heading_path", node.get("section_path", "")))
     if isinstance(section, list):
         section = " > ".join(map(str, section))
-    return not citation.section or section_path(str(section)) == citation.section
+    return section_path(str(section))
 
 
 def _search_hits(
@@ -315,12 +324,14 @@ def _candidates(citation: Citation, receipt: Receipt) -> Iterator[tuple[dict[str
 class Match:
     """What a citation matched: the failure that leaves it unverified (None once it
     verified), the receipt and the item of it that verified it (the item holding its
-    quote, when it has one), and a verified help citation's page and section anchor."""
+    quote, when it has one), a verified help citation's page and section anchor, and a
+    verified quote in the form the item's text holds (`quotes.held_form`)."""
 
     failure: Failure | None
     receipt: Receipt | None = None
     node: dict[str, Any] | None = None
     help: tuple[str, str] | None = None
+    quote: str = ""
 
 
 def _live_call(
@@ -360,9 +371,10 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
     answer and of its composite parts (`Pool.reads`), read only as far as the first such
     item for a citation without a quote. A quote, as written or as the text it encodes
     (`quotes.quote_forms`), must be in the text of the item it is checked against (the
-    rows a live call or part read), and the first item holding it is the one matched;
-    with `require_quotes` a doc, memory or live citation without one fails. The pool
-    keeps each item's folded text across the citations of one check (`Pool.folded`)."""
+    rows a live call or part read), and the first item holding it is the one matched,
+    with the quote in the form that text holds (`quotes.held_form`); with
+    `require_quotes` a doc, memory or live citation without one fails. The pool keeps
+    each item's folded text across the citations of one check (`Pool.folded`)."""
     if citation.kind == "help":
         source = _help(citation, pool.receipts)
         return Match(None, help=source) if source else Match("not_read")
@@ -370,36 +382,35 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
         bound, failure = _sql_match(citation, pool.receipts)
         return Match(failure) if bound is None else Match(None, bound, bound.result)
     text_of: Callable[[Mapping[str, Any]], str] = read_text
-    held: Iterator[tuple[Receipt, dict[str, Any]]]
-    live = citation.kind == "live"
-    if live:
+    items: Iterable[tuple[Receipt, dict[str, Any], bool]]
+    if citation.kind == "live":
         hit, failure = _live_call(citation, pool.live)
         if hit is None:
             return Match(failure)
-        held, text_of = iter([hit]), _live_text(pool.live)
+        items, text_of = [(*hit, True)], _live_text(pool.live)
     else:
-        candidates = ((r, node, ok) for r in pool.reads for node, ok in _candidates(citation, r))
-        named = next(candidates, None)
-        if named is None:
-            return Match("not_read")
-        held = ((r, node) for r, node, ok in chain([named], candidates) if ok)
-    first = next(held, None)
-    if first is None:
-        return Match("section_not_returned")
-    if not citation.quote:
-        if require_quotes and citation.kind in QUOTED_KINDS:
-            return Match("quote_required")
-        return Match(None, *first)
+        items = ((r, node, ok) for r in pool.reads for node, ok in _candidates(citation, r))
     wanted = quotes.quote_forms(citation.quote)
-    if not wanted:
-        return Match("quote_length")
-    for receipt, node in chain([first], held):
-        key = (live, id(node))
-        if key not in pool.folded:
-            pool.folded[key] = quotes.fold(text_of(node))
-        if quotes.quote_held(wanted, pool.folded[key]):
+    found: Failure = "not_read"
+    for receipt, node, held in items:
+        if not held:
+            # The source was read, though not the section it names.
+            if found == "not_read":
+                found = "section_not_returned"
+            continue
+        if not citation.quote:
+            if require_quotes and citation.kind in QUOTED_KINDS:
+                return Match("quote_required")
             return Match(None, receipt, node)
-    return Match("quote_not_found")
+        if not wanted:
+            return Match("quote_length")
+        folded = pool.folded.get(id(node))
+        if folded is None:
+            folded = pool.folded[id(node)] = quotes.fold(text_of(node))
+        if quotes.quote_held(wanted, folded):
+            return Match(None, receipt, node, quote=quotes.held_form(citation.quote, folded))
+        found = "quote_not_found"
+    return Match(found)
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -546,14 +557,15 @@ def _help(citation: Citation, receipts: Sequence[Receipt]) -> tuple[str, str] | 
     return (path, matches[0]) if len(matches) == 1 else None
 
 
-def _live_citation(citation: Citation, call: Mapping[str, Any]) -> AssistantCitation:
-    """A verified live citation: what the call it names answered, never its rows, and the
-    title of its operation the host gave the call when the answer offered it ('' for one
-    it did not, `live_cites.annotate`). An ad hoc statement's call (`generated`) names its
-    live source in `ref` and `namespace`, no operation, and the statement's digest as its
-    parameter digest. A composite part's operation is the composite's address and the
-    part's id, `<namespace>/composite/<name>#<part>`, and its parameter digest the
-    composite's approved digest (`composite_parts.row_calls`)."""
+def _live_citation(citation: Citation, call: Mapping[str, Any], quote: str) -> AssistantCitation:
+    """A verified live citation: its `quote` as the call's rows hold it, what the call it
+    names answered, never its rows, and the title of its operation the host gave the call
+    when the answer offered it ('' for one it did not, `live_cites.annotate`). An ad hoc
+    statement's call (`generated`) names its live source in `ref` and `namespace`, no
+    operation, and the statement's digest as its parameter digest. A composite part's
+    operation is the composite's address and the part's id,
+    `<namespace>/composite/<name>#<part>`, and its parameter digest the composite's
+    approved digest (`composite_parts.row_calls`)."""
     address, named = str(call.get("op") or ""), call.get("source")
     part = call.get("part")
     op = f"{address}#{part}" if isinstance(part, str) and part else address
@@ -570,7 +582,7 @@ def _live_citation(citation: Citation, call: Mapping[str, Any]) -> AssistantCita
         kind="live",
         text=citation.text,
         verified=True,
-        quote=citation.quote,
+        quote=quote,
         ref=op,
         namespace=namespace,
         operation=operation,
@@ -674,7 +686,7 @@ def _verified(
                 reason=REASON_TEXT[failure],
             )
         elif citation.kind == "live" and found.node is not None:
-            cited = _live_citation(citation, found.node)
+            cited = _live_citation(citation, found.node, found.quote)
         elif found.help is not None:
             path, anchor = found.help
             cited = AssistantCitation(
@@ -689,7 +701,7 @@ def _verified(
                 _memory_reads(citation, pool.reads, found.node) if citation.kind == "memory" else ()
             )
             fields = display_fields(receipt.op, found.node, receipt.result, args, reads)
-            quote = citation.quote
+            quote = found.quote
             if spanned is not None:
                 fields["snippet"] = _flat(spanned, SNIPPET_CHARS)
                 quote = _flat(spanned, quotes.QUOTE_MAX_CHARS)

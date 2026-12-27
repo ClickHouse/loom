@@ -138,6 +138,7 @@ class FakePg:
         actor: str,
         kinds: Any = None,
         exclude_kinds: Any = None,
+        admitted: Any = None,
     ) -> list[dict[str, Any]]:
         self.statements += 1
         todo = [
@@ -149,6 +150,10 @@ class FakePg:
         ]
         todo.sort(key=lambda r: (r["priority"], r["created_at"]))
         return [self._claimed(r, owner, lease_seconds, actor) for r in todo[:limit]]
+
+    async def todo_line_sets(self, org: str, inbox: str) -> list[int]:
+        # No fake task carries a line: a pull claims every task.
+        return []
 
     def _owned(self, row: dict[str, Any] | None, fence: int, agent: str) -> bool:
         return (
