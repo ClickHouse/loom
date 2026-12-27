@@ -2826,14 +2826,22 @@ async def test_a_repeated_current_limit_cannot_trigger_a_flag_or_retirement(
 
 @pytest.mark.parametrize("site", ["in production", "on node 2", "at station 1"])
 @pytest.mark.parametrize("delay", [1, 2])
+@pytest.mark.parametrize(
+    "current",
+    [
+        "changed from 4ms to 1ms {site}",
+        "is 1ms {site}, down from 4ms",
+        "is 1ms {site} instead of 4ms",
+    ],
+)
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_a_location_after_the_delay_keeps_the_service_in_scope(
-    row_env: NS, site: str, delay: int, reverse: bool
+    row_env: NS, site: str, delay: int, reverse: bool, current: str
 ) -> None:
     from server.memory.domain.conflicts import same_content_words
 
     prefix = f"The timeout is 1ms for billing {site}. For billing, the retry delay "
-    a = prefix + f"changed from 4ms to 1ms {site}."
+    a = prefix + current.format(site=site) + "."
     b = prefix + f"is {delay}ms {site}."
     if reverse:
         a, b = b, a

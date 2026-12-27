@@ -27,6 +27,10 @@ TRAIN = (
         "{site} for billing, the retry delay is 1ms.",
         "For billing, the retry delay {site} is 1ms.",
         "For billing, the retry delay is 1ms {site}.",
+        "For billing, the retry delay is 1ms {site}, previously 4ms.",
+        "The retry delay for billing is 1ms {site}, down from 4ms.",
+        "The retry delay is 1ms for billing {site} instead of 4ms.",
+        "The retry delay {site} is 1ms. It was 4ms. This applies to billing.",
         "For billing, the retry delay changed from 4ms to 1ms {site}.",
         "For billing, the retry delay was 4ms, now 1ms {site}.",
         "The retry delay {site} is 1ms. This applies to billing.",
@@ -39,6 +43,16 @@ def test_a_repeated_reading_has_one_target(site: str, again: str) -> None:
 
     note = f"The retry delay is 1ms for billing {site}. " + again.format(site=site)
     assert not multiple_targets(note)
+
+
+@pytest.mark.parametrize(
+    "other", ["4ms in staging", "4ms for shipping", "4ms at station 1", "4ms on node 2"]
+)
+def test_a_history_with_another_target_keeps_both(other: str) -> None:
+    from server.memory.domain.conflicts import multiple_targets
+
+    note = f"For billing, the retry delay is 1ms in production, down from {other}."
+    assert multiple_targets(note)
 
 
 def test_value_tokens_find_times_money_and_units() -> None:

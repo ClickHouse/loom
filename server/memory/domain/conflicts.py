@@ -594,6 +594,14 @@ def _stated_change(m: re.Match[str]) -> str:
 def _previous_value(claim: str, tail: re.Match[str]) -> str:
     """Only the old value can be omitted. A day or service after it can qualify the claim."""
     previous = tail["previous"]
+    # In “1ms in production, down from 4ms” compare the measurements
+    # before the site, but keep the site on the current claim.
+    if (
+        _MEASURED_VALUE.fullmatch(previous)
+        and (site := _SITE_WITH_SERVICE.search(claim))
+        and _same_measure_or_state(claim[: site.start()], previous)
+    ):
+        return previous
     if tail["was"] or tail["movement"]:
         if tail["movement"] and _current_place(claim):
             return previous if _unqualified_name(previous) else ""
@@ -713,8 +721,21 @@ def _distinct_sites(text: str) -> bool:
     return len(sites) > 1
 
 
+def _located_reading(sentence: str) -> str:
+    """Keep the current site when a measured aside follows it. An
+    earlier reading with its own service or site stays in the comparison."""
+    tail = _HISTORY_END.search(sentence)
+    if tail and _MEASURED_VALUE.fullmatch(tail["previous"]):
+        current, prior = _stated_values(sentence)
+        if prior == [tail["previous"]]:
+            return current.rstrip(".") + ("." if sentence.endswith(".") else "")
+    return sentence
+
+
 def multiple_targets(text: str) -> bool:
     """A decision about one reading or service cannot retire a whole record."""
+    if _CHANGE_WORD.search(text) and _QUALIFIER.search(text):
+        text = " ".join(_located_reading(sentence) for sentence in _READING_GAP.split(text))
     if _compound_site(text) or _distinct_sites(text):
         return True
     targets = set(_applied_targets(text))
