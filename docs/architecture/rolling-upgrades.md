@@ -213,6 +213,15 @@ in ClickHouse as before.
    the other as it is.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
+   The reconcile record (`reconcile` in `code_index_state`) holds in N-1 a capped map of the
+   paths its backfill refused (`unindexable`). N keeps them in `loom.code_ingest_refusals`
+   instead, and neither writes nor reads the map: N writes its record without the map at
+   once, an exception to this rule that is safe because N-1 reads a missing map as empty.
+   N-1 never reads the table. A path only N-1 refused is missing to N, which reads it once:
+   ingest refuses it again, the backfill owes it nothing and records the refusal, and N's
+   next reconciliation leaves the path out. N-1 reading N's record finds no map, so its
+   backfill reads those paths again, refuses them again and writes its map back, which N
+   ignores.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.

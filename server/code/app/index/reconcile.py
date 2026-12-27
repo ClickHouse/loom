@@ -83,6 +83,9 @@ class ReconcileResult:
     # narrowed since. Reported gone with the paths head no longer has, so the heal
     # tombstones them and never re-indexes what the rules exclude.
     dropped: list[str] = field(default_factory=list)
+    # The refusals the caller passed whose path the listed head tree no longer holds, that
+    # the scope excludes or that has a row: {path: blob}, for the caller to retire.
+    retired: dict[str, str] = field(default_factory=dict)
 
     @property
     def stale_count(self) -> int:
@@ -140,16 +143,17 @@ async def find_stale_paths(
     max_commits: int = 1000,
     concurrency: int = 8,
     in_scope: Callable[[str], bool] | None = None,
-    unindexable: Mapping[str, str] | None = None,
+    refusals: Mapping[str, str] | None = None,
 ) -> ReconcileResult:
     """Paths whose last full parse predates a change to the file at `head`.
 
-    With `in_scope`, also the paths at head the index has no row for (`missing`),
-    leaving out each path `unindexable` records at the same blob — a file an earlier
-    backfill read and ingest refused (binary, generated, no parser) stays out until
-    its bytes change — and the indexed paths `in_scope` refuses (`dropped`), which are
-    judged gone: the entry's rules, not the row, say what its namespace holds, so a row
-    an earlier build wrote under a wider profile does not keep its path settled."""
+    With `in_scope`, also the paths at head the index has no row for (`missing`), leaving
+    out each path `refusals` records at the same blob — a file an earlier backfill read and
+    ingest refused (a binary, a file of no language) stays out until its bytes change — and
+    the indexed paths `in_scope` refuses (`dropped`), which are judged gone: the entry's
+    rules, not the row, say what its namespace holds, so a row an earlier build wrote under
+    a wider profile does not keep its path settled. The refusals that no longer answer for a
+    path at head are `retired`."""
     if diff_files is None:
         from server.code.app.index.gitrepo import diff_files as _df
 
@@ -172,13 +176,18 @@ async def find_stale_paths(
     if in_scope is not None:
         indexed = {p for p, _c, _b in rows3}
         res.indexed = indexed
-        refused = unindexable or {}
+        refused = refusals or {}
         res.missing = {
             p: b
             for p, b in sorted(tree.items())
             if p not in indexed and refused.get(p) != b and in_scope(p)
         }
         res.dropped = sorted(p for p in indexed if not in_scope(p))
+        if res.tree_ok:
+            # A refusal of a path at head under another blob waits for the backfill.
+            res.retired = {
+                p: b for p, b in refused.items() if p not in tree or p in indexed or not in_scope(p)
+            }
     # -- diff walk for the rest (rows without a blob, or a head the mirror could not list)
     groups: dict[str, set[str]] = defaultdict(set)
     for path, commit, blob in rows3:
@@ -704,11 +713,11 @@ async def backfill_missing(
     heal_fn: Any = None,
     before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> tuple[HealResult | None, dict[str, str]]:
-    """Ingest up to `limit` of the `missing` paths at `head` through `heal`, and
-    return (the heal, {path: blob} of the attempted paths ingest indexed nothing for).
-    The caller keeps that map so the next measure leaves those files out until their
-    bytes change, instead of re-reading a binary every interval. `before_write` is passed to
-    `heal`."""
+    """Ingest up to `limit` of the `missing` paths at `head` through `heal`, and return (the
+    heal, {path: blob} of the attempted paths ingest indexed nothing for). The caller
+    records them in `code_ingest_refusals` so the next measure leaves those files out until
+    their bytes change, instead of re-reading a binary every interval. `before_write` is
+    passed to `heal`."""
     paths = list(missing)[: max(0, limit)]
     if not paths:
         return None, {}
@@ -723,7 +732,7 @@ async def backfill_missing(
     )
     tried = set(paths[: healed.attempted])
     # A path whose blob read answered missing is not a refusal: git lists it and its bytes
-    # are not there, so it stays owed (`blob_missing`) and the cache never records it.
+    # are not there, so it stays owed (`blob_missing`) and is never recorded as a refusal.
     unread = set(healed.no_source_paths)
     refused = {p: missing[p] for p in healed.skipped_paths if p in tried and p not in unread}
     return healed, refused

@@ -154,6 +154,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.code_gh_items",
             "loom.code_hook_events",
             "loom.code_index_state",
+            "loom.code_ingest_refusals",
             "loom.code_paths_batches",
             "loom.code_paths_parts",
             "loom.code_pr_decision_reads",
