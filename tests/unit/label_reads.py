@@ -10,7 +10,11 @@ dict by its values). A string imported from another module counts for the tables
 itself, never for those of the names it holds, so an imported tuple of statement names
 reads nothing. A module-level constant built of calls that each name a table
 (`table="loom.documents"`) reads each one, as the statements its functions build from it
-do. A function also reads the tables of each statement builder it calls (a function
+do. A function reads a field of a parameter annotated with a bare class name of its
+module (`copy: Copy`, `copy.dead_keys`) as the strings each module-level instance
+(`FACTS = Copy(dead_keys=...)`) gives that field by keyword; a field given by a name or by
+position, or a parameter annotated otherwise (`Copy | None`, `mod.Copy`, `"Copy"`), is not
+followed. A function also reads the tables of each statement builder it calls (a function
 `analyse` is told builds a statement around the condition its caller hands it), so a
 caller that hands a builder the plain namespace term is a read without the condition. A
 function is guarded when it calls a `label_scope` condition (`where`, `where_pg`, `terms`,
@@ -88,6 +92,7 @@ class Function:
     method: bool  # defined in a class body: no plain or module call names it
     texts: list[str] = field(default_factory=list)
     names: set[str] = field(default_factory=set)  # module-level names it loads
+    typed: dict[str, str] = field(default_factory=dict)  # parameter -> its annotated class
     calls: set[tuple[str, str]] = field(default_factory=set)  # (module or "", function)
     direct: bool = False  # calls a label_scope condition or a labelled org scope
     fills: bool = False  # calls `fill` or `filled`, which `analyse` judges by their places
@@ -108,6 +113,8 @@ class Module:
     path: str
     tree: ast.Module
     constants: dict[str, str] = field(default_factory=dict)  # name -> its text
+    # (class, field) -> the text each module-level instance of the class gives the field
+    fields: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     imported: dict[str, tuple[str, str]] = field(default_factory=dict)  # alias -> (module, name)
     modules: dict[str, str] = field(default_factory=dict)  # alias -> module
     functions: list[Function] = field(default_factory=list)
@@ -203,6 +210,11 @@ def parse(name: str, path: str, source: str) -> Module:
             for target in targets:
                 if isinstance(target, ast.Name) and text is not None:
                     module.constants[target.id] = text
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+                for k in value.keywords:
+                    given = _text(k.value) or _listed(k.value) or " ".join(_strings(k.value))
+                    if k.arg is not None and given:
+                        module.fields.setdefault((value.func.id, k.arg), []).append(given)
 
     def visit(node: ast.AST, fn: Function | None) -> None:
         skip = _docstring(node)
@@ -211,6 +223,7 @@ def parse(name: str, path: str, source: str) -> Module:
                 continue
             if isinstance(child, _SCOPES):
                 inner = Function(name, child.name, child, fn, isinstance(node, ast.ClassDef))
+                inner.typed = {**(fn.typed if fn else {}), **_typed(child)}
                 module.functions.append(inner)
                 visit(child, inner)
                 continue
@@ -228,10 +241,22 @@ def parse(name: str, path: str, source: str) -> Module:
                     fn.names.add(child.id)
                 elif isinstance(child, ast.Call):
                     _call(fn, child, module)
+                elif (
+                    isinstance(child, ast.Attribute)
+                    and isinstance(child.value, ast.Name)
+                    and child.value.id in fn.typed
+                ):
+                    fn.texts += module.fields.get((fn.typed[child.value.id], child.attr), [])
             visit(child, fn)
 
     visit(tree, None)
     return module
+
+
+def _typed(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
+    """Each parameter of `node` annotated with a bare class name, and that name."""
+    params = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+    return {a.arg: a.annotation.id for a in params if isinstance(a.annotation, ast.Name)}
 
 
 def _call(fn: Function, call: ast.Call, module: Module) -> None:

@@ -117,6 +117,9 @@ class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {key: self.state.get(key, "") for key in keys}
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = value
         if key == bs.STAGE_KEY:

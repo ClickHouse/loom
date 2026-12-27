@@ -5,7 +5,7 @@ takes no work is left out, a shut cell gate counts nothing and one that shuts du
 sweep holds it; an org whose
 backlog read fails is read once more while the count has room, and one still not counted
 is a failed leg of the pass and ends its sweep unpublished, the next pass starting a new
-one; the count takes at most half of the pass's time, and a sweep it does not finish
+one, and so are the orgs to count, whose read is retried once; the count takes at most half of the pass's time, and a sweep it does not finish
 publishes nothing and goes on in the next pass after the last org counted; a sweep left
 for over an hour starts again;
 a stopped pass stops the count, and the count runs before the recount, whose outcome
@@ -283,12 +283,34 @@ async def test_a_pass_that_published_no_sweep_records_no_backlog(
     assert "awaiting_review" not in await label_upkeep.run_pass()
 
 
-async def test_orgs_that_cannot_be_read_publish_nothing(
+async def test_orgs_that_cannot_be_read_are_a_failed_leg_and_publish_nothing(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    reads: list[int] = []
+
     async def review_orgs(*, refused: Collection[str]) -> list[str]:
+        reads.append(1)
         raise RuntimeError("down")
 
     monkeypatch.setattr(label_upkeep.declassify, "review_orgs", review_orgs)
     assert await label_upkeep.backlog_pass() == (None, False)
-    assert world["published"] == []
+    assert (world["published"], len(reads)) == ([], 2)
+    assert world["failed"] == [("RuntimeError", "labelled backlog")]
+
+
+async def test_orgs_read_again_after_a_failure_are_counted(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transient failure of the orgs' read waits for the next pass."""
+    review_orgs = label_upkeep.declassify.review_orgs
+    failures = [RuntimeError("blip")]
+
+    async def flaky(*, refused: Collection[str]) -> list[str]:
+        if failures:
+            raise failures.pop()
+        return await review_orgs(refused=refused)
+
+    monkeypatch.setattr(label_upkeep.declassify, "review_orgs", flaky)
+    world["backlog"] = {"acme": (2, naive_utc_now())}
+    assert await label_upkeep.backlog_pass() == (2, False)
+    assert world["failed"] == []

@@ -1260,16 +1260,16 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
-    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
-    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
-    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
-    `out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound screen
-    it ran (never its text or a term); `reply_chars` and `cut`, the reply budget and its cut
-    (`_reply_columns`); each of an assistant answer's facts as `out_<key>`
-    (`_answer_fact_columns`); and, when the handler marked stages of its own and the result
-    carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns
-    from the bag's partition. Pure; anything odd yields nothing; a bag that recorded
+    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
+    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
+    the writer rule and kind of the label a write computed; `out_screen_verdict`,
+    `out_screen_spans` and `out_screen_revision`, the outbound screen it ran (never its text
+    or a term); `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`);
+    each of an assistant answer's facts as `out_<key>` (`_answer_fact_columns`), the five
+    figures of its quality trail among them on its row however the request ends once its
+    checks ran; and, when the handler marked stages of its own and the result carries no
+    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the
+    bag's partition. Pure; anything odd yields nothing; a bag that recorded
     nothing yields nothing."""
     if work is None:
         return {}
@@ -1306,7 +1306,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if facts or chunks:
             out[RESULT_PREFIX + "injected_facts"] = str(facts)
             out[RESULT_PREFIX + "injected_chunks"] = str(chunks)
-        out.update(_list_columns(work) | _trail_columns(work))
+        out.update(_list_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
@@ -1370,15 +1370,6 @@ def _writer_columns(work: Any) -> dict[str, str]:
     """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
     names = ("writer_rule", "writer_kind")
     return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
-
-
-def _trail_columns(work: Any) -> dict[str, str]:
-    """An assistant answer's quality trail (`request_work.note_answer_trail`), bounded where
-    it is noted: eight `out_*` keys, each value 32 characters."""
-    trail = getattr(work, "answer_trail", None)
-    if not isinstance(trail, dict):
-        return {}
-    return {str(k): str(v) for k, v in trail.items()}
 
 
 def _screen_columns(work: Any) -> dict[str, str]:

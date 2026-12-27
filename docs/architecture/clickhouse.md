@@ -2181,7 +2181,8 @@ and serves only each row's newest version.
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
 `memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
 index's build, its state slots and its checks (`server/core/vectors/index/`); what
-differs is below. Memory search reads it for a scope whose method is `hnsw`
+differs is below. Memory search, and a write's conflict check of the namespace's own
+rows, read it for a scope whose method is `hnsw`
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
@@ -2530,7 +2531,7 @@ and never changed. The namespace's `generation` state row names the one that ser
 `<generation>:<token>`, with its band, probes, codes multiplier and fresh tier rows in
 its detail, and `trained_at`, when a build named it, which a re-centre and a split
 keep. A process loads a generation once per row value and keeps it
-(`knowledge.ivf_routers`: 600 s, at most 1 GiB), for its reads' routing and its writes'
+(`vector.ivf_routers`: 600 s, at most 1 GiB for every class), for its reads' routing and its writes'
 assignment: the reads and writes that miss together share one load, which reads the
 centroids as RowBinary straight into a matrix. The token is drawn by the serve that
 writes the row: an erasure of a namespace deletes its state rows with its generations,
@@ -2754,6 +2755,110 @@ cluster that still holds a row of the saga's scope written before it. It runs on
 namespace at a time under that namespace's clusters lease and takes no slot of
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`: the slots are counted from the builds' state rows
 within an index worker's pass, and a command writes none.
+
+### The memory coded copies
+
+`memory_ivf` and `memory_chunk_ivf` are the coded copies a memory scope whose method is
+`ivf` reads (migration 469, `server/memory/domain/vector_copy.py`,
+`server/memory/store/vector_copy.py`, `server/memory/app/vector_ivf_build.py`):
+`memory_ivf` a row for each version of `memory_embeddings` and each leg (`value`, and
+`key` where the key vector has the value vector's width) under its scope, identity, key
+and version; `memory_chunk_ivf` a row for each `memory_chunks` row under its identity,
+key and `created_at`. Their layout is the document copy's: `cid` 0 is the fresh tier,
+`band` and `part_key` place a row, the sort key leads with `(org, namespace,
+embedding_model)` and then the cluster, and the vector column takes the Quantized codec.
+What differs is below.
+
+**No band.** Every memory copy row has `band` 0, so a namespace's rows share one of the
+64 partitions. A band places a namespace's rows in partitions of its own by cluster, so
+taking or freeing one moves every row the namespace holds, and the memory build's
+rewrite moves rows between clusters inside their partition only. The candidate read
+names the sort key's prefix, so a read of a large namespace touches the granules of its
+probed clusters alone either way. Writes pay for the shared partition: a part holds the
+rows of every namespace in its partition, so the build's rewrite deletes, its dead-row
+deletes and an erasure's delete of one namespace rewrite the row mask of parts that
+hold other namespaces' rows too, and merges merge those namespaces together. A large
+namespace's rewrite costs in proportion to the parts it touches, not to its own rows.
+
+**Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
+rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.
+A write sends the copy rows of a batch first, before its index rows and the batch, at
+the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
+whatever the memory budget, always into the fresh tier, so no write files a row under a
+generation a read may have stopped routing by. The namespace's `ivf` build fills the
+rest, so a scope serves `ivf` only once its `build` row is the `ivf` build's own and
+`ready` under the namespace's current reset, and the scan until then
+([vector index methods](vector-index-methods.md#scopes-and-their-state-rows)). Migration
+469 is the gate: while a process below it is live, which writes no copy row, no build
+begins, no search reads a copy and `knowledge.vector_search_set` refuses `ivf` for
+memory.
+
+**One build a copy.** `memory_ivf` clusters both scopes and both legs of a namespace
+under one generation, named by the namespace's bare `build` and `generation` rows, with
+centroids of scope `''`; `memory_chunk_ivf` under `build/memory/chunks`,
+`generation/memory/chunks` and centroids of scope `chunks`. Each build runs after the
+`hnsw` turns of its plane over the same state read (`build.Plane.after_pass`): it fills
+the copy from the base table's servable rows a range at a time, deletes the dead rows,
+and serves the copy as one cluster below the scan threshold (`thresholds.scan_rows`), or
+trains, rewrites and checks recall@10 on each leg as the document build does
+([clusters of the coded copy](#clusters-of-the-coded-copy)): a check the pass's budget
+cuts keeps the exact neighbours it read in the build row and goes on from them in the
+next pass. A ready build moves its fresh tier into its clusters once it holds a
+cluster's rows, and hourly whatever it holds; those moves rewrite the build row, so the
+generations below the serving one are deleted `SEARCH_HOLD_SECONDS` after the serve
+stamped `ready_at`, not after the row's last write. A namespace set to `ivf` keeps no
+graph: the index build's sweep drops its graph partitions once the `ivf` build's row has
+replaced the graph's.
+
+**The candidate read** (`vector_copy.candidates`) reads the scope's rows of the probed
+clusters (the fresh tier, the emptied ids and the probes nearest the query,
+`ivf.probe_ids`) by `cosineDistance`, codes first, and folds them to one candidate a key
+at the nearer leg. Its `WHERE` names the sort key's prefix
+`(org, namespace, embedding_model, scope, set_id)` and the cluster list, so the primary
+key reads the granules of the probed clusters alone
+(`tests/integration/test_memory_vector_methods.py` checks `EXPLAIN indexes = 1`). The
+fact statement then ranks those keys' live heads in `memory_embeddings`, as for a graph.
+
+**Dead rows.** A copy row whose version is not its key's servable head, or whose chunk
+row is not live, is dead: a revised version stays in its old cluster until the build
+deletes it, and no read serves it meanwhile, since the base table decides what a
+proposed key serves. A build's fill deletes every dead row before it trains, so no
+centroid is a mean over one; the hourly audit deletes them by key once they pass
+`DEAD_ROWS_SHARE` of the copy, after its walk of the base table, which goes on across
+passes from a cursor the build row keeps
+([deletes and mutations](#deletes-and-mutations)).
+
+**How content leaves.**
+
+- `memory_ivf` carries its source row's retention stamps and a twin of the
+  `memory_embeddings` TTL, with the same window, the same namespace overrides and no warm
+  tier. `memory_chunk_ivf` keeps no window, as `memory_chunks`.
+- The user and namespace erasure sagas delete the copies in the step
+  `memory_copies.delete`. The user step waits out every fill of the org's two builds,
+  finds the namespaces whose copies hold a row of the user or that hold a memory row of
+  theirs, and writes the erasure reset that marks a delete to come, which stops those
+  namespaces' builds and every clustered read of them. After `SEARCH_HOLD_SECONDS` and a
+  second wait for the fills, it deletes every copy row and memory centroid of those
+  namespaces, then writes the second reset, which begins each build again from the rows
+  the erasure left. The namespace step waits out the fills and deletes the namespace's
+  copy rows and memory centroids before `memory_chunk_vectors.drop` and
+  `memory_vectors.drop`.
+- A redaction, a decision purge and a label erasure write the memory index's or the
+  chunk index's `purge` row after their delete, as for the graphs, and for an `ivf`
+  namespace with every index turned off too, since its copies keep taking rows at a
+  budget of `0`: its build answers the row once the budget returns. The `ivf` build that
+  reads one newer than its start empties its `generation` row, deletes its centroids,
+  since a mean may hold a removed vector, and begins again; its fill deletes the dead
+  rows before it trains, and reads scan the base table until it is `ready` again. It
+  clusters the whole copy again rather than re-centring the clusters the purge touched,
+  since the memory build has no re-centre of single clusters.
+- The build's hourly sweep deletes the copy rows, centroids and `generation` row of a
+  namespace whose method has left `ivf`, once no write and no read takes the row it
+  replaced. It walks the copy's namespaces in order inside the pass's budget, and a
+  sweep the budget cut goes on at the next pass from the namespace it stopped at.
+- A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
+  `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
+  from the new vectors.
 
 ### The class graph tables
 
@@ -3697,6 +3802,20 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   pass, and before the split's re-centre and its row is cleared. A copy row these
   inserted again for a row a purge took meanwhile is deleted by key the same way, also
   waiting for every replica, before a mean reads it.
+
+- **The memory coded copies** (`memory_ivf`, `memory_chunk_ivf`) lose their rows by
+  lightweight deletes, never by a partition drop. The `ivf` build's rewrite and the move
+  of the fresh tier delete the rows they inserted again under their cluster, by literal
+  key and former `cid`, a batch at a time, each applied on every replica before the next
+  batch reads; a row whose key a cluster already holds is not inserted again. The build
+  deletes dead rows by literal key (`vector_copy.delete_dead`), at most
+  `vector_copy.DEAD_BATCH_KEYS` keys a statement, read in key order after the last
+  batch's so no key is named twice: a fill's delete is applied on every replica before
+  the next read, so its training samples none, and the audit's is sent with
+  `lightweight_deletes_sync = 0`. A dead row is a version its writer's own revision
+  replaced, which no read serves. Its
+  sweep deletes a namespace that left `ivf` whole, and the `memory_copies.delete` step a
+  namespace's rows ([the memory coded copies](#the-memory-coded-copies)).
 
 - **The clear pass** (`chunk_vector_clear`, `server/knowledge/workers/chunk_vector_clear.py`)
   empties the `chunks.embedding` of every namespace but an access mirror and a derived

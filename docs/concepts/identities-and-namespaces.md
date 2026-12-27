@@ -299,11 +299,17 @@ Then the list is narrowed:
 
 The addressed namespace is always searched, and first: the fan-out only widens a search.
 Memory search then reads in tiers. For a scoped token the other namespaces follow in its
-order, and the search stops at the first namespace, the addressed one included, whose best
-match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40): a namespace later in the
-order is not searched, so a better match there is not returned. For anyone else the
-addressed namespace and the private ones are read first, and the public ones only when
-that first pass comes up short.
+order, and the vector search of the question stops at the first namespace, the addressed
+one included, whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40):
+it does not read a namespace later in the order, so a better match there is returned only
+by a leg that reads every namespace (the search of a part of the question or of a phrase
+that widens it, and the session summaries). For anyone else the addressed namespace and
+the private ones are read first, and the public ones only when that first pass comes up
+short. The memory section of a `search.query` request that names its namespaces reads them
+as a scoped token's, whoever asks: in the request's order, the addressed one only where
+the request lists it, the vector search of the question up to the first whose best match
+reaches that similarity
+([named namespaces](../features/unified-search.md#named-namespaces)).
 
 When the vector search of the question stops at a tier, the memory coverage leg of
 `memory.search` and of `search.query` says so: it is `partial` with reason `tier_stop`,

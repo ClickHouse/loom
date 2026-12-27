@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../tes
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ORG_LAYER,
   RELATION_DEFAULTS,
   listOntologyNames,
   ontologyVerbs,
@@ -179,6 +180,39 @@ describe("TermDialog", () => {
     expect(toast).toHaveBeenCalledWith("Saved Customer.", "ok");
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves an org term once its dry run's reach is confirmed, and saves nothing on Cancel", async () => {
+    const reach = {
+      namespaces: 14,
+      copied: { total: 1, names: [{ namespace: "billing", can_open: true }] },
+      hidden: { total: 0, names: [] },
+      lines: ["billing keeps its own copy: the change does not reach it."],
+    };
+    vi.mocked(registerOntologyTerm).mockResolvedValue({ registered: true, reach });
+    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+    const org = { org: "acme", namespace: "_org" };
+    render(<TermDialog scope={org} entry={null} entries={[]} delivery={null} verb={null} {...props} />);
+    await userEvent.type(screen.getByLabelText("Name"), "Customer");
+    await userEvent.type(screen.getByLabelText("Description"), "A paying account.");
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await save();
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Save Customer for 14 namespaces?",
+      message: "billing keeps its own copy: the change does not reach it.",
+    });
+    // Cancel: the dry run alone was sent, and the dialog stays for another try.
+    expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true }]);
+    expect(props.onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    await save();
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3])).toEqual([
+      { dryRun: true },
+      { dryRun: true },
+      undefined,
+    ]);
   });
 
   it("sends every field of a new relation", async () => {
@@ -1198,6 +1232,102 @@ describe("TermDialog", () => {
           "Change the name: supersedes is one of Loom's decision relations.",
         ),
       );
+    });
+  });
+
+  describe("org terms", () => {
+    const orgInvoice = (extra: Partial<OntologyEntry> = {}) =>
+      term("entity_type", "invoice", { origin: "org", sha256: "absent", inherited_sha256: "b".repeat(64), ...extra });
+    const formerCopy = term("entity_type", "invoice", { origin: "namespace", copy_of: "org", sha256: "c".repeat(64) });
+
+    // Fails if a namespace's dialog of an org term offers a Status the org sets, or does not
+    // say where the term comes from.
+    it.each([
+      ["a followed org term", orgInvoice(), "Follows org acme; hide it in team from the row menu.", false],
+      [
+        "a copy of one",
+        orgInvoice({ copy_of: "org", sha256: "c".repeat(64) }),
+        "team's copy of org acme's invoice; hide it in team from the row menu.",
+        false,
+      ],
+      [
+        "a former copy of one the org retired",
+        formerCopy,
+        "Copy of invoice, which org acme retired; it keeps applying in team.",
+        true,
+      ],
+      [
+        "a term the org retired",
+        orgInvoice({ status: "tombstoned", off_at_org: "retired" }),
+        "Retired at org acme.",
+        false,
+      ],
+    ])("says where %s comes from", (_row, entry, text, status) => {
+      open(entry);
+      expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+      expect(screen.queryByLabelText("Status") !== null).toBe(status);
+    });
+
+    // Fails if a namespace can save a term pending at the org, which only an org admin accepts.
+    it("shows a term pending at the org read-only", async () => {
+      open(orgInvoice({ status: "pending" }));
+      const said = "Pending at org acme; an org admin accepts it.";
+      const button = screen.getByRole("button", { name: "Save" });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(said);
+      await save();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    // Fails if a copy of an org term cannot follow the org from its dialog, or the follow
+    // goes without the org digest the list served.
+    it("follows the org from a copy's footer", async () => {
+      const copy = orgInvoice({ copy_of: "org", sha256: "c".repeat(64) });
+      vi.mocked(setInherited).mockResolvedValueOnce({
+        entry: orgInvoice(),
+        previous: copy,
+        written: true,
+        consequence: "",
+        folds: [],
+      });
+      const { onClose } = open(copy);
+      await userEvent.click(screen.getByRole("button", { name: "Follow the org" }));
+      expect(confirmAction).toHaveBeenCalledWith({
+        title: "Follow the org?",
+        message:
+          "team's description, aliases and usage notes for invoice are replaced by the org's. team's code refs, entity kind and added aliases stay; memory-facts use does not change.",
+        confirmLabel: "Follow the org",
+      });
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(setInherited).toHaveBeenCalledExactlyOnceWith(
+        scope,
+        expect.objectContaining({ name: "invoice", sha256: "c".repeat(64), inherited_sha256: "b".repeat(64) }),
+        "follow",
+      );
+      expect(toast).toHaveBeenCalledWith("invoice follows the org again in team.", "ok");
+    });
+
+    it("offers no Follow the org on a former copy", () => {
+      open(formerCopy);
+      expect(screen.queryByRole("button", { name: "Follow the org" })).toBeNull();
+    });
+
+    // Fails if the org scope's dialog prints its reserved namespace.
+    it("names the org on a seed relation at the org scope", () => {
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      render(
+        <TermDialog
+          scope={{ org: "acme", namespace: ORG_LAYER }}
+          entry={seedFixes}
+          entries={[]}
+          delivery={null}
+          verb={null}
+          {...props}
+        />,
+      );
+      expect(screen.getByText("From the seed; hide it in org acme from the row menu.")).toBeInTheDocument();
+      expect(screen.getByText(/makes a copy for org acme; every namespace that follows it/)).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("_org");
     });
   });
 

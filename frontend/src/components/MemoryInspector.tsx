@@ -18,6 +18,7 @@ import type {
   Identity,
   MemoryDetail,
   MemoryHistoryEntry,
+  MemoryHistoryPage,
   RelatedMemoryRow,
   LineageStep,
   MemoryProvenance,
@@ -38,7 +39,7 @@ import {
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
-import { isDiscussion } from "../lib/decisionWords";
+import { isDiscussion, isMined } from "../lib/decisionWords";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
@@ -77,6 +78,8 @@ import { SkillsLink } from "./SkillsLink";
 import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
+import { DecisionHistory, type DecisionVersionsRead } from "./DecisionHistory";
+import { DecisionPeople } from "./DecisionPeople";
 import { DecisionReviewActions } from "./DecisionReviewActions";
 import {
   ConfirmationLabel,
@@ -224,6 +227,7 @@ import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
+import { useMenuFocusReturn } from "./ui/useMenuFocusReturn";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
 import { withCode } from "./ui/withCode";
 
@@ -439,6 +443,8 @@ export function MemoryInspector({
 }: InspectorProps) {
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
   const [history, setHistory] = useState<MemoryHistoryEntry[] | null>(null);
+  // A decision's versions by said time, from the first page of the history read.
+  const [decisionVersions, setDecisionVersions] = useState<DecisionVersionsRead>(null);
   // Where the versions older than the loaded ones start; null when none is left.
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [older, setOlder] = useState(OLDER_IDLE);
@@ -513,7 +519,9 @@ export function MemoryInspector({
   const [moving, setMoving] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
+  const moreFocus = useMenuFocusReturn();
   const menuHandsOff = useRef(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   // The "Rename (keep redirect)" form — open, the draft destination key, whether the old
   // key stays readable, the last dry-run.
   const [renaming, setRenaming] = useState(false);
@@ -663,11 +671,13 @@ export function MemoryInspector({
     return mentionsRead.current.read;
   }, [identity, memoryKey]);
 
-  // Escape: cancels an active edit first; while a field has focus it is
-  // left to the field; otherwise it closes the drawer. Radix only delivers
-  // this when the drawer is the topmost layer, so a dialog over the drawer
-  // keeps its own Escape.
   const onEscapeKeyDown = (e: KeyboardEvent) => {
+    // The menu can be visible before it takes over Escape from the drawer.
+    if (moreOpen) {
+      e.preventDefault();
+      setMoreOpen(false);
+      return;
+    }
     if (editing) {
       e.preventDefault();
       setEditing(false);
@@ -712,6 +722,7 @@ export function MemoryInspector({
     setRestoreHold(null);
     setDetail(null);
     setHistory(null);
+    setDecisionVersions(null);
     setHistoryCursor(null);
     setOlder(OLDER_IDLE);
     setDiffVersion(null);
@@ -771,9 +782,12 @@ export function MemoryInspector({
     const total = r.resting_documents_total ?? 0;
     setRestingDocs(total > 0 ? { docs: r.resting_documents ?? [], total } : null);
   };
-  const showHistory = (page: { rows: MemoryHistoryEntry[]; next_cursor?: string | null }) => {
+  const showHistory = (page: MemoryHistoryPage) => {
     setHistory(page.rows || []);
     setHistoryCursor(page.next_cursor ?? null);
+    // A page that names no decision versions (a server a release behind serves none) shows
+    // none, and no line that says none were recorded.
+    setDecisionVersions(page.decision_versions ?? []);
   };
   // Tick or untick a version for the comparison; a third tick drops the oldest one.
   const tick = (version: string) =>
@@ -803,7 +817,10 @@ export function MemoryInspector({
           if (fresh()) showHistory(page);
         })
         .catch(() => {
-          if (fresh()) setHistory([]);
+          if (fresh()) {
+            setHistory([]);
+            setDecisionVersions("failed");
+          }
         }),
     );
     want("related", () =>
@@ -886,6 +903,11 @@ export function MemoryInspector({
   const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
+  const showActions = !reading && detail?.found;
+  useLayoutEffect(() => {
+    // A refresh can remove the menu without firing its close handler.
+    if (!showActions) setMoreOpen(false);
+  }, [showActions]);
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) =>
@@ -950,10 +972,10 @@ export function MemoryInspector({
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
   // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
   const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
-  // A conversation's decision with review fields is edited through Edit and confirm…,
-  // which records who stands behind the new text: the drawer's Edit, Delete and Report a
-  // problem… stay off it. A document-origin or recorded decision keeps them.
-  const discussionReviewed = reviewed && isDiscussion(detail?.origin);
+  // A mined decision with review fields is edited through Edit and confirm…, which records
+  // who stands behind the new text: the drawer's Edit, Delete and Report a problem… stay off
+  // it. A recorded decision keeps them beside Edit and confirm….
+  const minedReviewed = reviewed && isMined(detail?.origin);
   // One Mark as wrong… per decision: the review's wherever the read names `reject`, which
   // records who marked it; the drawer's own (memory.reject) elsewhere, never on the
   // decision extractor's rows, which memory.reject refuses.
@@ -1266,8 +1288,37 @@ export function MemoryInspector({
         setOlder(OLDER_IDLE);
         showHistory(page);
       })
-      .catch(() => {});
+      .catch(() => {
+        // A retry of the decision versions cleared them: it fails again. A list on screen stays.
+        if (inspection.current === mine && historyReads.current === read)
+          setDecisionVersions((cur) => (cur === null ? "failed" : cur));
+      });
   };
+  const retryDecisionVersions = () => {
+    setDecisionVersions(null);
+    rereadHistory();
+  };
+  // How History labels a loaded memory version's row: Current, or when it was written; null
+  // when its row is not loaded.
+  const historyLabel = (versionText: string) => {
+    const at = history?.findIndex((h) => h.version_text === versionText) ?? -1;
+    return history && at >= 0 ? versionLabel(history[at], at === 0) : null;
+  };
+  // The memory version's row in History, on screen below the decision versions.
+  const memoryVersionRow = (versionText: string) =>
+    [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-memory-version]") ?? [])].find(
+      (el) => el.dataset.memoryVersion === versionText,
+    ) ?? null;
+  // Brings a memory version's row in History into view and focuses it; null while History
+  // lists no rows: for a key with one version, and at a chosen time.
+  const openMemoryVersion =
+    !timeChosen(pastTime) && history !== null && (history.length > 1 || historyCursor !== null)
+      ? (versionText: string) => {
+          const row = memoryVersionRow(versionText);
+          row?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+          row?.focus({ preventScroll: true });
+        }
+      : null;
 
   // The last page removes "Show older versions", which held the focus: the first version it
   // added takes it. The head's button is disabled and takes none.
@@ -1897,7 +1948,7 @@ export function MemoryInspector({
         { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
         { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
         !repository &&
-          !discussionReviewed && {
+          !minedReviewed && {
             label: "Report a problem…",
             icon: "flag",
             reason: reportReason,
@@ -2077,14 +2128,14 @@ export function MemoryInspector({
                 <OutOfDateEvents detail={detail}>
                   {stillTrueButton}
                   {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
-                  {!editing && !renaming && !valueLocked && !discussionReviewed && (
+                  {!editing && !renaming && !valueLocked && !minedReviewed && (
                     <Unavailable reason={setReason}>
                       <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
                         Edit
                       </Button>
                     </Unavailable>
                   )}
-                  {!deleteLocked && !discussionReviewed && (
+                  {!deleteLocked && !minedReviewed && (
                     <Unavailable reason={deleteReason}>
                       <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
                         Delete
@@ -2208,6 +2259,9 @@ export function MemoryInspector({
                       flags={detail.check_flags ?? []}
                     />
                   )}
+                  {!editing && detail.memory_type === "decision" && (
+                    <DecisionPeople people={detail} degraded={detail.degraded} />
+                  )}
                   {!editing && reviewed && detail.memory_id && (
                     <DecisionReviewActions
                       key={detail.memory_id}
@@ -2219,6 +2273,7 @@ export function MemoryInspector({
                       status={detail.status}
                       contentSha256={detail.content_sha256 ?? ""}
                       fields={detail}
+                      revision={detail.proposed_revision ?? null}
                       onReviewed={() => void reread()}
                     />
                   )}
@@ -2244,7 +2299,7 @@ export function MemoryInspector({
                             status={detail.status}
                             sourceGone={detail.source_gone}
                             degraded={detail.degraded}
-                            queue={{ namespace: identity.namespace, memoryKey }}
+                            queue={{ namespace: identity.namespace, memoryKey, kinds: detail.review_kinds }}
                           />
                         )}
                       </dd>
@@ -2680,6 +2735,15 @@ export function MemoryInspector({
                     history && historyCursor === null && history.length > 1 ? versionCount(history.length) : undefined
                   }
                 >
+                  {detail?.memory_type === "decision" && (
+                    <DecisionHistory
+                      read={decisionVersions}
+                      lineageFolded={detail.lineage_folded ?? 0}
+                      onRetry={retryDecisionVersions}
+                      memoryVersionLabel={historyLabel}
+                      onOpenMemoryVersion={openMemoryVersion}
+                    />
+                  )}
                   <div className="mb-3">
                     <PastTimeControl
                       time={pastTime}
@@ -2695,10 +2759,7 @@ export function MemoryInspector({
                         memoryKey={memoryKey}
                         versions={[ticked[0], ticked[1]]}
                         rows={history}
-                        labelOf={(version) => {
-                          const at = history.findIndex((h) => h.version_text === version);
-                          return at < 0 ? null : versionLabel(history[at], at === 0);
-                        }}
+                        labelOf={historyLabel}
                       />
                     </div>
                   )}
@@ -2738,7 +2799,14 @@ export function MemoryInspector({
                         const amended = !h.tombstoned_at && h.amend === true;
                         const redaction = redactionLine(h.redaction_reason);
                         return (
-                          <div key={rowId} className="rounded-md bg-surface-2 overflow-hidden">
+                          // The row, not its button, takes the focus from a decision
+                          // version's link: the current row's button is disabled.
+                          <div
+                            key={rowId}
+                            tabIndex={-1}
+                            data-memory-version={h.version_text}
+                            className="rounded-md bg-surface-2 overflow-hidden"
+                          >
                             {h.version_text && (
                               // The space under the 16 px box keeps the row's button out of its
                               // 24 px target.
@@ -2960,9 +3028,9 @@ export function MemoryInspector({
 
           {/* The actions are the drawer's last row, below the scrolling body, never over it:
               they wrap to two rows on a narrow drawer. */}
-          {!reading && detail && detail.found && (
+          {showActions && (
             <footer className="px-5 py-3 border-t border-border bg-surface flex flex-wrap items-center gap-2 shrink-0">
-              {!editing && !renaming && !valueLocked && !discussionReviewed && (
+              {!editing && !renaming && !valueLocked && !minedReviewed && (
                 <Unavailable reason={setReason}>
                   <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
                     Edit
@@ -2996,9 +3064,14 @@ export function MemoryInspector({
                   onClose();
                 }}
               />
-              <Dropdown modal={false}>
+              <Dropdown modal={false} open={moreOpen} onOpenChange={setMoreOpen}>
                 <MenuTrigger>
-                  <IconButton icon="dots-horizontal" label="More actions" tooltip="More" />
+                  <IconButton
+                    icon="dots-horizontal"
+                    label="More actions"
+                    tooltip="More"
+                    onFocus={moreFocus.onTriggerFocus}
+                  />
                 </MenuTrigger>
                 {/* Radix names the menu after its trigger; the label names it instead. */}
                 <Dropdown.Content
@@ -3010,6 +3083,7 @@ export function MemoryInspector({
                   // trigger.
                   onCloseAutoFocus={(e) => {
                     if (menuHandsOff.current) e.preventDefault();
+                    else moreFocus.onCloseAutoFocus();
                     menuHandsOff.current = false;
                   }}
                 >
@@ -3045,7 +3119,7 @@ export function MemoryInspector({
                 </Tip>
               )}
               <div className="flex-1" />
-              {!deleteLocked && !discussionReviewed && (
+              {!deleteLocked && !minedReviewed && (
                 <Unavailable reason={deleteReason}>
                   <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
                     Delete

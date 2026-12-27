@@ -459,7 +459,14 @@ class ValidationError(LoomServerError):
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
-    be written alone for their labels, which another call writes."""
+    be written alone for their labels, which another call writes.
+    `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
+    `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
+    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
+    writes, as does the check of a correction plan's `procedure` item; nothing was
+    written. The row's writer writes it again in Loom's shape: with `procedure.add` when
+    a name makes its key, with `memory.set` of the value otherwise, and a copied row by
+    the import that copied it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1124,9 +1131,9 @@ class NamespaceNotFoundError(LoomServerError):
 
 
 class UnknownBranchError(LoomServerError):
-    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
-    branch the caller can read. `branches` lists the ones the caller can read; retry
-    with one of them."""
+    """404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status`
+    named `<repository>@<branch>` and the repository indexes no such branch the caller can
+    read. `branches` lists the ones the caller can read; retry with one of them."""
 
     code = "UNKNOWN_BRANCH"
     status_code = 404
@@ -2722,12 +2729,16 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait when the org's field class declarations could not be read or are more
     than one read takes, or a mirror's owner, the caller's grants or the values the items
     hold under a classed field could not be read (docs/architecture/sharing.md, Field
-    classes): nothing was served, so resend the call. Values past one read's bound are
-    served: the items' texts read `masked` whole. A write that is stored (a metadata
-    update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
-    answers it: its answer's texts, for a hold each document title, read `masked` whole
-    and `degraded` names `field_classes_unread`.
+    classes): nothing was served, so resend the call. A read that refuses the values it
+    cannot mask also answers it where a class is hidden from the request only in a
+    namespace whose classes were read while a role could not be (the caller's as an admin
+    of the namespace, a bot's, a trusted caller's or a person audience's) or while the
+    creator a service account inherits from could not be read, as the request may read the
+    class there. Values past one read's bound are served: the items' texts read `masked`
+    whole. A write that is stored (a metadata update, a dataset approval, a draft decision,
+    each corrections op but `knowledge.corrections.get`, a legal hold's `place`, `update`
+    and `release`) never answers it: its answer's texts, for a hold each document title,
+    read `masked` whole and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
