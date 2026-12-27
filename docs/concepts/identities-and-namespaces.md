@@ -304,16 +304,14 @@ one included, whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`
 it does not read a namespace later in the order, so a better match there is returned only
 by a leg that reads every namespace. For anyone else that vector search reads the
 addressed namespace and the private ones first, and the public ones only when that first
-pass comes up short. The memory section of a `search.query` request that names its
-namespaces reads them as a scoped token's, whoever asks: in the request's order, the
-addressed one only where the request lists it, the vector search of the question up to the
-first whose best match reaches that similarity ([named
-namespaces](../features/unified-search.md#named-namespaces)).
+pass comes up short. A `search.query` request that names its namespaces is no tiered
+read: its memory section reads every name the caller may read, up to the cap
+([named namespaces](../features/unified-search.md#named-namespaces)).
 
-When the vector search of the question stops at a tier, the memory coverage leg of
-`memory.search` and of `search.query` says so: it is `partial` with reason `tier_stop`,
-and its `namespaces` names the readable namespaces that vector search ended before
-([read envelope](../reference/read-envelope.md#legs)). Those stay in
+When a scoped token's vector search of the question stops at a tier, the memory coverage
+leg of `memory.search` and of `search.query` says so: it is `partial` with reason
+`tier_stop`, and its `namespaces` names the readable namespaces that vector search ended
+before ([read envelope](../reference/read-envelope.md#legs)). Those stay in
 `namespaces_searched`, which lists the scope, and a read of every namespace in scope may
 still return a match from one of them. When the cap also left namespaces out, the leg
 keeps the cap's reason and names both groups, the cap's first. Each page of a paged

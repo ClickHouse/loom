@@ -534,7 +534,7 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
         return  # an answer led and withheld the rest
     if payload.get("tracker") or any(leg.reason in LIMIT_REASONS for leg in cov.legs):
         # Tracker evidence answered, or a limit left namespaces out. A tier stop left
-        # none out: the search's other reads cover the ones it ended before.
+        # none out of the scope, and `memory.search` records its miss in that state too.
         return
     if any(leg.state in ("unavailable", "cut_off") for leg in cov.legs):
         return  # a section failed or ran out of time

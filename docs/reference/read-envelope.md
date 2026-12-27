@@ -181,14 +181,14 @@ A leg `skipped` for a reason that narrows was left out by the request: it is lis
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
 for is not listed.
 
-A memory leg `partial` with `tier_stop` ran the vector search of the question over an
-ordered scope, a scoped token's namespaces or the names a `search.query` lists, one
-namespace at a time, and ended it at the first whose best match reached
-`LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`: `namespaces` names the readable namespaces it
-ended before. The search's other reads cover them, so a hit of one can still be served. A
-leg carries one reason: when a fan-out or scope limit also left namespaces out, the leg
-has the limit's reason and `namespaces` holds both groups, the limit's first, each name
-once.
+A memory leg `partial` with `tier_stop` ran the vector search of the question over a
+scoped token's namespaces, one at a time in the token's order
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)), and ended
+it at the first whose best match reached `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`:
+`namespaces` names the readable namespaces it ended before. The legs that read every
+namespace in scope still read them, so a hit of one can still be served. A leg carries
+one reason: when a fan-out or scope limit also left namespaces out, the leg has the
+limit's reason and `namespaces` holds both groups, the limit's first, each name once.
 
 Under an audience ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)),
 a leg searched whole while the read lost a namespace to the audience is `partial` with

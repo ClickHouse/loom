@@ -77,7 +77,7 @@ SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
 # The reasons of a leg a namespace limit left readable namespaces out of: its section
 # did not read them.
 LIMIT_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
-# The reason of a leg whose question's vector search ended at a tier of an authoritative
+# The reason of a leg whose question's vector search ended at a tier of a scoped token's
 # order, before the namespaces it names. The search's other legs may have read them.
 TIER_STOP: Final = "tier_stop"
 # A leg partly searched for one of these reasons names, in `namespaces`, the readable
