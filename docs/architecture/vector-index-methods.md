@@ -108,8 +108,8 @@ conversation's agent scopes, the namespace-wide `build` row: one build fills eve
 partition). A documents graph whose coded copy counts `vector_method_threshold_documents`
 rows and serves no generation of its clusters that passed its recall check waits for
 them, in their build's phase with reason `copy_not_clustered`, unless it served when the
-namespace's first clusters build was queued and no newer reset came since: the build's
-`clusters` row then keeps it serving (`methods.clustered_enough`,
+namespace's first clusters build was queued: the build's `clusters` row then keeps it
+serving through every later reset and rebuild (`methods.clustered_enough`,
 [large namespaces](../features/document-vector-search.md#a-large-namespace-has-its-coded-copy-clustered)).
 A documents whole-namespace scope whose `hnsw` is the class default has a
 build only once its graph is asked for
@@ -154,24 +154,24 @@ A scope answers `configured` (its method, or the class default) and `source` (`d
 `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`,
 `warming` or `below_minimum`), with `progress` a whole percent where something is under
 way, and a documents scope also its `fallback` (`copy` or `exact`, what it reads while
-its graph cannot serve). Where `serving` is not `configured`, `reason` is one word and `detail` one sentence,
-which name methods in words (`compressed scan`, `HNSW`), never by id. Then its figures:
-`recall`, `rows`, `indexed_rows`, `dead_share`, `parts`, `partitions`, `memory_bytes`
-with `memory_counted_by`, `storage_bytes`, `budget_limit`, `built_at`, `verified_at`, and
-for clusters `clusters`, `generation`, `fresh_rows`, `recentre_due` and the `ivf` block
-(the cap on the clusters, probes, codes multiplier, strict recall, and the band of the
-coded copy). `refused` holds, for an admin, the sentence each method would be refused
-with now, and `warnings` the
-facts worth reading in one sentence each.
+its graph cannot serve). Where `serving` is not `configured`, `reason` is one word and
+`detail` one sentence, which name methods in words (`compressed scan`, `HNSW`), never by
+id. Then its figures: `recall`, `rows`, `indexed_rows`, `dead_share`, `parts`,
+`partitions`, `memory_bytes` with `memory_counted_by`, `storage_bytes`, `budget_limit`,
+`built_at`, `verified_at`, and for clusters `clusters`, `generation`, `fresh_rows`,
+`recentre_due` and the `ivf` block (the cap on the clusters, probes, codes multiplier,
+strict recall, and the band of the coded copy). `refused` holds, for an admin, the
+sentence each method would be refused with now, and `warnings` the facts worth reading
+in one sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
-progress, recall, fallback and warnings, and on documents' whole-namespace scope also its rows,
-indexed rows, dead share, loaded and stored bytes and its clusters with their `ivf`
-block, which the namespace's readers count already. Every other field is at its empty
-value, the band of the coded copy included: a field added to the model is hidden from a
-viewer until the redaction names it (`rules.VIEWER_FIELDS`). An agent scope reads as
-`agent#1`, `agent#2`, ..., numbered in the order of a keyed hash of the agent id, so no
-viewer reads an agent id or orders them. A caller whose admin check could not be
+progress, recall, fallback and warnings, and on documents' whole-namespace scope also
+its rows, indexed rows, dead share, loaded and stored bytes and its clusters with their
+`ivf` block, which the namespace's readers count already. Every other field is at its
+empty value, the band of the coded copy included: a field added to the model is hidden
+from a viewer until the redaction names it (`rules.VIEWER_FIELDS`). An agent scope reads
+as `agent#1`, `agent#2`, ..., numbered in the order of a keyed hash of the agent id, so
+no viewer reads an agent id or orders them. A caller whose admin check could not be
 verified reads the viewer's status.
 
 ## Setting a method
@@ -206,11 +206,11 @@ platform admin alone, the deployment's share of the budget, the clusters of an `
 build, `fallback_cost` for a set that names a fallback (the share of the namespace's
 searches of the last day the fallback answered, their rate, the CPU seconds one takes
 and their product, `estimated` while the day holds fewer than 100 searches, null when
-they cannot be read), and `warnings`, each with the setting that bounds it. A share past 80% of its
-bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not refused.
-A graph of a namespace whose chunks expire warns `index_rows_expire`: its rows expire
-with their chunks, and a row still there twice `merge_with_ttl_timeout` past its expiry
-starts a rebuild at the next hourly audit.
+they cannot be read), and `warnings`, each with the setting that bounds it. A share past
+80% of its bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is
+not refused. A graph of a namespace whose chunks expire warns `index_rows_expire`: its
+rows expire with their chunks, and a row still there twice `merge_with_ttl_timeout` past
+its expiry starts a rebuild at the next hourly audit.
 
 A memory graph's figures are those of the rows its build copies: a value row for each
 servable head of the namespace's two scopes, and a key row beside each whose key vector

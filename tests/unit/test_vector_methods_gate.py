@@ -5,9 +5,9 @@ verified, and what a graph scope reads while its graph cannot serve
 A defect these fail on: a ready graph past the scan threshold served while its copy holds
 no verified generation and its clusters build did not keep it serving, which leaves a
 search its graph cannot serve reading every row of the copy; a graph that served when
-its first clusters build was queued, or before any was, turned to the scan, which on an
-upgrade turns every serving graph past the threshold to a scan of its whole copy; a
-waiting graph's phase not its clusters build's; the gate applied below the threshold, or
+its first clusters build was queued, or before any was, turned to the scan, while built
+again after a reset or once ready again, which turns every search of the namespace into
+a scan of its whole copy; a waiting graph's phase not its clusters build's; the gate applied below the threshold, or
 to a class whose copy is never clustered; a copy below the threshold said to want
 clusters; a `clusters` row's mark not read from either store's row; a fallback read for
 another class than documents, or a namespace's own choice not winning over the
@@ -108,10 +108,10 @@ def test_a_serving_graph_with_no_verified_clusters_keeps_serving() -> None:
         assert got.table is not None and got.generation == 0
 
 
-def test_a_rebuilt_graph_past_the_threshold_waits_for_its_clusters() -> None:
-    """A graph a newer reset builds again, whose clusters build that reset began again
-    without the mark, is the scan while it is built and waits for its clusters once it is
-    ready; so does a graph that serves beside its build."""
+def test_a_graph_that_never_served_waits_for_its_clusters() -> None:
+    """A graph that did not serve when its namespace's first clusters build was queued,
+    whose `clusters` row holds no mark, is the scan while it is built and waits for its
+    clusters once it is ready; so does one that serves beside its build."""
     values = _graph(THRESHOLD * 3, clusters=vi.CLUSTERING)
     values[(NS, "build")] = vi.BUILDING
     assert methods.method_from(values, NS, "documents").reason == "building"
@@ -129,11 +129,29 @@ def test_a_rebuilt_graph_past_the_threshold_waits_for_its_clusters() -> None:
     assert methods.method_from(beside, NS, "documents").reason == methods.COPY_NOT_CLUSTERED
 
 
+def test_a_kept_graph_built_again_serves_once_ready() -> None:
+    """A graph whose `clusters` row keeps it serving, built again after a reset, is the
+    scan while it is built, as any graph is, and serves again once ready, whatever its
+    clusters build began again for that reset is doing; one kept beside its build serves
+    meanwhile."""
+    values = _graph(THRESHOLD * 3, clusters=vi.CLUSTERING, kept=True)
+    values[(NS, "build")] = vi.BUILDING
+    assert methods.method_from(values, NS, "documents").reason == "building"
+    values[(NS, "build")] = vi.READY
+    assert methods.method_from(values, NS, "documents").serving == vi.HNSW
+    beside = state.SlotValues(
+        {**values, (NS, "build"): vi.BUILDING},
+        [(NS, "build"), (NS, methods.CLUSTERS_SLOT)],
+        vectors=values.vectors,
+    )
+    got = methods.method_from(beside, NS, "documents")
+    assert (got.serving, got.reason) == (vi.HNSW, None)
+
+
 def test_the_state_reads_which_clusters_rows_keep_their_graph() -> None:
-    """A `clusters` row keeps its graph serving by its detail's `vi.GRAPH_KEPT`, whatever
-    reset it names, from ClickHouse's detail or Postgres's flag; no other slot's detail
-    says so."""
-    kept = json.dumps({vi.GRAPH_KEPT: 0})
+    """A `clusters` row keeps its graph serving by its detail's `vi.GRAPH_KEPT`, from
+    ClickHouse's detail or Postgres's flag; no other slot's detail says so."""
+    kept = json.dumps({vi.GRAPH_KEPT: True})
     rows = [
         {"namespace": "a", "slot": methods.CLUSTERS_SLOT, "value": vi.QUEUED, "detail": kept},
         {"namespace": "b", "slot": methods.CLUSTERS_SLOT, "value": vi.QUEUED, "detail": "{}"},

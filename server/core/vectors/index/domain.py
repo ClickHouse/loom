@@ -145,10 +145,9 @@ CLUSTERS: Final = "clusters"
 # The rows whose fill starts (`FILL_STARTED_AT`) an erasure waits out before it drops or
 # deletes what a build wrote: a graph build's or an `ivf` build's, and a clusters build's.
 FILL_SLOTS: Final = (BUILD, CLUSTERS)
-# The key of a `clusters` row's detail that keeps the namespace's graph serving until the
-# clusters verify (`keeps_graph`): the version of the newest reset when the namespace's
-# first clusters build was queued while its graph served. A begin of the build for a
-# newer reset drops it.
+# The key of a `clusters` row's detail, `true`, that keeps the namespace's graph serving
+# until the clusters verify (`keeps_graph`): the namespace's first clusters build was
+# queued while its graph served. Every later write of the row keeps it, a reset's too.
 GRAPH_KEPT: Final = "graph_kept"
 # The other slots a layered statement writes (`write_slot`), each named as a literal of
 # its statement: `<kind>`, `<kind>/<class>` or `<kind>/<class>/<scope>` (`methods.slot`),

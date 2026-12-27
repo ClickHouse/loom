@@ -22672,15 +22672,15 @@ in ClickHouse as before.
      rows. The clusters build keeps its progress in the `clusters` row, since the graph
      build holds the `build` row, and names its generation in the `generation` row as
      for an `ivf` namespace. A graph that serves when that build is first queued keeps
-     serving until a generation passes its recall check: the build's first row says so
-     (`graph_kept`), and a begin of the build for a newer reset drops it. With no
-     `clusters` row N serves the graph as N-1 does. So a graph that served on N-1 keeps
-     serving on N, and until its clusters pass their check a search the graph cannot
-     serve reads the whole copy, as on N-1. A graph not yet serving when its clusters
-     build is queued, or built again after a newer reset such as an erasure, waits once
-     ready: N serves the class's scan of the copy, codes first, until the clusters pass
-     their check, so answers stay correct and each search costs CPU in proportion to
-     the copy's rows. Every such build begins in N's first index pass and takes a slot
+     serving until a generation passes its recall check, through every later reset and
+     rebuild: the build's first row says so (`graph_kept`), and every later write of the
+     row keeps it. With no `clusters` row N serves the graph as N-1 does. So a graph
+     that served on N-1 keeps serving on N, and until its clusters pass their check a
+     search the graph cannot serve reads the whole copy, as on N-1. A graph that never
+     served before its namespace's first clusters build was queued waits once ready: N
+     serves the class's scan of the copy, codes first, until the clusters pass their
+     check, so answers stay correct and each search costs CPU in proportion to the
+     copy's rows. Every such build begins in N's first index pass and takes a slot
      of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and of
      `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` (1), the queued ones oldest first; one
      lasts a training, a rewrite of every copy row in batches of at most 4,096 rows and
@@ -22689,17 +22689,19 @@ in ClickHouse as before.
      and the recall check, and a failed check leaves the copy unclustered for a day
      before the build begins again. No operator step is needed; a deployment with many
      such namespaces can raise both bounds before the upgrade so the builds run side by
-     side, and lower them once `loom.vector_index.builds_waiting{state="queued"}` reads 0. N-1 reads neither the `clusters` nor the `fallback` row: it serves such a graph
-     once it is ready and reads the whole copy where the graph cannot serve, which
-     answers the same rows more slowly. N files a graph namespace's new copy rows into
-     its clusters; N-1's writers put them in the fresh tier, which every clustered read
-     probes and the upkeep assigns. An erasure through N-1 resets the namespace, which
-     begins N's clusters build again without `graph_kept`, and re-centres a generation
-     the clusters serve, since it reads every `generation` row whatever the method; it
-     does not delete the generation of a clusters build under way, which stays until
-     that build's next serve prunes it, and waits out the fill batches of the `build`
-     row alone: a clusters batch N began before the reset may finish after it, and the
-     next one stops at the reset. N-1 names `fallback` in `ignored_args` and refuses a
+     side, and lower them once no build waits queued
+     (`loom.vector_index.builds_waiting{state="queued"}`). N-1 reads neither the
+     `clusters` nor the `fallback` row: it serves such a graph once it is ready and
+     reads the whole copy where the graph cannot serve, which answers the same rows
+     more slowly. N files a graph namespace's new copy rows into its clusters; N-1's
+     writers put them in the fresh tier, which every clustered read probes and the
+     upkeep assigns. An erasure through N-1 resets the namespace, which begins N's
+     clusters build again with its `graph_kept`, and re-centres a generation the
+     clusters serve, since it reads every `generation` row whatever the method; it does
+     not delete the generation of a clusters build under way, which stays until that
+     build's next serve prunes it, and waits out the fill batches of the `build` row
+     alone: a clusters batch N began before the reset may finish after it, and the next
+     one stops at the reset. N-1 names `fallback` in `ignored_args` and refuses a
      set without `method`; N's CLI and dashboard send no change after a dry run whose
      answer names `fallback` ignored. A rollback needs no step: the rows and
      generations stay, and N-1 reads none of them but the `generation` row.

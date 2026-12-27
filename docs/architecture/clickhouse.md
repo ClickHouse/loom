@@ -2536,17 +2536,19 @@ or the build's discovery or a set of the default queued it) has its copy cluster
 the same build once the copy's `copy/documents` row counts the threshold's rows, and a
 search its graph cannot serve reads a generation of those clusters that passed its
 recall check under the `copy` fallback. A graph that serves when the namespace's first
-clusters build is queued keeps serving until those clusters verify: the build's
-`clusters` row says so (`graph_kept`) until it begins again for a newer reset. Holding
-it would turn every serving graph past the threshold to a scan of its whole copy at
-once, on an upgrade and as a namespace grows past the threshold, for as long as its
-clusters take. Any other graph past the threshold waits for its clusters once ready
-(`methods.clustered_enough`, status reason `copy_not_clustered` in the clusters build's
-phase), so a graph built for a namespace already that large, or built again after an
-erasure, never serves with only a whole-copy scan behind it. The build starts at the
-count that makes a graph wait, and it trains on whatever rows the copy holds when it
-begins: deletes since the count cannot leave it ready as one cluster while that count
-still holds a graph. The threshold is the size up to which a scan of the copy meets the
+clusters build is queued keeps serving until those clusters verify, through every later
+reset and rebuild (an erasure, an embedding rebuild, a restore): the build's `clusters`
+row says so (`graph_kept`), and every later write of it keeps the mark. Holding a graph
+that served turns every search of the namespace into a scan of its whole copy, while
+serving it scans the copy only for the reads the graph cannot serve, and each erasure
+begins the clusters build again, so a hold after a reset could last as long as erasures
+keep coming. A graph that never served before its namespace's first clusters build was
+queued, such as one built for a namespace already that large, waits for its clusters
+once ready (`methods.clustered_enough`, status reason `copy_not_clustered` in the
+clusters build's phase), so it never serves with only a whole-copy scan behind it. The
+build starts at the count that makes a graph wait, and it trains on whatever rows the
+copy holds when it begins: deletes since the count cannot leave it ready as one cluster
+while that count still holds a graph. The threshold is the size up to which a scan of the copy meets the
 search latency bar (`server/core/vectors/index/thresholds.py`), so that scan costs about
 the bar while the copy is just past it. A start below the threshold would cluster copies
 the threshold reads whole, giving them the clusters' recall floor and upkeep.

@@ -357,10 +357,10 @@ async def test_a_clusters_build_that_keeps_its_graph_serving_is_read_from_postgr
     ch: RecordingCH, db: FakePg
 ) -> None:
     """Postgres's state read flags a `clusters` row whose build keeps the namespace's
-    graph serving until the clusters verify (`vi.GRAPH_KEPT`, whatever reset it names),
-    which the cached state names in `serving_graphs` as it does from ClickHouse's detail;
-    a `clusters` row without it is not flagged."""
-    db.put(ORG, "a", vi.CLUSTERS, vi.QUEUED, {vi.GRAPH_KEPT: 0})
+    graph serving until the clusters verify (`vi.GRAPH_KEPT`), which the cached state
+    names in `serving_graphs` as it does from ClickHouse's detail; a `clusters` row
+    without it is not flagged."""
+    db.put(ORG, "a", vi.CLUSTERS, vi.QUEUED, {vi.GRAPH_KEPT: True})
     db.put(ORG, "b", vi.CLUSTERS, vi.CLUSTERING, {"method": vi.IVF})
 
     values = await index_state.slot_values(DOCUMENT_INDEX, ORG)

@@ -235,13 +235,13 @@ build is queued, searches rank the namespace by its scan; from then until the gr
 serves, by its fallback ([below](#what-a-search-reads-while-the-graph-cannot-serve)).
 Its status reads:
 
-| Phase                | `reason`             | The namespace                                                                                                                                                                                                          |
-| -------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `below_minimum`      | `below_min_size`     | holds fewer chunks than the minimum; a search names it `below_min_size` too                                                                                                                                            |
-| `queued`             | `backfill_pending`   | is past the minimum, and a source of it has not completed its first full listing                                                                                                                                       |
-| `queued`             | `over_budget`        | is past the minimum, and its graph would pass the memory budget or the org's share                                                                                                                                     |
-| `queued`, ...        | the build's          | has its graph's build queued or running, as after a set of `hnsw`                                                                                                                                                      |
-| the clusters build's | `copy_not_clustered` | holds `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` rows, and its graph, which did not serve when its copy's clusters build was queued, waits for those clusters ([below](#a-large-namespace-has-its-coded-copy-clustered)) |
+| Phase                | `reason`             | The namespace                                                                                                                                                                                                                 |
+| -------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `below_minimum`      | `below_min_size`     | holds fewer chunks than the minimum; a search names it `below_min_size` too                                                                                                                                                   |
+| `queued`             | `backfill_pending`   | is past the minimum, and a source of it has not completed its first full listing                                                                                                                                              |
+| `queued`             | `over_budget`        | is past the minimum, and its graph would pass the memory budget or the org's share                                                                                                                                            |
+| `queued`, ...        | the build's          | has its graph's build queued or running, as after a set of `hnsw`                                                                                                                                                             |
+| the clusters build's | `copy_not_clustered` | holds `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` rows, and its graph, which never served before its copy's first clusters build was queued, waits for those clusters ([below](#a-large-namespace-has-its-coded-copy-clustered)) |
 
 A namespace counted past the minimum reads `below_minimum` until the next hourly count.
 Access mirrors, code stores and derived shadows, which Loom keeps for its own rows, get
@@ -315,10 +315,11 @@ stays above zero for 15 minutes.
 
 A namespace whose graph is asked for, set to `hnsw` or following the documents default
 once an [automatic build](#automatic-graph-builds) or a set of the default asked for its
-graph, reads its fallback when that graph cannot serve a search: while the graph is built, built again after an erasure, cold on a
-replica or unverified, with every index turned off for the deployment, and for a search
-the graph cannot answer, such as one whose filters keep too few of its rows. A search
-that asks for brute force takes the exact scan whatever the fallback.
+graph, reads its fallback when that graph cannot serve a search: while the graph is
+built, built again after an erasure, cold on a replica or unverified, with every index
+turned off for the deployment, and for a search the graph cannot answer, such as one
+whose filters keep too few of its rows. A search that asks for brute force takes the
+exact scan whatever the fallback.
 
 | Fallback         | A search reads                                                                                                                                                                                                     |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -393,18 +394,19 @@ clusters' upkeep (re-centring after an erasure, splits, the fresh tier) is the s
 for a namespace set to `ivf`. A namespace below the threshold serves its graph once it
 is ready; its copy is read whole, as one cluster, which ranks as the exact path does.
 
-A graph that serves when its namespace's first clusters build is queued keeps serving
-until those clusters are verified, and until then a search it cannot serve reads the
-whole copy. That is every graph past the threshold that serves when a deployment
-upgrades to this release, and a serving graph whose namespace grows past it. A graph
-that did not serve then, such as one still being built for a namespace imported past
-the threshold, and a graph built again after a newer reset, such as an erasure in the
-namespace, wait for the clusters once ready: the scan serves, a search names the
-namespace in `vector_index_skipped` with reason `building`, and the status answers
-reason `copy_not_clustered` with the clusters build's phase, progress, recall and
-`budget_limit`: `queued` with the bound that holds it, `clustering` with the share of
-the copy moved into its clusters, `verifying`, or `failed` with the recall its check
-found.
+A graph that serves when its namespace's first clusters build is queued, such as a
+serving graph whose namespace grows past the threshold, keeps serving until those
+clusters are verified, through every later reset and rebuild (an erasure, an embedding
+model change, a restore); until then a search it cannot serve reads the whole copy.
+Holding a graph that served would make every search of the namespace a scan of its
+whole copy, and each erasure begins the clusters build again. A graph that never served
+before its namespace's first clusters build was queued, such as one built for a
+namespace imported past the threshold, waits for the clusters once ready: the scan
+serves, a search names the namespace in `vector_index_skipped` with reason `building`,
+and the status answers reason `copy_not_clustered` with the clusters build's phase,
+progress, recall and `budget_limit`: `queued` with the bound that holds it, `clustering`
+with the share of the copy moved into its clusters, `verifying`, or `failed` with the
+recall its check found.
 
 The build starts at the threshold, not before it: below the threshold a scan of the
 whole copy meets the search latency bar, so a smaller copy is read whole, as one
@@ -415,10 +417,8 @@ it trains, moves every copy row into its cluster in batches of at most 4,096 row
 4,194,304 vector values (4,096 rows up to 1,024 dimensions, 1,365 at 3,072), about 540
 batches for the default threshold's 2.2 million rows at 1,024 dimensions and 1,600 at
 3,072, and checks recall; a failed check leaves the copy unclustered for a day before
-the build begins again. A deployment that upgrades with many such namespaces can raise
-both bounds first, so their clusters build side by side and their fallbacks stop
-reading whole copies sooner, and lower them once
-`loom.vector_index.builds_waiting{state="queued"}` reads 0
+the build begins again. A deployment with many such namespaces can raise both bounds so
+their clusters build side by side and their fallbacks stop reading whole copies sooner
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ## Retention

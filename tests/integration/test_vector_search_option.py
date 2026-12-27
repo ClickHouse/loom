@@ -10,11 +10,12 @@ writes or answers no figure, a refusal that writes, a `brute_force` set that lea
 searches on the index or does not name the scan it resolved to, a partition left behind
 once the method is off, a scope listed for a call's latency reading, a fallback set that
 writes no row, writes it twice or is not read back, a cold graph whose `exact` fallback
-is not what ranks its search, a graph whose copy holds the scan threshold's rows read
-before a generation of its clusters is verified, a clusters build of such a graph that
-writes the graph's build row or never verifies a generation, a cold graph of such a copy
-whose `copy` fallback reads the whole copy rather than the clusters it probes, and a
-`codes_first` namespace whose copy is clustered.
+is not what ranks its search, a graph whose copy holds the scan threshold's rows and
+that did not serve when its first clusters build was queued read before a generation of
+its clusters is verified, a clusters build of such a graph that writes the graph's build
+row, never verifies a generation or does not mark a graph that served `graph_kept`, a
+cold graph of such a copy whose `copy` fallback reads the whole copy rather than the
+clusters it probes, and a `codes_first` namespace whose copy is clustered.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import time
 from collections.abc import AsyncIterator
@@ -321,13 +323,15 @@ async def test_a_fallback_set_alone_is_read_back_and_ranks_a_cold_graph_by_the_e
 async def test_a_graph_whose_copy_holds_the_scan_threshold_waits_for_verified_clusters(
     http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
-    """A namespace whose method is `hnsw` and whose copy, as its count says, holds the
-    scan threshold's rows serves no graph though its build is ready: the status names
-    the phase `clustering` and `copy_not_clustered`, and its searches are ranked by its
+    """A namespace whose method is `hnsw`, whose copy, as its count says, holds the scan
+    threshold's rows, and whose graph did not serve when its first clusters build was
+    queued serves no graph though its build is ready: the status names that build's phase
+    `clustering`, its progress and `copy_not_clustered`, and its searches are ranked by its
     scan, with the rows brute force ranks. Once its `generation` row names a generation,
     as the clusters' build writes it after their recall check passed, the graph serves.
-    The copy's row is written as the daily count writes it over that many rows, under a
-    threshold at its least."""
+    The copy's row is written as the daily count writes it over that many rows, and the
+    clusters row as a build that moved a quarter of the copy's rows writes it, with no
+    `graph_kept`, under a threshold at its least."""
     ns = Namespace(http, "vs-gate", mint_test_token)
     added = await ns.op("knowledge.bulk_add", entries=corpus())
     model = added["embedding_model"]
@@ -340,12 +344,21 @@ async def test_a_graph_whose_copy_holds_the_scan_threshold_waits_for_verified_cl
         await vector_copy_state.write_ready(
             ns.org, NS, detail, actor=DOCUMENT_INDEX.actor, stamp=(vi.READY_AT,)
         )
+        await index_state.write_slot(
+            DOCUMENT_INDEX,
+            ns.org,
+            NS,
+            methods.CLUSTERS_SLOT,
+            vi.CLUSTERING,
+            detail=json.dumps({"method": vi.IVF, "rows": 4, "rewritten": 1}),
+            actor=DOCUMENT_INDEX.actor,
+        )
     counted = time.monotonic()
 
     async with _setting(http, THRESHOLD, SCAN_ROWS):
         await _state_read_since(counted)
         held = whole_scope(await ns.op("knowledge.vector_search_status"))
-        assert (held["configured"], held["phase"]) == ("hnsw", "clustering"), held
+        assert (held["configured"], held["phase"], held["progress"]) == ("hnsw", "clustering", 25)
         assert held["reason"] == "copy_not_clustered" and held["serving"] != "hnsw", held
         scanned = await ns.search(query)
         assert scanned["vector_methods"] == ["brute_force"], scanned
@@ -375,14 +388,15 @@ async def test_a_cold_graph_past_the_scan_threshold_reads_the_clusters_its_build
 ) -> None:
     """A namespace set to `hnsw` whose copy's count reaches the scan threshold has its copy
     clustered and checked by the worker's `ivf` pass, which leaves the graph's build row
-    as it was; its graph then waits only for the replicas. While the graph is cold, as
-    after a restart, its `copy` fallback reads the clusters nearest the query: the answer
-    names the clustered read `cold`, with the rows brute force ranks, and each of the
-    request's reads of the copy names the clusters it probes, so it reads those and the
-    fresh tier, never the whole copy. A namespace set to `codes_first` whose copy counts
-    as many rows gets no clusters, pass after pass. Each copy's row is written as the
-    daily count writes it over that many rows, under a threshold at its least: in this
-    process for the passes, on the server for its reads."""
+    as it was and marks the clusters row `graph_kept`, since the graph served when that
+    build was queued; its graph then waits only for the replicas. While the graph is cold,
+    as after a restart, its `copy` fallback reads the clusters nearest the query: the
+    answer names the clustered read `cold`, with the rows brute force ranks, and each of
+    the request's reads of the copy names the clusters it probes, so it reads those and
+    the fresh tier, never the whole copy. A namespace set to `codes_first` whose copy
+    counts as many rows gets no clusters, pass after pass. Each copy's row is written as
+    the daily count writes it over that many rows, under a threshold at its least: in
+    this process for the passes, on the server for its reads."""
     monkeypatch.setattr(settings, THRESHOLD, SCAN_ROWS)
     ns = Namespace(http, "vs-clusters", mint_test_token)
     scan = Namespace(http, "vs-clusters-scan", mint_test_token)
@@ -411,9 +425,10 @@ async def test_a_cold_graph_past_the_scan_threshold_reads_the_clusters_its_build
     restarted = time.monotonic()
 
     assert (held.build, held.detail) == (vi.READY, graph.detail), held
-    by_slot = {r["slot"]: r["value"] for r in served}
-    assert methods.generation_of(by_slot[methods.GENERATION_SLOT]) > 0, served
-    assert by_slot[methods.CLUSTERS_SLOT] == vi.READY, served
+    by_slot = {r["slot"]: r for r in served}
+    assert methods.generation_of(by_slot[methods.GENERATION_SLOT]["value"]) > 0, served
+    clusters = by_slot[methods.CLUSTERS_SLOT]
+    assert clusters["value"] == vi.READY and clusters["detail"][vi.GRAPH_KEPT] is True, served
     assert unclustered == [], unclustered
 
     async with _setting(http, THRESHOLD, SCAN_ROWS):

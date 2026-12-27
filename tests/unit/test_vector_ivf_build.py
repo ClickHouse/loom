@@ -23,7 +23,7 @@ centroids or state rows after an erasure's reset, a rewrite or a prune that dele
 outside the build's journal path, a graph namespace's clusters build that writes the
 graph build's `build` row, runs for a small graph or goes on once the method is another,
 and a first clusters build that does not keep the graph serving when it served then,
-keeps a graph that did not, or keeps it past a begin for a newer reset.
+keeps a graph that did not, or loses the mark at a later reset or retraining.
 """
 
 from __future__ import annotations
@@ -952,16 +952,8 @@ async def test_a_graph_the_class_default_asks_for_clusters_its_copy_too(
     assert w.writes == [] and w.slot_reads == []
 
 
-async def test_the_first_clusters_build_of_a_serving_graph_keeps_it_serving(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A graph namespace's first clusters build, queued while its graph serves (ready, of
-    the newest reset, with no erasure's drop to come), says in every row it writes, from
-    its wait for a slot to its check, that the graph keeps serving until the clusters
-    verify (`vi.GRAPH_KEPT`); one whose row says nothing of it, or queued while the graph
-    did not serve, says nothing. The build begun again for a newer reset drops it, and
-    one begun again for the same reset, as after a failure, keeps it."""
-    w = world()
+def _serving_graph(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace's method is `hnsw`, and its graph build is ready of the newest reset."""
     graph = {"method": vi.HNSW, "reset": w.reset, "model": MODEL, "width": DIM}
     w.build = {"value": vi.READY, "detail": graph, "age_ms": 0}
 
@@ -969,44 +961,103 @@ async def test_the_first_clusters_build_of_a_serving_graph_keeps_it_serving(
         return w.state(method=vi.HNSW)
 
     monkeypatch.setattr(index_state, "build_state", build_state)
+
+
+async def _clusters_turn(w: _World, **over: Any) -> str:
+    """One turn of the namespace's clusters build, from its `clusters` row as held."""
+    env = w.env(**over)
+    state = ivf_build._clusters_state(env.slots, w.state(method=vi.HNSW))
+    return await ivf_build.turn(state, env, methods.CLUSTERS_SLOT)
+
+
+async def test_the_first_clusters_build_of_a_serving_graph_keeps_it_serving(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A graph namespace's first clusters build, queued while its graph serves (ready, of
+    the newest reset, with no erasure's drop to come), says in every row it writes, from
+    its wait for a slot to its check, that the graph keeps serving until the clusters
+    verify (`vi.GRAPH_KEPT`); one whose row says nothing of it, or queued while the graph
+    did not serve, says nothing."""
+    w = world()
+    _serving_graph(w, monkeypatch)
     serving = w.state(method=vi.HNSW)
-    assert ivf_build._clusters_state({}, serving).detail == {vi.GRAPH_KEPT: w.reset}
+    assert ivf_build._clusters_state({}, serving).detail == {vi.GRAPH_KEPT: True}
     for unserved in (
         serving._replace(build=vi.BUILDING),
-        serving._replace(detail={**graph, "reset": w.reset - 1}),
+        serving._replace(detail={**serving.detail, "reset": w.reset - 1}),
         serving._replace(reset_pending=True),
     ):
         assert ivf_build._clusters_state({}, unserved).detail == {}
     held = {(ORG, NS, methods.CLUSTERS_SLOT): {"value": vi.QUEUED, "detail": {}}}
     assert ivf_build._clusters_state(held, serving).detail == {}
 
-    async def turn(**over: Any) -> str:
-        env = w.env(**over)
-        state = ivf_build._clusters_state(env.slots, w.state(method=vi.HNSW))
-        return await ivf_build.turn(state, env, methods.CLUSTERS_SLOT)
-
     monkeypatch.setattr(settings, "vector_index_builds_in_flight", 1)
     taken = budget.Flights()
     taken.take("globex")
-    assert await turn(flights=taken) == vi.QUEUED
-    outcomes = [await turn()]
+    assert await _clusters_turn(w, flights=taken) == vi.QUEUED
+    outcomes = [await _clusters_turn(w)]
     while outcomes[-1] not in (vi.READY, vi.FAILED) and len(outcomes) < 10:
-        outcomes.append(await turn())
+        outcomes.append(await _clusters_turn(w))
     written = w.written(methods.CLUSTERS_SLOT)
     assert outcomes[-1] == vi.READY and written[0][0] == vi.QUEUED
-    assert all(d.get(vi.GRAPH_KEPT) == w.reset for _, d in written)
+    assert all(d.get(vi.GRAPH_KEPT) is True for _, d in written)
 
-    w.writes.clear()
+
+async def test_a_clusters_build_keeps_the_graph_it_kept_through_every_reset(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark outlives every later reset: a queued row that still waits for a slot after
+    a newer reset keeps it, whether the turn writes nothing or writes the bound that now
+    holds it; a ready build and one under way, begun again for a newer reset, keep it;
+    and so does a training begun again in the same turn after an erasure deleted its
+    generation (`GenerationGone`)."""
+    w = world()
+    _serving_graph(w, monkeypatch)
+    monkeypatch.setattr(settings, "vector_index_builds_in_flight", 1)
+    taken = budget.Flights()
+    taken.take("globex")
+    limit = "vector_index_builds_in_flight"
+    queued = {"method": vi.IVF, vi.LIMIT: limit, vi.GRAPH_KEPT: True}
+    w.slots[methods.CLUSTERS_SLOT] = {"value": vi.QUEUED, "detail": dict(queued)}
     w.reset += 1
-    await turn()
-    again = w.written(methods.CLUSTERS_SLOT)
-    assert again and again[0][1]["reset"] == w.reset
-    assert all(vi.GRAPH_KEPT not in d for _, d in again)
-    assert ivf_build._carried({vi.GRAPH_KEPT: 5, "generation": 3}, 5) == {
+    assert await _clusters_turn(w, flights=taken) == vi.QUEUED
+    assert w.writes == [] and w.slots[methods.CLUSTERS_SLOT]["detail"] == queued
+    w.slots[methods.CLUSTERS_SLOT]["detail"][vi.LIMIT] = "vector_index_builds_in_flight_per_org"
+    assert await _clusters_turn(w, flights=taken) == vi.QUEUED
+    assert w.written(methods.CLUSTERS_SLOT) == [(vi.QUEUED, queued)]
+
+    for value in (vi.READY, vi.CLUSTERING):
+        w.writes.clear()
+        began = {"method": vi.IVF, "reset": w.reset, "model": MODEL, vi.GRAPH_KEPT: True}
+        w.slots[methods.CLUSTERS_SLOT] = {"value": value, "detail": began}
+        w.reset += 1
+        await _clusters_turn(w)
+        again = w.written(methods.CLUSTERS_SLOT)
+        assert again and again[0][1]["reset"] == w.reset
+        assert all(d.get(vi.GRAPH_KEPT) is True for _, d in again)
+
+    w = world()
+    _serving_graph(w, monkeypatch)
+    w.slots[methods.CLUSTERS_SLOT] = {"value": vi.QUEUED, "detail": {vi.GRAPH_KEPT: True}}
+    env = w.env()
+    env.spent = lambda: True  # type: ignore[method-assign]  # the turn ends once it trained
+    state = ivf_build._clusters_state(env.slots, w.state(method=vi.HNSW))
+    assert await ivf_build.turn(state, env, methods.CLUSTERS_SLOT) == vi.CLUSTERING
+    assert list(w.gens) == [1]
+    w.gens.clear()  # the erasure's re-centre
+    w.writes.clear()
+    outcomes = [await _clusters_turn(w)]
+    while outcomes[-1] not in (vi.READY, vi.FAILED) and len(outcomes) < 10:
+        outcomes.append(await _clusters_turn(w))
+    written = w.written(methods.CLUSTERS_SLOT)
+    assert outcomes[-1] == vi.READY and list(w.gens) == [2, 3]
+    assert written[0][1]["phase"] == vi.PHASE_TRAIN
+    assert all(d.get(vi.GRAPH_KEPT) is True for _, d in written)
+    assert ivf_build._carried({vi.GRAPH_KEPT: True, "generation": 3}) == {
         ivf_build._NUMBERED: 3,
-        vi.GRAPH_KEPT: 5,
+        vi.GRAPH_KEPT: True,
     }
-    assert ivf_build._carried({vi.GRAPH_KEPT: 5}, 6) == {}
+    assert ivf_build._carried({"generation": 3}) == {ivf_build._NUMBERED: 3}
 
 
 async def test_a_queued_clusters_build_takes_its_place_by_when_it_was_queued(

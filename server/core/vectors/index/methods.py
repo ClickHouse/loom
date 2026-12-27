@@ -43,10 +43,10 @@ one, after its kind and class, which hold none.
   class whose copy is clustered (documents), set or the class default's, whose copy
   holds the class's scan threshold's rows and is not clustered and verified waits for
   those clusters (`clustered_enough`), so a search its graph cannot serve reads the
-  probed clusters, never every row, unless it served when its namespace's clusters
-  build was first queued, with no newer reset since: that graph keeps serving. A waiting
-  graph's scope serves the scan, in its clusters build's phase (`clusters_phase`), with
-  the reason `copy_not_clustered`;
+  probed clusters, never every row, unless it served when its namespace's first clusters
+  build was queued: that graph keeps serving through every later reset and rebuild. A
+  waiting graph's scope serves the scan, in its clusters build's phase
+  (`clusters_phase`), with the reason `copy_not_clustered`;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
@@ -339,8 +339,9 @@ def clustered_enough(values: state.SlotValues, ns: str, cls: VectorClass, scope:
     copy's live rows, as its `copy` row last counted them, are below the class's scan
     threshold (`ivf.wants_clusters`), once its `generation` row names a generation, which
     the clusters' build writes only once their recall check passed, and until then while
-    its `clusters` row keeps the graph serving (`state.SlotValues.serving_graphs`) or no
-    clusters build was queued yet."""
+    no clusters build was queued yet or its `clusters` row keeps the graph serving
+    (`state.SlotValues.serving_graphs`): the first one was queued while the graph served,
+    and the mark outlives every later reset and rebuild."""
     if "ivf" not in SERVED[cls]:
         return True
     # The count of whatever model the row names: it measures the namespace's size, which
@@ -351,12 +352,8 @@ def clustered_enough(values: state.SlotValues, ns: str, cls: VectorClass, scope:
         return True
     if generation_of(values.get((ns, slot("generation", cls, scope)), "")) > 0:
         return True
-    # Holding a graph that already serves would turn every graph past the threshold to a
-    # scan of its whole copy at once, on an upgrade and as a namespace grows past it, for
-    # as long as its clusters take. So a graph that served when its first clusters build
-    # was queued keeps serving until those clusters verify, and the build's row says so
-    # (`vi.GRAPH_KEPT`); one that did not serve then, or that a newer reset builds again,
-    # waits for them. Before that first build is queued the graph serves as it did.
+    # Holding a graph that served makes every search a whole-copy scan; serving it scans
+    # the copy only for the reads it cannot serve, and each erasure restarts the clusters.
     clusters = (ns, slot("clusters", cls, scope))
     return clusters not in values or clusters in values.serving_graphs
 

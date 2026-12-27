@@ -67,18 +67,18 @@ default asked for its graph) has its copy clustered by the same build: past the 
 threshold, as its copy's `copy/documents` row counts it, its graph waits for a verified
 generation (`methods.clustered_enough`), which a search its graph cannot serve then
 reads in place of the whole copy. A graph that serves when the first such build is
-queued keeps serving meanwhile: that build's row says so (`vi.GRAPH_KEPT`,
-`_clusters_state`) and keeps saying so until the build begins again for a newer reset
-(`_carried`). The build begins once that same count reaches the threshold
-(`ivf.wants_clusters`, `_clustered_graphs`) and trains on whatever rows the copy holds
-then (`_Turn.trains_from`), so no namespace the gate holds waits for a build that never
-begins or that ends with no generation. Its `build` row is the graph build's,
-so this build keeps its progress in the namespace's `clusters` row
-(`methods.CLUSTERS_SLOT`), with the states, detail and stamps it would write on a `build`
-row, and stops once the namespace's graph is no longer asked for. It takes a slot of the
-builds in flight like an `ivf` build, which every build pass counts from the `clusters`
-rows (`build.pass_flights`), and an erasure waits out its fill starts on that row as on
-a `build` row (`vi.FILL_SLOTS`).
+queued keeps serving meanwhile, through every later reset: that build's row says so
+(`vi.GRAPH_KEPT`, `_clusters_state`) and every begin keeps it (`_carried`). The build
+begins once that same count reaches the threshold (`ivf.wants_clusters`,
+`_clustered_graphs`) and trains on whatever rows the copy holds then
+(`_Turn.trains_from`), so no namespace the gate holds waits for a build that never
+begins or that ends with no generation. Its `build` row is the graph build's, so this
+build keeps its progress in the namespace's `clusters` row (`methods.CLUSTERS_SLOT`),
+with the states, detail and stamps it would write on a `build` row, and stops once the
+namespace's graph is no longer asked for. It takes a slot of the builds in flight like
+an `ivf` build, which every build pass counts from the `clusters` rows
+(`build.pass_flights`), and an erasure waits out its fill starts on that row as on a
+`build` row (`vi.FILL_SLOTS`).
 
 Nothing runs while a process below the centroids' migration is live, or with every
 index turned off for the deployment (the memory budget at 0).
@@ -222,7 +222,7 @@ def _clusters_state(slots: _Slots, state: IndexState) -> IndexState:
     row = slots.get((state.org, state.namespace, methods.CLUSTERS_SLOT)) or {}
     detail = dict(row.get("detail") or {})
     if not row and _graph_serves(state):
-        detail[vi.GRAPH_KEPT] = state.reset
+        detail[vi.GRAPH_KEPT] = True
     return state._replace(
         build=str(row.get("value") or ""),
         build_age_ms=int(row.get("age_ms") or 0),
@@ -241,14 +241,14 @@ def _graph_serves(state: IndexState) -> bool:
     )
 
 
-def _carried(detail: Mapping[str, Any], reset: int) -> dict[str, Any]:
+def _carried(detail: Mapping[str, Any]) -> dict[str, Any]:
     """What a build begun again keeps of its row's `detail`: the number above every
     generation it used, and, of a graph namespace's clusters, the graph they keep serving
-    (`vi.GRAPH_KEPT`) while no newer reset than `reset`, the namespace's, came since."""
+    (`vi.GRAPH_KEPT`), through every reset."""
     numbered = max(int(detail.get(k) or 0) for k in ("generation", _NUMBERED))
     carried: dict[str, Any] = {_NUMBERED: numbered} if numbered else {}
-    if vi.GRAPH_KEPT in detail and detail[vi.GRAPH_KEPT] == reset:
-        carried[vi.GRAPH_KEPT] = reset
+    if vi.GRAPH_KEPT in detail:
+        carried[vi.GRAPH_KEPT] = True
     return carried
 
 
@@ -397,7 +397,7 @@ async def _begin(t: _Turn) -> str:
     the setting whose slots are taken; then the first phase in this turn. A build
     under way, begun again for a newer reset, keeps the slot it holds."""
     env, state = t.env, t.state
-    carried = _carried(state.detail, state.reset)
+    carried = _carried(state.detail)
     if not t.holds_slot():
         wait = env.flights.wait(t.org)
         if wait:
@@ -435,7 +435,7 @@ async def _advance(t: _Turn) -> str:
 async def _again(t: _Turn) -> None:
     """Begin the build's phases again in this turn, in the slot it holds, numbered above
     every generation it used."""
-    carried = _carried(t.detail, t.state.reset)
+    carried = _carried(t.detail)
     rows = await copy_repo.chunk_rows(t.org, t.namespace, model=t.env.model)
     t.detail = {
         "method": vi.IVF,

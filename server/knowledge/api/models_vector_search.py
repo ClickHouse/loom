@@ -14,14 +14,14 @@ override. The status lists a class's scopes only where the namespace holds its v
 or set its method.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
-there by the scan, since clusters are built only for a namespace set to `ivf`, and
-`hnsw` by the scan until the namespace passes the graph minimum and its graph is built.
-A document namespace whose graph is asked for, set to `hnsw` or built by default, reads
-its fallback while that graph cannot serve a search: `copy`, its coded copy (through its
-clusters once they are verified), or `exact`, a full-precision scan; the scope's choice,
-else the deployment's `vector_graph_fallback`. Past the class's scan threshold its coded
-copy is clustered, and a graph that did not serve when those clusters were first queued
-serves only once they are verified. A filtered search reads a
+there by the scan, since a namespace that follows an `ivf` default gets no clusters
+build, and `hnsw` by the scan until the namespace passes the graph minimum and its graph
+is built. A document namespace whose graph is asked for, set to `hnsw` or built by
+default, reads its fallback while that graph cannot serve a search: `copy`, its coded
+copy (through its clusters once they are verified), or `exact`, a full-precision scan;
+the scope's choice, else the deployment's `vector_graph_fallback`. Past the class's scan
+threshold its coded copy is clustered, and a graph that did not serve when its first
+clusters build was queued serves only once they are verified. A filtered search reads a
 namespace's `hnsw` index while its filters keep at least
 `vector_filter_postfilter_min_share` of the namespace's rows, and its scan otherwise. A
 memory search and a write's conflict check candidate read rank a scope with no memory
