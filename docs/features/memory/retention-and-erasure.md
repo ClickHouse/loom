@@ -789,15 +789,19 @@ flowchart TD
   email that only a deactivated account has selects by the id alone. Where exactly one
   account holds the id as its login handle or its verified email, or no account holds it
   and exactly one active account stores it as its email, that account is the user's: of
-  the tied spellings, its login handle is one of the user's, and so is each address that
-  it alone holds, and each address no account holds unless another person holds it as a
-  verified alias. Where no one account is the user's, the erasure selects by the id
-  alone, as does one named by an address no account holds that another person holds as a
-  verified alias. A spelling left out is selected by an `erasure.request` with that
-  spelling as its `user_id`. Each step, the census, a replay, `loom erasure-re-verify`
-  and the receipts of `erasure.export` read the spellings when they run, in up to three
-  directory reads; a read that fails stops the step, and `erasure_recovery` runs it
-  again.
+  the tied spellings, its login handle, where no other account holds it as a verified
+  email, is one of the user's, and so is each address that it alone holds, and each
+  address no account holds unless another person holds it as a verified alias. Where no
+  one account is the user's, the erasure selects by the id alone, as does one named by an
+  address no account holds that another person holds as a verified alias. A spelling left
+  out is selected by an `erasure.request` with that spelling as its `user_id`. Where one
+  account holds that spelling, the request is that account's erasure, and selects by its
+  login handle and its other spellings too. Each step, the census, a replay,
+  `loom erasure-re-verify` and the receipts of `erasure.export` read the spellings when
+  they run, in up to three directory reads; a read that fails stops the step, and
+  `erasure_recovery` runs it again. The entity step and the census find the user's entity
+  rows by the verified emails among the spellings, read once at the saga's start with one
+  more directory read.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account
@@ -1116,19 +1120,19 @@ flowchart TD
   usage labels, then deletes the older versions that still name them.
 - **A person's entity rows.** A user erasure (`entity.erase_person`) and a speaker
   erasure (`speaker.entities`) delete the person's entity records, found by the keyed
-  hash of one of their emails (the user's verified emails, or the emails the confirmed
-  speaker scope names) or by the user id; the records one hop joins to them, by a
-  verified match key or a `same` decision; the alias rows those records and their
-  decisions own, with their lookup values; the pair rows naming them; and every mention
-  link naming one of their addresses, with the link's target check
+  hash of one of their emails (the user's verified emails that name no other account, or
+  the emails the confirmed speaker scope names) or by the user id; the records one hop
+  joins to them, by a verified match key or a `same` decision; the alias rows those
+  records and their decisions own, with their lookup values; the pair rows naming them;
+  and every mention link naming one of their addresses, with the link's target check
   ([entity identity](../../architecture/entity-identity.md#erasure)). An address another
   record also holds, such as a handle two people share, is not the person's alone: the
   other record's rows stay, and so do the mention links naming the address when another
   record holds it in any namespace the erasure reaches that holds its kind, since a
   mention resolves through every such namespace its reader can read. An admin's decision
   that tied a mention to another record stays, with its alias, where the person's record
-  has since taken that mention's address. A user saga keeps the hashes of the user's
-  verified emails in its ledger rows from its start, so its census, and its replay after
+  has since taken that mention's address. A user saga keeps the hashes of the verified
+  emails it keys in its ledger rows from its start, so its census, and its replay after
   a ClickHouse restore, still find the person's records once a later step has untied
   those emails from the user in the directory. The records go last, once nothing they
   name is left, so a run cut short finds them again. A user erasure reaches every

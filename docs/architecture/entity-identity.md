@@ -801,10 +801,11 @@ kinds (`entity_records.delete`) and its entity pairs (`entity_pairs.delete`). Re
 rows are link rows, which the namespace's link step deletes.
 
 A person's erasure removes what the entity plane holds of them. A user erasure finds the person
-by the person keys of the user's verified emails (`aliases.verified_spellings`: an address the
-account only claims reaches no one's rows, since it may be another person's) and by their user
-id; a speaker erasure by the person keys of the emails its confirmed scope stores, already as
-`person_hash` values. A user saga pins the `person_hash` values of the verified emails before
+by the person keys of the user's verified emails that name no other account (those of
+`aliases.verified_spellings` that `folded_spellings` keeps: an address the account only claims
+reaches no one's rows, since it may be another person's) and by their user id; a speaker
+erasure by the person keys of the emails its confirmed scope stores, already as `person_hash`
+values. A user saga pins the `person_hash` values of those verified emails before
 its first step, while the directory still ties them: in its ledger row (`detail`), and under
 Postgres in its Postgres ledger row (`person_hashes`) too. `personal.retire` unties them later
 in the saga, and the census, a resume, `loom erasure-re-verify` and a replay after a ClickHouse

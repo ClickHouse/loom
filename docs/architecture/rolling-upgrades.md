@@ -23823,20 +23823,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 968. **A user erasure selects by the spellings the directory ties to the user that name
      no other account, read by the build that runs each step** (no migration; nothing
-     stored changes form): N's user steps, its census, a replay and
-     `loom erasure-re-verify` select a row by the user id and by each spelling the
-     directory ties to the id that names no other account: of those spellings, the login
-     handle of the one account that holds the id, or that alone stores it, each address
-     that account alone holds, and each address no account holds unless another person
-     holds it as a verified alias; the id alone where no one account is the user's or
-     the directory ties nothing to the id. N-1's select by every spelling the directory
-     ties to the id. Each build reads the list when its step or its census runs: a saga
-     whose steps ran on N and whose census runs on N-1 counts a row under a spelling N
-     left out as residue, and the build that resumes it runs the steps again by its own
-     list; one whose steps ran on N-1 and whose census runs on N counts none for them.
-     Nothing is gated. Where N's list is wanted for an erasure, request it once every
-     replica runs N. A rollback needs no step. `tests/unit/test_alias_erasure.py` checks
-     N; the mixed-version gate does not check this rule.
+     stored changes form): N's user steps that select by a spelling, its census, a
+     replay, `loom erasure-re-verify`, the hold reads and the receipts of
+     `erasure.export` select a row by the user id and by each spelling the directory
+     ties to the id that names no other account: of those spellings, the login handle of
+     the one account that holds the id, or that alone stores it, where no other account
+     holds it as a verified email, each address that account alone holds, and each
+     address no account holds unless another person holds it as a verified alias; the id
+     alone where no one account is the user's or the directory ties nothing to the id,
+     or the id is itself an address no account holds that another person holds as a
+     verified alias. N-1's select by every spelling the directory ties to the id. Each
+     build reads the list when its step or its census runs: a saga whose steps ran on N
+     and whose census runs on N-1 counts a row under a spelling N left out as residue,
+     and the build that resumes it runs the steps again by its own list; one whose steps
+     ran on N-1 and whose census runs on N counts none for them. A user saga keys the
+     person hashes its row pins, so a saga that build N-1 pinned keeps the hashes it
+     pinned, and N pins those of the verified emails that name no other account. Nothing
+     is gated. Where N's list is wanted for an erasure, request it once every replica
+     runs N. A rollback needs no step. `tests/unit/test_alias_erasure.py` checks N; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 
