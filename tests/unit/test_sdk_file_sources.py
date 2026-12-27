@@ -892,6 +892,84 @@ async def test_deferred_reader_reuses_the_only_live_preview_and_the_whole_checko
     assert reads == [(_COMMIT, tuple(_QUEUE))]
 
 
+@pytest.mark.parametrize("denied", [False, True])
+async def test_overlapping_pair_lookups_share_a_failed_read_then_retry(denied, monkeypatch):
+    import asyncio
+    from contextvars import ContextVar
+    from threading import Event
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    loop = asyncio.get_running_loop()
+    submitted = Mock(wraps=loop.run_in_executor)
+    monkeypatch.setattr(loop, "run_in_executor", submitted)
+    started, release = asyncio.Event(), Event()
+    marker = ContextVar("marker", default="")
+    reads = []
+
+    def read(commit, paths):
+        reads.append(marker.get())
+        if len(reads) == 1:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=10)
+            if denied:
+                raise PermissionError("denied")
+            return {}
+        return _QUEUE
+
+    local = _catalog(_QUEUE).defer_sources(read, expected_commit=_COMMIT)
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=_preview())
+    client = CodeClient(agent)
+
+    async def lookup():
+        result = await client.file_selection(_TWO_STEPS, namespace="code-a", sources=local)
+        return result.shortlist
+
+    marker.set("first")
+    tasks = [asyncio.create_task(lookup()) for _ in range(4)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=10)
+        assert agent.transport.post.await_count == 4
+        if not denied:
+            # Cancel the first caller too. The fourth still needs the original read.
+            for task in tasks[:3]:
+                task.cancel()
+            await asyncio.gather(*tasks[:3], return_exceptions=True)
+    finally:
+        release.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert reads == ["first"]
+    assert submitted.call_count == 1
+    if denied:
+        assert all(isinstance(error, PermissionError) for error in results)
+    else:
+        assert all(task.cancelled() for task in tasks[:3])
+        assert results[3] == ()
+    marker.set("next")
+    assert await lookup() == _PAIR
+    assert await lookup() == _PAIR
+    assert reads == ["first", "next"]
+
+
+async def test_exhausted_reader_reports_the_error_without_stranding_a_waiter() -> None:
+    import asyncio
+    from unittest.mock import Mock
+
+    read = Mock(side_effect=[StopIteration(), StopIteration(), _QUEUE])
+    local = _catalog(_QUEUE).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    with pytest.raises(StopIteration):
+        local.shortlist(_CHARGE, expected_commit=_COMMIT)
+    with pytest.raises(RuntimeError) as failure:
+        await asyncio.wait_for(
+            local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()), timeout=2
+        )
+    assert isinstance(failure.value.__cause__, StopIteration)
+    assert await local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()) == _PAIR
+
+
 async def test_deferred_pair_still_requires_a_complete_read_and_source_agreement() -> None:
     from unittest.mock import AsyncMock, Mock
 

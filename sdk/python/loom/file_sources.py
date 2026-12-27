@@ -7,6 +7,8 @@ import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import pairwise
@@ -457,6 +459,18 @@ def _pair_request(
     return _Pair(paths, stages, anchors)
 
 
+class _SourceRead(NamedTuple):
+    # Async futures cannot carry StopIteration. Deliver errors to callers directly
+    # so a cancelled waiter also leaves no unobserved exception on its loop.
+    local: SourceCatalog | None = None
+    error: BaseException | None = None
+
+    def unwrap(self) -> SourceCatalog | None:
+        if self.error is not None:
+            raise self.error
+        return self.local
+
+
 class DeferredSources:
     """Build one complete source catalog when the first eligible lookup needs it."""
 
@@ -471,15 +485,42 @@ class DeferredSources:
         self._read = read
         self._lock = Lock()
         self._local: SourceCatalog | None = None
+        self._pending: Future[_SourceRead] | None = None
 
-    def _load(self) -> SourceCatalog | None:
+    def _load(self, loop: asyncio.AbstractEventLoop | None = None) -> Future[_SourceRead]:
+        # Synchronous callers and different event loops can share one read.
         with self._lock:
-            if self._local is None:
-                commit = self._catalog.commit
-                self._local = self._catalog.with_sources(
-                    self._read(commit, self._paths), expected_commit=commit
-                )
-            return self._local
+            if self._pending is not None:
+                return self._pending
+            pending: Future[_SourceRead] = Future()
+            if self._local is not None:
+                pending.set_result(_SourceRead(self._local))
+                return pending
+            self._pending = pending
+        if loop is None:
+            self._build(pending)
+        else:
+            try:
+                loop.run_in_executor(None, copy_context().run, self._build, pending)
+            except BaseException as error:  # noqa: BLE001 — release waiters if submission fails
+                self._finish(pending, _SourceRead(error=error))
+        return pending
+
+    def _build(self, pending: Future[_SourceRead]) -> None:
+        commit = self._catalog.commit
+        try:
+            texts = self._read(commit, self._paths)
+            local = self._catalog.with_sources(texts, expected_commit=commit)
+        except BaseException as error:  # noqa: BLE001 — deliver the reader failure to every waiter
+            self._finish(pending, _SourceRead(error=error))
+        else:
+            self._finish(pending, _SourceRead(local))
+
+    def _finish(self, pending: Future[_SourceRead], result: _SourceRead) -> None:
+        with self._lock:
+            self._local = result.local
+            self._pending = None
+        pending.set_result(result)
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Read locally for a single file. A pair must first pass the live checks."""
@@ -493,7 +534,7 @@ class DeferredSources:
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
         if paths or not _can_use_single(query, self._paths):
             return paths
-        local = self._load()
+        local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
 
     async def _preview_pair(
@@ -502,7 +543,11 @@ class DeferredSources:
         request = _pair_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
-        local = self._local or await asyncio.to_thread(self._load)
+        local = self._local
+        if local is None:
+            pending = asyncio.wrap_future(self._load(asyncio.get_running_loop()))
+            result = await asyncio.shield(pending)
+            local = result.unwrap()
         return local._confirm_pair(query, request) if local else ()
 
 

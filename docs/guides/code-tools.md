@@ -281,6 +281,13 @@ It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
 
+An eligible `shortlist` call reads synchronously. During `file_selection`,
+the client runs the reader in a worker thread and waits asynchronously.
+Overlapping lookups on the same deferred reader share that read. Cancelling
+one lookup leaves the read running for the others. In both APIs a reader
+error reaches each waiting caller. An incomplete mapping yields no source
+suggestion. A later lookup can retry either failure.
+
 To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
 returns the entire eligible list or an empty tuple without making requests.
 It plans for a possible pair before the preview arrives. An empty tuple
@@ -316,7 +323,8 @@ or a limit violation. The catalog covers up to 500 files. Source limits
 are 256 KiB and 65,536 indexed terms per file, 4 MiB and 524,288 terms
 in total, and 65,536 distinct term and identifier hashes.
 
-The helper reads no files and sends nothing. It keeps hashes and word
+`with_sources` uses the text supplied by the caller. `defer_sources` calls
+the supplied reader when needed. The source index keeps hashes and word
 positions in memory and discards the text and questions. Treat the index
 as sensitive and discard it with the catalog when access or contents change.
 
