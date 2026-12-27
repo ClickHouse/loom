@@ -372,7 +372,7 @@ def candidate_method_keys(
             target = f"{own}::{tname}"
             # Imported calls acquire their return types after this read. They must
             # not inherit a local namesake's embeds through the bare-name table.
-            if typer._import_aliases and any(
+            if typer.has_imports and any(
                 kind in ("struct", "type") and qn != target for _, qn, kind in rows
             ):
                 continue

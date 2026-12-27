@@ -401,6 +401,29 @@ class GoReceiverTyper:
                 site: t for site, t in self._factory_results.items() if t not in foreign
             }
 
+    def _collect_call(self, child: Any, source: bytes, sites: dict[int, tuple[str, str]]) -> None:
+        # `Conn(t).Do()` — the receiver is a call whose return types the member
+        # call; its callee joins the read
+        fn = child.child_by_field_name("function")
+        operand = None
+        if fn is not None and fn.type == "selector_expression":
+            operand = fn.child_by_field_name("operand")
+        if operand is not None and operand.type in _CALL_NODES:
+            inner = _callee_of(operand, source)
+            if inner and inner != "new":
+                self._receiver_calls.add(inner)
+                if inner.count(".") == 1:
+                    # type_of has no column to distinguish two bindings on one line.
+                    line = child.start_point[0] + 1
+                    owner = "" if line in sites else _factory_owner(child, operand, source)
+                    sites[line] = inner, owner
+        elif operand is not None and operand.type in (
+            "parenthesized_expression",
+            "unary_expression",
+        ):
+            # A wrapped call can have the same spelling and line under another binding.
+            sites[child.start_point[0] + 1] = "", ""
+
     def _collect(self, node: Any, source: bytes) -> None:
         methods: list[Any] = []
         sites: dict[int, tuple[str, str]] = {}
@@ -409,27 +432,7 @@ class GoReceiverTyper:
             if child.type == "dot":
                 dot_import = True
             if child.type == "call_expression":
-                # `Conn(t).Do()` — the receiver is a call whose return types the member
-                # call; its callee joins the read
-                fn = child.child_by_field_name("function")
-                operand = None
-                if fn is not None and fn.type == "selector_expression":
-                    operand = fn.child_by_field_name("operand")
-                if operand is not None and operand.type in _CALL_NODES:
-                    inner = _callee_of(operand, source)
-                    if inner and inner != "new":
-                        self._receiver_calls.add(inner)
-                        if inner.count(".") == 1:
-                            # type_of has no column to distinguish two bindings on one line.
-                            line = child.start_point[0] + 1
-                            owner = "" if line in sites else _factory_owner(child, operand, source)
-                            sites[line] = inner, owner
-                elif operand is not None and operand.type in (
-                    "parenthesized_expression",
-                    "unary_expression",
-                ):
-                    # A wrapped call can have the same spelling and line under another binding.
-                    sites[child.start_point[0] + 1] = "", ""
+                self._collect_call(child, source, sites)
             if child.type == "selector_expression":
                 operand = child.child_by_field_name("operand")
                 if operand is not None and operand.type == "selector_expression":
@@ -611,6 +614,10 @@ class GoReceiverTyper:
                     yield self._resolve(v)
         for fields in self._fields.values():
             yield from fields.values()
+
+    @property
+    def has_imports(self) -> bool:
+        return bool(self._import_aliases)
 
     def factory_types(self) -> set[str]:
         """Same-package results of direct method calls used as receivers."""
