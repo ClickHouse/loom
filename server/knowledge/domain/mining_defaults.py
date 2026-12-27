@@ -17,10 +17,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
+from server.core.read_envelope import Applied
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
-from server.knowledge.domain.source_controls import mining_options
 from server.knowledge.domain.sources import CHAT_KIND, WORKER_KIND
 
 # Why a source's switch holds: its origin is listed (on) or not (off), or an admin set it.
@@ -74,16 +74,44 @@ def choose(origin: str, sent: bool | None, *, refused: bool, listed: Collection[
     return Choice(on, ORIGIN_LISTED if on else ORIGIN_NOT_LISTED, defaulted=True)
 
 
+def applied(choice: Choice) -> list[Applied]:
+    """An answer's `applied` for the switch a new source took: its default, when the call
+    sent none and the server chose it."""
+    if not choice.defaulted:
+        return []
+    return [
+        Applied(
+            field="mine_decisions",
+            requested=None,
+            served=choice.on,
+            setting=SETTING,
+            reason="default",
+        )
+    ]
+
+
+def reason_options(choice: Choice) -> dict[str, str]:
+    """The mining options a new native source stores for `choice`, whose switch is its
+    row's: the reason the switch holds."""
+    return {REASON_KEY: choice.reason}
+
+
+def switch_options(choice: Choice) -> dict[str, bool | str]:
+    """The mining options that hold `choice` on a source whose switch lives there (one
+    assigned to a worker subject): the switch, and the reason it holds."""
+    return {"mine_decisions": choice.on, REASON_KEY: choice.reason}
+
+
 def admin_switch(on: bool) -> dict[str, bool | str]:
-    """The mining options an admin's sent switch sets on a source whose switch lives there
-    (one assigned to a worker subject): the switch, and the reason that it is theirs."""
-    return {"mine_decisions": on, REASON_KEY: SET_BY_ADMIN}
+    """The mining options an admin's sent switch sets on a source whose switch lives
+    there: `switch_options` with the reason that it is theirs."""
+    return switch_options(Choice(on, SET_BY_ADMIN))
 
 
-def stored_reason(mining_json: str) -> str:
-    """The reason a source's stored mining options record; '' for none, or one this build
-    does not know."""
-    reason = mining_options(mining_json).get(REASON_KEY)
+def stored_reason(options: Mapping[str, Any]) -> str:
+    """The reason a source's decoded mining options (`source_controls.mining_options`)
+    record; '' for none, or one this build does not know."""
+    reason = options.get(REASON_KEY)
     return reason if reason in DEFAULT_REASONS else ""
 
 

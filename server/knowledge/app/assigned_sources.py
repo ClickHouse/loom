@@ -858,8 +858,7 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
         refused=False,
         listed=settings.knowledge_mine_decisions_default_origin_set(),
     )
-    keys = source_ops._mining_json(choice, switch=True)
-    return _Mining(keys, source_ops._mining_applied(choice), origin)
+    return _Mining(mining_defaults.switch_options(choice), mining_defaults.applied(choice), origin)
 
 
 async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> bool:

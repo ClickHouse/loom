@@ -434,7 +434,11 @@ class MiningOptions:
 
     @classmethod
     def parse(cls, raw: str) -> MiningOptions:
-        stored = mining_options(raw)
+        return cls.of(mining_options(raw))
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any]) -> MiningOptions:
+        """The options a source's decoded mining options (`mining_options`) hold."""
         budget, quiet = stored.get("daily_budget_usd"), stored.get("quiet_period_s")
         return cls(
             float(budget) if _non_negative(budget) else None,

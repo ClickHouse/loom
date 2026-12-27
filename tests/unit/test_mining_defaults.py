@@ -83,9 +83,9 @@ def test_a_sent_switch_is_stored_as_sent_and_none_takes_the_origin_s_default() -
 
 
 def test_a_default_reason_the_switch_no_longer_has_reads_as_set_by_an_admin() -> None:
-    assert stored_reason(json.dumps({"default_reason": ORIGIN_LISTED})) == ORIGIN_LISTED
-    assert stored_reason(json.dumps({"default_reason": "later"})) == ""
-    assert stored_reason("") == "" and stored_reason("not json") == ""
+    assert stored_reason({"default_reason": ORIGIN_LISTED}) == ORIGIN_LISTED
+    assert stored_reason({"default_reason": "later"}) == ""
+    assert stored_reason({}) == "" and stored_reason({"default_reason": ["x"]}) == ""
     assert shown_reason(ORIGIN_LISTED, True) == ORIGIN_LISTED
     assert shown_reason(ORIGIN_LISTED, False) == SET_BY_ADMIN
     assert shown_reason(ORIGIN_NOT_LISTED, False) == ORIGIN_NOT_LISTED
@@ -197,16 +197,23 @@ def test_an_add_stores_its_mining_options_beside_the_reason(
     }
 
 
-def test_an_add_s_options_wait_for_every_process_to_mine_within_them(
+def test_an_add_s_options_wait_for_every_process_to_mine_within_them_before_any_probe(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when an add's mining options are stored before every live process mines
+    within them, when the add probes upstream before it waits, or when a dry run, which
+    stores nothing, waits."""
     written = _controls_written(monkeypatch)
     _fleet_runs(monkeypatch, spend=False)
     added = _add(kind="notion", config=PAGES, mining={"daily_budget_usd": 5})
     with pytest.raises(OverloadedError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert refused.value.status_code == 503
-    assert fake.rows == {} and written == []
+    assert fake.probes == [] and fake.rows == {} and written == []
+    checked = asyncio.run(
+        app.handle_knowledge_source_add(added.model_copy(update={"dry_run": True}))
+    )
+    assert checked.dry_run is True and fake.rows == {}
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -231,13 +238,20 @@ def test_an_option_both_sent_and_reset_is_refused_before_any_probe(
     ],
     ids=["connected", "crawl", "rolling"],
 )
-def test_mining_options_for_a_source_never_mined_are_refused_before_any_probe(
-    fake: _Store, changes: dict[str, Any], why: str
+@pytest.mark.parametrize(
+    "sent", [{"mining": {"daily_budget_usd": 5}}, {"mine_decisions": True}], ids=["options", "on"]
+)
+def test_mining_for_a_source_never_mined_is_refused_before_any_probe(
+    fake: _Store, changes: dict[str, Any], why: str, sent: dict[str, Any]
 ) -> None:
-    added = _add(mining={"daily_budget_usd": 5}, **changes)
+    """Fails when an add of a source whose documents are never mined stores, or probes
+    for, mining options or mining sent on instead of refusing them with the sentence an
+    update gives."""
+    added = _add(**sent, **changes)
     with pytest.raises(BadConfigError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert str(refused.value) == why
+    assert refused.value.to_detail()["reason"] == "mine_decisions"
     assert fake.probes == [] and fake.rows == {}
 
 

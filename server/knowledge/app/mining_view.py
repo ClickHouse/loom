@@ -26,7 +26,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app.mining_budget import utc_day
 from server.knowledge.domain import mining, mining_defaults
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
-from server.knowledge.domain.source_controls import MiningOptions
+from server.knowledge.domain.source_controls import MiningOptions, mining_options
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import mining_spend
@@ -76,14 +76,17 @@ async def views(
         )
     for src, raw in minable:
         sid = src.source_id
-        options = MiningOptions.parse(raw)
+        stored = mining_options(raw)
+        options = MiningOptions.of(stored)
         switch = mining.switch_of(src, raw)
         c = (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
         out[src.name] = KnowledgeSourceMiningView(
             mine_decisions=switch,
             origin=mining_defaults.source_origin(src.kind, EMAIL_SHAPE if sid in mail else None),
-            default_reason=mining_defaults.shown_reason(mining_defaults.stored_reason(raw), switch),
+            default_reason=mining_defaults.shown_reason(
+                mining_defaults.stored_reason(stored), switch
+            ),
             select=[
                 KnowledgeSourceMiningSelected(
                     field=f,

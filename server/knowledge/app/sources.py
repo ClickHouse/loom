@@ -218,7 +218,6 @@ from server.knowledge.domain import (
     rate_budget,
     recording_scope,
     reference_rules,
-    rolling,
 )
 from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import slack as slack_domain
@@ -2107,7 +2106,7 @@ async def handle_knowledge_source_list(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
     await _count_held(input.org, input.namespace, found, entries)
-    mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
+    mail = await _mail_cards(found, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
@@ -2260,17 +2259,14 @@ async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | 
 
 
 async def _mail_cards(
-    found: Sequence[KnowledgeSource], viewer: _WorkerViewer, synced: Collection[str], *, op: str
+    found: Sequence[KnowledgeSource], *, op: str
 ) -> Mapping[tuple[str, str], str]:
     """{(name, source_id): its card's mail fields} of the mail sources among `found`: one
-    read for the mailboxes a namespace admin is shown and the origin of each mining view
-    (the sources whose sync block the caller is shown, `synced`), none for a namespace
-    with no assigned source or a caller shown neither. A failed read answers {} and is
-    noted."""
+    read, for the mailboxes a namespace admin is shown and the origin of each assigned
+    source's mining view, which every caller is shown; none for a namespace with no
+    assigned source. A failed read answers {} and is noted."""
     assigned = [s for s in found if domain.is_assigned(s)]
     if not assigned:
-        return {}
-    if not any(s.name in synced for s in assigned) and not await viewer.admin(assigned[0]):
         return {}
     try:
         return await catalog_store.read_mail(
@@ -2736,7 +2732,7 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect",
         )
         synced = {src.name} if _sync_block_shown(src, details) else set()
-        mail = await _mail_cards([src], viewer, synced, op="knowledge.source.inspect")
+        mail = await _mail_cards([src], op="knowledge.source.inspect")
         await _fill_mailboxes([src], [output], states, viewer, mail)
         if synced:
             counts = await _fill_mining(
@@ -3217,10 +3213,10 @@ async def _add_admitted(
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
+    if input.credential_mode != "shared":
+        # A connected or crawl source is kept in the namespace's mirror, so never mined.
+        _add_mining_refusal(input, kind, options, mirrored=True)
     if input.mining is not None:
-        if input.credential_mode != "shared":
-            # A connected or crawl source is mirrored, and its documents are never mined.
-            raise BadConfigError(mining.NOT_SHOWN_TO_ALL, reason="mining")
         # Before any probe, a dry run's included: a field both sent and reset (422).
         controls_domain.merge_mining({}, input.mining.sent(), input.mining.reset)
     if input.credential_mode == "crawl":
@@ -3325,7 +3321,7 @@ async def _add_shared(
     # Member access keeps each copy in the namespace's mirror, for the channel's or the
     # team's current members, and a participants audience each meeting's for its attendees.
     mirrored = private == "members" or attendees
-    choice = _add_mining(input, kind, options, mirrored=mirrored)
+    choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     if kind == "linear":
@@ -3417,8 +3413,8 @@ async def _add_shared(
         **options_shown(src),
         recording_links=input.recording_links,
         card=card,
-        applied=_mining_applied(choice),
-        mining_origin="" if mining.refusal(src) else mining_defaults.source_origin(kind),
+        applied=mining_defaults.applied(choice),
+        mining_origin="" if not_mined else mining_defaults.source_origin(kind),
         **shown,
     )
     if input.dry_run:
@@ -3430,7 +3426,7 @@ async def _add_shared(
             src, input.credential, found, governance
         )
         return out
-    controls = _with_mining(src, controls, await _added_mining_json(input, src, choice))
+    controls = _with_mining(src, controls, await _added_mining_json(input, choice, not_mined))
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
     return out
@@ -5449,68 +5445,67 @@ def _registered(
         raise
 
 
-def _add_mining(
+async def _add_mining(
     input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
-) -> mining_defaults.Choice:
+) -> tuple[mining_defaults.Choice, str]:
     """The switch a new shared source of `kind` with its parsed kind `options` stores
     (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
-    records: the switch as sent, else the default for its origin, and off with no default
-    for a source whose documents are never mined, one kept in the mirror (`mirrored`) or a
-    rolling one. Before any probe, such a source refuses mining sent on and mining options
-    (BAD_CONFIG with `mining.refusal`'s sentence), as an update and an assignment do."""
-    why = mining.NOT_SHOWN_TO_ALL if mirrored else ""
-    if not why and rolling.window_of(kind, options) is not None:
-        why = mining.ROLLING_NOT_MINED
-    if why and (input.mine_decisions or input.mining is not None):
-        raise BadConfigError(why, reason="mine_decisions" if input.mine_decisions else "mining")
-    return mining_defaults.choose(
+    records, and why its documents are never mined ('' when they may be,
+    `_add_mining_refusal`): the switch as sent, else the default for its origin, and off
+    with no default for a source never mined. Mining options sent wait, before any probe,
+    for every live process to mine within them (503 `rollout_incomplete`); a dry run
+    stores nothing, so it does not wait."""
+    why = _add_mining_refusal(input, kind, options, mirrored=mirrored)
+    if input.mining is not None and not input.dry_run:
+        await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
+    choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
         refused=bool(why),
         listed=settings.knowledge_mine_decisions_default_origin_set(),
     )
+    return choice, why
 
 
-def _mining_applied(choice: mining_defaults.Choice) -> list[Applied]:
-    """An answer's `applied` for the switch a new source took: its default, when the call
-    sent none and the server chose it."""
-    if not choice.defaulted:
-        return []
-    return [
-        Applied(
-            field="mine_decisions",
-            requested=None,
-            served=choice.on,
-            setting=mining_defaults.SETTING,
-            reason="default",
-        )
-    ]
-
-
-def _mining_json(choice: mining_defaults.Choice, *, switch: bool) -> dict[str, Any]:
-    """The mining options a new source stores for `choice`: the reason its switch holds,
-    with the switch itself for a source whose switch lives there (`switch`)."""
-    stored: dict[str, Any] = {mining_defaults.REASON_KEY: choice.reason}
-    return {**stored, "mine_decisions": choice.on} if switch else stored
+def _add_mining_refusal(
+    input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
+) -> str:
+    """Why the documents of the source an add makes are never mined (`mining.refusal`),
+    judged before its probe on its kind, credential mode, parsed kind `options` and access,
+    kept in the namespace's mirror (`mirrored`) or not; '' when they may be. Such an add
+    that sends mining on or mining options is refused (BAD_CONFIG with that sentence), as
+    an update and an assignment are."""
+    held = KnowledgeSource(
+        org=input.org,
+        namespace=input.namespace,
+        name="",
+        kind=kind,
+        source_id="",
+        kind_options=dict(options),
+        credential_mode=input.credential_mode,
+        access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
+    )
+    why = mining.refusal(held)
+    if why and (input.mine_decisions or input.mining is not None):
+        raise BadConfigError(why, reason="mine_decisions" if input.mine_decisions else "mining")
+    return why
 
 
 async def _added_mining_json(
-    input: KnowledgeSourceAddInput, src: KnowledgeSource, choice: mining_defaults.Choice
+    input: KnowledgeSourceAddInput, choice: mining_defaults.Choice, not_mined: str
 ) -> str:
-    """The mining options the new source `src` stores with its controls: the reason its
-    switch holds and the options the add sent; '' for a source whose documents are never
-    mined. Sent options wait for every live process to mine within them (503
-    `rollout_incomplete`); without them the reason alone, which only the source card and
+    """The mining options a new source stores with its controls: the reason its switch
+    holds (`choice`) and the options the add sent, which `_add_mining` waited for every
+    live process to mine within; '' for a source whose documents are never mined
+    (`not_mined`). Without options the reason alone, which only the source card and
     `inspect` read, is stored once this process last saw every live one keep it
     (`fleet_at_cached`), since an older build's controls write drops it."""
-    if mining.refusal(src):
+    if not_mined:
         return ""
     sent = input.mining
-    if sent is not None:
-        await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
-    elif not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
+    if sent is None and not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return ""
-    stored = _mining_json(choice, switch=False)
+    stored = mining_defaults.reason_options(choice)
     if sent is not None:
         stored = controls_domain.merge_mining(stored, sent.sent(), sent.reset)
     return json.dumps(stored, sort_keys=True)

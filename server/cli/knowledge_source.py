@@ -3779,8 +3779,10 @@ def _cmd_assign(args: argparse.Namespace) -> int:
             return _widening_preview(args, body)
         if reasons == ["preview_changed"]:
             return 2
+        # An older server names the switch in `ignored_args` and stores none.
         made = code == 0 and check.answer.get("created") is True
-        if made and (line := _mining_default_line(args, args.mining, check.answer)):
+        stored = made and "mine_decisions" not in check.missed
+        if stored and (line := _mining_default_line(args, args.mining, check.answer)):
             print(line, file=sys.stderr)
         return check.exit_code(code)
 

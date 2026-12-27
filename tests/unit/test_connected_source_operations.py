@@ -490,14 +490,18 @@ async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any)
 async def test_a_connected_add_stores_mining_off_and_takes_no_default(
     world, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a connected source, mirrored and so never mined, stores its switch on, or
-    its answer names a mining default it took or the origin one follows."""
+    """Fails when a connected source, mirrored and so never mined, stores its switch on,
+    its answer names a mining default it took or the origin one follows, or an add that
+    sends the switch on stores it off instead of refusing it."""
     state, _ = world
     added = await _admin_add(world, monkeypatch)
     [saved] = state.source_writes
     stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
     assert stored.mine_decisions is False
     assert (added.applied, added.mining_origin) == ([], "")
+    with pytest.raises(BadConfigError, match="shown to every reader"):
+        await _admin_add(world, monkeypatch, mine_decisions=True)
+    assert len(state.source_writes) == 1
 
 
 @pytest.mark.parametrize("on", [True, False])
