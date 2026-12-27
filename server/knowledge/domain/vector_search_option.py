@@ -8,7 +8,9 @@ and follows a later change of it), what a documents scope reads while its graph 
 serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class but
 memory, or `agent:<agent>` for conversations; memory's are `private` and `shared`, and
 its status lists `chunks` beside them, which follows them and no set writes
-(`READ_ONLY`).
+(`READ_ONLY`). Documents, memory and conversations also take `derived`, the namespace's
+derived shadow, whose rows a reader reads by their label set: it takes a scan alone
+(`derived_refusal`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -30,7 +32,14 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.classes import CHUNKS_SCOPE, MEMORY_SCOPES, Method, VectorClass
+from server.core.vectors.index.classes import (
+    CHUNKS_SCOPE,
+    DERIVED_SCOPE,
+    MEMORY_SCOPES,
+    SHADOWED_CLASSES,
+    Method,
+    VectorClass,
+)
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
@@ -73,10 +82,10 @@ AGENT_SCOPE: Final = re.compile(r"agent:[A-Za-z0-9_.:-]{1,128}")
 _AGENT_PREFIX: Final = "agent:"
 # The scopes each class takes, as the invalid-scope sentence lists them.
 _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
-    "documents": "'' (the whole namespace) or mirror",
-    "memory": "private or shared",
+    "documents": "'' (the whole namespace), mirror or derived",
+    "memory": "private, shared or derived",
     "code": "'' (the whole namespace)",
-    "conversations": "'' (the whole namespace) or agent:<agent>",
+    "conversations": "'' (the whole namespace), agent:<agent> or derived",
     "entities": "'' (the whole namespace)",
     "tracker": "'' (the whole namespace)",
     "other": "'' (the whole namespace)",
@@ -141,6 +150,32 @@ MIRROR_REMEDY: Final = (
 )
 MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
 NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
+
+# The scope of a namespace's derived shadow: the rows written from reads of other
+# namespaces, each read only by a reader its label set admits. Its rows are scanned:
+# a graph would rank them before that per-reader predicate, and no coded copy, which
+# clusters are built over, holds them.
+REASON_LABEL_PREDICATE: Final = "label_predicate"
+REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
+LABEL_PREDICATE: Final = (
+    "A derived shadow takes no graph: its rows are read through a per-reader label "
+    "predicate, which a graph cannot apply. Use an exact or compressed scan "
+    "(docs/architecture/vector-index-methods.md)."
+)
+DERIVED_UNCLUSTERED: Final = (
+    "A derived shadow takes no IVF in this release: no coded copy holds its rows, so it "
+    "is read by an exact or compressed scan."
+)
+NO_DERIVED_SCOPE: Final = (
+    "The {cls} class has no derived shadow: only documents, memory and conversations "
+    "are written to a derived shadow."
+)
+# The methods a derived shadow's scope does not take, each with the reason and the
+# sentence a set of it is refused with.
+DERIVED_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
+    vi.HNSW: (REASON_LABEL_PREDICATE, LABEL_PREDICATE),
+    vi.IVF: ("method_unavailable", DERIVED_UNCLUSTERED),
+}
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
 PART_BUDGET_REFUSAL: Final = (
@@ -395,7 +430,10 @@ READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
 def valid_scope(cls: VectorClass, scope: str) -> bool:
     """Whether a set takes `scope` for `cls`: `private` or `shared` for memory, `''` for
     every other class, `mirror` for documents too (a namespace's mirrored sources, a
-    read-only scope), and `agent:<agent>` for conversations."""
+    read-only scope), `agent:<agent>` for conversations, and `derived` for each class
+    a derived shadow holds rows of (`SHADOWED_CLASSES`)."""
+    if scope == DERIVED_SCOPE:
+        return cls in SHADOWED_CLASSES
     if cls == "memory":
         return scope in MEMORY_SCOPES
     return (
@@ -409,13 +447,26 @@ def invalid_scope(cls: VectorClass, scope: str) -> str:
     return INVALID_SCOPE.format(scope=scope or "''", cls=cls, scopes=_SCOPES_TAKEN[cls])
 
 
+def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] | None:
+    """The `reason` and the sentence a set of the scope `derived` to `requested` is
+    refused with: `no_derived_scope` for a class no derived shadow holds rows of,
+    `label_predicate` for a graph, `method_unavailable` for clusters; None for a scan,
+    `brute_force` or `default`, which is the scope's scan, and for no method."""
+    if cls not in SHADOWED_CLASSES:
+        return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
+    return DERIVED_REFUSALS.get(requested) if requested else None
+
+
 def listed_scopes(cls: VectorClass, held: Iterable[str]) -> list[str]:
-    """The scopes a class's status lists: memory's `private`, `shared` and `chunks`;
-    any other class's whole namespace first, then each scope of `held` (those with a
-    row of their own) in order."""
+    """The scopes a class's status lists: memory's `private`, `shared` and `chunks`,
+    then `derived` where `held` holds it; any other class's whole namespace first, then
+    each scope of `held` (those with a row of their own, or the derived shadow's rows)
+    in order."""
+    held = set(held)
     if cls == "memory":
-        return [*MEMORY_SCOPES, CHUNKS_SCOPE]
-    return ["", *sorted(set(held) - {""})]
+        derived = [DERIVED_SCOPE] if DERIVED_SCOPE in held else []
+        return [*MEMORY_SCOPES, CHUNKS_SCOPE, *derived]
+    return ["", *sorted(held - {""})]
 
 
 def unavailable(cls: VectorClass, method: Method) -> str:

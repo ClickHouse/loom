@@ -120,6 +120,33 @@ async def test_a_read_that_narrows_or_spans_scopes_is_scanned(
     assert graph["counts"] == []
 
 
+@pytest.mark.parametrize(("shadow_method", "codes"), [("exact", False), ("codes_first", True)])
+@pytest.mark.parametrize("serving", ["codes_first", "hnsw"])
+async def test_a_read_of_the_shadow_too_scans_at_its_precision(
+    graph: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    serving: str,
+    shadow_method: str,
+    codes: bool,
+) -> None:
+    """A statement that takes the namespace's derived shadow's rows reads them at full
+    precision where the shadow's own method is `exact`, whatever the namespace serves;
+    the shadow's method is its own name's, its target's scope `derived`."""
+    monkeypatch.setattr(class_index.methods, "class_scan", lambda cls: "codes_first")
+    asked: list[str] = []
+
+    async def method_for(org: str, namespace: str, *args: Any, **kw: Any) -> Any:
+        asked.append(namespace)
+        return _method(shadow_method if namespace.endswith("~derived") else serving)
+
+    monkeypatch.setattr(class_index.methods, "method_for", method_for)
+    site = _Site()
+    await _nearest(site, shadow=True, spans_scopes=True)
+    assert site.calls == [(None, 10, codes)]
+    assert asked == ["n", "n~derived"]
+    assert graph["counts"] == []
+
+
 async def test_a_graph_that_cannot_serve_leaves_the_read_to_the_scan(
     graph: dict[str, Any],
 ) -> None:

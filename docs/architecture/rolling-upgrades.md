@@ -24792,6 +24792,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_rederive.py` and `tests/unit/test_decision_removal.py` check
      N's side; the mixed-version gate does not check this rule.
 
+998. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
+     no setting, no wire field added or removed). N reads a shadow's method from the
+     `method/<class>/derived` row under its target, which only a set of N writes, and
+     ranks the shadow's rows by it, or with no row by the scan of the table that holds
+     them, whatever the target's method: a document search scans a shadow's chunks at
+     full precision where its method is `exact` or the request asks for brute force, and
+     a conversation search reads its statement at full precision where the target's or
+     the shadow's method is `exact`. N-1 reads no such row and scans a shadow at the
+     precision its target is scanned at, so the two builds can rank one shadow at
+     different precisions while both run; each serves the same rows, which the label
+     predicate admits. The scope `derived` of
+     `knowledge.vector_search_set` and `knowledge.vector_search_status` is N's: N-1
+     answers `invalid_scope` for it and lists no such row. A set of it waits, as a write of
+     any scoped slot does, for every live process to run `METHOD_SLOTS_MIGRATION` (rule
+     480). A rollback needs no step: N-1 ignores the row, which no build reads as a graph
+     or clusters. `tests/unit/test_vector_search_derived_scope.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

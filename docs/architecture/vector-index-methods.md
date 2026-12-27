@@ -80,13 +80,15 @@ asks to change the memory budget, the org share or any other deployment setting.
 ## Scopes and their state rows
 
 A scope is `''`, the whole namespace, for every class but memory, `agent:<agent>`, one
-agent's conversations, for `conversations`, and `mirror`, the namespace's mirrored
-sources, for `documents` ([access mirrors](#access-mirrors)). Memory's scopes are
-`private` and `shared`, the two scopes of its rows, and `chunks`, the namespace's memory
-chunks, which follow them ([memory scopes](#memory-scopes)). The set refuses any other
-scope (`invalid_scope`) and `chunks` (`scope_not_settable`), and `mirror` with
-`invalid_scope` on a namespace with no live access mirror, `mirror_remedy` for `hnsw` or
-`ivf` and `scope_not_settable` for any other method ([setting a method](#setting-a-method)).
+agent's conversations, for `conversations`, `mirror`, the namespace's mirrored sources,
+for `documents` ([access mirrors](#access-mirrors)), and `derived`, the namespace's
+derived shadow, for `documents`, `memory` and `conversations`
+([derived shadows](#derived-shadows)). Memory's scopes are `private` and `shared`, the
+two scopes of its rows, and `chunks`, the namespace's memory chunks, which follow them
+([memory scopes](#memory-scopes)). The set refuses any other scope (`invalid_scope`)
+and `chunks` (`scope_not_settable`), and `mirror` with `invalid_scope` on a namespace
+with no live access mirror, `mirror_remedy` for `hnsw` or `ivf` and
+`scope_not_settable` for any other method ([setting a method](#setting-a-method)).
 A class's slots are rows of its own state table: `chunk_vector_state` for documents
 (under the Postgres authority, its Postgres table), `memory_vector_state` for memory, and
 `<class>_vector_state` for each of the other classes
@@ -129,9 +131,10 @@ once its graph is asked for
 ([graphs of the class default](#graphs-of-the-class-default)); until then the scan
 serves, in phase `below_minimum` (reason `below_min_size`), or `queued` (reason
 `backfill_pending` or `over_budget`) while the org's `discovery/documents` row lists it.
-A code store and a derived shadow get no such graph, which the discovery leaves out
-whatever their size, and read `default_not_built`, which no search names; an access
-mirror reads its one method, `codes_first`, `ready` ([access mirrors](#access-mirrors)).
+A code store gets no such graph, which the discovery leaves out whatever its size, and
+reads `default_not_built`, which no search names; an access mirror reads its one method,
+`codes_first`, `ready` ([access mirrors](#access-mirrors)), and a derived shadow its
+scope `derived`, a scan ([derived shadows](#derived-shadows)).
 An agent scope whose `hnsw` is the class default reads the namespace-wide graph once the
 namespace-wide `method` row says `hnsw`, whose one build fills its partition, and any
 other scope whose `hnsw` is the class default, a memory scope's and the memory `chunks`
@@ -257,8 +260,8 @@ with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
 the `(org, namespace)` key prefix) or a `method` or `build` row of it; the whole-namespace
-scope comes first, and memory lists `private`, `shared` and `chunks`, in that order, and
-no other. No class holds a request trace, a table whose rows record only that a
+scope comes first, and memory lists `private`, `shared` and `chunks`, in that order, then
+`derived` where the namespace's shadow holds memory rows or the scope its own row. No class holds a request trace, a table whose rows record only that a
 call ran, such as the latency readings on `events`: how long a call took lists no scope
 (`tests/unit/test_vector_classes.py`). While the existence read fails, every class lists
 its scopes. A call that names a class in `vector_class` answers that class alone, with its
@@ -299,6 +302,14 @@ A namespace with a live access mirror lists the documents scope `mirror` last, r
 live chunk rows and `refused` naming `hnsw` and `ivf`. A viewer reads it without its rows
 or refusals, and no answer names the mirror itself.
 
+A namespace whose derived shadow holds rows of documents, memory or conversations (one
+`LIMIT 1` read per table on the shadow's key prefix, `methods.shadow_classes`), or that
+holds a `method` row of the class's scope `derived`, lists that scope: memory last, the
+others after the whole namespace in the order of their scope ids. It reads its own method
+([derived shadows](#derived-shadows)), and for an admin the shadow's vectors of the class
+as `rows` and `refused` naming `hnsw` and `ivf`. A viewer reads it without its rows or
+refusals, and no answer names the shadow itself.
+
 ## Setting a method
 
 `knowledge.vector_search_set` (a namespace admin) takes `vector_class` (default
@@ -314,8 +325,10 @@ refuses, in this order, and writes nothing on a refusal:
 | 422    | `invalid_scope`                         | the scope is not one of the class's, or it is `mirror` on a namespace with no live access mirror                                                                                                                                                                                                                                                                                        |
 | 422    | `mirror_remedy`                         | the scope is `mirror` and the method `hnsw` or `ivf`: mirrored sources take no graph or cluster index in this release                                                                                                                                                                                                                                                                   |
 | 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes, or `mirror` with any other method: it has no method to set                                                                                                                                                                                                                                             |
+| 422    | `no_derived_scope`                      | the scope is `derived` and the class is not `documents`, `memory` or `conversations`, the classes a derived shadow holds rows of                                                                                                                                                                                                                                                        |
+| 422    | `label_predicate`                       | the scope is `derived` and the method `hnsw`: a graph cannot apply the per-reader label predicate a shadow's rows are read through                                                                                                                                                                                                                                                      |
 | 422    | `fallback_not_offered`                  | the set names a fallback for any class but documents, whose scopes take the exact path                                                                                                                                                                                                                                                                                                  |
-| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                                                                          |
+| 422    | `method_unavailable`                    | the class does not serve the method, the set asks `hnsw` for an agent's conversations scope, or `ivf` for the scope `derived`, whose rows no coded copy holds                                                                                                                                                                                                                           |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                                                                                             |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                                 |
 | 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
@@ -589,6 +602,39 @@ row with the mirror's rows, first once every set a copy row carries has a row, t
 whenever either changed. A write re-adds a set it uses whose row is older than half an
 hour, so the delete never takes a set a write is about to use. A namespace erasure
 deletes its sets; a set row names no one, so a user erasure has none to take.
+
+## Derived shadows
+
+A namespace's derived shadow (`<namespace>~derived`) holds the rows written from reads of
+other namespaces, and a reader is served each row only where its label set admits the
+reader ([labels](labels.md#storing-a-labelled-write)). Documents, memory and
+conversations write to it, so each of those classes has the scope `derived` of the
+target namespace; `classes.SHADOWED_CLASSES` names them from the label tables, and a set
+of the scope on any other class is refused with `no_derived_scope`. A call addresses the
+shadow through its target, never by its reserved name, and the scope's slots are the
+target's (`method/<class>/derived`): `methods.method_from` reads a shadow's method there
+(`methods.state_address`), so no slot is written under a shadow's name.
+
+The scope takes a scan alone. A graph ranks a namespace's rows of every reader and would
+leave out rows the label predicate admits or propose rows it refuses, so `hnsw` is
+refused with `label_predicate`; no coded copy holds a shadow's rows (the copies hold
+neither its chunks nor its memories), so clusters have nothing to read and `ivf` is
+refused with `method_unavailable`. A scope with no `method` row reads the scan of the
+base table that holds its rows (`methods.shadow_scan`): `codes_first` for memory and
+conversations, whose columns carry codes, and `exact` for documents, whose
+`loom.chunks` column carries none, so a document shadow's `codes_first` reads as `exact`
+too. It does so whatever the class default and the namespace-wide row, which can name a
+graph; a stored graph or clusters a newer build may write serve that scan
+(`method_not_served`). A set queues no build (`methods.Switch.builds`): the scan serves
+at once.
+
+A search reads the shadow by its own method, whatever the target's. A document search
+scans a readable shadow's chunks beside whatever reads its target, at full precision
+where the shadow's method is `exact` or the request asks for brute force, and codes
+first otherwise. A conversation search reads the shadow's turns in its target's
+statement, which reads at full precision where either method is `exact`
+(`class_index.nearest`). A memory search reads the shadow's memories in its target's
+statements, at the precision of every memory scan.
 
 ## The upgrade
 

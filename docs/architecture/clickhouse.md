@@ -2626,7 +2626,8 @@ The copy is ranked codes first where its own column carries the codec, with the 
 BFloat16 values the chunks held. A derived shadow has no copy. A scan, those of the
 namespaces whose rows it reads only to count them as withheld from the caller's audience
 included, ranks the copy rows and, beside them, the chunks of the readable shadows,
-merged by distance; a tie group and the near-duplicate check read a readable shadow's
+each at the precision of its own method
+([derived shadows](vector-index-methods.md#derived-shadows)), merged by distance; a tie group and the near-duplicate check read a readable shadow's
 chunks beside the copy the same way. The scan that answers a failed or short read of an
 index, the clusters or a whole copy ranks the copy rows too. A failed statement of a
 read of the copy fails that read, as a failed statement on `chunks` does

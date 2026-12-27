@@ -930,11 +930,11 @@ async def test_memory_takes_its_two_scopes_and_refuses_the_chunks_it_lists(
     world: World,
 ) -> None:
     """The namespace-wide memory scope is no scope a set takes, and the sentence names the
-    two it takes; `chunks`, which the status lists, follows them and is refused as a scope
+    scopes it takes; `chunks`, which the status lists, follows them and is refused as a scope
     no set writes, whatever the method."""
     refused = await _refused(world, ValidationError, "invalid_scope", vector_class="memory")
     assert refused.message == (
-        "'' is not a scope of the memory class, which takes private or shared."
+        "'' is not a scope of the memory class, which takes private, shared or derived."
     )
     for method in ("exact", vi.HNSW, vi.DEFAULT):
         refused = await _refused(
@@ -2491,6 +2491,9 @@ _TEMPLATES = [
     rules.PARTS_UNREAD,
     rules.PART_BUDGET_REFUSAL,
     rules.ORG_PARTS_REFUSAL,
+    rules.LABEL_PREDICATE,
+    rules.DERIVED_UNCLUSTERED,
+    rules.NO_DERIVED_SCOPE,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,

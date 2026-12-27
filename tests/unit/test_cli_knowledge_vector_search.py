@@ -854,3 +854,17 @@ def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
     assert cli.scope_line(mirrored) == (
         "mirrored sources: configured codes_first; serving codes_first; ready"
     )
+
+
+def test_the_derived_scope_is_sent_and_printed_as_the_derived_shadow(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope derived` names the namespace's derived shadow, sent as the scope id; the
+    status line names the scope in words, never the shadow's reserved name."""
+    server.answers = [(200, _set_answer(True))]
+    assert _run("set", "exact", "--scope", "derived") == 0
+    assert server == [(SET, _body(method="exact", scope="derived", dry_run=True))]
+    capsys.readouterr()
+
+    derived = _scope(scope="derived", configured="exact", serving="exact")
+    assert cli.scope_line(derived) == "derived shadow: configured exact; serving exact; ready"

@@ -9,7 +9,9 @@ and the write answers as a failed write does.
 
 `nearest` runs a site's vector read under the scope's method. The site passes its own
 statement as a closure (`Run`), with every filter, `FINAL` and liveness term where it
-was: `nearest` calls it once over the whole scope for `exact` and `codes_first`, and
+was: `nearest` calls it once over the whole scope for `exact` and `codes_first` (at full
+precision too where it reads the namespace's derived shadow and the shadow's own method,
+its scope `derived`, is `exact`), and
 for `hnsw` over the keys the scope's graph proposes (`BaseSpec.key_restriction`), so
 the base row decides what is served. A page shorter than asked while the graph had more
 to give asks the graph for four times the candidates, up to
@@ -34,6 +36,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
+from server.core import naming
 from server.core.ch_errors import timed_out
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
@@ -216,14 +219,17 @@ async def nearest(
     scope: str = "",
     filtered: bool = False,
     spans_scopes: bool = False,
+    shadow: bool = False,
     max_distance: float | None = None,
     size: Callable[[list[dict[str, Any]]], int] = len,
     enough: Callable[[list[dict[str, Any]]], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `run` reads for the `limit` nearest of `base` in the namespace's `scope`,
-    under the scope's method (module docstring). `max_distance`: the read keeps no row
-    farther, so a graph whose candidates pass it has given every row the read can keep.
+    under the scope's method (module docstring). `shadow`: the read takes the rows of the
+    namespace's derived shadow too, so its scan reads at full precision where the
+    shadow's own method is `exact`. `max_distance`: the read keeps no row farther, so a
+    graph whose candidates pass it has given every row the read can keep.
     `size`: how much of `limit` a page holds, for a read whose `limit` counts something
     other than rows; by default its rows. `enough`: whether a page over the graph's
     candidates is complete; by default one of `limit`. An unreadable state serves the
@@ -231,10 +237,13 @@ async def nearest(
     spec = BASES[base]
     index = CLASS_INDEXES[spec.cls]
     method = await methods.method_for(org, namespace, spec.cls, scope, spec=index)
+    codes = not shadow or _codes(
+        await methods.method_for(org, naming.shadow_of(namespace), spec.cls, spec=index)
+    )
     if method.serving != "hnsw":
-        return await run(None, limit, codes=_codes(method))
+        return await run(None, limit, codes=codes and _codes(method))
     if filtered or spans_scopes or switched_off():
-        return await run(None, limit, codes=True)
+        return await run(None, limit, codes=codes)
     state = await _servable_graph(
         spec, org, namespace, scope=scope, model=model, width=len(vector), limit=limit
     )

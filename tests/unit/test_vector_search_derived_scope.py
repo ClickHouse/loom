@@ -1,0 +1,257 @@
+"""The scope `derived` of a namespace: its derived shadow's method, as
+`knowledge.vector_search_set` and `knowledge.vector_search_status` take and answer it
+(`server/knowledge/app/vector_search_option.py`) and as `methods.method_from` resolves
+it for a read of the shadow.
+
+A defect these fail on: a graph or clusters accepted for a shadow, whose rows a graph
+ranks before the per-reader label predicate and no coded copy holds; a `derived` scope
+taken for a class no shadow holds rows of; a slot written under the shadow's reserved
+name, or a build queued for a scan; a shadow that reads the namespace-wide row or the
+class default, either of which can name a graph; a status that leaves out the scope of a
+class the shadow holds rows of, or that shows a viewer its rows or refusals.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from server.core import naming
+from server.core.errors import ValidationError
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
+from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import (
+    DERIVED_SCOPE,
+    SHADOWED_CLASSES,
+    VECTOR_CLASSES,
+)
+from server.knowledge.api.models_vector_search import (
+    ScopeStatus,
+    VectorSearchSetInput,
+    VectorSearchStatusInput,
+    VectorSearchStatusOutput,
+)
+from server.knowledge.app import vector_search_option as option
+from server.knowledge.domain import vector_search_option as rules
+from server.settings import settings
+from tests.unit.vector_search_world import NS, ORG, World, install
+
+SHADOW = naming.shadow_of(NS)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    return install(monkeypatch)
+
+
+async def _set(method: str, cls: str = "documents", **asked: Any) -> Any:
+    body = {"org": ORG, "namespace": NS, "method": method, "vector_class": cls, **asked}
+    return await option.handle_vector_search_set(
+        VectorSearchSetInput(**{"scope": DERIVED_SCOPE, **body})
+    )
+
+
+async def _status(**asked: Any) -> VectorSearchStatusOutput:
+    return await option.handle_vector_search_status(
+        VectorSearchStatusInput(org=ORG, namespace=NS, **asked)
+    )
+
+
+def _scopes(answer: VectorSearchStatusOutput, cls: str) -> dict[str, ScopeStatus]:
+    block = next(c for c in answer.classes if c.vector_class == cls)
+    return {s.scope: s for s in block.scopes}
+
+
+def test_the_classes_with_a_derived_scope_are_those_a_shadow_holds_rows_of() -> None:
+    assert SHADOWED_CLASSES == {"documents", "memory", "conversations"}
+    for cls in VECTOR_CLASSES:
+        assert rules.valid_scope(cls, DERIVED_SCOPE) == (cls in SHADOWED_CLASSES)
+    assert rules.invalid_scope("memory", "") == (
+        "'' is not a scope of the memory class, which takes private, shared or derived."
+    )
+
+
+@pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
+async def test_a_graph_is_refused_for_a_shadow_with_the_label_predicate(
+    world: World, cls: str
+) -> None:
+    """A graph ranks every reader's rows before the label predicate admits any."""
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await _set(vi.HNSW, cls, dry_run=dry_run)
+        assert refused.value.extra["reason"] == rules.REASON_LABEL_PREDICATE
+        assert refused.value.message == rules.LABEL_PREDICATE
+    assert world.written == []
+
+
+@pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
+async def test_clusters_are_refused_for_a_shadow_no_coded_copy_holds(
+    world: World, cls: str
+) -> None:
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await _set(vi.IVF, cls, dry_run=dry_run)
+        assert refused.value.extra["reason"] == "method_unavailable"
+        assert refused.value.message == rules.DERIVED_UNCLUSTERED
+    assert world.written == []
+
+
+@pytest.mark.parametrize("cls", sorted(set(VECTOR_CLASSES) - SHADOWED_CLASSES))
+async def test_a_class_no_shadow_holds_has_no_derived_scope(world: World, cls: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        await _set("exact", cls)
+    assert refused.value.extra["reason"] == rules.REASON_NO_DERIVED_SCOPE
+    assert refused.value.message == rules.NO_DERIVED_SCOPE.format(cls=cls)
+    assert world.written == []
+
+
+@pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
+async def test_a_set_writes_the_targets_derived_method_row_and_queues_no_build(
+    world: World, cls: str
+) -> None:
+    """The row is the target's, under the scope: nothing is written under the shadow's
+    reserved name, and a scan has no build to queue."""
+    answer = await _set("exact", cls)
+
+    assert world.wrote() == [(NS, methods.slot("method", cls, DERIVED_SCOPE), "exact")]
+    assert answer.changed
+    derived = _scopes(answer, cls)[DERIVED_SCOPE]
+    assert (derived.configured, derived.serving, derived.phase, derived.source) == (
+        "exact",
+        "exact",
+        "ready",
+        "override",
+    )
+
+
+async def test_a_shadow_follows_its_scan_whatever_the_class_default_and_namespace_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both can name a graph, which no shadow takes: with no row of its own the scope
+    reads its scan, and `default` and `brute_force` resolve to that scan."""
+    monkeypatch.setattr(settings, "vector_method_default_conversations", vi.HNSW)
+    world.slots_of("conversations")[(NS, "method")] = vi.HNSW
+    world.shadowed = frozenset({"conversations"})
+
+    derived = _scopes(await _status(), "conversations")[DERIVED_SCOPE]
+
+    assert (derived.configured, derived.serving, derived.source) == (
+        "codes_first",
+        "codes_first",
+        "default",
+    )
+    assert derived.reason == ""
+    answer = await _set(vi.BRUTE_FORCE, "conversations", dry_run=True)
+    assert answer.dry_run.method == "codes_first"
+    answer = await _set(vi.DEFAULT, "conversations", dry_run=True)
+    assert answer.dry_run.method == "codes_first"
+    assert world.written == []
+
+
+def test_a_shadow_namespace_reads_its_targets_derived_row() -> None:
+    """`method_from` of the shadow's own name reads the target's scope `derived`, and a
+    graph stored there, which a newer build may write, serves the scan."""
+    assert methods.state_address(SHADOW) == (NS, DERIVED_SCOPE)
+    assert methods.state_address(NS) == (NS, "")
+    row = (NS, methods.slot("method", "conversations", DERIVED_SCOPE))
+    whole = (NS, methods.slot("method", "conversations"))
+
+    unset = methods.method_from(index_state.SlotValues({whole: vi.HNSW}), SHADOW, "conversations")
+    assert (unset.scope, unset.configured, unset.source) == (
+        DERIVED_SCOPE,
+        "codes_first",
+        "default",
+    )
+
+    exact = methods.method_from(index_state.SlotValues({row: "exact"}), SHADOW, "conversations")
+    assert (exact.configured, exact.serving, exact.source) == ("exact", "exact", "override")
+
+    graph = methods.method_from(index_state.SlotValues({row: vi.HNSW}), SHADOW, "conversations")
+    assert (graph.serving, graph.reason) == ("codes_first", "method_not_served")
+
+    unread = methods.method_from(None, SHADOW, "conversations")
+    assert unread.serving == "codes_first"
+
+
+def test_a_documents_shadow_reads_its_scan_whatever_the_discovery_lists() -> None:
+    """The documents default is a graph the discovery asks for past a size; a shadow's
+    scope reads its scan, ready, listed by the discovery's row or not."""
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: [SHADOW, NS], vi.OVER_BUDGET: []}),
+    }
+    scan = methods.shadow_scan("documents")
+    for rows in ([], [discovery]):
+        found = methods.method_from(index_state.SlotValues.of_rows(rows), SHADOW, "documents")
+        assert (found.configured, found.serving, found.phase, found.reason) == (
+            scan,
+            scan,
+            "ready",
+            None,
+        )
+
+
+async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds(
+    world: World,
+) -> None:
+    """Memory lists it after its three scopes, another class after the whole namespace;
+    an admin reads its rows and the methods it refuses."""
+    world.shadowed = frozenset({"memory", "conversations"})
+    world.memory_rows = 30
+    world.class_rows["conversations"] = 12
+
+    answer = await _status()
+
+    memory = next(c for c in answer.classes if c.vector_class == "memory")
+    assert [s.scope for s in memory.scopes] == ["private", "shared", "chunks", DERIVED_SCOPE]
+    conversations = _scopes(answer, "conversations")
+    assert list(conversations) == ["", DERIVED_SCOPE]
+    assert DERIVED_SCOPE not in _scopes(answer, "documents")
+    assert memory.scopes[-1].rows == 60  # its private and shared scopes, each priced
+    assert conversations[DERIVED_SCOPE].rows == 12
+    assert conversations[DERIVED_SCOPE].refused == {
+        vi.HNSW: rules.LABEL_PREDICATE,
+        vi.IVF: rules.DERIVED_UNCLUSTERED,
+    }
+
+
+async def test_a_documents_shadow_counts_its_own_chunks(world: World) -> None:
+    world.shadowed = frozenset({"documents"})
+    world.shadow_chunks = 42
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+
+    assert derived.rows == 42 and derived.indexed_rows is None
+    assert derived.configured == methods.shadow_scan("documents")
+
+
+async def test_a_viewer_reads_the_derived_scope_without_its_rows_or_refusals(
+    world: World,
+) -> None:
+    world.shadowed = frozenset({"conversations"})
+    world.class_rows["conversations"] = 12
+    world.admin = False
+
+    derived = _scopes(await _status(), "conversations")[DERIVED_SCOPE]
+
+    assert derived.configured == "codes_first"
+    assert derived.rows is None and derived.refused == {}
+
+
+async def test_a_scope_row_lists_the_derived_scope_while_the_shadow_cannot_be_read(
+    world: World,
+) -> None:
+    world.shadowed = RuntimeError("unreachable")
+    row = (NS, methods.slot("method", "conversations", DERIVED_SCOPE))
+    world.slots_of("conversations")[row] = "exact"
+
+    answer = await _status()
+
+    assert _scopes(answer, "conversations")[DERIVED_SCOPE].configured == "exact"
+    memory = next(c for c in answer.classes if c.vector_class == "memory")
+    assert DERIVED_SCOPE not in {s.scope for s in memory.scopes}

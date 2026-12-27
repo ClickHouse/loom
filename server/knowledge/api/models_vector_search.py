@@ -13,7 +13,10 @@ and `other`. Each has a default method, a platform setting, and each scope of it
 override. The status lists a class's scopes only where the namespace holds its vectors
 or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
 namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
-`exact` that either is configured with.
+`exact` that either is configured with. The `derived` scope of the documents, memory and
+conversations classes is the namespace's derived shadow, read through each reader's
+label predicate: it takes `exact` or `codes_first`, follows the scan by default, and
+refuses `hnsw` and `ivf`.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
 there by the scan, since a namespace that follows an `ivf` default gets no clusters
@@ -73,8 +76,9 @@ class VectorSearchSetInput(BaseModel):
     # The class whose method is set.
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
-    # agent's conversations; mirror for the namespace's mirrored sources, which take no
-    # method.
+    # agent's conversations; derived for the derived shadow; mirror for mirrored
+    # sources, which take no method. The derived shadow of documents, memory or
+    # conversations takes exact or codes_first.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default. Null leaves the
@@ -248,7 +252,7 @@ class ScopeStatus(BaseModel):
     # '' for the whole namespace; private, shared or chunks for memory, where chunks
     # follows the other two and no set writes it; agent:<agent>, read by a viewer as
     # agent#<n>; mirror for the documents of the namespace's mirrored sources, whose
-    # method no set changes.
+    # method no set changes; derived for the namespace's derived shadow.
     scope: str
     # A display name where the scope id does not say it: `<repository>@<branch>` for the
     # code class's whole-namespace scope of a namespace that indexes a branch; ''

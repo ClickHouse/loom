@@ -4,11 +4,11 @@ every state row they write, for the unit tests of the two ops
 
 `install` replaces each read of `server/knowledge/app/vector_search_option.py` with the
 world's own: the documents namespace's state row (`World.row`), the slots of every class
-in its own state table (`World.slots_of`), the classes the namespace holds, the caller's
-roles, the memory budget, the rows a memory or class graph would hold, the graph tables'
-parts and the deployment states. Every replica holds every graph loaded
-(`every_graph_warm`). A write lands in `World.written` and in the rows the next read of
-its state table returns.
+in its own state table (`World.slots_of`), the classes the namespace and its derived
+shadow hold, the caller's roles, the memory budget, the rows a memory or class graph
+would hold, the graph tables' parts and the deployment states. Every replica holds every
+graph loaded (`every_graph_warm`). A write lands in `World.written` and in the rows the
+next read of its state table returns.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
-from server.core import instances
+from server.core import instances, naming
 from server.core.schema import preflight
 from server.core.vectors.index import budget, methods, vector_centroids
 from server.core.vectors.index import domain as vi
@@ -79,6 +79,9 @@ class World:
         # The rows each other class's graph of the namespace would hold, by class.
         self.class_rows: dict[str, int] = {}
         self.present: frozenset[str] | Exception = frozenset({"documents"})
+        # The classes the namespace's derived shadow holds rows of, and its live chunks.
+        self.shadowed: frozenset[str] | Exception = frozenset()
+        self.shadow_chunks = 0
         # The caller administers the namespace (None: a refusal that could not be
         # verified), and holds the platform admin role.
         self.admin: bool | None = True
@@ -326,6 +329,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         assert days in (0, w.ttl_days)
         if namespace == w.mirror:
             return w.mirror_chunks
+        if namespace == naming.shadow_of(NS):
+            return w.shadow_chunks
         return w.chunks - w.expired if days else w.chunks
 
     async def live_mirror(org: str, ns: str) -> str:
@@ -340,6 +345,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def classes_present(org: str, ns: str, **_: Any) -> Any:
         return await _value(w.present)
+
+    async def shadow_classes(org: str, ns: str, **_: Any) -> Any:
+        assert ns == NS
+        return await _value(w.shadowed)
 
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return w.admin
@@ -387,6 +396,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(repo, "staged_rows", lambda *a, **k: _value(w.staged))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: _value(w.version))
     monkeypatch.setattr(methods, "classes_present", classes_present)
+    monkeypatch.setattr(methods, "shadow_classes", shadow_classes)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(budget, "weigh", weigh)
     monkeypatch.setattr(budget, "parts_used", parts_used)

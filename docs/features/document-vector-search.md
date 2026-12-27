@@ -640,9 +640,12 @@ remove the copy rows with their chunks
 
 A search scores the vectors of every namespace but a readable derived shadow in their
 copy rows, codes first where the copy's column is coded, and reads only the hits' rows
-from `loom.chunks`; a readable shadow's chunks are scored beside, and the two lists merge
-by distance, while an access mirror's per-item read ranks its chunks' own vectors
+from `loom.chunks`; a readable shadow's chunks are scored beside, at the precision of
+the shadow's own method, and the two lists merge by distance, while an access mirror's
+per-item read ranks its chunks' own vectors
 ([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
+A shadow's method is the scope `derived` of its target, a scan, full precision by
+default ([derived shadows](../architecture/vector-index-methods.md#derived-shadows)).
 A namespace whose method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
 method or the documents default is `exact` or `codes_first`, the default is `hnsw` or
