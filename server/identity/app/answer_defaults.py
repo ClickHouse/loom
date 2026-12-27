@@ -66,8 +66,9 @@ async def served_rows(
     org: str, namespaces: Sequence[str], administered: Iterable[str]
 ) -> dict[str, list[str]]:
     """{namespace: its set as the caller is served it} of each of `namespaces` that has a
-    registry row, whole for those in `administered` but under a narrowed audience (as
-    `served`); one read, and each member reached once."""
+    registry row: whole for those in `administered`, unless an audience narrows the
+    request, and otherwise only the members the caller reaches (as `served`); one read,
+    and each member reached once."""
     rows = await namespaces_repo.answer_defaults(org, namespaces)
     whole = frozenset() if reach.narrowed() else frozenset(administered)
     others = (n for ns, held in rows.items() if ns not in whole for n in held)

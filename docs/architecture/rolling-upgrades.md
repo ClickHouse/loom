@@ -23177,7 +23177,28 @@ in ClickHouse as before.
      `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
      check this rule.
 
-947. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
+947. **The SQL views leave the org layer's `_org` out**
+     (`474_sql_views_leave_out_org_layer.sql`): the migration replaces each `sql_v1_` view
+     with the same columns and sources, its reserved-name filter widened to the term of
+     `naming.not_reserved_sql`, so a view leaves out the namespace `_org` as it leaves out
+     mirrors, code stores and derived shadows. The views store nothing. N-1's server reads
+     them only in the Postgres authority's login check (`sql_surface_pg.view_counts`),
+     which counts each view's rows to prove that a SQL user can read it; that check and
+     every SQL user read N's views from the moment the migration applies, whichever build
+     serves. N-1 carries migration 470 and writes no row under `_org` to a table a view
+     reads: its gate refuses the name to every caller (rule 943), its event queue drops a
+     reserved namespace's event, and its org ops write only `loom.namespace_ontology`,
+     which no view reads. So the views lose only rows a build without the org layer wrote
+     under a namespace of that name, which `loom doctor` warns on before the upgrade. Under
+     the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
+     place (`mode_views`). N-1's variant is the same text, since both build the filter from
+     `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
+     ledger leaves the view as N made it. A rollback keeps N's views.
+     `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
+     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
+     not show; the mixed-version gate does not check this rule.
+
+948. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
      verdict** (no migration; no wire change). N stores such a write's row, then a stub of
      its search document, with no vector, at the row's version and with a retry time past
      the step, and answers `conflict_verdict` `pending`. The step after the answer embeds

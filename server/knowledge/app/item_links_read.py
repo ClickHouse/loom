@@ -274,16 +274,27 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
     downgraded when its asserter is an extractor version the scope does not let serve
     strong links. Under both, a row under a decision relation's name or inverse is kept
     only when decision lineage asserted it. One of two fixed texts, every value bound."""
+    return _authority_terms(scope.downgraded, authority)
+
+
+def every_row_terms() -> AuthorityTerms:
+    """The rows `authority_terms(scope, "all")` keeps, for a read that selects no served
+    authority: which rows are downgraded changes only `served`, so the read needs no
+    scope. Every extractor row is served as a lead."""
+    return _authority_terms(EVERY_EXTRACTOR, "all")
+
+
+def _authority_terms(downgraded: Downgraded, authority: Literal["strong", "all"]) -> AuthorityTerms:
     params: dict[str, Any] = {
         "reserved_relations": sorted(relations.reserved_spellings()),
         "lineage_asserter": LINEAGE_ASSERTER,
     }
-    if isinstance(scope.downgraded, StrongOnly):
+    if isinstance(downgraded, StrongOnly):
         down = (
             f"({_EXTRACTOR} AND NOT ((namespace, asserter) IN "
             "{strong:Array(Tuple(String, String))}))"
         )
-        params["strong"] = sorted(scope.downgraded.pairs)
+        params["strong"] = sorted(downgraded.pairs)
     else:
         down = _EXTRACTOR
     served = f"if({down}, 'lead', toString(authority))"

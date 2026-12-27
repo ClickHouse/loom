@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -526,6 +527,30 @@ def test_an_unknown_name_gets_a_correction_turn(monkeypatch):
     correction = model.requests[1][-1]["content"]
     assert f"- `memory.frobnicate`: {corrections.UNKNOWN_NAME_TEXT}" in correction
     assert answer.unknown_names == [] and "".join(answer.text) == GOOD
+
+
+def test_the_correction_turn_logs_failure_names_and_counts_never_their_text(monkeypatch, caplog):
+    """Fails when a correction turn's log line carries a citation, its quote or an unknown
+    name: the lines hold the failure names, how many names were unknown and why the turn
+    ended on the first text."""
+
+    async def unknown(text: str, _receipts: object) -> list[str]:
+        return ["memory.frobnicate"] if "memory.frobnicate" in text else []
+
+    monkeypatch.setattr(runtime.citations, "unknown_names", unknown)
+    with caplog.at_level(logging.INFO, logger=agent.log.name):
+        answer, _, _ = _answer(monkeypatch, [f"Call `memory.frobnicate`. {BAD}", Turn()])
+    assert ledger_facts.facts(answer.state)["correction_ended"] == "model_failed"
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == agent.log.name and "correction turn" in r.getMessage()
+    ]
+    run = answer.state.run_id
+    assert lines == [
+        f"assistant correction turn: run={run} failures=quote_not_found unknown_names=1",
+        f"assistant correction turn ended on the first text: run={run} reason=model_failed",
+    ]
 
 
 def test_require_quotes_refuses_an_answer_whose_citation_fails_twice(monkeypatch):
