@@ -164,10 +164,11 @@ rows (`methods.build_scope`), while either scope's method is `ivf`
 (`domain.asks_clusters`). A set of `ivf` on a scope queues that build on the
 namespace-wide `build` row, unless the other scope already reads `ivf` and the build
 has not failed, when it queues nothing (`Switch.namespace_copy`): the build in flight
-or serving holds both scopes' rows. A cleared override queues the scope's own
-`build/memory/<scope>` row, whatever the class default, and the build turns that row
-`off`: no build reads the word `default` as `ivf`, so a clear while the class default
-is `ivf` leaves the other scope's `ivf` build and its namespace-wide row as they were.
+or serving holds both scopes' rows. A cleared override that queues a build queues the
+scope's own `build/memory/<scope>` row, never the namespace-wide one, a class default
+`ivf` included, and the build turns that row `off`: no build reads the word `default`
+as `ivf`, so a clear leaves the other scope's `ivf` build and its namespace-wide row as
+they were.
 The build reads the namespace's own `build`, `reset`, `purge` and `purge_due` rows, not
 a scope's (`state.copy_state`), and a scope's own reset rebuilds its graph alone.
 
@@ -220,9 +221,10 @@ build, leaves the chunk graph serving: it holds every chunk row. Its
 once that `build` row is `ready`, or while a build keeps the graph it replaces serving;
 `ivf`, while neither scope's method is `hnsw` and one's is, from the chunk copy
 `memory_chunk_ivf` once that `build` row is the chunk `ivf` build's, `ready` under the
-newer reset; and its table's scan otherwise. Its `reason` is `follows_memory_scopes`, unless its
-graph is configured and not serving yet, which names the build's (`not_built`,
-`building`, `failed`), or its state could not be read (`state_unread`).
+newer reset; and its table's scan otherwise. Its `reason` is `follows_memory_scopes`,
+unless its graph is configured and not serving yet, which names the build's
+(`not_built`, `building`, `failed`), each scope's `hnsw` is the class default, which no
+build reads (`default_not_built`), or its state could not be read (`state_unread`).
 
 ## The status
 

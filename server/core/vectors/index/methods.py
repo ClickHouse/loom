@@ -493,11 +493,12 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     own `generation` row names; the scan of its table until then. A scope whose `hnsw`
     or `ivf` is the class default builds nothing: while the other scope's asks for a
     build it ranks as its scan, so the chunks scope serves what the chunk build builds,
-    and while neither asks for one the chunks scope reads as theirs
-    (`default_not_built`). Any other method is served as that scan, which the chunk leg
-    reads whatever the method: `method_not_served` names a configured method it does not
-    read. An unread state serves the scan. `values` are the chunk index's state's, which
-    reads its own `build` row's graph (`state.SlotValues.serving_graphs`)."""
+    and while neither asks for one the chunks scope reads as theirs (`default_not_built`
+    for a default `hnsw`, the copy's unready reason for a default `ivf`). Any other
+    method is served as that scan, which the chunk leg reads whatever the method:
+    `method_not_served` names a configured method it does not read. An unread state
+    serves the scan. `values` are the chunk index's state's, which reads its own `build`
+    row's graph (`state.SlotValues.serving_graphs`)."""
     scopes = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
     private, shared = scopes
     # The chunk build follows the scopes' rows alone (`domain.follows_method`): while one
@@ -517,8 +518,8 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     if values is None:
         reason = "state_unread"
     elif configured in ("hnsw", "ivf") and not asking:
-        # Each scope's method is the class default, which no build reads: nor does the
-        # chunk build, which follows their rows.
+        # No scope's `hnsw` or `ivf` asks for a build: nor does the chunk build, which
+        # follows their rows.
         phase, reason = picked.phase, picked.reason
     elif configured == "hnsw":
         reason = None
