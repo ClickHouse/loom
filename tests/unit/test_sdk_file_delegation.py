@@ -776,3 +776,30 @@ def test_a_reported_failure_reaches_the_receiver_through_a_verified_conversion()
     catalog, sources = _catalog()
     local = catalog.with_sources(sources, expected_commit=_SHA)
     assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+
+
+@pytest.mark.parametrize("report", ["", "A manifest sent to AddManifest. "])
+@pytest.mark.parametrize("operation", ["the error when decoding fails", "the decoding error"])
+@pytest.mark.parametrize("reachable", [True, False])
+def test_a_helper_must_reach_the_operation_on_its_input_even_without_a_reported_receiver(
+    report, operation, reachable
+):
+    caller = _CALLER.replace("AddBundle", "AddManifest")
+    q = (
+        report
+        + "Where does AddManifest delegate manifest validation? Which function propagates "
+        + operation
+        + "?"
+    )
+    helper = (
+        _HELPER
+        if reachable
+        else _HELPER.replace("    files, err :=", "    return nil, nil\n    files, err :=")
+    )
+    catalog, sources = _catalog(caller, helper)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert view
+        assert view.shortlist(q, expected_commit=_SHA) == (tuple(sources) if reachable else ())

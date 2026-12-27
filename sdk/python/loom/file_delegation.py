@@ -85,7 +85,7 @@ def _roots(word: str) -> set[str]:
 class Evidence(NamedTuple):
     actions: frozenset[bytes]
     operations: frozenset[bytes]
-    receiver_errors: frozenset[bytes]
+    stores_error: bool
     subjects: frozenset[bytes]
     inputs: frozenset[bytes]
     topics: frozenset[bytes]
@@ -106,10 +106,10 @@ class Delegation(NamedTuple):
         digest: Callable[[str], bytes],
     ) -> tuple[str, ...]:
         proof = evidence.get(self.link)
-        if not proof:
+        if not proof or (self.receiver_state and not proof.stores_error):
             return ()
         for word, terms in (
-            (self.operation, proof.receiver_errors if self.receiver_state else proof.operations),
+            (self.operation, proof.operations),
             (self.action, proof.actions),
             (self.subject, proof.subjects),
             (self.topic, proof.inputs if self.reported else proof.topics),
@@ -625,28 +625,28 @@ def error_operations(
         if not target or not target[0].endswith(", error) {"):
             continue
         terms: set[bytes] = set()
-        receiver_errors: set[bytes] = set()
         subjects, inputs, stores = _subjects(lines[a.path], a, caller)
         for i in range(1, len(target) - 3):
             match = _ASSIGN.fullmatch(target[i])
             if not match or not match[1].isidentifier() or match[1] == "_":
                 continue
             err, _, operation = match.groups()
-            if _returns_error(target[i + 1 : i + 4], err):
+            # The error return must follow a reachable operation on the
+            # helper input, even if the question omits the caller's state.
+            if _returns_error(target[i + 1 : i + 4], err) and _reads_input(
+                target, b.name, i, match
+            ):
                 # In a callback name the verb can precede the type suffix.
                 words = _spelling(re.sub(r"Fn$", "Func", operation))
                 if words:
                     verb = words[-2] if len(words) > 1 and words[-1] == "func" else words[0]
                     if len(verb) >= 4:
-                        key = digest(verb)
-                        terms.add(key)
-                        if stores and _reads_input(target, b.name, i, match):
-                            receiver_errors.add(key)
+                        terms.add(digest(verb))
         if terms:
             result[link] = Evidence(
                 frozenset(digest(w) for w in _actions(lines[b.path], b)),
                 frozenset(terms),
-                frozenset(receiver_errors),
+                stores,
                 frozenset(map(digest, subjects)),
                 frozenset(map(digest, inputs)),
                 frozenset(map(digest, _topics(_doc(lines[a.path], a), link))),
