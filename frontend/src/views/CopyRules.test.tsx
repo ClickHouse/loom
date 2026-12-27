@@ -106,7 +106,7 @@ const LATER: CopyRule = {
   readable: false,
 };
 
-const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
+const absent = () => new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" });
 const refused = () =>
   new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "another person owns this copy rule" });
 

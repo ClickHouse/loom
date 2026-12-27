@@ -40,10 +40,9 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
-import { claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
-import { useGrantRows } from "../lib/useGrantRows";
+import { administersAccess, claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
+import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { isSessionId } from "../lib/sessionId";
@@ -2596,18 +2595,18 @@ function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
 /**
  * Why the caller cannot call code.refresh (WRITER) on the repository, or null: `callReason`
  * named by the repository's label, as the Access tab names it. A repository has readers and
- * maintainers only, so the grant that reaches WRITER is maintainer. A restricted one's gate
- * asks more, of an admin claim's token too (`restrictedMisses`), from grant rows read even
- * where the role read skips list_mine.
+ * maintainers only, so the grant that reaches WRITER is maintainer. The role is the
+ * repository's own, as the Access tab reads it (`useRepositoryRoleRead`): an org or platform
+ * admin's own reach covers no repository, and code.refresh is no op that administers
+ * access. A restricted one's gate asks more, of an admin claim's token too
+ * (`restrictedMisses`), from the same grant rows.
  */
 function useRefreshReason(id: CodeId, repo: CodeRepoSummary): string | null {
-  const read = useNamespaceRoleRead(id.namespace);
+  const read = useRepositoryRoleRead(id.org, id.namespace);
   const whoami = useStore((s) => s.whoami);
-  const restricted = repo.classification === "restricted" && whoami?.authenticated !== false;
-  const grants = useGrantRows(id.org, restricted);
   const name = `${repo.repo} @ ${repo.branch}`;
-  if (restricted) {
-    const gate = restrictedReason(grants, whoami, id, {
+  if (repo.classification === "restricted") {
+    const gate = restrictedReason(read, whoami, id, {
       name,
       adminWord: "maintainer",
       what: "its index",
@@ -3929,10 +3928,16 @@ export function AccessTab({
     ? restrictedReason(grantRows, whoami, id, { name: repoName, adminWord: "maintainer", what: "its access" })
     : null;
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
-  // or delegated token's own, or a flat admin claim's where no grant row caps it.
-  const roleRead = useNamespaceRoleRead(id.namespace);
+  // or delegated token's own, or a flat admin claim's where no grant row caps it. Never an
+  // org or platform admin's own reach, which covers no repository: its rows decide, so
+  // they are read under an admin claim too.
+  const roleRead = useRepositoryRoleRead(id.org, id.namespace);
   const held = roleRead.role;
-  const canManage = holdsAdminGrant(whoami, myGrant, held) && gateReason === null;
+  const canManage = holdsAdminGrant(whoami, myGrant, held, id.namespace, id.org) && gateReason === null;
+  // The readers' controls (requests, Add, Remove, invitations) are also an org admin's own
+  // token's, which the server admits to the ops that administer access here and to nothing
+  // else of a maintainer's (`administersAccess`).
+  const canGrant = canManage || administersAccess(whoami, id.org);
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
   const lockedId = useId();
@@ -3950,6 +3955,7 @@ export function AccessTab({
     );
   };
   const manageReason = manageNeeds();
+  const grantReason = canGrant ? null : manageReason;
   const active = (grants || []).filter((g) => g.status === "active");
   // Two shapes of "waiting" (namespace.join): no access yet (status pending),
   // or a reader asking to become a maintainer (active + pending_role).
@@ -4027,7 +4033,7 @@ export function AccessTab({
   const onAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const s = subject.trim();
-    if (!s || !canManage) return;
+    if (!s || !canGrant) return;
     setBusy("add");
     try {
       // A person by handle or email goes through grants.invite, which grants at once or
@@ -4080,7 +4086,7 @@ export function AccessTab({
   const others = siblings.filter((b) => b.namespace !== id.namespace && b.my_role === "admin");
   const [siblingWaiting, setSiblingWaiting] = useState<Record<string, CodeRepoSummary[]>>({});
   useEffect(() => {
-    if (!canManage || waiting.length === 0 || others.length === 0) {
+    if (!canGrant || waiting.length === 0 || others.length === 0) {
       setSiblingWaiting({});
       return;
     }
@@ -4106,10 +4112,10 @@ export function AccessTab({
     };
     // `others` is rebuilt each render; the joined namespaces are its identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canManage, waiting.length, others.map((b) => b.namespace).join("|")]);
+  }, [canGrant, waiting.length, others.map((b) => b.namespace).join("|")]);
 
   const approveEverywhere = async (g: GrantEntry) => {
-    if (!canManage) return;
+    if (!canGrant) return;
     const targets = [
       { org: id.org, namespace: id.namespace },
       ...(siblingWaiting[g.subject] ?? []).map((b) => ({ org: b.org, namespace: b.namespace })),
@@ -4233,7 +4239,7 @@ export function AccessTab({
               <span className="tabular text-text-muted">({waiting.length})</span>
             </div>
             {waiting.length > 1 && (
-              <Unavailable reason={manageReason}>
+              <Unavailable reason={grantReason}>
                 <Button type="empty" htmlType="button" onClick={() => void approveAll()} disabled={busy !== null}>
                   Approve all
                 </Button>
@@ -4258,7 +4264,7 @@ export function AccessTab({
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   {asked === "admin" && (
-                    <Unavailable reason={manageReason} tip="Admit as a reader instead of a maintainer">
+                    <Unavailable reason={grantReason} tip="Admit as a reader instead of a maintainer">
                       <Button
                         type="secondary"
                         htmlType="button"
@@ -4269,7 +4275,7 @@ export function AccessTab({
                       </Button>
                     </Unavailable>
                   )}
-                  <Unavailable reason={manageReason}>
+                  <Unavailable reason={grantReason}>
                     <Button
                       type="secondary"
                       htmlType="button"
@@ -4281,7 +4287,7 @@ export function AccessTab({
                     </Button>
                   </Unavailable>
                   {/* Only a maintainer reads the other branches' requests, so this never needs a reason. */}
-                  {canManage && alsoOn.length > 0 && (
+                  {canGrant && alsoOn.length > 0 && (
                     <Tip content={`Also waiting on ${alsoOn.map((b) => b.branch).join(", ")}`}>
                       <Button
                         type="secondary"
@@ -4295,7 +4301,7 @@ export function AccessTab({
                     </Tip>
                   )}
                   {/* One primary per surface: a page of requests has none per row. */}
-                  <Unavailable reason={manageReason}>
+                  <Unavailable reason={grantReason}>
                     <Button
                       type="secondary"
                       htmlType="button"
@@ -4387,7 +4393,7 @@ export function AccessTab({
                           size="sm"
                           label={`Remove ${g.subject}`}
                           tooltip="Remove reader"
-                          reason={manageReason}
+                          reason={grantReason}
                           onClick={() => void onRevoke(g)}
                         />
                       ) : null,
@@ -4400,7 +4406,7 @@ export function AccessTab({
           {/* One form for a maintainer and anyone else once the readers are read, so its Add
               keeps its focus as the gate resolves: below it the fields are disabled and Add
               says what it needs. */}
-          {(canManage || manageReason) && hasAdmin && (
+          {(canGrant || grantReason) && hasAdmin && (
             <form onSubmit={onAdd} className="flex flex-wrap gap-2 items-end" aria-label="Add a reader">
               <div className="flex-1 min-w-64">
                 <TextField
@@ -4409,13 +4415,13 @@ export function AccessTab({
                   placeholder="login handle or email"
                   aria-label="Login handle or email of the reader to add"
                   aria-describedby="add-reader-help"
-                  disabled={!canManage}
+                  disabled={!canGrant}
                 />
               </div>
               <div className="w-full sm:w-80">
                 <Select
                   value={role}
-                  disabled={!canManage}
+                  disabled={!canGrant}
                   triggerProps={{ "aria-label": "Role" }}
                   onSelect={(value) => {
                     const v = oneOf(
@@ -4432,12 +4438,12 @@ export function AccessTab({
                   ))}
                 </Select>
               </div>
-              <Unavailable reason={manageReason}>
+              <Unavailable reason={grantReason}>
                 <Button
                   type="primary"
                   htmlType="submit"
                   iconLeft="plus"
-                  disabled={canManage && (busy !== null || !subject.trim())}
+                  disabled={canGrant && (busy !== null || !subject.trim())}
                 >
                   Add
                 </Button>
@@ -4450,8 +4456,8 @@ export function AccessTab({
               </div>
             </form>
           )}
-          {canManage && <InviteLinks links={sent} className="mt-3 space-y-2" />}
-          {canManage && (
+          {canGrant && <InviteLinks links={sent} className="mt-3 space-y-2" />}
+          {canGrant && (
             <OpenInvitations
               scope={id}
               version={invited}

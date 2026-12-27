@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel
 from pydantic.config import JsonDict
+from pydantic.fields import FieldInfo
 
 from server.core.admission import Criticality
 from server.operations.wildcard_namespace import ADMITTED
@@ -70,6 +71,12 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # for on every turn of every session); the op still ACCEPTS it, over MCP by
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
+
+
+def marked_mcp_hidden(info: FieldInfo) -> bool:
+    """Whether an input field carries the `MCP_HIDDEN` mark."""
+    extra = info.json_schema_extra
+    return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
 def mcp_hidden_names(schema: Mapping[str, Any]) -> frozenset[str]:
@@ -155,7 +162,9 @@ class _LedgerHidden:
 # be sent under another name (`server.observability.event_args.read_args`). Written
 # `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
 # is, and read by identity from the field's metadata, so the mark changes neither
-# validation nor the schema.
+# validation nor the schema. The lists of a namespace's or collection's settings that name
+# namespaces or people carry the mark too, and the op's audit row keeps each list of
+# namespaces as how many it names, as it keeps each list of people.
 LEDGER_HIDDEN = _LedgerHidden()
 
 
@@ -219,6 +228,9 @@ class Operation:
         stores_content: the op's wire handler computes the label of each entry it
             stores from the caller's reads and declarations
             (`server.memory.app.labels`), and refuses a write whose label it cannot.
+        stores_lines: the op stores a task or run board line, which takes the per-item
+            outcome of the item reads that attribute it (`labels.line_label`) and
+            answers it as an op that stores content does.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
             token's run recorded no read. An op sets at most one of the two.
@@ -281,6 +293,7 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     stores_content: bool = False
+    stores_lines: bool = False
     ingest: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and

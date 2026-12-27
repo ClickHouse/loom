@@ -89,6 +89,10 @@ def _report(word: str = "proven", *, read_upstream: bool = False) -> Any:
                 "ran_at": "2026-03-10T12:00:00+00:00",
             }
 
+        def proves(self, proven: str) -> bool:
+            results = self.wire()["results"]
+            return any(r["word"] == proven and r["outcome"] == "proven" for r in results)
+
     async def qualify(subject: Any, **_: Any) -> Any:
         if read_upstream:
             reader = await subject.make_reader(None, NO_FAULTS)

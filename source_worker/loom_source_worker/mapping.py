@@ -4,10 +4,11 @@ A mapping pins each tool by the digest of its advertised definition, builds ever
 from an argument template, and says how a result is read. Version 2 adds HTTP calls,
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
 states, a link pattern, live operations, pacing, the `conformance` block, a field
-profile (`fields`) and the upstream API version the mapping was reviewed against
-(`api_version`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
-mapping without them. `load` checks the complexity budget (`mapping_budget`) before the
-model, and admits nothing the format does not name.
+profile (`fields`), the upstream API version the mapping was reviewed against
+(`api_version`) and an issue thread's paths (`fetch.thread`): the keys `V2_DEFAULTS`
+names. A version 1 mapping is a version 2 mapping without them. `load` checks the
+complexity budget (`mapping_budget`) before the model, and admits nothing the format
+does not name.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from . import jsonpath, link_pattern, mapping_budget
 from ._syntax import canonical, https_origin
 from .conformance.spec import Conformance
 from .field_profile import ELEMENT, FieldsSpec, Step
+from .issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from .sync_types import ToolDefinition
 
 PLACEHOLDER = "$value"
@@ -138,6 +140,8 @@ class HttpCall(_Model):
     # other POST, and a GraphQL document that is not a query.
     read_post: bool = False
     graphql: bool = False
+    # How the answer is read: as JSON, or as text in the character set it declares. Left
+    # out, a `text` call's request reads text (`_read_as_call`) and another's JSON.
     result: Literal["json", "text"] = "json"
 
     @model_validator(mode="after")
@@ -164,6 +168,32 @@ class ToolCall(_Model):
 
 
 Call = ToolCall | HttpCall
+
+
+# How an HTTP request reads the answer of a call with each result: a `text` one's body as
+# text in the character set it declares, a `structured` one's as JSON. A `json_text`
+# call reads its one text either way. A request that names another is refused.
+_HTTP_RESULTS: Final[abc.Mapping[str, str]] = MappingProxyType(
+    {"structured": "json", "text": "text"}
+)
+
+
+def _read_as_call[M: BaseModel](owner: M, key: str, result: str) -> M:
+    """`owner`, a call whose result is `result`, with its HTTP request at `key` reading the
+    answer as text when that result is `text` and the request names no `result` of its
+    own. A request whose `result` contradicts the call's (`_HTTP_RESULTS`) is refused by
+    each owner, so a live operation loaded alone refuses it as a mapping's does."""
+    request = getattr(owner, key)
+    if not isinstance(request, HttpCall):
+        return owner
+    if result == "text" and "result" not in request.model_fields_set:
+        request = request.model_copy(update={"result": "text"})
+        owner = owner.model_copy(update={key: request})
+    if _HTTP_RESULTS.get(result, request.result) != request.result:
+        raise ValueError(
+            "an HTTP request's result is text for a text call, json for a structured one"
+        )
+    return owner
 
 
 def named(call: Call) -> set[str]:
@@ -277,7 +307,7 @@ class Level(_Model):
             self.pagination,
             tool=isinstance(self.call, ToolCall),
         )
-        return self
+        return _read_as_call(self, "call", self.result)
 
 
 class FollowUp(_Model):
@@ -293,7 +323,7 @@ class FollowUp(_Model):
     def _coherent(self) -> FollowUp:
         if named(self.call) - {"document_id", "scope"}:
             raise ValueError("a follow-up names the document and the scope only")
-        return self
+        return _read_as_call(self, "call", self.result)
 
 
 class Tombstone(_Model):
@@ -468,7 +498,69 @@ class LiveOp(_Model):
             valid = False
         if not valid:
             raise ValueError("the golden parameters do not meet the parameter schema")
-        return self
+        return _read_as_call(self, "call", self.result)
+
+
+class ThreadPerson(_Model):
+    """Who wrote an issue thread's issue, comment or change: the paths of a display name,
+    an email and whether no person writes as them (a boolean), each read where its owner
+    is read."""
+
+    name_path: _JsonPath | None = None
+    email_path: _JsonPath | None = None
+    non_human_path: _JsonPath | None = None
+
+
+class ThreadComments(_Model):
+    """An issue thread's comments: the list `items_path` reaches through its `[*]` in the
+    fetched record, a follow-up's result included (`$.follow_ups.<name>`), and the paths
+    each comment is read through, from the comment."""
+
+    items_path: _JsonPath
+    author: ThreadPerson = Field(default_factory=ThreadPerson)
+    created_path: _JsonPath
+    body_path: _JsonPath
+    url_path: _JsonPath | None = None
+    hidden_path: _JsonPath | None = None
+
+
+class ThreadEvents(_Model):
+    """An issue thread's field changes, as `ThreadComments` reads its comments: each
+    change's field, its value before and after, who changed it, when, its link and its
+    upstream id."""
+
+    items_path: _JsonPath
+    field_path: _JsonPath
+    from_path: _JsonPath | None = None
+    to_path: _JsonPath | None = None
+    actor: ThreadPerson = Field(default_factory=ThreadPerson)
+    at_path: _JsonPath
+    url_path: _JsonPath | None = None
+    id_path: _JsonPath | None = None
+
+
+class Thread(_Model):
+    """A fetch's `thread` block: the document is an issue thread (`shape: issue_thread`),
+    sent as one record the server composes (`issue_thread`), whose paths in the fetched
+    record are these, each a version 2 JSON path. Only `labels_path` and a list's
+    `items_path` read through `[*]`. `event_fields` names the fields whose changes the
+    record carries; the others never leave the worker."""
+
+    shape: Shape
+    title_path: _JsonPath
+    body_path: _JsonPath
+    number_path: _JsonPath | None = None
+    state_path: _JsonPath | None = None
+    labels_path: _JsonPath | None = None
+    container_path: _JsonPath | None = None
+    author: ThreadPerson = Field(default_factory=ThreadPerson)
+    # When the issue was opened; the document's creation time, else its modified time,
+    # without one.
+    opened_path: _JsonPath | None = None
+    url_path: _JsonPath | None = None
+    comments: ThreadComments | None = None
+    events: ThreadEvents | None = None
+    event_fields: tuple[EventField, ...] = Field(DEFAULT_EVENT_FIELDS, max_length=EVENT_FIELDS_MAX)
 
 
 class Fetch(_Bound):
@@ -499,9 +591,13 @@ class Fetch(_Bound):
     media_type: MediaType = "text/plain"
     follow_ups: tuple[FollowUp, ...] = Field((), max_length=mapping_budget.MAX_FOLLOW_UPS)
     tombstone: Tombstone | None = None
+    # The document is an issue thread, read through its paths and sent as one record.
+    thread: Thread | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Fetch:
+        if self.thread is not None and self.text_path is not None:
+            raise ValueError("a fetch of an issue thread reads its body through its thread block")
         if self._call_placeholders() - {"scope"} != {"document_id"}:
             raise ValueError("a fetch names its document, and may name the scope")
         paths = (
@@ -517,7 +613,11 @@ class Fetch(_Bound):
             self.author_path,
         )
         if self.result == "text":
-            if any(path is not None for path in paths) or self.tombstone is not None:
+            if (
+                any(path is not None for path in paths)
+                or self.tombstone is not None
+                or self.thread is not None
+            ):
                 raise ValueError("a text result has no paths")
         elif self.id_path is None or self.text_frame or self.title_regex:
             raise ValueError("a JSON result names its id path, and no text frame")
@@ -532,7 +632,7 @@ class Fetch(_Bound):
             raise ValueError("the link template names the id once")
         if len({follow_up.name for follow_up in self.follow_ups}) != len(self.follow_ups):
             raise ValueError("a follow-up is named once")
-        return self
+        return _read_as_call(self, "http", self.result)
 
     def access_paths(self) -> tuple[PathSpec | None, ...]:
         """The paths of the access list's emails, groups, domains and `anyone`."""
@@ -605,7 +705,7 @@ class Listing(_Bound):
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:
             raise ValueError("a listing by time reads each item's modified time")
-        return self
+        return _read_as_call(self, "http", self.result)
 
 
 class Removed(_Model):
@@ -710,7 +810,11 @@ class Mapping(_Model):
         ):
             # A version 1 call names its `arguments`; version 2 defaults them to none.
             raise ValueError("a version 1 call names its arguments")
-        if self.fields is None:
+        if self.fetch.thread is not None:
+            if self.fields is not None:
+                # The record is the server's to compose, read whole through its paths.
+                raise ValueError("fields: a fetch of an issue thread reads no field profile")
+        elif self.fields is None:
             if self.fetch.result != "text" and self.fetch.text_path is None:
                 raise ValueError("a JSON result without a field profile names its text path")
         else:
@@ -733,14 +837,23 @@ class Mapping(_Model):
             )
         if version.binding is None:
             return
-        if version.binding == "fetch":
-            bound = self.fetch.call()
-        elif self.listing is not None:
-            bound = self.listing.call()
-        else:
+        bound = self.version_call
+        if bound is None:
             raise ValueError("api_version: a mapping with no listing reads it in the fetch")
         if isinstance(bound, HttpCall) and bound.result != "json":
             raise ValueError("api_version: a path is read in its binding's JSON answer")
+
+    @property
+    def version_call(self) -> Call | None:
+        """The call whose answer reports the API version at its path: the fetch or the
+        listing its binding names. None for a version reported elsewhere or for none, and
+        for a binding to a listing the mapping lacks, which its validation refuses."""
+        version = self.api_version
+        if version is None or version.binding is None:
+            return None
+        if version.binding == "fetch":
+            return self.fetch.call()
+        return self.listing.call() if self.listing is not None else None
 
     @property
     def approved_api_version(self) -> str:
@@ -818,6 +931,7 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "fetch.media_type": "text/plain",
         "fetch.follow_ups": [],
         "fetch.tombstone": None,
+        "fetch.thread": None,
         "list.http": None,
         "list.created_path": None,
         "list.author_path": None,

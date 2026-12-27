@@ -2949,6 +2949,58 @@ def test_a_held_namespace_waits_out_its_hold_with_no_try_counted(world: _World) 
 
 
 @pytest.mark.usefixtures("mined")
+def test_a_document_whose_decisions_label_waits_counts_no_try(world: _World) -> None:
+    """Fails when a document whose decisions' label can be neither stored nor read yet (a
+    live build that does not keep its removals) counts a failed try, past whose passes the
+    revision would be settled unmined until the document is written again; or when the
+    source's turn goes on past a wait of its namespace (the document carries no label of
+    its own) to its other documents, which would each wait too and take a document of the
+    pass's budget."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    world.mine_answer = lambda uri: ExtractReport(
+        uri, False, error="could not label its decisions", label_wait="rollout_incomplete"
+    )
+    _two_docs(world)
+    passes = failures.GIVE_UP_PASSES + 1
+    for _ in range(passes):
+        result = asyncio.run(source_sync.run_sync())
+        assert (result.failed, result.unextracted, result.extract_deferred) == (0, 0, 1)
+    # Each pass tried the first document alone, and gave up on neither.
+    assert [uri for uri, _, _ in world.mined] == [DOC1] * passes
+    detail = _detail(world)
+    assert (detail["pending_extract"], detail["extract_waits"], detail["mined"]) == (2, {}, {})
+    assert detail["extract_error"] == "label:rollout_incomplete"
+    # Once the label can be stored, both are mined.
+    world.mine_answer = None
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["pending_extract"] == 0
+
+
+@pytest.mark.usefixtures("mined")
+def test_a_wait_of_a_documents_own_label_leaves_the_source_to_mine_the_rest(
+    world: _World,
+) -> None:
+    """Fails when a document whose own label waits for the rollout stops its source's turn:
+    the source's documents that carry no such label would wait behind it until every
+    build runs the version."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    error = "could not label its decisions yet"
+    own = ExtractReport(
+        DOC1, False, error=error, label_wait="rollout_incomplete", label_wait_own=True
+    )
+    world.mine_answer = lambda uri: own if uri == DOC1 else None
+    _two_docs(world)
+    result = asyncio.run(source_sync.run_sync())
+    assert [uri for uri, _, _ in world.mined] == [DOC1, DOC2]
+    assert (result.failed, result.extract_deferred) == (0, 1)
+    detail = _detail(world)
+    assert (detail["pending_extract"], detail["extract_waits"]) == (1, {})
+    assert detail["extract_error"] == "label:rollout_incomplete"
+
+
+@pytest.mark.usefixtures("mined")
 def test_a_hold_on_every_org_stops_the_leg(world: _World) -> None:
     from server.llm import customer
     from server.memory.app.decision_extract import ExtractReport

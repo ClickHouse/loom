@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
+import server.transport.mcp_auth as mcp_auth
 import server.transport.mcp_call as mcp_call
 from server.core.errors import (
+    BackendTimeoutError,
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
@@ -25,6 +27,7 @@ from server.core.errors import (
 )
 from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
+from server.transport.mcp_config import TOOL_EXEC_FAILED
 from server.transport.mcp_refusals import classify_tool_errors
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
@@ -149,6 +152,139 @@ def test_a_registry_read_between_gate_and_handler_never_defaults_the_namespace(
     assert reached == ["handler", "handler"] and defaulted == []
 
 
+OP = "test.refusal_probe"
+SCOPE = {"org": "acme", "namespace": "team"}
+# A check a tool call makes before its handler: the read it makes, the tool and the
+# arguments of the call, the name its answer gives the call and the operation of its
+# ledger row (None: a tool that is no op leaves none at the screen).
+CHECKS: dict[str, tuple[str, str, dict[str, Any], str, str | None]] = {
+    "screen": ("server.transport.mcp_auth._may_read", FLAT_TOOL, SCOPE, OP, OP),
+    "screen of no op": (
+        "server.transport.mcp_auth._may_read",
+        "loom_activate",
+        {"namespace": "team"},
+        "tools/call",
+        None,
+    ),
+    "primer": (
+        "server.transport.mcp_primer._caller_defaults",
+        "loom_activate",
+        {},
+        "loom_activate",
+        "loom_activate",
+    ),
+    "cell": ("server.auth.tenancy.acted_for_and_held", FLAT_TOOL, SCOPE, OP, OP),
+    "defaults": ("server.transport.mcp_call._caller_defaults", FLAT_TOOL, SCOPE, OP, OP),
+    "private save": ("server.memory.app.private_notes.address", FLAT_TOOL, SCOPE, OP, OP),
+    "branch name": ("server.transport.gates.with_branch_name", FLAT_TOOL, SCOPE, OP, OP),
+    "audience": ("server.transport.gates.audience", FLAT_TOOL, SCOPE, OP, OP),
+    "gate": ("server.transport.gates.authorize", FLAT_TOOL, SCOPE, OP, OP),
+}
+
+
+def _raised(status: int) -> LoomServerError:
+    """What such a read raises: the store down (503), a statement past its deadline (504),
+    or a 4xx that no check names an arm for (404)."""
+    if status == 503:
+        return BackendUnavailableError("the store could not be read", retryable=True)
+    if status == 504:
+        return BackendTimeoutError("the read ran past its deadline", statement_class="read")
+    return NotFoundError("no such row")
+
+
+def _ledger_rows(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The list MCP's refusal rows land in from here on, as the transport hands them to
+    the event writer."""
+    from server.observability import ledger
+    from server.transport import mcp_tools
+
+    rows: list[Any] = []
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", mcp_tools._emit_mcp_event)
+    monkeypatch.setattr(ledger, "_dispatch_event", lambda e: rows.append(e) or True)
+    return rows
+
+
+@pytest.mark.parametrize("status", [503, 504, 404])
+@pytest.mark.parametrize("check", list(CHECKS))
+def test_an_error_a_check_before_the_handler_raises_is_ledgered_and_answered(
+    monkeypatch: pytest.MonkeyPatch, check: str, status: int
+) -> None:
+    """Fails when an error raised by a read of the screen, the primer, the cell check, the
+    caller's defaults, a private save's address, the branch name, the audience or the gate
+    leaves the tool call as a raise, which answers the HTTP request with no JSON-RPC frame
+    and loses a batch its other answers: a 5xx is the JSON-RPC error a gate's 503 gets,
+    with the error's own status, and a 4xx a tool result with its code. Each leaves one
+    row, the server's for a 5xx and the caller's for a 4xx."""
+    stubbed, tool, arguments, named, ledgered = CHECKS[check]
+    raised = _raised(status)
+
+    async def _raise(*_a: Any, **_k: Any) -> Any:
+        raise raised
+
+    auth = serve_probe(monkeypatch)["tokens"]["alice"]
+    rows = _ledger_rows(monkeypatch)
+    if check == "cell":
+        monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(stubbed, _raise)
+    params = {"name": tool, "arguments": dict(arguments)}
+    if check.startswith("screen"):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        out = asyncio.run(mcp_auth._screen_tool_call(request, auth))
+    else:
+        out = asyncio.run(mcp_call._call_tool(1, params, auth=auth))
+    assert out is not None and out["id"] == 1
+    by = "server" if status >= 500 else "client"
+    want = [] if ledgered is None else [(ledgered, raised.code, by)]
+    assert [(e.operation, e.error_code, e.status_class) for e in rows] == want
+    if status < 500:
+        result = out["result"]
+        assert result["isError"] is True, out
+        assert result["structuredContent"]["code"] == raised.code
+        return
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith(f"{named} did not run. {raised.code}")
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == (raised.code, status, named)
+    # The gate's error names no tool and no request: no handler ran.
+    assert "tool" not in data and "request_id" not in data
+
+
+@pytest.mark.parametrize("status", [503, 404])
+def test_a_primer_without_the_profile_that_cannot_be_read_names_the_tool_and_its_own_row(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A `loom_activate` whose primer leaves the caller's profile out is ledgered under a
+    name that counts no profile read. Fails when its failed read is ledgered as a read of
+    the profile or under another request id than the read's statements carry, or when the
+    answer names the row and not the tool the caller called."""
+    from server.core.logging_config import request_id_var
+    from server.transport.mcp_primer import ACTIVATE_WITHOUT_PROFILE_OP
+
+    raised = _raised(status)
+    read_under: list[str | None] = []
+
+    async def _raise(*_a: Any, **_k: Any) -> Any:
+        read_under.append(request_id_var.get())
+        raise raised
+
+    auth = serve_probe(monkeypatch)["tokens"]["alice"]
+    rows = _ledger_rows(monkeypatch)
+    monkeypatch.setattr(mcp_call, "profile_withheld", lambda _auth: True)
+    monkeypatch.setattr("server.transport.mcp_primer._caller_defaults", _raise)
+    out = asyncio.run(mcp_call._call_tool(1, {"name": "loom_activate", "arguments": {}}, auth=auth))
+    assert read_under[0]
+    assert [(e.operation, e.error_code, e.request_id) for e in rows] == [
+        (ACTIVATE_WITHOUT_PROFILE_OP, raised.code, read_under[0])
+    ]
+    if status < 500:
+        assert out["result"]["structuredContent"]["code"] == raised.code
+        return
+    assert out["error"]["message"].startswith(f"loom_activate did not run. {raised.code}")
+    assert out["error"]["data"]["op"] == "loom_activate"
+
+
 def _refusal(row: Refusal) -> LoomServerError:
     """The error a handler raises for `row`: its code, status and reason, and a value for
     each key the row carries. The code and status are set on the instance: a subclass made
@@ -194,12 +330,27 @@ def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
 def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The JSON-RPC error MCP serves for `delegation_required` holds neither the link nor
+    the row's step, which shows a link the answer leaves out: its data names a step that
+    holds without the link, and its message says the same."""
     row = REFUSALS_BY_REASON["delegation_required"]
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert "result" not in out
-    assert f"({row.reason})" in out["error"]["message"]
-    assert CONSENT_LINK not in json.dumps(out["error"])
-    assert out["error"]["data"]["next_step"] == row.next_step
+    error = out["error"]
+    step = "Ask the person the call acts for to consent again, then retry."
+    assert {k: v for k, v in error["data"].items() if k != "request_id"} == {
+        "code": "AUTH_INVALID",
+        "message": "refused",
+        "reason": "delegation_required",
+        "next_step": step,
+        "status": 401,
+        "category": "auth",
+        "retryable": False,
+        "op": PATH.removeprefix("/v1/"),
+        "tool": TOOL,
+    }
+    assert f"AUTH_INVALID (delegation_required): refused Next: {step}" in error["message"]
+    assert "consent_link" not in json.dumps(error) and CONSENT_LINK not in json.dumps(error)
 
 
 def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(

@@ -231,7 +231,10 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 - Every verdict but `pending` is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing. A text the
   [blacklist or an earlier deletion](#refusal-the-blacklist) refuses answers the write's
-  422 in place of a verdict.
+  422 in place of a verdict. It checks against no row whose label carries restricted items
+  (a row drawn from per-item reads, [labels](../../architecture/labels.md#outcomes)), so its
+  verdict and `peers` leave those rows out; the write itself is checked against every row
+  its caller reads.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 - A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
@@ -617,8 +620,8 @@ A token whose read scope is narrowed to one user or session gets in a row's
 
 All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
 and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
-`conflicts.list`, and every other toolset except `assistant` reaches them through
-`loom_op`.
+`conflicts.list`, and `core` reaches both through `loom_op`. The `assistant` and
+`recall` toolsets serve neither operation.
 
 `conflicts.resolve` needs `admin`, with one exception: an agent of a workload trust
 settles the conflicts of its own namespace. It holds that namespace's owner grant, its
@@ -1151,9 +1154,12 @@ These have an active canonical with a key the resolver accepts, every copy liste
 no pinned, locked or sensitive member. A group containing text verified by a person
 needs individual review. The same applies to copies that other memories redirect to
 and groups with any expiry or validity end date, since that date could pass during cleanup.
-Under Postgres, bulk review waits until the namespace's memory changes have reached
-ClickHouse and delivery is confirmed.
-Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
+Under Postgres, `memory.dedup_list` waits for memory changes committed before the
+request. If publication takes longer than `LOOM_PG_PROJECTION_WAIT_MS` or a delivery is
+parked, the list returns 503 `PROJECTION_BEHIND`. Retry the memory list after publication
+resumes. Documents remain available. If a later change arrives during the wait, bulk
+review stays disabled until delivery is confirmed. The list also returns 503 if
+Postgres is unavailable.
 The preview names each memory to keep and delete. After confirmation, the dashboard
 checks each member’s version and eligibility again and skips changed groups. It settles each pair
 with `memory.dedup_resolve`, replacing the canonical last. A failure
@@ -1170,9 +1176,9 @@ within 14 days. A restored duplicate is a duplicate of its canonical again, back
 back `active`.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
-A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
-consolidation run. A merging call asks the model again, so its merges can differ from the
-preview.
+A `dry_run` call makes the same LLM call per cluster, writes no memory, and records no
+consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
+its merges can differ from the preview.
 
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:

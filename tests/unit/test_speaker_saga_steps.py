@@ -42,7 +42,7 @@ from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.speaker_matches import Pending
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_purge, speaker_decisions
 from server.memory.domain.decision_verdicts import Judged
 from server.memory.domain.lineage import MemoryKey
 from tests.unit import speaker_world as sw
@@ -530,13 +530,13 @@ def _late_purged_at_a_shared_key(world: World, monkeypatch: pytest.MonkeyPatch) 
     world.judged[late.key] = Judged("quoting", quoted=frozenset({"r2"}), clear=True)
     other = (NS, "planner", "-", "-", "late")
     world.people_rows = {other: {"loom.memory_records": 1, "loom.memory": 1}}
-    clear = speaker_decisions.clear_people
+    clear = decision_purge.clear_people
 
     async def cleared(org: str, key: MemoryKey, person_keys: Any) -> int:
         world.calls.append("clear_people")
         return await clear(org, key, person_keys)
 
-    monkeypatch.setattr(speaker_decisions, "clear_people", cleared)
+    monkeypatch.setattr(decision_purge, "clear_people", cleared)
     return late.key
 
 

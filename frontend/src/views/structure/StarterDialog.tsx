@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   listStarters,
@@ -30,6 +30,7 @@ import {
   type Choices,
   planSummary,
   reviewable,
+  showRows,
   ticked,
   typesAfter,
   withRefusedRows,
@@ -64,12 +65,18 @@ function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number>
   return applied;
 }
 
+/** Whether a create-only plan keeps the listed term: the namespace stores a row of it, or
+ *  it is an org term the namespace inherits, which the list serves only while the org holds
+ *  it (a seed relation the org sets is still written). */
+const keeps = (e: OntologyEntry) => e.sha256 !== "absent" || e.origin === "org";
+
 /** "engineering@2 is available: 3 new terms" for each starter whose latest version is newer
- *  than the one the listed terms record and adds terms the namespace stores no row of: what
- *  its create-only plan adds, a `follow: seed` entry over a listed seed relation included. */
+ *  than the one the listed terms record and adds terms the namespace neither stores a row of
+ *  nor inherits from its org: what its create-only plan adds, a `follow: seed` entry over a
+ *  listed seed relation included. */
 export function newerLines(starters: readonly OntologyStarter[], entries: readonly OntologyEntry[]): string[] {
   const applied = appliedVersions(entries);
-  const held = new Set(entries.filter((e) => e.sha256 !== "absent").map(termKey));
+  const held = new Set(entries.filter(keeps).map(termKey));
   return starters.flatMap((s) => {
     if (s.version !== s.latest || (applied.get(s.name) ?? s.latest) >= s.latest) return [];
     const n = s.terms.filter((t) => !held.has(termKey(t))).length;
@@ -98,15 +105,17 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
- * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
- * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
- * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
- * pending term changes nothing until it is accepted, and the table and Add are hidden until
- * that plan answers. A pick and Add as leave the focus on their radio, and only the answer
- * to the latest plan is shown. A plan refused as busy goes once more after the server's
- * wait. Above the picker, a starter whose newer version adds terms the namespace does not
- * store says so, from the listed terms' sources, with no call. A viewer previews: Add is
- * unavailable with the apply op's role reason.
+ * locked, so it never holds Add back, and "1 refused: show it" ("{n} refused: show them")
+ * applies the Refused chip and focuses the first refused row; Add applies the ticked terms
+ * (`only`) with the plan's `expect`, and a term the apply refuses comes back in the table
+ * as refused, unticked and locked, for the next Add to leave out. "Add as" Accepted or
+ * Pending plans again, since a pending term changes nothing until it is accepted, and the
+ * table and Add are hidden until that plan answers. A pick and Add as leave the focus on
+ * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
+ * once more after the server's wait. Above the picker, a starter whose newer version adds
+ * terms the namespace neither stores nor inherits from its org says so, from the listed
+ * terms' sources, with no call.
+ * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -136,11 +145,19 @@ export function StarterDialog({
   const [applyError, setApplyError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
-  const primary = useRef<HTMLButtonElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
   const mounted = useMounted();
+  const focusSummary = useRef(false);
+
+  // Move focus as the new plan appears. A later frame can take it back from Add or a radio.
+  useLayoutEffect(() => {
+    if (plan && focusSummary.current) {
+      focusSummary.current = false;
+      summary.current?.focus();
+    }
+  }, [plan]);
 
   const load = async () => {
     setListError(null);
@@ -171,13 +188,13 @@ export function StarterDialog({
       if (!mounted.current || asked !== latestPlan.current) return;
       // Terms unticked stay unticked while the plan lists them; a refused one is never ticked.
       setOff((o) => new Set([...o].filter((key) => answer.rows.some((r) => termKey(r) === key))));
+      focusSummary.current = focus;
       setPlan(answer);
       setStatus(
         reviewable(answer)
           ? planSummary(answer)
           : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
       );
-      if (focus) requestAnimationFrame(() => summary.current?.focus());
     } catch (err) {
       if (!mounted.current || asked !== latestPlan.current) return;
       const s = fileBusySeconds(err);
@@ -218,14 +235,13 @@ export function StarterDialog({
         // row comes back changed since the preview. The summary says the new counts, as
         // Add may be gone with nothing left to add.
         const now = withRefusedRows(plan, rows);
+        focusSummary.current = true;
         setPlan(now);
         setStatus(planSummary(now));
         setFilter(null);
-        requestAnimationFrame(() => summary.current?.focus());
         return;
       }
       setApplyError(err);
-      primary.current?.focus();
     }
   };
 
@@ -239,6 +255,7 @@ export function StarterDialog({
     }),
   }));
   const writing = plan ? ticked(plan, off) : null;
+  const refused = plan ? plan.rows.filter((r) => r.action === "refused") : [];
   const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
@@ -369,9 +386,9 @@ export function StarterDialog({
           ))}
       </div>
       <ModalFooter>
-        {plan && plan.rows.some((r) => r.action === "refused") && (
-          <Button type="secondary" htmlType="button" onClick={() => setFilter("refused")}>
-            {docsCount("ui.structure.review.refused_open", plan.rows.filter((r) => r.action === "refused").length)}
+        {refused.length > 0 && (
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "refused", refused)}>
+            {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
         <Button type="secondary" htmlType="button" onClick={onClose}>
@@ -380,7 +397,6 @@ export function StarterDialog({
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
             <Button
-              ref={primary}
               type="primary"
               htmlType="button"
               loading={busy}

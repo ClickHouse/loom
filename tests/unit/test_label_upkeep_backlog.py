@@ -2,14 +2,14 @@
 (`label_upkeep.backlog_pass`): every org whose namespaces ask for review is counted and
 the oldest item's age published once the whole sweep of the orgs is counted; an org that
 takes no work is left out, a shut cell gate counts nothing and one that shuts during a
-sweep holds it; an org whose
-backlog read fails is read once more while the count has room, and one still not counted
-is a failed leg of the pass and ends its sweep unpublished, the next pass starting a new
-one; the count takes at most half of the pass's time, and a sweep it does not finish
-publishes nothing and goes on in the next pass after the last org counted; a sweep left
-for over an hour starts again;
-a stopped pass stops the count, and the count runs before the recount, whose outcome
-records the backlog of a whole sweep alone."""
+sweep holds it; an org whose backlog read fails is read once more while the count has
+room, and one still not counted is a failed leg of the pass and ends its sweep
+unpublished, the next pass starting a new one; the read of the orgs to count is retried
+once, and a second failure is a failed leg; the count takes at most half of the pass's
+time, and a sweep it does not finish publishes nothing and goes on in the next pass after
+the last org counted; a sweep left for over an hour starts again; a stopped pass stops
+the count, and the count runs before the recount, whose outcome records the backlog of a
+whole sweep alone."""
 
 from __future__ import annotations
 
@@ -97,6 +97,22 @@ async def test_every_org_is_counted_and_the_oldest_published(world: dict[str, An
     ((items, oldest_s),) = world["published"]
     assert items == 5 and 7_190 < oldest_s < 7_300
     assert world["failed"] == []
+
+
+async def test_orgs_read_up_to_their_bound_are_logged(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read of the orgs cut at its bound goes unlogged: the gauges would
+    undercount the backlog with no sign of it."""
+    monkeypatch.setattr(label_upkeep.declassify, "REVIEW_ORGS_MAX", 3)
+    with caplog.at_level("WARNING", logger=label_upkeep.log.name):
+        assert await label_upkeep.backlog_pass() == (0, False)
+    assert "reached their bound of 3" in caplog.text
+    caplog.clear()
+    monkeypatch.setattr(label_upkeep.declassify, "REVIEW_ORGS_MAX", 4)
+    with caplog.at_level("WARNING", logger=label_upkeep.log.name):
+        await label_upkeep.backlog_pass()
+    assert "bound" not in caplog.text
 
 
 async def test_an_org_that_takes_no_work_is_not_counted(world: dict[str, Any]) -> None:
@@ -283,12 +299,34 @@ async def test_a_pass_that_published_no_sweep_records_no_backlog(
     assert "awaiting_review" not in await label_upkeep.run_pass()
 
 
-async def test_orgs_that_cannot_be_read_publish_nothing(
+async def test_orgs_that_cannot_be_read_are_a_failed_leg_and_publish_nothing(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    reads: list[int] = []
+
     async def review_orgs(*, refused: Collection[str]) -> list[str]:
+        reads.append(1)
         raise RuntimeError("down")
 
     monkeypatch.setattr(label_upkeep.declassify, "review_orgs", review_orgs)
     assert await label_upkeep.backlog_pass() == (None, False)
-    assert world["published"] == []
+    assert (world["published"], len(reads)) == ([], 2)
+    assert world["failed"] == [("RuntimeError", "labelled backlog")]
+
+
+async def test_orgs_read_again_after_a_failure_are_counted(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transient failure of the orgs' read waits for the next pass."""
+    review_orgs = label_upkeep.declassify.review_orgs
+    failures = [RuntimeError("blip")]
+
+    async def flaky(*, refused: Collection[str]) -> list[str]:
+        if failures:
+            raise failures.pop()
+        return await review_orgs(refused=refused)
+
+    monkeypatch.setattr(label_upkeep.declassify, "review_orgs", flaky)
+    world["backlog"] = {"acme": (2, naive_utc_now())}
+    assert await label_upkeep.backlog_pass() == (2, False)
+    assert world["failed"] == []

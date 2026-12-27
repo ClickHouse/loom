@@ -30,11 +30,10 @@ from server.core.backup_groups import GROUPS, LITE, RECOVERY_TIME, backup_path
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import preflight
 from server.core.schema.journal import migration_number
-from server.core.vectors.index import budget, build, methods
+from server.core.vectors.index import budget, build, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
-from server.knowledge.store import vector_centroids
 from server.observability import otel_probes
 from server.settings import settings
 from server.workers import pass_context
@@ -1295,8 +1294,8 @@ def test_backups_that_do_not_restore_fail_the_drill_with_both_reports(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A RESTORE that did not end restored, or a migrate that failed, exits 1 once the
-    restore timed a step: the drill connects no further and writes a failed report that
+    """A RESTORE that did not end restored, a migrate that failed, or a set that holds no
+    copy of a table, exits 1 once the restore timed a step: the drill connects no further and writes a failed report that
     `record` takes, so the alert fires. The reason is the restore's alone: no reconcile
     began and no graph was checked."""
     drill_env["restore_code"] = 1

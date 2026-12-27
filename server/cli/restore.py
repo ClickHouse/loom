@@ -711,6 +711,8 @@ async def _journal_alone(
     if failed and apply:
         return 1
     replayed = await _journal_replay(journal, "clickhouse", apply=apply, ch=ch, steps=steps)
+    if apply:
+        replayed += await _leave_held_back(journal)
     if tally is not None:
         tally.listed = journal.counts()
         tally.failed += replayed
@@ -1035,10 +1037,11 @@ async def _reconcile(
     unfinished = 0
     if journal is not None:
         # Before the ledger's erasures, so the holds and revocations it makes again are in
-        # force first, and one of an org whose hold it could not make again is held back.
-        # Its own records of the ledger's erasures and redactions are skipped: those run
-        # from the ledger's richer entries. So is its record of an erasure named for a new
-        # request, which nothing runs. Before anything is published again.
+        # force first, and one of an org whose hold it could not make again is held back,
+        # a completed one and an open one alike. Its own records of the ledger's erasures
+        # and redactions are skipped: those run from the ledger's richer entries. So is
+        # its record of an erasure named for a new request, which nothing runs. Before
+        # anything is published again.
         unfinished = await _journal_replay(
             journal,
             store,
@@ -1050,14 +1053,24 @@ async def _reconcile(
             redactions=redactions,
             ahead={"loom.legal_holds": holds.rows},
         )
-        tally.failed += unfinished
         erasures = journal.hold_back(erasures)
+        still_open = journal.hold_back(still_open)
+        tally.listed["open_erasures"] = len(still_open)
+        unfinished += await _leave_held_back(journal)
+        tally.failed += unfinished
     # Counted as they go, so the restore's record has them however the run ends.
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        await _republish(after, ch, steps, held=not unfinished, past=past)
+        await _republish(
+            after,
+            ch,
+            steps,
+            held=not unfinished,
+            past=past,
+            parked=journal is not None and journal.replay_owed,
+        )
     else:
         await _carried_removals(steps)
     await _records(after, apply=True, ch=ch, steps=steps)
@@ -1308,9 +1321,9 @@ async def _dry_run(
     Postgres restore the sources to list in full again and the heads of purged documents
     to delete, the legal holds the restored store is behind on, the record heads and
     projection records to send again or close, the journal's records to make again with
-    the listed `erasures` a missing legal hold holds back, and after a Postgres restore
-    the instance transfers to end. Its exit code. The journal's replay skips the record
-    of an erasure in `to_request_again`, as an apply's does."""
+    the listed `erasures` and `still_open` ones a missing legal hold holds back, and
+    after a Postgres restore the instance transfers to end. Its exit code. The journal's
+    replay skips the record of an erasure in `to_request_again`, as an apply's does."""
     with timed(steps, "source_cleanup"):
         # A dry run asks no provider anything.
         failed = await _private_sources(ch, apply=False, restored=store, revoke=False)
@@ -1337,6 +1350,7 @@ async def _dry_run(
             ahead={"loom.legal_holds": holds.rows},
         )
         journal.hold_back(erasures)
+        journal.hold_back(still_open)
     return max(min(failed, 1), await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
@@ -1347,13 +1361,16 @@ async def _republish(
     *,
     held: bool,
     past: Sequence[Uncovered] = (),
+    parked: bool = False,
 ) -> None:
     """After a ClickHouse restore: the memory rows committed since `after` published
     again, then, with `held`, the heads past the restore horizon `past` settled and the
     knowledge documents held for publication. Without it, when an erasure did not
     complete, they stay held: the erasure runs again at the next run, and its record of
     held documents reads which addresses ClickHouse lists, so it must list then what the
-    restore brought back and no head committed since."""
+    restore brought back and no head committed since. With `parked`, the run held back
+    an erasure that completed, and they stay held the same way: the run after its legal
+    hold is placed again replays it, and that replay reads those addresses too."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
@@ -1365,8 +1382,9 @@ async def _republish(
             f"  republished: {sent.rows} memory rows; older vectors retired under "
             f"{sent.retired} heads that serve no search document"
         )
-    if not held:
-        print("  published: no knowledge document, since an erasure did not complete")
+    if not held or parked:
+        why = "did not complete" if not held else "is held back for a legal hold"
+        print(f"  published: no knowledge document, since an erasure {why}")
         return
     if past:
         with (
@@ -1380,7 +1398,7 @@ async def _republish(
                 f"  past the restore horizon: {settled.held} of {len(past) - live} deleted "
                 f"heads published again without text; of {live} live heads, "
                 f"{settled.followed} moved onto ClickHouse's row of their source and "
-                f"{settled.dropped} deleted where it holds none"
+                f"{settled.dropped} deleted, as ClickHouse holds no row of their source"
             )
     with timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
@@ -1407,9 +1425,9 @@ def _print_past_horizon(past: Sequence[Uncovered]) -> None:
 
 
 async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, apply: bool) -> None:
-    """After a Postgres restore, the document heads ClickHouse holds a newer row of, moved
-    onto it; the dry run counts those an applied run moves, without the heads of purged
-    documents."""
+    """After a Postgres restore, the document heads ClickHouse holds a newer row of, settled
+    as `documents_ahead` says. An applied run prints how many it moved and how many it
+    dropped; the dry run prints how many it would move."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 
@@ -1417,9 +1435,15 @@ async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, a
         timed(steps, "documents_ahead") as step,
         governance_journal.not_journalled("knowledge.reconcile"),
     ):
-        step.rows = await knowledge_reconcile.documents_ahead(after, ch, apply=apply)
-    verb = "moved onto it" if apply else "to move onto it"
-    print(f"  document heads behind ClickHouse's row, {verb}: {step.rows}")
+        ahead = await knowledge_reconcile.documents_ahead(after, ch, apply=apply)
+        step.rows = sum(ahead)
+    if apply:
+        print(
+            f"  document heads behind ClickHouse's row: {ahead.followed} moved onto it, "
+            f"{ahead.dropped} deleted, as ClickHouse holds no row of their source"
+        )
+    else:
+        print(f"  document heads behind ClickHouse's row, to move onto it: {ahead.followed}")
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -1551,8 +1575,9 @@ async def _erasures(
     how many did not complete, each added to `tally` as it ends. An entry whose run raises
     is counted and the rest run: the republication of memory rows runs whatever an
     erasure did, and the knowledge documents held for publication are published only when
-    every entry completed (`_republish`). After a Postgres restore the registry's mirror
-    then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    every entry completed and none that completed was held back, a session erasure apart
+    (`_republish`). After a Postgres restore the registry's mirror then takes the
+    deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -1575,6 +1600,30 @@ async def _erasures(
     if store == "postgres":
         await _land_namespaces_mirror(ch, steps)
     return failed
+
+
+async def _leave_held_back(journal: JournalRun) -> int:
+    """The restored ledger row of each erasure the run held back that would still run
+    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`). A
+    session erasure's rows are left as they are in both stores. Nothing is written to
+    Postgres: the erasure is still owed. While it waits, the policy read of the memory
+    write path refuses the intake it may reach where it lists a ledger row of the erasure
+    with no terminal state, its ClickHouse row with no Postgres authority, which a waiting
+    row is, and its Postgres row under it, until the run after the hold is placed again
+    replays or requeues the erasure and it completes. An erasure with no such row refuses
+    none: one the Postgres ledger records as completed or abandoned, or with no Postgres
+    authority one the restored ledger holds no such row of. 1 when the write failed, and
+    the run is run again."""
+    from server.erasure.store import ledger as erasure_ledger
+
+    if await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) != "failed":
+        return 0
+    print(
+        "loom reconcile: the ledger rows of the erasures held back for a legal hold were "
+        "not all written; run again",
+        file=sys.stderr,
+    )
+    return 1
 
 
 async def _index_reset(

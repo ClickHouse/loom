@@ -43,10 +43,11 @@ required evidence: a quarantined procedure loses `inspect_only` and no procedure
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
-no rule, and the reader asks the user before acting on it. A meeting, chat, email or issue
-decision no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
-nobody reviewed `check_flags_open`; a decision whose document was removed while a person
-kept it reads `source_removed` instead of a source recheck
+no rule, and the reader asks the user before acting on it. A decision mined from a source that
+no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
+maker no person confirmed `people_unconfirmed`, where the read reads the decision's record, and
+a decision with a check flag nobody reviewed `check_flags_open`; a decision whose document was
+removed while a person kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -225,21 +226,21 @@ the permitted actions. Guidance adds no model call and changes neither publicati
 procedure matching. Older servers and results without a maintained revision may omit
 the field.
 
-| Operation               | Role   | Answers                                                                                                                        |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `memory.history`        | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                              |
-| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no memory text.                               |
-| `memory.provenance`     | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                      |
-| `memory.evidence`       | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                               |
-| `memory.backlinks`      | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                            |
-| `memory.lineage`        | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                |
-| `memory.verify`         | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                               |
-| `decision.review`       | viewer | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark; who may do each is decided per decision. |
-| `decision.review_queue` | viewer | The meeting, chat, email and issue decisions that wait for a person, or the decisions marked wrong, a page at a time.          |
-| `memory.redact`         | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                |
-| `namespace.rollback`    | admin  | Return every memory head in a namespace to its version at a point in time.                                                     |
-| `namespace.snapshot`    | admin  | Export a namespace's curated state as a JSON payload.                                                                          |
-| `namespace.restore`     | viewer | Import a snapshot into a fresh namespace, or an existing one the caller administers; never a collection.                       |
+| Operation               | Role   | Answers                                                                                                                                                                 |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.history`        | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                                                                       |
+| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no memory text.                                                                        |
+| `memory.provenance`     | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                                                               |
+| `memory.evidence`       | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                                                                        |
+| `memory.backlinks`      | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                                                                     |
+| `memory.lineage`        | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                                                         |
+| `memory.verify`         | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                                                                        |
+| `decision.review`       | viewer | Confirm, correct or mark wrong a decision, withdraw your own confirmation or mark, or accept or decline its proposed revision; who may do each is decided per decision. |
+| `decision.review_queue` | viewer | The decisions that wait for a reviewer, by what each waits for, or the decisions marked wrong, a page at a time.                                                        |
+| `memory.redact`         | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                                                         |
+| `namespace.rollback`    | admin  | Return every memory head in a namespace to its version at a point in time.                                                                                              |
+| `namespace.snapshot`    | admin  | Export a namespace's curated state as a JSON payload.                                                                                                                   |
+| `namespace.restore`     | viewer | Import a snapshot into a fresh namespace, or an existing one the caller administers; never a collection.                                                                |
 
 `namespace.snapshot` and `namespace.restore` are not MCP tools. Field lists are in the
 operations reference under [memory](../../reference/operations.md#memory) and
@@ -353,6 +354,12 @@ earlier revision it redacts names `expired:anonymize` alone: the expiry reason m
 text copied from outside Loom, and only the anonymized revision names the class it was
 written under. A revision whose text matches a deletion is listed with
 `withheld: "refused"` and no text.
+
+The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
+lists the decision's versions by said time, each with its sources, in `decision_versions`,
+under the same checks
+([a decision's history](../tasks-and-decisions.md#a-decisions-history)). The Python
+client returns them as `rows.decision_versions`.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
@@ -847,6 +854,8 @@ How the existing ops map onto records, for every decision:
 | `decision.review action=confirm` by a service account           | `process_checked`                                       | No record, `changed=false`                                                    |
 | A person's own confirm after one an agent made with their token | `confirm`, `changed=true`                               | As the rows for a person                                                      |
 | `decision.review action=correct`                                | `correct`, after the reviewer's version                 | 409: the content moved                                                        |
+| `decision.review action=accept`                                 | `correct`, after the proposed revision's version        | 409: the content moved                                                        |
+| `decision.review action=decline`                                | None: the proposal turns `declined`                     | 409 `no_pending_revision`                                                     |
 | `decision.review action=reject`                                 | `reject`, then the status `rejected`                    | No record, `changed=false`                                                    |
 | `decision.review action=withdraw`                               | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                                                    |
 | `decision.review action=withdraw` on a rejected row             | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                                                    |
@@ -901,19 +910,31 @@ and a reviewer's `note` are served only to writers of the namespace. `loom revie
 ### Reviewing a decision: `decision.review`
 
 `decision.review` is a person's review of one decision, by its `memory_id`. `confirm`,
-`correct` and `reject` name the `content_sha256` the person read in `if_match_sha256`; a
-review of other content than that hash answers 409 and writes nothing.
+`correct`, `reject` and `accept` name the `content_sha256` the person read in
+`if_match_sha256`; a review of other content than that hash answers 409 and writes
+nothing.
 
-- `action=confirm` says the decision is right as written. A confirm of a meeting or Slack
-  decision says the conversation decided it, as written, not that the person agrees.
-- `action=correct` with `fields` (`outcome`, `reasoning`, `alternatives`) writes the
-  decision's record and row again with those fields changed, under the same key and
-  `memory_id`, by the reviewer, then records a `correct` that confirms the new content
-  (`state: corrected`). The version is the reviewer's, which keeps the decision
-  extractor from rewriting it. `category` and `scenario` must stay as they are (422
+- `action=confirm` says the decision is right as written. A confirm of a decision mined
+  from a discussion (a meeting, a chat conversation, an email thread or an issue) says the
+  discussion decided it, as written, not that the person agrees. It also confirms the
+  owner and decision maker it names: one stored `field` or `asserted` is restamped
+  `reviewed`, and the record's `fields` name them.
+- `action=correct` with `fields` (`outcome`, `reasoning`, `alternatives`, `owner`, `due`,
+  `decision_maker`) writes the decision's record and row again with those fields changed,
+  under the same key and `memory_id`, by the reviewer, then records a `correct` that
+  confirms the new content (`state: corrected`). The version is the reviewer's, which
+  keeps the decision extractor from rewriting it. A people field sent is stored
+  `reviewed`, and `""` clears it. `category` and `scenario` must stay as they are (422
   `key_change`: a new key is a new decision, recorded with `decision.record`); a
   correction that changes nothing answers 422 `no_change`; `fields` with another action
   answers 422 `fields`.
+- `action=accept` with `proposed_revision_id` makes the decision's pending proposed
+  revision its current version, said when its statement was, and records a `correct` that
+  confirms it; `action=decline` with `proposed_revision_id` drops the revision and writes
+  no record. Each stores who decided and when on the proposal. A revision of an earlier
+  version is refused for `accept` with reason `proposed_revision_stale`; an id that names
+  no pending revision answers 409 `no_pending_revision`; `proposed_revision_id` with
+  another action, or without one for these two, answers 422 `proposed_revision_id`.
 - `action=reject` marks the decision wrong: it is rejected at the content the person read,
   leaves search, and the decision extractor never mines it again from that quote (its
   edges are refused). `reason` (up to 500 characters) is kept only on the record and
@@ -933,26 +954,34 @@ a retention keep stamped stays as it is, and the cascade still removes the decis
 
 Who may review:
 
-- A writer of the decision's namespace confirms, corrects and marks wrong any decision.
-  Marking wrong a decision another person confirmed or edited, or a pinned one, needs a
-  namespace admin (403 `admin_required`).
-- A person whose verified email is on the meeting's attendee list, or among the people of
-  the Slack conversation, confirms that decision with read access. Loom matches the emails
-  tied to the person's account (an SSO account's email, or one linked to it through an
-  invitation, [Membership and grants](../namespaces-and-sharing.md#membership-and-grants))
-  against the emails the item recorded, case ignored, never a display name. The record
-  says `participant: true`. Correcting or marking wrong still needs write access; the
-  refusal tells the participant to send the decision's link to someone who can edit there.
+- A writer of the decision's namespace confirms, corrects, marks wrong, accepts and
+  declines any decision. Marking wrong a decision another person confirmed or edited, or a
+  pinned one, needs a namespace admin (403 `admin_required`).
+- A person who took part in the decision's item (a meeting's attendees, a conversation's
+  or a thread's people) confirms that decision with read access. The item is the source
+  that speaks for the decision, whose origin and quote it serves, which may be a later one
+  than the source its row cites. Loom matches the emails and aliases tied to the person's
+  account (an SSO account's email, or one linked to it through an invitation,
+  [Membership and grants](../namespaces-and-sharing.md#membership-and-grants)) against the
+  emails the item recorded, case ignored, and the person keys of those emails against the
+  keys the item's participants carry and the key of whoever said the decision's outcome
+  quote, so a participant the item names by a linked account rather than an email takes
+  part too. A display name never matches. The record says `participant: true`. Correcting, marking wrong, accepting and declining still need
+  write access; the refusal tells the participant to send the decision's link to someone
+  who can edit there.
 - A service account's confirm needs write access and is recorded as `process_checked`,
-  which is not a confirmation. Only a person corrects, marks wrong or withdraws.
+  which is not a confirmation. Only a person corrects, marks wrong, accepts, declines or
+  withdraws.
 - On a decision marked wrong, only its marker or a namespace admin acts, by withdrawing
   the mark (422 `marked_wrong` for anyone else); a withdraw with nothing of yours standing
   answers 422 `nothing_to_withdraw`.
 
 `memory.get` and `memory.get_by_id` of a decision serve what the caller may do:
-`review_actions` (`confirm`, `correct`, `reject`, `withdraw`), `review_refusals` (each
-closed action and its reason: `writer_required`, `not_participant`,
-`no_participant_emails`, `admin_required` or `person_required`) and
+`review_actions` (`confirm`, `correct`, `reject`, `withdraw`, and with a pending revision
+`accept` and `decline`), `review_refusals` (each closed action and its reason:
+`writer_required`, `not_participant`, `no_participant_emails`, `admin_required`,
+`person_required` or `proposed_revision_stale`), `review_kinds` (what the decision waits
+for, as the queue names it), `proposed_revision` and
 `review_refusal_text`, the sentence a person reads for each refusal. A `not_participant`
 sentence names the caller's own verified email, so a person signed in under another
 address knows to link it; no refusal names anyone else's email, and the op's own error
@@ -961,7 +990,9 @@ list, and `caller_review` the action of their standing review (`confirm`, `corre
 on a rejected decision `reject`). The meeting's emails are read for this even when the
 meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
 that could not decide the actions offers none and names `decision_trust: item_facts_unread`
-or `roles_unread` in `degraded`.
+or `roles_unread` in `degraded`. The actions are decided on the source that speaks for the
+decision, so a failed read of a later document its quote names offers none and names
+`decision_trust: item_facts_unread`.
 
 A review runs under the decision's review lease and decides on the head it reads there:
 two reviews of one decision are ordered, and a review whose decision changed while it
@@ -974,29 +1005,30 @@ write an earlier attempt left undone. A mark always beats a later write by the d
 extractor; any other write after a review's record (a person's edit, another path's
 reject) wins over it. The audit row (`decision.review`) names the decision, the action,
 the record, whether the caller took part, and for a withdraw whether it reopened the
-decision as an admin; never the reason, the note, a field's text or the decision's
-hashes, which the review's record keeps.
+decision as an admin, and for an accept or a decline the `proposed_revision_id`; never the
+reason, the note, a field's text or the decision's hashes, which the review's record
+keeps.
 
-| Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Op             | `POST /v1/decision.review`                                                                                                                                              |
-| MCP            | Not listed: only the person reviews, so an agent's call is refused with where the person does it.                                                                       |
-| Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`; `"correct"` with `outcome=`, `reasoning=`, `alternatives=`; `"reject"` with `reason=`; `"withdraw"` |
-| TypeScript SDK | The generated op call for `decision.review`                                                                                                                             |
-| CLI            | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review withdraw ...`                                                 |
-| Dashboard      | **Confirm**, **Edit and confirm…** (a conversation's decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
+| Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                                                                                                              |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Op             | `POST /v1/decision.review`                                                                                                                                                                                                                                            |
+| MCP            | Not listed: only the person reviews, so an agent's call is refused with where the person does it.                                                                                                                                                                     |
+| Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`; `"correct"` with `outcome=`, `reasoning=`, `alternatives=`, `owner=`, `due=`, `decision_maker=`; `"reject"` with `reason=`; `"accept"` and `"decline"` with `proposed_revision_id=`; `"withdraw"` |
+| TypeScript SDK | The generated op call for `decision.review`                                                                                                                                                                                                                           |
+| CLI            | `loom review confirm\|correct\|reject\|accept <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review decline ... --revision <id>`, `loom review withdraw ...`                                                                                            |
+| Dashboard      | **Confirm**, **Edit and confirm…**, **Mark as wrong…**, **Withdraw my confirmation** or **Reopen**, and a proposed revision's **Accept…** and **Decline…** in the memory drawer and the Review queue's **Decisions** tab                                              |
 
 `decision.review_queue` lists the decisions that wait for such a review, and those marked
 wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
 
-| Surface        | List the decisions that wait for review                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Op             | `POST /v1/decision.review_queue`                                                                                                          |
-| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                                    |
-| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `marked_wrong=True`                                                                 |
-| TypeScript SDK | The generated op call for `decision.review_queue`                                                                                         |
-| CLI            | `loom review list --namespace <ns> --mine`, `--marked-wrong`                                                                              |
-| Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on a decision that waits |
+| Surface        | List the decisions that wait for review                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Op             | `POST /v1/decision.review_queue`                                                                                               |
+| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                         |
+| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `kind="proposed_revision"`, `marked_wrong=True`                          |
+| TypeScript SDK | The generated op call for `decision.review_queue`                                                                              |
+| CLI            | `loom review list --namespace <ns> --mine`, `--kind <kind>`, `--marked-wrong`                                                  |
+| Dashboard      | The Review queue's **Decisions** tab, with its count; the memory drawer's confirmation label opens it on a decision that waits |
 
 ## A name a replaced decision was about
 
@@ -1215,6 +1247,15 @@ version it was written over, and the rollback's audit row names who rolled back
   applies it.
 - `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
   `truncated` says to call again.
+- It covers the namespace's derived shadow too, where a memory with a label is stored, by
+  the shadow's own history and within the same `max_keys`. A version it reinstates there
+  comes back with the label entries, documents and kept entry it carried, so the readers
+  who read that version read it again. Nothing the caller read is added to its label. The
+  answer names a key of the shadow only where the caller reads its rows (its live row, and
+  the version it goes back to): `sample` leaves the others out, `held` lists none of them
+  and `held_total` counts them, and a refusal counts them without naming them or the
+  pattern that refuses them. A memory kept for another person, or one whose documents'
+  access lists refuse the caller, is such a key.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
@@ -1361,6 +1402,64 @@ found after the target's namespace row and the caller's admin grant are written,
 namespace that restore created or reactivated stays. A payload whose values are too long
 to check against the regex patterns in one request is refused as one such value is, with
 no row list.
+
+### Per-item memories in a snapshot
+
+A memory whose label carries a document read through its own access list, or that is kept
+for one person, is a per-item memory. `namespace.snapshot` is a bulk read, so
+`include_per_item` decides which of them the payload holds in `labelled_memories`, each
+with its entries and its `items` (the mirror and source URI of each document):
+
+| `include_per_item` | What `labelled_memories` holds                                                                                                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| absent or `"own"`  | the per-item memories the caller wrote                                                                                                                                                                                                            |
+| `false`            | none                                                                                                                                                                                                                                              |
+| `true`             | every one the caller's access check admits, except those of another writer that carry a document of a collection whose `bulk_per_item` limit refuses the caller ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+
+`memories` holds every other memory the caller reads. The answer's `applied` entry counts
+the per-item memories the caller could read that the payload leaves out, and
+`kept_left_out` counts the memories kept for a person that it does not hold, the caller's
+own included when they are left out. Those memories stay in the namespace, and no restore
+of the payload brings them back. The audit tail leaves out the documents a write cited.
+
+Where the deployment has a sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`),
+each row carries a `seal`, a keyed hash of the row as the snapshot served it, with the
+payload's org and source namespace. `version_text` carries the exact version, which a
+JavaScript client rounds as a number. The seal covers that field and not `version`, and
+any other change to the row breaks it.
+
+`namespace.restore` decides the label of each row before it writes any:
+
+1. A row whose `memory_id`, version and text match a stored version of the organization,
+   in a namespace the caller administers, is stored with that version's entries, removals
+   and documents. The payload's entries are not read. A file an earlier release took has
+   no `version_text`; when a JavaScript client saved it, each version was rounded, and the
+   row matches the stored version of its text nearest that number.
+2. Otherwise, a row whose seal verifies under the deployment's sealing root, or the
+   previous one, is stored with its own entries and documents.
+3. Any other row is written as the caller's content. Its namespace entries and removals
+   are kept and its documents dropped, and what the caller read labels it as it labels any
+   write of that text into the target. A person entry of the caller's own stays. A row
+   that only another person reads, kept for them or not, is not written.
+
+`counts` names the rows of the third kind when there are any: `written_as_content`, of
+them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and
+`skipped_foreign_person`. A kept or labelled row carries the tag
+`restored:<snapshot_id>`, so the Memories list can show them. A restore answers 503 when
+a grant, the sealing root or the caller's reads cannot be read, and writes nothing.
+
+During a rolling upgrade, a replica of the earlier build can answer a restore. That build
+does not read `labelled_memories`: it restores the rest of the file, answers
+`counts.memories` equal to the file's `memory_count` alone, and records the restore as
+done ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)). Restoring the
+same file into that namespace again then answers `restored: false`, and its per-item
+memories stay out. Once the upgrade is complete, restore the file into a new namespace.
+
+In the dashboard, **Health → Repairs** downloads a snapshot with `include_per_item:
+false`, shows how many memories the file leaves out, and saves the file without `applied`
+and `kept_left_out`. A restore there shows its counts, with a link to the restored
+memories in the Memories list when some were kept or labelled; a kept one is shared by
+publishing it from that list.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
@@ -1633,12 +1732,13 @@ hash of a `high` row). A removal's row names its caller, which no memory row sto
 
 ## Labels: `governance.declassify`
 
-A row written from reads of other namespaces is labelled with them and hidden from
-readers who do not read them ([labels](../../architecture/labels.md)). A read that serves
-a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
+A row written from reads of other namespaces is labelled with them and hidden from readers
+who do not read them ([labels](../../architecture/labels.md)). A read that serves a
+labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
 `knowledge.get`) answers its `label`: the label namespaces, whether the label holds a
 person's entry, and the removals that lapsed whose namespace the reader reads, each with
-why. A holder of a label namespace's declassify role removes it from the labels of
+why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
+name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
 answers for ([declassify](../../architecture/labels.md#declassify)).
 

@@ -934,7 +934,9 @@ mapping is a tool call. Each profile's origin is `https`. In place of the
 `credential_file` it may name a `credential` block
 ([client credentials](#client-credentials)). Its `conformance` block, when it claims
 words ([qualify a profile](#qualify-a-profile)), is its own key beside `mapping`: one
-inside the mapping is refused. It takes no other key.
+inside the mapping is refused. It takes no other key. A fetch may read an issue, its
+comments and its field changes as one record in place of a text
+([a mapping's thread](#a-mappings-thread)).
 
 - Every request goes to the one public address the origin's name resolved to, with the
   credential file read before it, or a token minted from
@@ -1202,6 +1204,7 @@ role cannot be checked, so it is refused too.
 | `allow_private`         | Copy rows marked private. Default `false`.                                                                                                                                              |
 | `allow_private_address` | Ask an origin whose address is private, loopback or link-local. Default `false`.                                                                                                        |
 | `page_rows`             | The rows one listing statement names, 1 to 10,000. Default 1,000.                                                                                                                       |
+| `thread`                | Each row is an issue thread, sent as one record: its thread columns ([a table's thread](#a-tables-thread)).                                                                             |
 
 A database, table or column name matches `^[A-Za-z_][A-Za-z0-9_]*$`. A name outside
 that pattern, an unknown key, a value outside its range and a profile that breaks the
@@ -1319,13 +1322,17 @@ names the same code.
 | `acl_columns_present`    | `access: namespace` with an access column mapped, unless `acl_columns` is `ignore`. |
 | `acl_columns_ignored`    | `access: per_document` with `acl_columns: ignore`.                                  |
 | `permission_lag_present` | `access: namespace` with `permission_lag_s`.                                        |
+| `shape_columns_missing`  | A `thread` block without a `body` column ([a table's thread](#a-tables-thread)).    |
 
 A profile written before the contract is refused with `contract_missing`. Add
-`contract: 1`, `access` and `deletion_mode`, keep one namespace in `namespaces`, print
-the new digest with `--check`, and assign the source again with it: `loom knowledge
-source assign` with the same name and the new `--profile-digest`. The source keeps its
-id and its copies. Choose `column` for a table that marks its deletions and may drop
-rows, and `snapshot` only for a table that holds every document.
+`contract: 1`, `access` and `deletion_mode`, and keep one namespace in `namespaces`: a
+profile that named several becomes one profile file per namespace, each naming one.
+Print each new digest with `--check`, and assign each source again with its namespace's:
+`loom knowledge source assign` with the same name and the new `--profile-digest`. The
+source keeps its id and its copies. A source still assigned the old digest is no longer
+claimed and shows no new status, and one assigned the profile of another namespace ends
+each turn `blocked` with `tool_not_allowed`. Choose `column` for a table that marks its
+deletions and may drop rows, and `snapshot` only for a table that holds every document.
 
 ### Check the table
 
@@ -1889,7 +1896,8 @@ status such as `needs_reconnect` or `blocked` means a person must act: the sessi
 `PushNotDue` at once, with no wait, and `knowledge.source.inspect` names what to do.
 A document's `revision` changes whenever anything the document holds changes: one stored
 and searchable at its revision is not sent again and counts `unchanged`. A text over
-64 KiB is sent as gzip, and a batch carries at most 500 documents.
+64 KiB is sent as gzip, and a batch carries at most 500 documents. A document may be an
+issue thread in place of a text ([a pushed thread](#a-pushed-thread)).
 
 A document the server refuses alone is counted in `result.refused` by its reason
 (`access_missing`, `too_large`, `over_cap`, `derivation_required`, …) and the session
@@ -2001,6 +2009,10 @@ loom call webhook.register --org acme --namespace handbook url=https://owner.exa
 loom knowledge source assign … --owner-webhook <its webhook_id> --derived true
 ```
 
+The assignment sets `max_documents` as sent, as it sets the selection and the items, so
+send the source's other flags with it: `--max-documents` left out puts the cap back to
+its default of 2,000 documents, and a new document past it is counted `over_cap`.
+
 - `--owner-webhook` names a webhook of the namespace that takes `source.erasure_notice`;
   any other id is refused `VALIDATION_FAILED` with `reason: "owner_webhook_unknown"`, and
   `''` clears it. A namespace admin reads it as `card.owner_webhook` in
@@ -2039,6 +2051,180 @@ loom knowledge source assign … --owner-webhook <its webhook_id> --derived true
 Both wait for every live replica: until each runs the build that stores them, the
 assignment answers `OVERLOADED` with `reason: "rollout_incomplete"`, and so does
 `webhook.register` with `source.erasure_notice`.
+
+## Shapes
+
+A document is text unless its reader or its push names a shape. With `issue_thread` the
+document is one issue sent as a record: its head fields, its body, its comments and its
+field changes. Loom composes the record as it composes an issue of a code host or
+tracker source: the copy has a turn per comment and per field change, a History of at
+most `LOOM_KNOWLEDGE_ISSUE_EVENTS_MAX` changes, the issue's number and title as its title
+(the document id when it has neither) unless the document names one, and each person by
+name and email, so erasing a person reaches the turns they wrote. The worker and the SDKs
+compose nothing, so the copy does not depend on their release.
+
+A record is sent only to a server whose claim answer lists `issue_thread_put`, which it
+lists once every live process composes records. Any other server is sent nothing of the
+document, and the turn counts it `withheld_n1`, as it counts a record the reader could
+not build: its copy, if it has one, stays as it is.
+
+### The record
+
+The put's `mime_type` is `application/vnd.loom.issue-thread+json`, and its text the
+record as JSON:
+
+| Key                            | Value                                                                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `title`                        | The issue's title; cut at 1,000 characters. Required.                                                                  |
+| `opened_at`                    | When the issue was opened, ISO 8601 with an offset. Required.                                                          |
+| `number`                       | The issue's key or number; cut at 64 characters.                                                                       |
+| `container`, `container_label` | Where the issue lives, cut at 256 characters, and what that is: `Project` (the default), `Team` or `Repository`.       |
+| `state`                        | The issue's state; cut at 200 characters.                                                                              |
+| `labels`                       | The issue's labels; the first 100 are kept, each cut at 256 characters.                                                |
+| `author`                       | Who opened it, a person.                                                                                               |
+| `url`                          | The issue's link, by a put's `source_link` rule: https, a host and no user name, up to 2,048 characters.               |
+| `body`                         | The issue's text.                                                                                                      |
+| `comments`                     | The comments, each `author`, `created_at` (required), `url`, `body` and `hidden`.                                      |
+| `events`                       | The field changes, each `field` (required; cut at 64 characters), `from`, `to`, `actor`, `at` (required), `url`, `id`. |
+
+A person is `name` (cut at 256 characters), `email` and `non_human`, a boolean for an
+account no person writes as; an `email` that is no address is left out, and the person
+is then known by name. Every key but the required ones may be left out, and a head key
+left out or empty writes no line in the copy's head; no other key is taken. A record
+names no upstream user id: the sender drops the authors and fields it must not send
+before the record leaves it. A comment's or a change's `url` follows the issue's rule,
+and a change with none cites the issue's. The payload's bound holds the comments and the
+changes: the copy keeps the newest comments that fit the document's bound, and shows
+each change's values up to 1,000 characters.
+
+A record the format refuses is answered `invalid_format`, with the dotted path of the
+first key it refused as its `reason` (`comments.3.created_at`), never a value: an
+unknown key, a value of another type, a missing required value, a time without an
+offset or outside years 1 to 9999 once in UTC, or a link the rule refuses. The turn
+counts the document `failed` under `invalid_format` in `sync.failed_reasons`, and a push
+session counts it in `result.refused`. A thread that did not change composes the same
+text and is answered `unchanged`. The worker and the SDKs write the record with its keys
+sorted, so a revision a reader takes from the text stays the same.
+
+A `put_batch` carries at most 20 issue threads, as Loom writes each alone: the worker and
+the SDKs send a batch once it holds that many.
+
+### A mapping's thread
+
+A version 2 mapping's `fetch.thread` block reads the record from the fetched result
+through JSON paths, follow-up results included (`$.follow_ups.<name>`), in place of a
+`text_path`. A mapping with a thread names no `text_path` and no field profile
+(`fields`), and reads a JSON result.
+
+```json
+"fetch": {
+  "http": { "path": ["v1", "issues", { "$value": "document_id" }] },
+  "result": "structured",
+  "id_path": "$.key",
+  "follow_ups": [
+    {
+      "name": "history",
+      "call": { "path": ["v1", "issues", { "$value": "document_id" }, "history"] }
+    }
+  ],
+  "thread": {
+    "shape": "issue_thread",
+    "number_path": "$.key",
+    "title_path": "$.fields.summary",
+    "body_path": "$.fields.description",
+    "state_path": "$.fields.status",
+    "labels_path": "$.fields.labels[*]",
+    "author": { "name_path": "$.fields.reporter.name", "email_path": "$.fields.reporter.email" },
+    "opened_path": "$.fields.created",
+    "url_path": "$.url",
+    "comments": {
+      "items_path": "$.fields.comments[*]",
+      "author": { "name_path": "$.author.name", "email_path": "$.author.email" },
+      "created_path": "$.created",
+      "body_path": "$.body"
+    },
+    "events": {
+      "items_path": "$.follow_ups.history.values[*]",
+      "field_path": "$.field",
+      "from_path": "$.from",
+      "to_path": "$.to",
+      "actor": { "name_path": "$.author.name" },
+      "at_path": "$.created",
+      "id_path": "$.id"
+    },
+    "event_fields": ["status", "resolution", "assignee"]
+  }
+}
+```
+
+`shape`, `title_path` and `body_path` are required. `number_path`, `state_path`,
+`labels_path`, `container_path`, `opened_path` and `url_path` read the head fields, and a
+person (`author`, a comment's `author`, a change's `actor`) is read through `name_path`,
+`email_path` and `non_human_path`. `comments` and `events` name the list `items_path`
+reaches through its `[*]` and the paths each item is read through, from the item: a
+comment's `created_path` and `body_path` are required, and so are a change's
+`field_path` and `at_path`. Only `labels_path` and the two `items_path` read through
+`[*]`. `event_fields` names the fields whose changes leave the worker, up to 32 and
+`status`, `resolution` and `assignee` by default: a change to any other field is not read
+further. An issue with no `opened_path` value opens at the document's creation time, else
+at its modified time. Every time is sent in UTC, a number or a boolean read for the
+number, a change's field, values or id is sent as its JSON text, and a link off the
+mapping's `link_origins`, or one the issue's link rule refuses, is sent empty.
+
+A fetched issue without its title or opening, a comment without its time, a change
+without its field or a kept change without its time is not sent: the turn counts it
+`failed` under `shape_record_incomplete`. The thread's follow-ups count against the
+mapping's 16.
+
+### A table's thread
+
+A table profile's `thread` block maps the columns of a row that is an issue thread; the
+row's title, body, link, author and creation time are its `columns` as for any row:
+
+```json
+"thread": {
+  "shape": "issue_thread",
+  "number": "issue_key",
+  "state": "status",
+  "labels": "issue_labels",
+  "author_email": "reporter_email",
+  "comments": "comments_json",
+  "events": "changes_json",
+  "event_fields": ["status", "resolution", "assignee"]
+}
+```
+
+`number`, `state` and `author_email` are strings, `labels` an `Array(String)`, and
+`comments` and `events` a JSON array of the record's comments and changes, as text.
+Every column but `shape` may be left out. A profile with a thread maps `body`, or the
+worker refuses it when it starts (`shape_columns_missing`); its `body_format` is `text`,
+and it maps no `body_format` column and no field profile. The body, comments and changes
+take at most 4,000,000 bytes together, past which the row is `too_large`. A comments or
+changes value that is no JSON array of objects counts the row `failed` under
+`shape_column_invalid`, and a comment's or a change's `url` that the link rule refuses
+is sent empty. The record names no `container`: the `container` column is the source's
+item.
+
+### A pushed thread
+
+A push document names `shape` and its record as `thread`, with no `text` and no media
+type. A `title` of `""` leaves the copy's title to the record:
+
+```python
+await push.put(
+    {
+        "id": issue.key,
+        "title": "",
+        "revision": issue.updated_at,
+        "shape": "issue_thread",
+        "thread": {"number": issue.key, "title": issue.summary, "opened_at": issue.created},
+    }
+)
+```
+
+A session whose claim answer does not list `issue_thread_put` counts the document
+`refused["withheld_n1"]` (`refused.withheld_n1` in TypeScript) and sends nothing of it.
+`put()` raises for a record that is no object of JSON values.
 
 ## Related
 

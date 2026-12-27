@@ -25,7 +25,7 @@ from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
-from server.memory.app.copy_rule_audit import readable_sources
+from server.memory.app.copy_rule_audit import readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -225,25 +225,34 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
     when the caller's label scope admits its label (`audit_label.served`), a copy's source
-    name, and a copy rule run's source counts, only to a caller who reads that source, and
-    a repository group edit's members, or a trunk access change's branches, only to one
+    name, and a copy rule run's source counts, only to a caller who reads that source, the
+    namespaces of a changed default label, the namespace at the other end of a document
+    move and the namespaces a declassification dropped only to one who reads them, and a
+    repository group edit's members, or a trunk access change's branches, only to one
     `code.repos` lists them to."""
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
-    readable = await readable_sources(org, events, op="audit.list")
+    readable = await readable_names(org, events, op="audit.list")
     listed = await listed_namespaces(org, events)
-    return [
+    rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
                 "subject": caller_audit_subject(
-                    r.event_type, r.subject, readable_sources=readable, listed_namespaces=listed
+                    r.event_type, r.subject, readable_names=readable, listed_namespaces=listed
                 ),
             }
         )
         for r in page
     ]
+    # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
+    # or an error's text out answers none. The labels alone (`audit_label.without_labels`)
+    # name what the row's reader holds, and a row answered without them keeps its hash.
+    for stored, row in zip(page, rows, strict=True):
+        if row.subject != audit_label.without_labels(stored.subject):
+            row.row_hash = ""
+    return rows
 
 
 async def org_wide_pages(
@@ -358,8 +367,14 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await gate_row("audit.list")
-        scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+        # The org layer's vocabulary rows beside the namespace's own: the namespace
+        # inherits the org's terms, so their history is part of its own.
+        inherited = ""
+        if input.namespace != "-":
+            inherited = audit_repo.ORG_ONTOLOGY_MATCH
+            params["org_ontology_events"] = list(audit_repo.ORG_ONTOLOGY_EVENTS)
+        scope_where = f" AND (namespace = {{ns:String}}{inherited})"
         if input.mirror_purges:
             held = await _mirrors_of(input.org, input.namespace)
         if held:
@@ -367,7 +382,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             # of (org, mirror, event_type).
             scope_where = (
                 " AND (namespace = {ns:String} OR (namespace IN {mirrors:Array(String)}"
-                " AND event_type = {mirror_event:String}))"
+                f" AND event_type = {{mirror_event:String}}){inherited})"
             )
             params.update(mirrors=held, mirror_event=PURGED)
         if input.namespace == "-":

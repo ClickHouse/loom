@@ -1,17 +1,18 @@
-"""The confirm of a declassification: it counts the rows it rewrote, a row that moved since
-the selection left out, a memory row whose head moved before its write among them, and a
-memory row whose version landed before what follows it failed counted in; its audit row
-names the rows written by kind and id, its journal record counts them; a
-refusal part-way still writes the audit row and the journal
-record of the rows already widened, then answers; the audit row is written before the
-removal estimates are lowered, and a failure of those neither loses it nor hides a
-refusal; a document another write holds is left at once, and the rows after it are still
-rewritten; a reviewed confirm of the writes of no run writes its audit row alone, marking
-the newest write it hashed, and answers an error when that row is not written; a review
-hashes no write whose audit row may not have landed, so one that lands after it with an
-earlier time stamp still waits; a run with more writes than one review marks is marked
-the oldest first over more confirms, and a cut never splits the writes of one time; and a
-row whose title an answer carries is recorded read by its whole key and its revision."""
+"""The confirm of a declassification: it counts the rows it rewrote, a row that moved since the
+selection left out, a memory row whose head moved before its write among them, and a memory
+row whose version landed before what follows it failed counted in; its audit row names the
+rows written by kind and id, its journal record counts them; a refusal part-way still writes
+the audit row and the journal record of the rows already widened, then answers; the audit
+row is written before the removal estimates are lowered, and a failure of those, or of the
+journal record, neither loses the rows' answer nor hides a refusal; a document another write
+holds is left at once, and the rows after it are still rewritten; a document a source sync
+owns refuses the confirm in place too; a reviewed confirm of the writes of no run writes its
+audit row alone, marking the newest write it hashed, and answers an error when that row is
+not written; a review hashes no write whose audit row may not have landed, so one that lands
+after it with an earlier time stamp still waits; a run with more writes than one review
+marks is marked the oldest first over more confirms, and a cut never splits the writes of
+one time; and a row whose title an answer carries is recorded read by its whole key and its
+revision."""
 
 from __future__ import annotations
 
@@ -27,8 +28,9 @@ import pytest
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import set_ids
 from server.core.datetimes import iso_utc_ms, to_naive_utc
-from server.core.errors import ValidationError
+from server.core.errors import GovernanceOutboxUnavailable, ValidationError
 from server.knowledge.app import move, writes
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts
 from server.memory.domain.labels import LabelSet
@@ -161,6 +163,41 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     assert after == []
 
 
+async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_superseded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow row a failed supersede left live beside a newer version of its
+    key under the target is written over that version, which would serve the older text
+    and lose the newer write without an error, or is left live, which every later dry run
+    would select again under a confirm that never declassifies it."""
+    row = _row(5)
+    current = SimpleNamespace(version=5, tombstoned_at=None)
+    newer = SimpleNamespace(version=7, tombstoned_at=None)
+    after: list[str] = []
+    superseded: list[tuple[list[Any], str]] = []
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[0]: newer, keys[1]: current}
+
+    async def unexpected(*a: Any, **kw: Any) -> None:
+        after.append("written")
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        superseded.append((rows, op))
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(declassify_places, "queue_written", unexpected)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
+    assert after == []
+    assert superseded == [([current], "governance.declassify")]
+
+
 async def test_a_memory_row_counts_once_its_version_landed(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -244,6 +281,37 @@ async def test_a_failed_estimate_does_not_hide_the_refusal(
     assert ([s["count"] for _, s in world["audit"]], estimates_down) == ([1], [1])
 
 
+@pytest.fixture
+def journal_down(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A governance outbox that refuses every record."""
+
+    async def record(change: Any, **kw: Any) -> list[str]:
+        raise GovernanceOutboxUnavailable()
+
+    monkeypatch.setattr(declassify.governance_journal, "record", record)
+
+
+async def test_a_failed_journal_record_answers_the_rows_rewritten(
+    world: dict[str, Any], estimates_down: list[int], journal_down: None
+) -> None:
+    """Fails when a journal record that fails after the rows were rewritten answers a
+    retryable error for a change already made, whose retry with the same preview would
+    then be refused, or skips the estimates."""
+    world["placed"] = [True, True, True]
+    out = await _confirm()
+    assert (out.declassified, estimates_down) == (3, [1])
+    assert [s["count"] for _, s in world["audit"]] == [3]
+
+
+async def test_a_failed_journal_record_does_not_hide_the_refusal(
+    world: dict[str, Any], journal_down: None
+) -> None:
+    world["placed"] = [True, ValidationError("held")]
+    with pytest.raises(ValidationError, match="held"):
+        await _confirm()
+    assert [s["count"] for _, s in world["audit"]] == [1]
+
+
 async def test_a_refusal_before_any_row_writes_no_audit_row(world: dict[str, Any]) -> None:
     world["placed"] = [ValidationError("held")]
     with pytest.raises(ValidationError):
@@ -280,6 +348,7 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
             superseded_at=None,
             title=uri,
             content="text",
+            actor="ana@example.com",
         )
 
     @asynccontextmanager
@@ -296,6 +365,11 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     async def store_edit(now: Any, row: Any, *a: Any, **kw: Any) -> None:
         stored.append(now.source_uri)
 
+    owners: list[tuple[str, str, int]] = []
+
+    async def relabel_owner(org: str, ns: str, uri: str, label: Any) -> None:
+        owners.append((ns, uri, int(label["label_set_id"])))
+
     async def record_write(*a: Any, **kw: Any) -> None:
         return None
 
@@ -307,10 +381,56 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     monkeypatch.setattr(writes.source_claims, "heads_under_claim", heads_under_claim)
     monkeypatch.setattr(writes.document_gate, "admit", admit)
     monkeypatch.setattr(writes, "_store_edit", store_edit)
+    monkeypatch.setattr(writes.item_links_write, "relabel_owner", relabel_owner)
     out = await _confirm()
     assert (out.count, out.declassified, stored) == (3, 2, ["notes/1.md", "notes/3.md"])
+    # Fails when a document relabelled in place keeps the rows it owns under its old label.
+    narrowed = set_ids.set_id(("hr#0",))
+    assert owners == [("team~derived", f"notes/{i}.md", narrowed) for i in (1, 3)]
     ((_, subject),) = world["audit"]
     assert subject["rows"] == {"document": ["d1", "d3"]}
+
+
+async def test_a_synced_document_refuses_the_confirm_in_place_too(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document a source sync owns is relabelled in place: the sync's next
+    pass writes it again under the label it derives, as it would write a moved one back.
+    The confirm refuses it with nothing of it changed."""
+    monkeypatch.setattr(declassify_places, "place", _REAL_PLACE)
+    world["rows"] = [
+        replace(
+            _row(1),
+            table="loom.documents",
+            key=("team~derived", "notes/1.md"),
+            id="d1",
+            input_namespaces=("hr#0", "legal#0"),
+            label_set_id=set_ids.set_id(("hr#0", "legal#0")),
+        )
+    ]
+
+    async def get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
+        return SimpleNamespace(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            version=1,
+            superseded_at=None,
+            actor=SYNC_WORKER_ACTOR,
+        )
+
+    async def relabel_in_place(*a: Any, **kw: Any) -> bool:
+        raise AssertionError("a synced document is relabelled in place")
+
+    async def record_write(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(declassify.labels, "record_write", record_write)
+    monkeypatch.setattr(move.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(writes, "relabel_in_place", relabel_in_place)
+    with pytest.raises(ValidationError, match="synced"):
+        await _confirm()
+    assert (world["audit"], world["journal"]) == ([], [])
 
 
 async def test_a_reviewed_confirm_of_no_run_writes_its_audit_row_alone(

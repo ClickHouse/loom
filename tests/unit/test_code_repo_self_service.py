@@ -3794,6 +3794,34 @@ async def test_a_branch_inherits_the_git_proxy_identity_and_only_a_platform_admi
     assert [r["git_proxy_identity"] for r in _registered(plane)] == [IDENTITY] * 2
 
 
+@pytest.mark.asyncio
+async def test_an_org_readable_branch_of_an_index_restricted_meanwhile_is_not_registered(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index is restricted while the remote answers: the branch's access is read again
+    under the index's claim, and so is the refusal of `org_readable` on it. Fails when the
+    branch is registered."""
+    from tests.unit.principals import acting_as
+
+    _probes(monkeypatch)
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    plane.ch.heads["code-widgets"] = "b" * 40
+
+    async def _restricted_meanwhile(*_a: Any, **_k: Any) -> str:
+        _registered(plane)[0]["classification"] = "restricted"
+        return "a" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", _restricted_meanwhile)
+    with acting_as(_platform_admin()), pytest.raises(ValidationError) as refused:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(
+                org=ORG, namespace="code-widgets", branch="dev", org_readable=True
+            )
+        )
+    assert refused.value.extra["code"] == "RESTRICTED_NOT_ORG_READABLE"
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+
+
 @pytest.mark.parametrize("identity", ["acme:widgets", "two words", "a/b", "x" * 129, "ok\n"])
 def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity: str) -> None:
     from pydantic import ValidationError as WireError
@@ -4150,6 +4178,8 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "created_by": "alice@x",
         "active": True,
         "indexer": "local",
+        "org_readable": 0,
+        "trunk": 0,
         **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),
     }
     # read back: an entry of the registry over a path, which the workers clone as they
@@ -4750,6 +4780,18 @@ async def test_a_branch_keeps_the_tiers_its_entry_excludes(plane, monkeypatch) -
     row = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows][-1]
     assert row.get("scip_excluded_producers") == ["python"]
     assert runnable_producers(reg.row_to_config(row), ["clang", "python"]) == ("clang",)
+    # a branch that names the tier itself runs it
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-clickhouse",
+            branch="with-python",
+            scip_extra_producers=["python"],
+        )
+    )
+    row = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows][-1]
+    assert row.get("scip_excluded_producers") == ["python"]
+    assert runnable_producers(reg.row_to_config(row), ["clang", "python"]) == ("clang", "python")
 
 
 # --- a name for the namespace ----------------------------------------------------------
@@ -5018,6 +5060,15 @@ async def test_the_one_user_adds_a_repository_by_its_path(
         "embed_exclude": [],
         "include_contrib": 0,
         "include_contrib_paths": [],
+        # the per-repository settings an add by path names none of
+        "forge": "",
+        "depends_on": [],
+        "scip_extra_producers": [],
+        "scip_ts_projects": [],
+        "org_readable": 0,
+        "git_extra_branches": "",
+        "git_fetch_pr_heads": 1,
+        "trunk": 0,
         "created_by": "you",
         "active": True,
     }

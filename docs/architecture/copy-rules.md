@@ -253,7 +253,7 @@ The audit row is written in the destination and counts memories of the source. A
 
 The audit rows of `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote` name the source in `from_namespace` too, and are answered with it blank to the same callers, as is the source row's `from_memory_id` that a `memory.cross_promote` row holds; the rest of their subject is as stored. The ledger rows of those calls keep `from_namespace` among their arguments, and a run's ledger row keeps its answer's as `out_from_namespace`; `erasure.export` answers both blank to the same callers; no other answer serves a ledger row's arguments.
 
-`audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` answer by the caller, as the snapshot's memory rows keep their lineage. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject.
+`audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` answer by the caller, as the snapshot's memory rows keep their lineage. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject: `audit.list` answers it as `''` beside a subject that leaves the source's name, its counts or the source row's id out.
 
 ## Run
 
@@ -289,7 +289,7 @@ A run's copy carries no label column of its source's as stored: it computes its 
 
 - A copy whose label names no namespace is stored in the destination with the removals it computed. A copy of an unlabelled row of a namespace with no default label, into a destination that does not label people's writes, is such a copy: it is served to the destination's readers and reviewers as any proposal there.
 - A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label is not served the copy, in the proposals listing or by key.
-- A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`.
+- A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`. A source row whose label carries restricted items is refused with `derived_from_mirror` too: a copy does not carry items ([outcomes](./labels.md#outcomes)).
 
 `memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's copy leaves the source namespace itself out where the destination does not label people's writes; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels.
 

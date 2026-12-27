@@ -37,6 +37,7 @@ from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
+from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import past_time
 from server.memory.app.get_output import item_fields
@@ -144,6 +145,9 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
+            # The decision filters, read from today's lineage edges and rows: each one sent,
+            # an empty person filter too, as `decision_filters.asked` counts them.
+            **{name: getattr(input, name) is not None for name in DECISION_FILTER_FIELDS},
         },
     )
     if instants is None:
@@ -283,10 +287,13 @@ async def list_at(
             _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.position)
         )
     preview_chars = _preview_chars(input)
+    listed = await past_time.served_answers(
+        input.org, input.namespace, {key: page.answers[key] for key in page.listed}, instants
+    )
     entries = [
         _entry(answer, row, preview_chars)
-        for key in page.listed
-        if (row := (answer := page.answers[key]).row) is not None
+        for answer in listed.values()
+        if (row := answer.row) is not None
     ]
     return _project_entries(
         MemoryListOutput(

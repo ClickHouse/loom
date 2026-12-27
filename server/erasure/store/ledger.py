@@ -9,7 +9,8 @@ from datetime import datetime
 from typing import Any, NamedTuple, cast
 
 from server.core import org_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -22,6 +23,7 @@ from server.erasure.domain.ledger_sql import (
     FENCE_SCOPE_VALUE,
     LIVE_LEDGER_DAYS,
     LIVE_SESSION_ROWS,
+    NOT_ABANDONED,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
@@ -400,14 +402,17 @@ async def unfinished_since(
     margin_s: int,
     *,
     limit: int | None = None,
+    skip_abandoned: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (ClickHouse clock, seconds):
     in progress, failed, or completed after `since_s - margin_s`, at most `limit` of
-    them; never a session saga, which deletes only raw turns that neither caller (the
-    answer cache, originals) reads. Each row has `erasure_id`, `scope_type`, `scope_value`
-    and `state`. Read with sequential consistency: a fence on it must see an erasure
-    another replica just registered."""
+    them; never a session saga, which deletes only raw turns that no caller (the answer
+    cache, originals, the answer record, the close of an answer report) reads.
+    `skip_abandoned` leaves out a saga the recovery worker gave up on; resumed, it is
+    `in_progress` again. Each row has `erasure_id`, `scope_type`, `scope_value` and
+    `state`. Read with sequential consistency: a fence on it must see an erasure another
+    replica just registered."""
     ch = ch or _default_client()
     limit_clause = f"LIMIT {int(limit)}" if limit is not None else ""
     with sequential_reads():
@@ -416,10 +421,17 @@ async def unfinished_since(
             SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value,
                    toString(status) AS state
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND scope_type != 'session'
+            WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND {NOT_ABANDONED}
+              AND scope_type != 'session'
             {limit_clause}
             """,
-            params={"org": org, "since": int(since_s), "margin": int(margin_s)},
+            params={
+                "org": org,
+                "since": int(since_s),
+                "margin": int(margin_s),
+                "skip_abandoned": skip_abandoned,
+                "abandoned": ABANDONED_REASON_PREFIX,
+            },
         )
 
 
@@ -617,6 +629,37 @@ async def stamp_storage_clear(
             "before": before.replace(microsecond=0),
         },
     )
+
+
+async def leave_to_reconcile(
+    sagas: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> None:
+    """Write the row of each saga of `sagas`, an org and an id, that would still run
+    (`WILL_RUN`) as waiting for `loom reconcile`: `failed` with REPLAY_PENDING_REASON,
+    which no read that resumes or requeues returns. The row of an id is written only
+    under the org handed with it. Every other column is the stored one: `trusted_row`
+    trusts a row by its checkpoint time and its actor, and a later replay skips the steps
+    it names. The row's version goes up by one, so the checkpoint a later replay or
+    requeue writes, which a later clock stamps, wins. A session saga's row is left as it
+    is: its steps delete no document and read no hold, and a delete of its session
+    returns a saga that waits. A decision statement, read with sequential consistency: it
+    decides whether an erasure runs, over a row written on any replica."""
+    ch = ch or _default_client()
+    for part in chunks(list(sagas)):
+        with sequential_reads(), decision_reads():
+            await ch.execute(
+                "INSERT INTO loom.erasure_requests "
+                "SELECT * REPLACE ('failed' AS status, {pending:String} AS failure_reason, "
+                "version + 1 AS version) FROM ("
+                "SELECT * FROM loom.erasure_requests FINAL "
+                "WHERE (org, id) IN {pairs:Array(Tuple(String, UUID))} "
+                "AND scope_type != 'session' AND " + LIVE_LEDGER + " AND " + WILL_RUN + ")",
+                params={
+                    "pairs": part,
+                    "abandoned": ABANDONED_REASON_PREFIX,
+                    "pending": REPLAY_PENDING_REASON,
+                },
+            )
 
 
 async def completed_detail_with(

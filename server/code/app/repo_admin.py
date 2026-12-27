@@ -63,6 +63,8 @@ from server.code.api.models_repos import (
     CodeRepoSetPrDecisionsInput,
     CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
+    CodeRepoUpdateInput,
+    CodeRepoUpdateOutput,
     InheritancePreview,
     RepoAudienceCounts,
     RepoAudiencePreview,
@@ -411,6 +413,30 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
+def _require_reach_admin(named: bool) -> None:
+    """`org_readable` is the deployment's to decide, as the operator's configuration treats
+    it: only a platform admin (`_is_platform_admin`) names it (`named`), whatever
+    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is refused, before any
+    remote job."""
+    auth = current_auth()
+    if named and not _is_platform_admin(auth):
+        raise AuthInsufficientError(
+            authz.unwielded_note(
+                "org_readable: a platform admin's to set", authz.wielding_admits(auth), auth
+            )
+        )
+
+
+async def _reuse_from(org: str, namespace: str) -> str:
+    """The namespace an add names for `embed_reuse_from`, once the caller may read it:
+    `authz.check_authorized` refuses one it may not, as any read of a namespace is
+    refused. '' names none."""
+    namespace = namespace.strip()
+    if namespace:
+        await authz.check_authorized(current_auth(), Role.VIEWER, org=org, namespace=namespace)
+    return namespace
+
+
 def _way_to_another_namespace(indexer: str = "local", base_namespace: str = "") -> str:
     """The clause that ends the refusal of a taken namespace with the way to another one;
     '' for a branch added from an entry (`base_namespace`), which takes that entry's stem
@@ -458,6 +484,73 @@ async def _require_branch_claim_fleet(stem: str) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_NAME_STEM_MIGRATION)
 
 
+# The columns `code_repos.CODE_REPO_SETTINGS_MIGRATION` adds, each with the value a row
+# without them reads as.
+_SETTINGS_DEFAULTS: Mapping[str, Any] = {
+    "org_readable": 0,
+    "git_extra_branches": "",
+    "git_fetch_pr_heads": 1,
+    "trunk": 0,
+}
+
+
+async def _require_settings_fleet(columns: Mapping[str, Any]) -> None:
+    """A value of `columns` other than its default (`_SETTINGS_DEFAULTS`) is stored only
+    once every live process runs the migration that adds these columns: under the Postgres
+    authority an older build's add over a removed entry leaves them as they are, so the new
+    repository would keep the removed one's, `org_readable` among them. 503
+    `rollout_incomplete` until then, and nothing is written. Defaults alone, no gate."""
+    if all(columns.get(c, default) == default for c, default in _SETTINGS_DEFAULTS.items()):
+        return
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
+
+
+def _require_no_trunk(org: str, repo: str, git_remote: str) -> None:
+    """TRUNK_EXISTS for an add or a branch add marked `trunk` of a repository that has a
+    trunk here, or an entry of the configuration, which alone decides its trunk then
+    (`repos._repository_trunk`): the mark would take the readers of the one that counts, or
+    do nothing."""
+    want = repo_key(repo, git_remote)
+    if any(
+        c.org == org
+        and repo_key(c.repo, c.git_remote) == want
+        and (c.source == "config" or code_repos.is_trunk(c))
+        for c in code_repos.configured_repos()
+    ):
+        raise ValidationError(
+            f"{quoted_name(repo)} has its trunk here, or entries of the deployment's "
+            "configuration, which decide it: send this branch without `trunk`",
+            code="TRUNK_EXISTS",
+        )
+
+
+def _require_forge(forge: str, git_remote: str, indexer: str = "local") -> None:
+    """BAD_FORGE for a `forge` the entry's pull requests would not be read from
+    (`RepoConfig.pr_source`): any where the remote is on github.com, gitlab.com or
+    bitbucket.org, which decides; `forgejo` for a remote that names no Forgejo repository;
+    and `git` for an entry another Loom instance indexes, which has no mirror here. '' lets
+    the host say."""
+    from server.code.domain.index.remote import forgejo_api_repo, public_provider
+
+    if not forge:
+        return
+    try:
+        if forge == "forgejo":
+            forgejo_api_repo(git_remote)
+        reads = not public_provider(git_remote) and (forge == "forgejo" or indexer == "local")
+    except ValueError:
+        reads = False
+    if not reads:
+        raise ValidationError(
+            f"forge {forge!r} is not where this remote's pull requests can be read: "
+            "`forgejo` is for a Forgejo host, `git` for another server whose `#N` names a "
+            "pull request, indexed here; leave it out on github.com",
+            code="BAD_FORGE",
+        )
+
+
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     """The account-claim name of one repository branch: the repository as `_indexed` reads
     it. A colon is no part of a namespace, so no namespace's claim is the same."""
@@ -493,7 +586,7 @@ class EntryKeywords(IndexingRules):
 class _AddedFrom:
     """The entry a branch is added from, for `_register`: its `namespace`, whose account
     claim the registration holds beside the branch's own, and `read`, called under both
-    for the keywords of `_store_entry`, all of which the branch takes from the entry."""
+    for the keywords of `_store_entry`: the entry's, but for those the call names."""
 
     namespace: str
     read: Callable[[], Awaitable[EntryKeywords]]
@@ -501,7 +594,7 @@ class _AddedFrom:
 
 @asynccontextmanager
 async def _branch_claimed(
-    org: str, repo: str, git_remote: str, branch: str, by_path: bool
+    org: str, repo: str, git_remote: str, branch: str, by_path: bool, *, trunk: bool
 ) -> AsyncIterator[None]:
     """Hold the claim of the repository's branch, with the branch found free under it.
     One add of a repository's branch at a time, whatever namespace each would get: the
@@ -514,7 +607,17 @@ async def _branch_claimed(
     named = (
         account_change(org, _branch_claim_key(repo, git_remote, "")) if by_path else nullcontext()
     )
-    async with named, account_change(org, _branch_claim_key(repo, git_remote, branch)):
+    # A marked trunk must see any main or master that registers first. All marks
+    # take those same claims, so two marks cannot both find the repository free.
+    branches = (
+        accounts_change(
+            org,
+            [_branch_claim_key(repo, git_remote, b) for b in (branch, *code_repos.TRUNK_BRANCHES)],
+        )
+        if trunk
+        else account_change(org, _branch_claim_key(repo, git_remote, branch))
+    )
+    async with named, branches:
         # A failed refresh keeps the old snapshot, which can miss a competing add.
         if not await reg.read_registry():
             raise GrantBusyError("the self-service registry cannot be read; retry shortly")
@@ -541,6 +644,7 @@ async def _register(
     branch: str,
     remote_head: str,
     entry: EntryKeywords | _AddedFrom,
+    trunk: bool = False,
     indexer: str = "local",
     by_path: bool = False,
 ) -> CodeRepoAddOutput:
@@ -556,7 +660,7 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    async with _branch_claimed(org, repo, git_remote, branch, by_path):
+    async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
         # (`accounts_change`), as each holder of several account claims takes them, so no
@@ -575,6 +679,7 @@ async def _register(
                 repo=repo,
                 git_remote=git_remote,
                 branch=branch,
+                trunk=trunk,
                 subject=subject,
                 indexer=indexer,
                 **keywords,
@@ -640,6 +745,7 @@ async def _store_entry(
     repo: str,
     git_remote: str,
     branch: str,
+    trunk: bool,
     subject: str,
     classification: str,
     join_policy: str,
@@ -674,6 +780,10 @@ async def _store_entry(
             code="REPO_EXISTS",
         )
     await _require_branch_claim_fleet(name_stem)
+    columns = {**(columns or {}), "trunk": int(trunk)}
+    await _require_settings_fleet(columns)
+    if trunk:
+        _require_no_trunk(org, repo, git_remote)
     await erasing.refuse_erased(org, namespace, "the add")
     row = await _directory_row(get_client(), org, namespace)
     if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
@@ -855,10 +965,11 @@ async def _add_extra_branches(
     classification: str,
     join_policy: str,
     by_path: bool,
+    reuse_from: str = "",
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """The other branches chosen at add time, each its own
-    index sharing the mirror. Refusals are per branch and never undo the
-    ones already registered."""
+    index sharing the mirror and copying vectors from `reuse_from`; none is marked the
+    trunk. Refusals are per branch and never undo the ones already registered."""
     from server.identity.app.namespace import reaches_new_name
 
     also: list[dict[str, str]] = []
@@ -916,6 +1027,7 @@ async def _add_extra_branches(
                     exclude_generated=bool(input.exclude_generated),
                     scip_producer=str(input.scip_producer or ""),
                     git_proxy_identity=input.git_proxy_identity,
+                    base_namespace=reuse_from,
                     columns=_indexing_columns(input),
                     name_stem=input.name,
                 ),
@@ -971,18 +1083,50 @@ def _stripped(values: list[str]) -> list[str]:
     return [v.strip() for v in values if v.strip()]
 
 
+def _dependencies(names: list[str]) -> list[str]:
+    """`depends_on` as stored: each name once, and no more than a symbol's miss reads
+    (`symbol._dependency_presence`), which answers none of a longer list."""
+    from server.code.app.presence import check_cap
+
+    names = list(dict.fromkeys(_stripped(names)))
+    check_cap("depends_on", names)
+    return names
+
+
 def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     """The indexing fields an add names beyond its paths, as the row columns
     `repo_registry._indexing` reads: what the entry embeds, the `contrib/` paths it takes
-    in and its ignore file, which the row leaves at its default when unset."""
+    in, its ignore file, which the row leaves at its default when unset, where its pull
+    requests are read from, the namespaces it depends on, its further compiler tiers,
+    whether the whole org reads it, and the further branches and pull-request heads its
+    mirror carries."""
+    from server.code.app.index.gitrepo import branch_globs
+
     columns: dict[str, Any] = {
         "embed_exclude": _stripped(input.embed_exclude),
         "include_contrib": int(input.include_contrib),
         "include_contrib_paths": _stripped(input.include_contrib_paths),
+        "forge": input.forge,
+        "depends_on": _dependencies(input.depends_on),
+        "scip_extra_producers": list(input.scip_extra_producers),
+        "scip_ts_projects": _stripped(input.scip_ts_projects),
+        "org_readable": int(input.org_readable),
+        "git_extra_branches": ",".join(branch_globs(input.git_extra_branches)),
+        "git_fetch_pr_heads": int(input.git_fetch_pr_heads),
     }
     if input.ignore_file is not None:
         columns["ignore_file"] = input.ignore_file
     return columns
+
+
+def _require_reach(input: CodeRepoAddInput) -> None:
+    """What an add names of its reach, before any remote job: a platform
+    admin's (`_require_reach_admin`), never an org-readable restricted repository."""
+    _require_reach_admin(input.org_readable)
+    if input.org_readable and input.classification == "restricted":
+        raise ValidationError(
+            "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+        )
 
 
 def _remote_of(repo: str, hint: str = "") -> tuple[str, str, str]:
@@ -1045,6 +1189,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     (`path_snapshot.shape_of`): the repository, the namespace, the branch and the
     indexing fields of the indexer's own entry, which the add takes as given."""
     _require_same_org(input.org)
+    _require_reach(input)
     if not settings.code_paths_apply_enabled:
         raise ValidationError(
             "this deployment applies no shipped index (LOOM_CODE_PATHS_APPLY_ENABLED), so an "
@@ -1057,6 +1202,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             ("access_token", input.access_token),
             ("git_proxy_identity", input.git_proxy_identity),
             ("branches", input.branches),
+            ("git_extra_branches", input.git_extra_branches.strip()),
         )
         if value
     ]:
@@ -1092,6 +1238,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             code="REPO_EXISTS",
         )
     classification = input.classification
+    _require_forge(input.forge, git_remote, "external")
     return await _register(
         org=input.org,
         namespace=namespace,
@@ -1099,6 +1246,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         git_remote=git_remote,
         provider=provider,
         branch=branch,
+        trunk=input.trunk,
         remote_head="",
         entry=EntryKeywords(
             classification=classification,
@@ -1109,6 +1257,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             exclude_generated=bool(input.exclude_generated),
             scip_producer=str(input.scip_producer or ""),
             name_stem=input.name,
+            base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
             columns=_indexing_columns(input),
         ),
         indexer="external",
@@ -1131,9 +1280,12 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_sandbox()
     _require_same_org(input.org)
     _require_git_proxy_admin(input.git_proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
+    _require_reach(input)
     await _require_branch_claim_fleet(input.name)
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
+    reuse_from = await _reuse_from(input.org, input.embed_reuse_from)
+    _require_forge(input.forge, git_remote)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     await _require_repo_room(input.org)
@@ -1191,6 +1343,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         git_remote=git_remote,
         provider=provider,
         branch=branch,
+        trunk=input.trunk,
         remote_head=head,
         entry=EntryKeywords(
             classification=classification,
@@ -1201,6 +1354,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             exclude_generated=bool(input.exclude_generated),
             scip_producer=str(input.scip_producer or ""),
             git_proxy_identity=proxy_identity,
+            base_namespace=reuse_from,
             columns=_indexing_columns(input),
             name_stem=input.name,
         ),
@@ -1213,6 +1367,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             git_remote=git_remote,
             provider=provider,
             primary=branch,
+            reuse_from=reuse_from,
             # As registered: a name taken back restricted makes the others restricted too.
             classification=out.classification,
             join_policy=out.join_policy,
@@ -1243,6 +1398,236 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
         subject[registered] = response[registered]
     subject["also"] = [extra["namespace"] for extra in response["also"]]
     return subject
+
+
+# What `code.repo.update` takes, with whether each applies at once (every process reads the
+# entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
+# fetch; and what it refuses as deciding what is indexed.
+_UPDATABLE = (
+    "forge",
+    "depends_on",
+    "org_readable",
+    "access_token",
+)
+_AT_ONCE = ("depends_on", "org_readable")
+_DECIDES_WHAT_IS_INDEXED = (
+    "repo",
+    "branch",
+    "scip_producer",
+    "scip_extra_producers",
+    "scip_ts_projects",
+    "path_prefixes",
+    "exclude",
+    "exclude_generated",
+    "embed_exclude",
+    "include_contrib",
+    "include_contrib_paths",
+    "ignore_file",
+)
+
+
+def repo_update_audit_subject(input: CodeRepoUpdateInput, response: Any) -> dict[str, Any]:
+    """What an update's audit row records: the request without the access token, whether one
+    was given (`rotated`), and the fields it wrote. `loom.audit_log` outlives the repository
+    and must hold no secret."""
+    subject = input.model_dump(mode="json", exclude_none=True, exclude={"access_token"})
+    subject["rotated"] = input.access_token is not None
+    subject["changed"] = response["changed"]
+    return subject
+
+
+def _update_columns(input: CodeRepoUpdateInput) -> dict[str, Any]:
+    """The columns `input` names, as `code.repo.update` writes them."""
+    wanted: dict[str, Any] = {
+        "forge": input.forge,
+        "depends_on": None if input.depends_on is None else _dependencies(input.depends_on),
+        "org_readable": None if input.org_readable is None else int(input.org_readable),
+        "github_token_enc": None
+        if input.access_token is None
+        else reg.encrypt_token(input.access_token),
+    }
+    return {column: value for column, value in wanted.items() if value is not None}
+
+
+async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
+    """The entry `input` names, from the registry snapshot: a repository added from the
+    page, with what the request alone refuses refused first. What the entry's row refuses
+    is `_require_row_updatable`'s, under the claim. Refusals come before any change."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    if refused := [f for f in _DECIDES_WHAT_IS_INDEXED if getattr(input, f) is not None]:
+        verb = "decides" if len(refused) == 1 else "decide"
+        raise ValidationError(
+            f"{', '.join(refused)} {verb} what is indexed, which an update does not change: "
+            "remove the repository with code.repo.remove and add it again with code.repo.add",
+            code="REMOVE_AND_ADD",
+        )
+    if not [f for f in _UPDATABLE if getattr(input, f) is not None]:
+        raise ValidationError(
+            f"send at least one of {', '.join(_UPDATABLE)}", reason="nothing_to_change"
+        )
+    _require_reach_admin(input.org_readable is not None)
+    await reg.refresh_db_repos(force=True)
+    cfg: Any = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
+        )
+    if cfg.source != "registry":
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is an entry of the deployment's configuration: "
+            "it changes there",
+            code="REPO_FROM_CONFIG",
+        )
+    return cfg
+
+
+def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, Any]) -> Any:
+    """The entry the update writes, built from `row`, its registry row read under the
+    account claim: refused when it is not the entry `cfg` the call named (the namespace was
+    retired and taken by another repository, branch or remote since), or when it refuses
+    what `input` sets. Every check reads the row the write replaces, none the snapshot."""
+    from server.code.app.index import gitrepo
+
+    if row.get("row_kind") == "access":
+        raise ValidationError(
+            f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
+            "it changes there",
+            code="REPO_FROM_CONFIG",
+        )
+    entry = reg.row_to_config(row)
+    identity = ("repo", "git_branch", "git_remote")
+    if [getattr(entry, f) for f in identity] != [getattr(cfg, f) for f in identity]:
+        raise ValidationError(
+            f"{quoted_name(cfg.namespace)} now indexes {quoted_name(entry.repo)} at "
+            f"{quoted_name(entry.git_branch)} from its remote, not {quoted_name(cfg.repo)} "
+            f"at {quoted_name(cfg.git_branch)} from the remote this update read: nothing "
+            "was changed",
+            code="NOT_A_REPO",
+        )
+    if code_repos.externally_indexed(entry) and input.access_token is not None:
+        raise ValidationError(
+            "an entry another Loom instance indexes takes no access_token: nothing is "
+            "fetched for it here, as its add takes no token",
+            code="INDEXED_ELSEWHERE",
+        )
+    if gitrepo.is_local_remote(entry.git_remote) and input.access_token is not None:
+        raise ValidationError(
+            "an entry read at a path on the server takes no access_token: git uses none there",
+            code="BAD_REPO",
+        )
+    _require_forge(input.forge or "", entry.git_remote, entry.indexer)
+    if input.org_readable and entry.classification == "restricted":
+        raise ValidationError(
+            "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+        )
+    return entry
+
+
+async def _live_entry(input: CodeRepoUpdateInput, cfg: Any, ch: Any) -> tuple[dict[str, Any], Any]:
+    """The registry row of `cfg` as it stands now, and the entry it reads as, or what
+    refuses the update."""
+    row = await reg.live_row(cfg, ch)
+    if row is None:
+        raise ValidationError(
+            f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
+            "it changes there",
+            code="REPO_FROM_CONFIG",
+        )
+    return row, _require_row_updatable(input, cfg, row)
+
+
+async def _branch_head(
+    repo: str, branch: str, token: str, *, git_remote: str, proxy_identity: str, by_path: bool
+) -> str:
+    """`reg.remote_has_branch`, with its sentence as the REMOTE_REFUSED answer."""
+    try:
+        return await reg.remote_has_branch(
+            repo,
+            branch,
+            token,
+            git_remote=git_remote,
+            proxy_identity=proxy_identity,
+            by_path=by_path,
+        )
+    except ValueError as e:
+        raise ValidationError(str(e), code="REMOTE_REFUSED") from None
+
+
+async def _check_token(cfg: Any, token: str) -> None:
+    """A rotated token opens the entry's remote, before it is stored: `git ls-remote` of
+    its branch with the token, as an add checks it. An entry read at a path takes none
+    (`_require_row_updatable`)."""
+    await _branch_head(
+        cfg.repo,
+        cfg.git_branch,
+        token,
+        git_remote=cfg.git_remote,
+        proxy_identity=cfg.git_proxy_identity,
+        by_path=False,
+    )
+
+
+@pg_registry.landing()
+async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateOutput:
+    """The repository's maintainer (the transport's ADMIN gate on the namespace) changes
+    what its registry entry says about itself without changing what is indexed
+    (`CodeRepoUpdateInput`). The entry's row is read under the account claim every writer
+    of the whole row holds (busy once the usual wait ends), with the caller's admin right on the
+    namespace; what the entry refuses (`_require_row_updatable`) is decided on that row, and
+    the write is refused when the row is not the one read: nothing is written on a refusal.
+    A rotated token is checked before the claim, which a slow remote outlasts, against the
+    row as it then reads; the row under the claim names the same remote, or is refused. Each
+    process re-reads the entry within `code_repos_refresh_seconds`; this one at once, or
+    `refresh_pending` says that read failed."""
+    require_code_intel()
+    _require_self_service()
+    _require_same_org(input.org)
+    cfg = await _require_updatable(input)
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.operations.base import Role
+
+    ch = get_client()
+    asked = None
+    if input.access_token is not None:
+        _, asked = await _live_entry(input, cfg, ch)
+        await _check_token(asked, input.access_token)
+    async with account_change(cfg.org, cfg.namespace):
+        # Under the claim: the caller's right, the row as it stands now, and every check of
+        # the entry on that row.
+        await authz.check_authorized(
+            current_auth(), Role.ADMIN, org=cfg.org, namespace=cfg.namespace, allow_trunk_read=False
+        )
+        row, entry = await _live_entry(input, cfg, ch)
+        # The repository, branch and remote are the call's in both reads.
+        if asked is not None and entry.git_proxy_identity != asked.git_proxy_identity:
+            raise GrantBusyError(
+                f"{quoted_name(cfg.namespace)} changed while its remote was asked; retry"
+            )
+        changes = _update_columns(input)
+        await _require_settings_fleet(changes)
+        if not await CodeRepo(ch).change_code_repo_fields(row, changes):
+            raise GrantBusyError(
+                f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
+            )
+    with sequential_reads():  # a lagging replica would leave the row before the write
+        refreshed = await reg.read_registry(ch)
+    changed = [f for f in _UPDATABLE if _column_of(f) in changes]
+    return CodeRepoUpdateOutput(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        repo=cfg.repo,
+        changed=changed,
+        applies_at_once=[f for f in changed if f in _AT_ONCE],
+        applies_next_pass=[f for f in changed if f not in _AT_ONCE],
+        effective_within_s=int(settings.code_repos_refresh_seconds),
+        refresh_pending=not refreshed,
+    )
+
+
+def _column_of(field: str) -> str:
+    return "github_token_enc" if field == "access_token" else field
 
 
 @pg_registry.landing()
@@ -1712,6 +2097,21 @@ def inherited_rules(src: code_repos.RepoConfig) -> IndexingRules:
     }
 
 
+def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> IndexingRules:
+    """`inherited_rules` of the index a branch is added from, with the fields the call names
+    in place of the index's own and the branch's own org-wide read setting."""
+    rules = inherited_rules(src)
+    columns = dict(rules.get("columns") or {})
+    for field in ("forge", "scip_extra_producers", "scip_ts_projects"):
+        if (value := getattr(input, field)) is not None:
+            columns[field] = _stripped(value) if field == "scip_ts_projects" else value
+    # The index's own list too: the deployment's cap may be lower than when it was stored.
+    named = columns.get("depends_on") if input.depends_on is None else input.depends_on
+    columns["depends_on"] = _dependencies(named or [])
+    columns["org_readable"] = int(input.org_readable)
+    return {**rules, "columns": columns}
+
+
 async def _branch_source(
     input: CodeRepoAddBranchInput,
 ) -> tuple[Any, Any, dict[str, Any] | None, str]:
@@ -1817,10 +2217,27 @@ async def _taken_from(
     }
 
 
+async def _branch_keywords(
+    input: CodeRepoAddBranchInput, src: Any, current: dict[str, Any] | None, *, reuse_from: str
+) -> EntryKeywords:
+    """What a branch add registers its branch with: what the branch takes from the entry
+    `src` (`_taken_from`), with the namespace vectors are copied from (`reuse_from`) and the
+    fields the call names (`_branch_rules`) in place of the entry's.
+    RESTRICTED_NOT_ORG_READABLE where the call names `org_readable` and the access the
+    branch takes is restricted."""
+    taken = await _taken_from(input, src, current)
+    if input.org_readable and taken["classification"] == "restricted":
+        raise ValidationError(
+            "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+        )
+    return {**taken, "base_namespace": reuse_from, **_branch_rules(src, input)}
+
+
 @pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     """An admin of an entry adds another branch of its repository, which takes the entry's
-    remote, token, git proxy identity, access and indexing rules. The entry is read
+    remote, token, git proxy identity, access and indexing rules, but for those the call
+    names (`_branch_keywords`). The entry is read
     twice: before the remote is asked, for what it is asked with, and under the entry's
     account claim, which each change of the entry's access and its removal hold, for what
     the branch is registered with (`_AddedFrom`). NOT_A_REPO where the entry was removed
@@ -1833,8 +2250,15 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
+    _require_reach_admin(input.org_readable)
     listed, src, current, stem = await _branch_source(input)
+    reuse_from = (
+        input.namespace
+        if input.embed_reuse_from is None
+        else await _reuse_from(input.org, input.embed_reuse_from)
+    )
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
+    _require_forge(input.forge or "", remote)
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -1848,7 +2272,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         )
     # Before any remote call, so an outage refuses with no traffic. The registration
     # takes none of this answer: it reads the entry again under its claim.
-    await _taken_from(input, src, current)
+    await _branch_keywords(input, src, current, reuse_from=reuse_from)
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
     from server.identity.app.namespace import refuse_unreached_name
@@ -1868,17 +2292,14 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         )
     await _require_repo_room(input.org)
     _require_remote_a_row_holds(input.namespace, remote, of_registry=src.source == "registry")
-    try:
-        head = await reg.remote_has_branch(
-            src.repo,
-            branch,
-            src.github_token,
-            git_remote=src.git_remote,
-            proxy_identity=src.git_proxy_identity,
-            by_path=by_path,
-        )
-    except ValueError as e:
-        raise ValidationError(str(e), code="REMOTE_REFUSED") from None
+    head = await _branch_head(
+        src.repo,
+        branch,
+        src.github_token,
+        git_remote=src.git_remote,
+        proxy_identity=src.git_proxy_identity,
+        by_path=by_path,
+    )
     await _require_repo_room(input.org)  # again, after the remote call
 
     async def _under_claim() -> EntryKeywords:
@@ -1890,7 +2311,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
                 f"{quoted_name(input.namespace)} changed while its remote was asked, so the "
                 "branch was not registered; send the call again"
             )
-        return await _taken_from(input, entry, row)
+        return await _branch_keywords(input, entry, row, reuse_from=reuse_from)
 
     out = await _register(
         org=input.org,
@@ -1901,6 +2322,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         provider=src.provider,
         branch=branch,
         remote_head=head,
+        trunk=input.trunk,
         entry=_AddedFrom(input.namespace, _under_claim),
         by_path=by_path,
     )

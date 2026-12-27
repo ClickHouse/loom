@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.domain import source_fields
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.declared_links import STATED_URLS_MAX, declared, stated
 from server.knowledge.domain.item_links import (
     Authority,
@@ -30,6 +31,7 @@ from server.knowledge.domain.source_profile import (
     StoredProfile,
 )
 from tests.fixtures.links.adversarial_re2 import SIZE, inputs
+from tests.unit.code_fixtures import assert_linear
 
 OWNER = "https://tracker.example.com/acme/41"
 CHANGE = "https://code.example.com/acme/app/changes/9"
@@ -93,6 +95,14 @@ def test_stated_links_stop_at_their_bound_and_count_each_address_past_it() -> No
     urls = [f"https://wiki.example.com/p/{i}" for i in range(STATED_URLS_MAX + 2)]
     got = stated(_input(" ".join([*urls, urls[-1], f"{urls[-1]}/"])))
     assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": 2}
+
+
+def test_a_url_longer_than_an_address_is_counted_and_not_linked() -> None:
+    """Fails when a URL past the address bound is linked, or dropped with no count."""
+    long_url = "https://wiki.example.com/" + "a" * ADDRESS_CHARS_MAX
+    got = stated(_input(f"{long_url} then {CHANGE}"))
+    assert _ends(got.links) == [("references", OWNER, CHANGE)]
+    assert got.counts == {"address_invalid": 1}
 
 
 def test_link_edges_off_writes_no_link() -> None:
@@ -256,11 +266,23 @@ def test_contact_check_is_linear_over_long_urls() -> None:
     assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": n - STATED_URLS_MAX}
 
 
-@pytest.mark.parametrize("name", sorted(inputs()))
+def _scan_cpu(text: str) -> float:
+    """This process's CPU seconds for one read of the links `text` states."""
+    inp = _input(text)
+    started = time.process_time()
+    stated(inp)
+    return time.process_time() - started
+
+
+# The adversarial inputs, and one URL as long as the text.
+_SCANNED = {**inputs(), "one_url": "https://" + "a" * (SIZE - 8)}
+
+
+@pytest.mark.parametrize("name", sorted(_SCANNED))
 def test_url_scan_is_linear_on_1_mib_adversarial_input(name: str) -> None:
-    text = inputs()[name]
+    """Fails when a mebibyte costs at least 8 times its first quarter to scan, and at
+    least 50 ms. No bound in seconds: an input of 200,000 short lines is read a line at
+    a time, which takes several times as long on a slow runner as on a fast one."""
+    text = _SCANNED[name]
     assert len(text) == SIZE
-    started = time.monotonic()
-    stated(_input(text))
-    stated(_input("https://" + "a" * (SIZE - 8)))
-    assert time.monotonic() - started < 1.0
+    assert_linear(lambda n: _scan_cpu(text[:n]), SIZE // 4, SIZE, floor=0.05)

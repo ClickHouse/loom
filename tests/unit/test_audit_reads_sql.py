@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import not_reserved_sql
 from server.insights.store import receipts
 from server.insights.store.receipts import ExportPosition, ReadsScope
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
@@ -28,8 +29,7 @@ ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
 SCOPE = ReadsScope(" AND namespace IN {ns_list:Array(String)}", {"ns_list": ["n1"]})
 PLATFORM = ReadsScope(
-    " AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')"
-    " AND namespace NOT IN {ns_hidden:Array(String)}",
+    f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
     {"ns_hidden": ["r1"]},
     private=True,
 )
@@ -89,9 +89,9 @@ def test_the_private_branch_is_read_only_for_a_view_that_holds_it() -> None:
     assert both.count("FROM loom.read_receipts ") == 1
     assert both.count("FROM loom.read_receipts_private ") == 1
     private = both.split("UNION ALL", 1)[1]
-    # A reserved name's rows (a mirror's, a code store's or a derived shadow's, which
-    # `is_private_answer` routes here), or a row the same scope admits.
-    reserved = "match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')"
+    # A reserved name's rows (a mirror's, a code store's, a derived shadow's or the org
+    # layer's, which `is_private_answer` routes here), or a row the same scope admits.
+    reserved = "match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')"
     assert f"({reserved} OR (1 = 1{PLATFORM.where}))" in private
 
 

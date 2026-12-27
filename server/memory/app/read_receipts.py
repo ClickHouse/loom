@@ -612,13 +612,16 @@ def note_document(
     doc_version: int = 0,
     label_set_id: int | None = None,
     reach_removed: Iterable[str] | None = None,
+    stored_at: tuple[str, str] | None = None,
 ) -> None:
     """Note the revision of a document the running op holds, with its label columns when
     the read selected them (`request_work.note_served_row`), and a mirrored document as a
-    served item (`request_work.note_served_item`)."""
+    served item (`request_work.note_served_item`): a copy served under its original's
+    namespace and address by the mirror row that stores it (`stored_at`)."""
     request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
-    if is_mirror_name(namespace):
-        request_work.note_served_item(namespace, source_uri)
+    mirror, stored_uri = stored_at or (namespace, source_uri)
+    if is_mirror_name(mirror):
+        request_work.note_served_item(mirror, stored_uri)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -834,9 +837,9 @@ def _replicas_can_erase(*, refused: bool = False) -> bool:
 def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
     it ran as private work or noted a revision under it (`noted_private`), or it carried
-    an item under a reserved name (a mirror's, a code store's or a derived shadow's), which
-    the ordinary table refuses with every row of its insert. Such an answer is routed
-    whole, so one request's rows are never split between the two."""
+    an item under a reserved name (a mirror's, a code store's, a derived shadow's or the
+    org layer's), which the ordinary table refuses with every row of its insert. Such an
+    answer is routed whole, so one request's rows are never split between the two."""
     return (
         noted_private
         or request_work.mirror_marked()

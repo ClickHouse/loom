@@ -115,6 +115,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
 | `skipped_pinned` | `list[str]` | Keys a pinned row holds in the entry's scope, this writer's own or another agent's or session's: skipped (result version=0) rather than overwritten or contradicted, where memory.set would answer 409 PINNED_CONFLICT. |
@@ -422,11 +423,11 @@ What points at one memory: its version chain, the digests whose lineage names it
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `memory_key` | `str` | Echo of the requested key. |
-| `found` | `bool` | True when the key has at least one stored version. |
+| `found` | `bool` | True when the key has at least one stored version; a key whose rows you do not read answers as one nothing names, false with nothing listed or counted. |
 | `versions` | `list[_BacklinkVersion]` | The key's versions, newest first, with status and write time. |
-| `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
-| `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
-| `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
+| `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first; one whose text its source rows no longer prove, or one of whose source rows you do not read, is left out. |
+| `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
+| `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation, left out as `links_in` are. |
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
@@ -507,6 +508,7 @@ Insert many memory entries in one batched CH insert.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -521,6 +523,7 @@ Insert many memory entries in one batched CH insert.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
 | `skipped_pinned` | `list[str]` | Keys a pinned row holds in the entry's scope, this writer's own or another agent's or session's: skipped (result version=0) rather than overwritten or contradicted, where memory.set would answer 409 PINNED_CONFLICT. |
@@ -564,11 +567,11 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `seed` | `str` | The key sent. |
 | `seed_decision` | `DecisionRow \| None` | The seed's decision record, when the seed is a decision; else null. |
-| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop and key. |
+| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop, key, namespace and version. |
 | `edges` | `list[ChainEdge]` | The edges whose two ends are both shown, newest first. |
 | `suggested` | `list[ChainSuggestion]` | Pending suggestions about the shown nodes; never part of the path or its depth. |
 | `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
-| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
+| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or the decision leg at what the walks left of them a side, or a hop held more edges, or a node more decision links, than one read takes. |
 
 ## `memory.change_request_decide`
 
@@ -1192,9 +1195,15 @@ List the source turns a memory was extracted from, with the supporting span and 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `found` | `bool` | False when no live row has the key under the caller's identity (or a wildcard lookup). |
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
@@ -1233,10 +1242,10 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links. |
-| `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id. |
-| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`. |
-| `has_more` | `bool` | True when more rows exist past this page. |
+| `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
+| `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
+| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
+| `has_more` | `bool` | True when more items you read exist past this page; a page reads on past the items it leaves out, so when another follows it holds `limit` items, those in `held_high` included. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
 | `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |
@@ -1408,7 +1417,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `version` | `int \| str \| None` | `None` | That exact revision of the key, by its version stamp, whatever was written after it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start was not stated by its writer (the answer is `no_recorded_assertion` and the coverage counts it). |
-| `fields` | `list[str]` | *(computed)* | Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`, `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private note when set. |
+| `fields` | `list[str]` | *(computed)* | Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`, `unchanged`, `coverage` and `source_class`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private note when set. |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 | `include_shared` | `bool` | `False` | True also answers `shared`. |
@@ -1422,17 +1431,17 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `private` | `bool` | True on a person's private note: that person, the agents that use their token and their organisation's admins can read it, and the team it is about cannot. |
 | `private_to` | `str` | The team's namespace the private note is about. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
-| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
-| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
-| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
 | `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
-| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
-| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
-| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `dependencies_changed` | `list[DependencyChange]` | The functions, methods and constants that the memory's linked code calls or reads and that changed since the memory was written: at most 5, the last recorded first. |
 | `dependencies_changed_more` | `int` | How many more there are than `dependencies_changed` lists. |
 | `dependencies_note` | `str` | The same as one sentence, with what to do about it. |
@@ -1489,11 +1498,14 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `names_replaced_more` | `int` | How many more there are than `names_replaced` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
+| `lineage_folded` | `int \| None` | How many of a mined decision's sources were folded past the lineage limit (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first and the latest never among them. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
-| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
-| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
+| `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
+| `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
+| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, admin_required, not_participant, no_participant_emails, person_required, or proposed_revision_stale (an accept of a revision proposed before the decision changed again). |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
@@ -1559,17 +1571,17 @@ Fetch a memory by its UUID (not memory_key).
 | `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
-| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
-| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
-| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
 | `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
-| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
-| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
-| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `code_state` | `Literal['fresh', 'moved', 'changed', 'unresolved', 'missing'] \| Literal['']` | The state of the code this memory is linked to, as last indexed: the worst of its links in repositories the caller may read. |
 | `changed_since` | `str` | The first indexed commit at which that code was changed, not found again or gone. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
@@ -1621,10 +1633,12 @@ Fetch a memory by its UUID (not memory_key).
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
-| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
-| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
+| `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
+| `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
+| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, admin_required, not_participant, no_participant_emails, person_required, or proposed_revision_stale (an accept of a revision proposed before the decision changed again). |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type for each of the row's entities that has one (the entities memory.get serves), as on memory.get; {} for a 'high' row answered without its value, whose entity names are withheld with it; null when the… |
@@ -1684,9 +1698,6 @@ Enumerate the version history of one memory_key.
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
-| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
-| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
-| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1706,6 +1717,7 @@ Enumerate the version history of one memory_key.
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
 | `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
 | `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
+| `decision_versions` | `list[DecisionVersionOut]` | A decision's versions, oldest said first, on a first page (no `cursor`) with no `since` or `until` that lists the decision's newest row; left out otherwise. |
 
 ## `memory.import`
 
@@ -1715,6 +1727,7 @@ Import items another memory system distilled, through every check a write makes.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1726,6 +1739,7 @@ Import items another memory system distilled, through every check a write makes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `totals` | `_MemoryImportTotals` | How many entries ended each way. |
 | `results` | `list[_MemoryImportResult]` | One result per entry, in request order. |
 | `dry_run` | `bool` | True for a dry run: each outcome is what the import would do; no memory, link or audit row was written. |
@@ -2017,6 +2031,11 @@ List memory keys under this identity, optionally filtered.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `owner` | `str \| None` | `None` | Only decisions this person owns, named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified; any other value is a 422. |
+| `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document while a source of that origin is still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
+| `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
+| `until` | `AwareDatetime \| None` | `None` | Only decisions said at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
@@ -2078,6 +2097,7 @@ List memory keys under this identity, optionally filtered.
 | `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
 | `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
 | `private_namespace` | `str` | The caller's own namespace, which holds them. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked: a decision filter sent with no `memory_type` lists decisions only (`memory_type`, reason `decision_filters`). |
 
 ## `memory.lock`
 
@@ -2255,7 +2275,7 @@ A namespace's table of contents, read from structure alone: row counts by type, 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows_by_type` | `dict[str, int]` | Count of live, active rows per `memory_type`; document chunks are not counted. |
 | `sessions` | `list[_OutlineSession]` | Sessions with a digest, newest first: date, the digest's first sentence, its key-fact count and how many memory keys it compressed. |
-| `sessions_total` | `int` | Number of live session digests in the namespace; 0 when `sessions_limit` is 0. |
+| `sessions_total` | `int` | Number of live session digests in the namespace, or for a caller whose label scope leaves out rows of it, of the digests it reads, counted to one past `sessions_limit`; 0 when `sessions_limit` is 0. |
 | `hubs` | `list[_OutlineHub]` | The entities with the most graph edges, with their degree. |
 | `communities` | `list[_OutlineCommunity]` | Top-level entity communities from the most recent community pass; empty when no pass has run. |
 | `profile_chars` | `int` | Length of `user_id`'s newest profile row; 0 when there is none or `user_id` is `-`. |
@@ -2295,6 +2315,7 @@ WHAT: Save a standing fact and protect it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
@@ -2341,6 +2362,9 @@ WHAT: Save a standing fact and protect it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
@@ -2677,7 +2701,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" is refused: a person erasure's own scrub stores it. |
+| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" and "source removal" are refused: the scrubs of a person erasure and of a decision source's removal store them. |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |
@@ -3111,6 +3135,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
@@ -3160,10 +3185,13 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | MCP toolset | Tool | Options not listed |
 | --- | --- | --- |
 | `core`, `atomic`, `all`, `core+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
-| `coding`, `coding+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `labels`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+| `coding`, `coding+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `labels`, `org`, `per_item_outcome`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
@@ -3640,9 +3668,12 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 | `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
+| `per_item_outcome` | `Literal['auto', 'labelled']` | `'auto'` | labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write that is not soft-deleted, or the caller can write more than one holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
 | `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written. |
 | `content_sha256` | `str` | SHA-256 of the just-written value |

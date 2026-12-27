@@ -278,9 +278,10 @@ in every answer.
 | `not_found`    | `unknown_operation`       | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address.                                                                                                                                                                                                                                                                                                                                    |
 | `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer. `param` is `reduce.<field>` for a plan the result's columns refuse ([reduce](#reduce-a-result)).                                                                                                                                                                          |
 | `refused`      | `sql_disabled`            | `rule` (null), `operations`, `excerpt`                                                                   | Use one of the operations: ad hoc SQL is off for this source.                                                                                                                                                                                                                                                                                                                    |
-| `refused`      | `sql_refused`             | `rule`, `operations`, `excerpt`                                                                          | Fix the statement as `text` says, or use one of the operations ([ad hoc SQL](#ad-hoc-sql)).                                                                                                                                                                                                                                                                                      |
+| `refused`      | `sql_refused`             | `rule`, `operations`, `proven_queries`, `excerpt`                                                        | Fix the statement as `text` says, or use one of the operations ([ad hoc SQL](#ad-hoc-sql)).                                                                                                                                                                                                                                                                                      |
 | `refused`      | `required_filter_missing` | `text`, `params`: the two ends of the time range                                                         | Send both ends, no further apart than the operation's widest range ([time ranges](#time-ranges)).                                                                                                                                                                                                                                                                                |
 | `refused`      | `estimate_over_budget`    | `text`, `params`: the parameters that narrow the call                                                    | Narrow `params` and call again: the estimate is over the operation's ceiling, and the statement did not run ([estimates](#estimates-and-ceilings)).                                                                                                                                                                                                                              |
+| `refused`      | `estimate_unsupported`    | `text`                                                                                                   | A composite call runs its parts and has no estimate: call it again without `estimate_only` ([running a composite read](knowledge.md#running-a-composite-read)).                                                                                                                                                                                                                  |
 | `unavailable`  | `upstream_error`          | `class`, `identifier`                                                                                    | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares.                                                                                                                     |
 | `unavailable`  | `breaker_open`            |                                                                                                          | Retry after `retry_after_s`: the source failed repeatedly.                                                                                                                                                                                                                                                                                                                       |
 | `unavailable`  | `registration_refused`    |                                                                                                          | A namespace admin fixes the source's checks or approves its spec.                                                                                                                                                                                                                                                                                                                |
@@ -296,7 +297,7 @@ in every answer.
 | `skipped`      | `identity`                |                                                                                                          | Nothing was sent: the call reads as a person, and a `connected` call has no person behind it, an `obo` call has no person or no consent (a bot alone, another token of the person, or acting for a person without a delegation), or the person has no account on the mapped source's account profile ([credential modes](../guides/live-mapped-operations.md#credential-modes)). |
 | `skipped`      | `owner`                   |                                                                                                          | Nothing was sent: a `connected` operation reads only for its account's owner, in their own sign-in session or under their personal agent token that carries `live_accounts`, never through another token of theirs, a bot's delegation or acting-for.                                                                                                                            |
 | `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                                                                                                                                                |
-| `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                                                                                                                                        |
+| `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`. For a composite call, the entry does not fit even with every part's result left out, and it takes no `fields`: ask for a `reply_chars` of at least `min_reply_chars` when `bound_by` is `call`.                                                        |
 | `not_found`    | `handle_not_found`        |                                                                                                          | Run the call that made the handle again: the handle is unknown, or another caller's.                                                                                                                                                                                                                                                                                             |
 
 An address in a namespace you cannot read answers exactly as one that names nothing:
@@ -762,6 +763,84 @@ record classed `high` is never offered. A record leaves by `memory.delete`, by r
 or by the erasure of the person who wrote it, which removes every record no other writer
 wrote a version of ([the saga](memory/retention-and-erasure.md#the-saga)).
 
+## Proposed operations
+
+A statement shape that people keep running on a live source can become a named operation.
+Once an hour a pass of the `live_promotion` worker reads the next 500 ready live sources
+after the one the last pass stopped at, and starts over after the last source. For each
+ClickHouse source among them it counts the proven queries of the last
+`live_promotion_window_days`, by shape. A shape kept at least `live_promotion_min_runs`
+times by at least `live_promotion_min_principals` distinct people becomes one draft in the
+review queue: kind `live_operation`, the source's name, and the operation it proposes,
+`proven_<12 hex of the shape>`. The operation holds the record's parameterised statement,
+each parameter required, its result columns, the tag `origin:proven-query` and a title
+over the tables it reads. The draft holds none of the record's values and no writer's
+name, only how many runs and people it counted. No model writes any of it.
+
+A shape gets one draft, whatever its later runs, and none while its operation is in the
+source's approved spec. A shape whose statement no spec takes is not proposed: it is
+recorded once as a rejected candidate that holds no value, with the reason, counts
+`unproposable` in `loom.live.proven` once, and is not counted again. A shape is counted
+only while one of its records in the window may be copied into a spec, one not classed
+`high` and with no label of its own, since an approval takes its golden parameters from
+such a record. Only records still present count: a deleted or erased record stops counting
+at once, and so does a record of a removed source of the same name. A worker pass proposes
+nothing until every live process runs the migration that indexes the records' writers for
+erasure.
+
+Only the namespace's admins see a draft or decide it. They review it in Review queue →
+Definitions, under **Proposed operations**, or list it with `loom definitions list`
+(`loom learnings list --source-kind live_operation` lists it too). The namespace's
+worklist counts the drafts that wait under the kind `live_operation`, for its admins,
+each named by its live source and operation. A pending draft is listed with the golden
+parameters its approval adds, in `proposed_value.golden_params`: the values of the
+shape's newest record the admin can read that a spec may hold, one on the source as
+registered now, not classed `high` and with no label of its own, since a spec carries
+none. The list's read receipts name that record. Its `content_sha256` is the hash of the
+draft with those values. Approving it (`learnings.review` with `decision: "promote"` and
+that hash as `approved_sha256`, or
+`loom learnings accept <id> --namespace <ns> --sha256 <hash> --apply`) adds the operation
+to the source's active spec, unchanged otherwise, with those golden parameters, and
+approves the new spec as an approval on the Live tab does: its golden check runs, up to
+60 s. The spec's set and approval each write the audit row of `live.source.set_spec`
+and `live.source.approve`, and a withdrawal (below) a `live.source.spec_withdrawn` row,
+with the admin as the actor. The operation is then called by its address like any other,
+by every reader of the namespace. The Python and TypeScript SDKs wait 120 s for
+`learnings.review`.
+
+An approval leaves the draft pending when it cannot finish:
+
+- the source is gone, has no approved spec, or holds a pending spec of another digest:
+  approve or replace that spec on the Live tab first; a draft whose source is gone is
+  listed with no hash and no `golden_params`;
+- no record of the shape that the admin can read remains to take golden parameters from;
+  the draft is then listed with no hash and no `golden_params`, and the draft's own
+  pending spec is withdrawn, keeping none of the values;
+- an erasure of the person who wrote the record the golden parameters come from is
+  running, a retryable refusal, also when it begins while the approval sets the spec:
+  the draft's own pending spec is then withdrawn, keeping none of the values. Once the
+  erasure has removed their records, the list shows another record's values and hash;
+- `approved_sha256` is missing or is not the listed hash, as when a newer record changed
+  the golden parameters since the list: a 409 `PRECONDITION_FAILED`, and listing the
+  draft again shows the new values and hash;
+- the golden check or the spec's checks refuse it;
+- another admin is approving or rejecting the same draft, a retryable refusal.
+
+An approval that stopped after its spec was set approves that same pending spec when
+sent again. When a newer record changed its golden parameters, it withdraws that spec,
+keeping none of the older values, and sets the spec again. One sent after the operation
+is active marks the draft promoted with no new write. To rename the operation's
+parameters or change its title or description, approve the draft, then set an edited
+spec on the Live tab. Rejecting the draft withdraws the spec an approval of it left
+pending, keeping none of the values, and leaves the source's approved spec as it is.
+
+| Setting                         | Default | Meaning                                                                  |
+| ------------------------------- | ------- | ------------------------------------------------------------------------ |
+| `live_promotion_enabled`        | true    | Runs the worker. Off, no shape is proposed; drafts can still be decided. |
+| `live_promotion_min_runs`       | 10      | Runs of one shape before it is proposed, 1 to 1,000,000.                 |
+| `live_promotion_min_principals` | 3       | Distinct people among those runs, 1 to 100,000.                          |
+| `live_promotion_window_days`    | 14      | Days of proven queries the worker counts, 1 to 365.                      |
+
 ## PromQL sources
 
 A live source of engine `promql` is a Prometheus-compatible query API
@@ -915,3 +994,7 @@ revision and title are fenced as its other copied text is
   connection (`?toolset=context`, `core+context` or `coding+context`) and through
   `loom_op` elsewhere. The same call runs an approved composite read:
   `loom live query <namespace>/composite/<name> <param>=<text>`.
+- `learnings.review` ([reference](../reference/operations/learnings.md#learningsreview)):
+  approve or reject a [proposed operation](#proposed-operations) in Review queue →
+  Definitions, with `loom learnings accept` or `reject`, or with
+  `loom call learnings.review`; `loom definitions list` lists the drafts.

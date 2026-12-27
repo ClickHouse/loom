@@ -68,6 +68,8 @@ INBOX = "support-reviews"
 TITLE = "Check the refund wording"
 BEARER = "private-admin-bearer"
 SCOPE = {"org": "acme", "namespace": "support"}
+# The per-item fields a task write answers empty when its text drew on no per-item read.
+NO_LINE = {"applied": None, "withheld": None, "withheld_from_readers": None}
 # What the session stamps on every call; a body that names another value keeps it.
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
 LIST, GET, HISTORY = cli_tasks.LIST_OP, cli_tasks.GET_OP, cli_tasks.HISTORY_OP
@@ -796,7 +798,7 @@ def test_accept_sends_the_priority_and_the_note_and_prints_the_new_state(
     assert server.calls[-1] == (ACCEPT, {**SCOPE, "task_id": TID, "priority": 2, "note": "ok"})
     code, out, err = _run(capsys, "accept", TID, "--json")
     assert (code, err) == (0, "")
-    assert json.loads(out) == {"task": server.tasks[TID], "seq": 7}
+    assert json.loads(out) == {"task": server.tasks[TID], "seq": 7, **NO_LINE}
     assert "--priority" in _usage(capsys, "accept", TID, "--priority", "5")
     assert len(server.calls) == 3
 
@@ -822,7 +824,7 @@ def test_complete_claims_a_todo_task_then_completes_with_the_claims_fence(
     code, out, err = _run(capsys, "complete", TID, "--json")
     assert (code, err) == (0, "")
     # The complete's answer, not the read's or the claim's.
-    assert json.loads(out) == {"task": server.tasks[TID], "seq": 7}
+    assert json.loads(out) == {"task": server.tasks[TID], "seq": 7, **NO_LINE}
     assert server.tasks[TID]["status"] == "done"
     assert server.calls[-1] == (COMPLETE, {**asked, "fence": 4, "agent": "-"})
 
@@ -1114,7 +1116,7 @@ def test_dismiss_sends_the_reason_with_no_claim_and_no_fence(
     server.tasks[TID] = _reminder()
     code, out, err = _run(capsys, "dismiss", TID, "--reason", "Read.", "--json")
     assert (code, err) == (0, "")
-    assert json.loads(out) == {"task": server.tasks[TID], "seq": 7}
+    assert json.loads(out) == {"task": server.tasks[TID], "seq": 7, **NO_LINE}
 
 
 def test_reassign_sends_the_inbox_and_the_reason_and_prints_both_tasks(

@@ -8,7 +8,7 @@ export type {
   TokenRevoked,
   TokenRow,
 } from "./account.js";
-export type { AgentOptions, Body, Scope } from "./agent.js";
+export type { AgentOptions, Body, PerItemOp, Scope } from "./agent.js";
 export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
@@ -17,6 +17,7 @@ export type {
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
+  AssistantClarification,
   AssistantCompletion,
   AssistantEvent,
   AssistantHistoryUsed,
@@ -27,6 +28,9 @@ export type {
   AssistantUsage,
   ChartDropped,
   CitationDecision,
+  DecisionHistory,
+  HistoryVersion,
+  VersionState,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {
@@ -103,12 +107,16 @@ export { MachineLogin, machineLogin } from "./machine.js";
 export { notApplied } from "./not-applied.js";
 export type { CursorPage } from "./pagination.js";
 export { collect, paginate } from "./pagination.js";
+export type { AutomaticPerItem, Kept } from "./per-item.js";
+export { KEPT_WRITE_WARNING, keptElsewhere, keptMessage, PER_ITEM_WARNING } from "./per-item.js";
 export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";
 export { blockFor as pointerBlockFor, searchRequest as pointerRequest } from "./pointers.js";
 export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from "./publication.js";
 export { Publication, PublicationError, publishedOnly } from "./publication.js";
 export type { AccessList, PushDocument, PushErrorOptions, PushResult, PushSessionOptions } from "./push-session.js";
 export {
+  ISSUE_THREAD_MEDIA_TYPE,
+  ISSUE_THREAD_PUT,
   PUSH_CONTRACT,
   PUSH_PROFILE_DIGEST,
   PUSH_READER,

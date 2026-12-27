@@ -2425,10 +2425,13 @@ def _namespaces_search(
             hits = await _unanswered(input.org, captured[0], hits)
             cut_at = captured[0].cut_at
             dropped.ordinary = dropped.served = PageEdge(more=cut_at is not None, resume=cut_at)
+        if left_out is None and checked is None:
+            return _grouped(hits, namespaces)
+        legs = captured[0]
+        # The count and the served pass share one read of the serving heads.
+        serving, fallback = await legs.serving(hits)
         if left_out is not None:
-            legs = captured[0]
             # A served pass is shadowed only by the ordinary heads it reads beside the copies.
-            serving, _ = await legs.serving(hits)
             await source_search.count_left_out(
                 left_out,
                 legs.query,
@@ -2436,8 +2439,6 @@ def _namespaces_search(
                 ordinary=ordinary_families(serving),
             )
         if checked is not None:
-            legs = captured[0]
-            serving, fallback = await legs.serving(hits)
             dropped.count += len(hits) - len(fallback)
             hits = fallback
             await checked.collect(
@@ -2568,7 +2569,9 @@ def _as_search_hits(
     for ns, hits in results_per_ns:
         for h in hits:
             # The revision this search read, for a receipt of a hit the answer keeps, under
-            # the namespace that stores it with its label (a shadow row records its set).
+            # the namespace that stores it with its label (a shadow row records its set);
+            # a copy renamed to its original is the item its mirror row stores. Noted
+            # before the page is cut: the record may hold a copy the reply leaves out.
             note_document(
                 h.namespace or ns,
                 h.source_uri,
@@ -2576,6 +2579,7 @@ def _as_search_hits(
                 doc_version=h.doc_version,
                 label_set_id=h.label_set_id,
                 reach_removed=h.reach_removed,
+                stored_at=h.stored_at,
             )
             ref = hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version)
             matched_by = ordered_matches((*h.matched, *also))

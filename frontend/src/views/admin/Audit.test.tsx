@@ -148,6 +148,14 @@ describe("Audit rows", () => {
     expect(summarize("governance.declassified", { target: "eng", dropped: ["legal", "hr"], count: 12 })).toBe(
       "Declassified 12 rows in eng (dropped legal, hr)",
     );
+    // A row as a reader of some, or none, of the dropped namespaces gets it: the others counted.
+    const some = { target: "eng", dropped: ["legal", "hr"], dropped_hidden: 2, count: 12 };
+    expect(summarize("governance.declassified", some)).toBe(
+      "Declassified 12 rows in eng (dropped legal, hr and 2 namespaces you cannot see)",
+    );
+    expect(summarize("governance.declassified", { target: "eng", dropped: [], dropped_hidden: 1, count: 12 })).toBe(
+      "Declassified 12 rows in eng (dropped 1 namespace you cannot see)",
+    );
     expect(summarize("governance.declassified", { target: "eng", run: "r1", reviewed: true, count: 3 })).toBe(
       "Marked the Declared complete writes of run r1 in eng reviewed",
     );
@@ -1647,6 +1655,28 @@ describe("Audit previews and passes", () => {
       useStore.setState({ identity: { org: "dev", namespace: "ns2", agent: "loom-ui" } });
     });
     await waitFor(() => expect(screen.getByLabelText("Address or link")).toHaveValue(""));
+  });
+});
+
+describe("Audit: the org layer's vocabulary rows", () => {
+  // Fails when a row of the org's vocabulary, which every namespace inherits and the
+  // namespace's read merges, reads as one of the namespace's own changes.
+  it("marks an org row Org and words it for the org", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        {
+          ...row(
+            "human:ann@acme.com",
+            JSON.stringify({ kind: "relation_verb", name: "blocks", action: "hide", namespace: "_org", layer: "org" }),
+            "org.set_inherited_ontology",
+          ),
+          namespace: "-",
+        },
+      ],
+    });
+    render(<Audit />);
+    const summary = await screen.findByText("Org dev: Hid blocks in every namespace");
+    expect(within(summary).getByText("Org")).toBeInTheDocument();
   });
 });
 

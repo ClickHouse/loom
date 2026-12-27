@@ -35,6 +35,7 @@ WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discove
 # hold's own view lists them among the erasures waiting on it, since its release runs
 # them.
 DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
+DERIVED_ERASE, DERIVED_SCRUB = DERIVED_SCOPES
 _NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
 
@@ -249,24 +250,73 @@ async def hold_counts(
     return _texts(rows)
 
 
-async def derived_waits(
-    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
+async def derived_wait_counts(
+    org: str,
+    erasure_ids: Sequence[str],
+    *,
+    kept: str,
+    per_item: str,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The rows of these person erasures' derived documents a hold kept, any state: their
-    erasure, namespace, address, scope type, state and decision keys."""
+    """How many rows of these person erasures' derived documents a hold kept from being
+    erased whole (`speaker_derived`), any state, fall in each group of erasure, namespace,
+    `done`, whether their decision keys hold `kept`, and `per_item`, the first of them
+    that starts with `per_item` ('' for none): one row a group, never one a document."""
     if not erasure_ids:
         return []
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
-            "SELECT erasure_id, namespace, source_uri, scope_type, state, decision_keys "
-            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
-            "AND erasure_id IN {ids:Array(UUID)} AND scope_type IN {derived:Array(String)} "
-            "ORDER BY erasure_id, namespace, source_uri",
-            {"org": org, "ids": sorted(set(erasure_ids)), "derived": list(DERIVED_SCOPES)},
+            "SELECT erasure_id, namespace, state = 'done' AS done,"
+            " has(decision_keys, {kept:String}) AS kept,"
+            " arrayFirst(k -> startsWith(k, {per_item:String}), decision_keys) AS per_item,"
+            f" count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id IN {ids:Array(UUID)} AND scope_type = {erase:String}"
+            " GROUP BY erasure_id, namespace, done, kept, per_item"
+            " ORDER BY erasure_id, namespace, done, kept, per_item",
+            {
+                "org": org,
+                "ids": sorted(set(erasure_ids)),
+                "erase": DERIVED_ERASE,
+                "kept": kept,
+                "per_item": per_item,
+            },
             "ids",
         )
     return _texts([dict(r) for r in rows])
+
+
+async def derived_waiting(
+    org: str,
+    erasure_id: str,
+    namespaces: Sequence[str],
+    *,
+    per_item: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """The first `limit` (namespace, address) pairs, in that order, of the erasure's
+    derived documents in `namespaces` a hold still keeps from being erased whole, less
+    those with a decision key that starts with `per_item`."""
+    if not namespaces:
+        return []
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {ns:Array(String)} AND erasure_id = {id:UUID}"
+            " AND scope_type = {erase:String} AND state != 'done'"
+            " AND NOT arrayExists(k -> startsWith(k, {per_item:String}), decision_keys)"
+            " ORDER BY namespace, source_uri LIMIT {lim:UInt32}",
+            {
+                "org": org,
+                "ns": sorted(set(namespaces)),
+                "id": erasure_id,
+                "erase": DERIVED_ERASE,
+                "per_item": per_item,
+                "lim": limit,
+            },
+        )
+    return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 
 
 async def waiting_rows_held_otherwise(

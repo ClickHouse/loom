@@ -20,6 +20,7 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
+import { ORIGIN_WORDS } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
@@ -64,8 +65,9 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a meeting
- * or chat decision opens the Meetings and chat tab at the decision, a skill draft opens
+ * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a decision
+ * opens the Decisions tab at the decision and a departed owner's entry the tab filtered to
+ * the decisions whose owner left, a skill draft opens
  * its skill's page on Changes, a suite whose draft cases
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, a possibly stale section opens its document in the Library at the
@@ -116,12 +118,10 @@ const DISPUTE_STATE: Record<string, string> = {
   confirmed: "Disagreement confirmed",
 };
 
-/** Where a meeting or chat decision was taken, in the Meetings and chat tab's words; an
- *  origin a later server answers shows as its own word. */
-const DISCUSSION_ORIGIN: Record<string, string> = {
-  meeting: "From a meeting",
-  chat: "From a Slack conversation",
-};
+/** What a decision waits for: its origin in the Decisions tab's words, or the review kind
+ *  the worklist names (a proposed revision, a people lead) in its own words. */
+const decisionState = (state: string): string =>
+  Object.hasOwn(ORIGIN_WORDS, state) ? ORIGIN_WORDS[state as keyof typeof ORIGIN_WORDS].badge : kindWords(state);
 
 /** What happened to the document a fact cites, in words; a state a later server answers
  *  shows as its own words. */
@@ -155,7 +155,7 @@ export function auditRef(ref: string): { source: string; extractor: string } | n
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
 const KINDS: Record<string, KindSpec> = {
-  // A Slack channel a source's follow item found that waits for its notice, or a read one
+  // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
   channel_pending_notice: {
@@ -168,7 +168,7 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (state === MINING_PENDING_NOTICE ? MINING_GROUP : "Waiting for its notice"),
     fact: (e) => `source ${e.target_key}`,
   },
-  // A public Slack channel a source's propose item offered: the same place, where an admin
+  // A public chat channel a source's propose item offered: the same place, where an admin
   // confirms it, then a person adds the app.
   channel_proposed: {
     label: "Channels proposed by name",
@@ -223,14 +223,28 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
   discussion_decision: {
-    label: "Meeting and chat decisions",
-    // The Meetings and chat tab pinned to the decision's key, whatever its date.
+    label: "Decisions to review",
+    // The Decisions tab pinned to the decision's key, whatever its date.
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "meetings_chat", key: e.target_key },
       name: `Open the decision ${e.label} in the Review queue`,
     }),
-    stateWords: (state) => (Object.hasOwn(DISCUSSION_ORIGIN, state) ? DISCUSSION_ORIGIN[state] : kindWords(state)),
+    stateWords: decisionState,
+  },
+  // A person who left with open decisions they own, named by the entry's label: the
+  // Decisions tab filtered to every decision whose owner left.
+  decision_owner_inactive: {
+    label: "Decisions whose owner left",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", kind: "owner_inactive" },
+      name: `Open the decisions whose owner left, ${e.label} among them, in the Review queue`,
+    }),
+    name: (e) => e.label,
+    stateWords: () => "Owner left",
+    fact: (e) =>
+      e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
   },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
@@ -276,6 +290,17 @@ const KINDS: Record<string, KindSpec> = {
     }),
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
+  },
+  live_operation: {
+    label: "Proposed operations",
+    // The Definitions tab, whose Proposed operations section shows each one with the
+    // golden parameters its approval adds.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "definitions" },
+      name: `Open the proposed operation ${e.label} in the Review queue`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   names_replaced: {
     label: "Names something from a replaced decision",
@@ -1123,7 +1148,7 @@ function EntryRow({
       <p className="text-xs text-text-muted tabular">
         {fact !== null && `${fact} · `}
         {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)}
-        {named !== undefined && !!entry.label && ` · ${entry.label}`} · waiting since{" "}
+        {named !== undefined && !!entry.label && named !== entry.label && ` · ${entry.label}`} · waiting since{" "}
         <ListTime time={entry.waiting_since} />
       </p>
     </li>

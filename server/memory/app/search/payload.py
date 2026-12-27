@@ -37,6 +37,9 @@ from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
+from server.memory.domain.probation import is_probationary, turn_is_probationary
+from server.memory.domain.provenance import strictest_of
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -534,6 +537,13 @@ async def _expand_unit_bodies(
     for h in order:
         if id(h) in row_ids:
             text, read = _whole(h)
+            if (
+                (getattr(h, "score_components", None) or {}).get("named_match")
+                and not getattr(h, "governed", None)
+                and not _matched_body(h, read)
+            ):
+                h._body_unconfirmed = True
+                text, read = None, None
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4), read))
     return await _spend_bodies(bodied, budget, input)
 
@@ -662,6 +672,24 @@ def _note_served(h: Any, read: Any) -> None:
         note_row(read)
 
 
+def _revision(read: Any) -> tuple[int, str]:
+    if isinstance(read, _Copy):
+        return read.version, read.sha256
+    return int(getattr(read, "version", 0) or 0), row_content_sha256(read)
+
+
+def _matched_body(h: Any, read: Any) -> bool:
+    """A later read cannot borrow the match or verification of a different body."""
+    if read is None:
+        return False
+    if h._guidance_head_version:
+        return _guidance_read(h, read)
+    version, digest = _revision(read)
+    return version == (h.version or h._row_version) and (
+        not is_content_hash(h._row_content_sha256) or h._row_content_sha256 == digest
+    )
+
+
 def _guidance_read(h: Any, read: Any) -> bool:
     """Whether the hit's guidance was built on the revision `read` holds: the head's
     version and content hash, each hash as its store's head read gives it (a copy's hash
@@ -669,11 +697,7 @@ def _guidance_read(h: Any, read: Any) -> bool:
     here: it carried its whole value, so the text its guidance was built on is served."""
     if read is None:
         return True
-    if isinstance(read, _Copy):
-        version, digest = read.version, read.sha256
-    else:
-        version, digest = int(getattr(read, "version", 0) or 0), row_content_sha256(read)
-    return bool(version == h._guidance_head_version and digest == h._guidance_content_sha256)
+    return _revision(read) == (h._guidance_head_version, h._guidance_content_sha256)
 
 
 def _value_text(v: Any) -> str:
@@ -685,6 +709,7 @@ class _Passage(NamedTuple):
     evidence_id: str
     text: str
     span: tuple[int, int]  # of the fact in the text, (0, 0) when its link carries none
+    source_class: str  # the class its evidence row stores, '' for none
 
 
 def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
@@ -716,9 +741,10 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
-    oldest link whose evidence row the request's scope admits. Two keyed reads. A labelled
-    row is named by the shadow it is stored in, and read under its target's scope, which
-    admits only the label sets the request holds there."""
+    oldest link whose evidence row the request's scope admits, with the class that row
+    stores. Two keyed reads. A labelled row is named by the shadow it is stored in, and
+    read under its target's scope, which admits only the label sets the request holds
+    there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
@@ -755,6 +781,7 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         f"""
         SELECT toString(evidence_id) AS eid,
                argMax(content, created_at) AS body,
+               argMax(source_class, created_at) AS source_class,
                argMax(tombstoned_at, created_at) AS tomb_latest
         FROM loom.memory_evidence
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
@@ -766,14 +793,17 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     )
     # A passage has no sensitivity of its own; one that reads as `high` is not served.
     bodies = {
-        str(r["eid"]): str(r["body"] or "") for r in rows if not reads_high(str(r["body"] or ""))
+        str(r["eid"]): (str(r["body"] or ""), str(r.get("source_class") or ""))
+        for r in rows
+        if not reads_high(str(r["body"] or ""))
     }
     passages: dict[tuple[str, ...], _Passage] = {}
     for r in links:
         eid = str(r["evidence_id"])
-        if text := bodies.get(eid):
+        text, stored = bodies.get(eid, ("", ""))
+        if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
-            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span))
+            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored))
     return passages
 
 
@@ -788,7 +818,12 @@ async def _expand_source_bodies(
     their fact text), spent against `body_budget_tokens` (len/4) in the order
     served, cited entities' hits first as `_expand_unit_bodies` does. The
     evidence read carries the request's run. Fail-open. A pass merged into its parent
-    reads none, as `_expand_unit_bodies`.
+    reads none, as `_expand_unit_bodies`. A hit served its passage names the stricter of
+    its own class and the class the evidence row stores (`strictest_of`): the text it
+    now shows is that row's. No attestation binds a passage, so the hit names none
+    (`verified`), and probation holds it (`is_probationary`) when it held the hit before,
+    when the evidence row stores `external`, or when that row stores no class Loom knows
+    under an `external` fact.
     Returns (passages_served, hits_linked_but_over_budget)."""
     if (
         (getattr(input, "bodies", "full") or "full") != "source"
@@ -801,6 +836,7 @@ async def _expand_source_bodies(
         for h in hits
         if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory", "record")
         and not getattr(h, "governed", None)  # it carries the admin's text
+        and not getattr(h, "_body_unconfirmed", False)
         and not is_shared_row(h)
         and names_memory(h)
     ]
@@ -845,6 +881,15 @@ async def _expand_source_bodies(
             n_over += 1
             continue
         h.content_excerpt = text
+        # The hold is read before the class changes. No attestation binds a passage, so
+        # the hit names none, and it is held too when the passage's row stores `external`,
+        # or no class Loom knows under an `external` fact.
+        own = str(getattr(h, "source_class", "") or "")
+        h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
+            passage.source_class, behind_external=own == "external"
+        )
+        h.verified = False
+        h.source_class = strictest_of(own, passage.source_class)
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}

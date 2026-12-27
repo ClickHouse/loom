@@ -57,7 +57,9 @@ AGENT = principal_of(
 PUBLIC_CLIENT = principal_of(
     Claims("p1@example.com", token_id="jti-c", act="sa:app", credential_kind="public_client")
 )
-STABLE = SimpleNamespace(name="memory.set", maturity="stable", input_model=MemorySetInput)
+STABLE = SimpleNamespace(
+    name="memory.set", maturity="stable", input_model=MemorySetInput, stores_content=False
+)
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in WRITER_RULE_CASES])

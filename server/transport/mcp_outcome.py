@@ -36,6 +36,7 @@ from server.transport.lean_results import (
 )
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
+from server.transport.mcp_op import person_field_instead
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
 from server.transport.next_render import (
@@ -61,7 +62,7 @@ _REFUSAL_NEXT: Places = {"next": {}}
 
 
 def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
-    """Phase 9 of `_call_tool` (success path), once the reply is fitted: span scope and
+    """The success telemetry of `_call_tool`, once the reply is fitted: span scope and
     retrieval-quality metrics (the request tick is the ledger row's). Never raises —
     telemetry must not break a tool call."""
     op, input_obj, auth, request_id = call.op, call.input_obj, call.auth, call.request_id
@@ -232,6 +233,10 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
+    if mcp_tools.recall_connection(call.toolset):
+        # Cases need current evidence. Keep the fenced hits, but omit the rule to
+        # answer from memory alone before fitting either channel or marking the session.
+        full["memory"].pop("reader_instructions", None)
     asked = call.input_obj
     narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)
@@ -463,7 +468,7 @@ async def _success_response(
     idem: tuple[Scope | None, str | None],
     mentor_hint: tuple[str, str] | None,
 ) -> dict[str, Any]:
-    """Phase 8 of `_call_tool` (success path): the wire-safe full result,
+    """The response of `_call_tool` (success path): the wire-safe full result,
     the post-handler rows (budget, audit, idempotency — they keep the full
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -603,16 +608,28 @@ def _handler_failed(
     """The handler raised. A 4xx refusal (LOCKED, PINNED,
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
     result carrying its structured body, recorded under its own code; a call its `next`
-    names is rendered for the connection's `listing`, as a reply's is. A 401 or a 5xx
-    the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
-    HTTPException whose detail has a code) stays a JSON-RPC error that carries
-    HTTP's body and is recorded under its code. An unexpected exception is
+    names is rendered for the connection's `listing`, as a reply's is, and an
+    OP_NOT_ON_MCP refusal of a field only a person may give, by an op that declares such
+    fields, says what to do instead as the transport's own check of it does
+    (`person_field_instead`), unless it names its own. A 401 or a 5xx the server named (a
+    LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an HTTPException whose
+    detail has a code) stays a JSON-RPC error that carries HTTP's body and is recorded
+    under its code. An unexpected exception is
     logged with its traceback and returns guidance tied to the request id."""
     from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
+    if (
+        refused is not None
+        and refused["code"] == "OP_NOT_ON_MCP"
+        and op.person_fields is not None
+        and refused.get("fields")
+        and "instead" not in refused
+        and (instead := person_field_instead(op.name, refused["fields"][0]))
+    ):
+        refused["instead"] = instead
     failure = server_failure(e) if refused is None else None
     if failure is not None:
         status = failure["status"]

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -265,12 +265,13 @@ CALL_STATUSES: Final = frozenset(
 def _live_query_measures(result: Any) -> dict[str, str]:
     """`out_calls`, the number of call results of a `live.query` answer;
     `out_upstream_calls`, the statements or requests its calls sent upstream (each call's
-    `stats.upstream_calls`, 0 for a cached answer, a page of a stored result or a refused
-    call); and `out_format`, the sorted distinct formats of the calls that returned rows
-    joined by `,` ('' when none did). A call's format is read from the shape of its rows:
-    one text is csv, a list of arrays is table and a list of objects is objects. Nothing
-    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with a
-    composite call adds the measurements of its parts (`_composite_measures`)."""
+    `stats.upstream_calls`: 0 for a cached answer, a page of a stored result or a call
+    refused before it sent anything, and what the run of a call refused for the reply
+    budget sent); and `out_format`, the sorted distinct formats of the calls that returned
+    rows joined by `,` ('' when none did). A call's format is read from the shape of its
+    rows: one text is csv, a list of arrays is table and a list of objects is objects.
+    Nothing when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with
+    a composite call adds the measurements of its parts (`_composite_measures`)."""
     calls = _read(result, "calls")
     if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
         return {}
@@ -294,30 +295,55 @@ def _live_query_measures(result: Any) -> dict[str, str]:
 def _composite_measures(calls: list[Any]) -> dict[str, str]:
     """The parts of an answer's composite calls, in call order: `out_composite_parts`,
     `<status>:<milliseconds>` of each of the first `_COMPOSITE_PARTS_MAX`, joined by `,`;
-    `out_composite_part_states`, `<status>=<count>` over every part, sorted. A status
-    outside `CALL_STATUSES` reads `other`. A part's id and its composite's name stay off
-    the row, as a call's address does. Nothing when no call has parts."""
-    parts = [
+    `out_composite_part_states` (`_part_states`). A status outside `CALL_STATUSES` reads
+    `other`. A part's id and its composite's name stay off the row, as a call's address
+    does. Nothing when no call has parts."""
+    parts = _composite_parts(calls)
+    if not parts:
+        return {}
+    shown = [
+        f"{_part_status(part)}:{ms if is_count(ms := _read(part, 'elapsed_ms')) else 0}"
+        for part in parts[:_COMPOSITE_PARTS_MAX]
+    ]
+    return {
+        "out_composite_parts": ",".join(shown),
+        "out_composite_part_states": _part_states(parts),
+    }
+
+
+def composite_part_states(results: Iterable[Any]) -> str:
+    """`out_composite_part_states` over the composite calls of the `live.query` answers
+    `results` (`_part_states`); '' when they ran none: a `live.query` row's, and an
+    answer's over its requests."""
+    return _part_states(
+        part
+        for result in results
+        if isinstance(calls := _read(result, "calls"), list)
+        for part in _composite_parts(calls)
+    )
+
+
+def _composite_parts(calls: list[Any]) -> list[Any]:
+    """Every part of the composite calls among `calls`, in call order."""
+    return [
         part
         for call in calls
         if isinstance(listed := _read(call, "parts"), list)
         for part in listed
     ]
-    if not parts:
-        return {}
-    shown: list[str] = []
-    states: Counter[str] = Counter()
-    for part in parts:
-        status = _read(part, "status")
-        status = status if isinstance(status, str) and status in CALL_STATUSES else "other"
-        states[status] += 1
-        if len(shown) < _COMPOSITE_PARTS_MAX:
-            ms = _read(part, "elapsed_ms")
-            shown.append(f"{status}:{ms if is_count(ms) else 0}")
-    return {
-        "out_composite_parts": ",".join(shown),
-        "out_composite_part_states": ",".join(f"{s}={n}" for s, n in sorted(states.items())),
-    }
+
+
+def _part_status(part: Any) -> str:
+    """A part's status, `other` for one outside `CALL_STATUSES`."""
+    status = _read(part, "status")
+    return status if isinstance(status, str) and status in CALL_STATUSES else "other"
+
+
+def _part_states(parts: Iterable[Any]) -> str:
+    """`<status>=<count>` over `parts` (`_part_status`), sorted by status and joined by
+    `,`."""
+    states = Counter(map(_part_status, parts))
+    return ",".join(f"{s}={n}" for s, n in sorted(states.items()))
 
 
 def _rows_format(rows: Any) -> str:
@@ -660,18 +686,21 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
     pooled Postgres statements and wait, and observed ask or code stages when the result
-    carries no partition of its own. A row emitted inside a step the request left after its
-    answer (`request_work.begin_step`) takes the step's provider wait. A row whose
-    arguments are `withheld` keeps only the closed columns (`private_work_columns`): a
-    section, a cut or an answer fact can name the labelled row its request touched."""
+    carries no partition of its own; and the MCP revision the request spoke, from the HTTP
+    request's owner bag. A row emitted inside a step the request left after its answer
+    (`request_work.begin_step`) takes the step's provider wait. A row whose arguments are
+    `withheld` keeps only the closed columns (`private_work_columns`): a section, a cut or
+    an answer fact can name the labelled row its request touched."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
+            mcp_request_columns,
             private_work_columns,
             request_work_columns,
             request_work_stage_columns,
         )
 
+        args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
         if _bag is not None and withheld:
             args.update(private_work_columns(request_work_columns(_bag)))

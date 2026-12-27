@@ -10,7 +10,8 @@
  * answer no chart. `citationRetry: true` gives a citation or name that fails its check one
  * correction turn, which voids the text yielded so far (`textRetry`), and
  * `requireQuotes: true` refuses an answer whose doc, memory or live citation carries no
- * verified quote.
+ * verified quote. With `clarify: true` an answer to a question with two or more readings
+ * may ask which one is meant, in place of answering (`answer.clarification`).
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -104,18 +105,22 @@ export interface AssistantCitation {
   sqlDigest: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   docSets: AssistantCitationDocSet[];
-  /** For live: the operation, as `<namespace>/<live source>/<operation>`. */
+  /** For live: the operation, as `<namespace>/<live source>/<operation>`; for a part of a
+   *  composite read, `<namespace>/composite/<name>#<part>`. */
   operation: string;
   /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
   operationTitle: string;
-  /** For live: the digest of the operation and its bound parameters. */
+  /** For live: the digest of the operation and its bound parameters; for a part of a
+   *  composite read, the composite's approved digest, which covers no parameters. */
   parameterDigest: string;
   /** For live: when the live source read the rows, ISO UTC; '' otherwise. */
   fetchedAt: string;
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
   /** The quote a doc, memory or live citation ends with, as written; '' for none. A verified
-   *  citation's quote is in the text of the item it matched. */
+   *  citation's quote is in the text of the item it matched, in the form that text holds,
+   *  so a quote copied with a JSON escape such as `\n` that verified as the text it
+   *  encodes carries that text. */
   quote: string;
   /** For a citation of a decision, where it came from, its quote, who decided it and owns
    *  it, and the line to show; null for any other, and from an older server. Its `title`,
@@ -124,21 +129,23 @@ export interface AssistantCitation {
   decision: CitationDecision | null;
 }
 
-/** The decision a verified memory citation names, as the read it matched served it. A text
- *  field the read did not carry is ''. */
+/** The decision a verified memory citation names, read off every read that holds its
+ *  version. A text field none of them carried is ''. */
 export interface CitationDecision {
-  /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
+  /** Where the decision's quote was said, else where the decision came from: `meeting`,
+   *  `chat`, `email`, `issue`, `document` or `recorded`. */
   origin: string;
   /** The title of the source the decision's quote is from, on one line. */
   sourceTitle: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision
+   *  was made, ISO UTC. */
   saidAt: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offsetMs: number | null;
   /** The recording file `offsetMs` counts from, 1-based, when there are several; 0 for one
-   *  file or none, and for file 1 when only a search hit gives the quote. */
+   *  file or none, for file 1 of a search hit, and for a history source. */
   recordingFile: number;
   /** Who made the decision, as its row names them. */
   decisionMaker: string;
@@ -158,9 +165,39 @@ export interface CitationDecision {
   ownerResolved: boolean;
   /** The memory version the citation names, as a decimal string. */
   version: string;
+  /** Whether the version is the decision's current one or a later one superseded it, as a
+   *  history read gave it; '' when no read the citation matched says. */
+  state: VersionState;
   /** The line every client shows; each name and title in it is folded to NFKC, without
    *  double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line: string;
+}
+
+/** Whether a decision's version is its current one or a later one superseded it; '' when
+ *  the read did not say. */
+export type VersionState = "current" | "superseded" | "";
+
+/** One cited version of a decision in its change history. */
+export interface HistoryVersion {
+  /** The 1-based number of the citation it rests on in `citations`. */
+  citation: number;
+  /** The decision's memory key. */
+  memoryKey: string;
+  /** The namespace the version was read in. */
+  namespace: string;
+  /** The memory version cited, as a decimal string. */
+  version: string;
+  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  saidAt: string;
+  /** `current` or `superseded`, as its read gave it; '' when it did not. */
+  state: VersionState;
+  /** The line every client shows: `Version <n>[, <state>]: <decision line>`. */
+  line: string;
+}
+
+/** The cited versions of one decision, in the order they were said. */
+export interface DecisionHistory {
+  versions: HistoryVersion[];
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -305,6 +342,16 @@ export interface ChartDropped {
   reason: string;
 }
 
+/** What an answer asks in place of answering a question with two or more readings: one
+ *  `question`, its `choices` in order, each a short `label` and the whole question it asks
+ *  (`value`, to send as the next question when the person picks it), and the index of the
+ *  recommended one. */
+export interface AssistantClarification {
+  question: string;
+  choices: { label: string; value: string }[];
+  recommended: number;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -365,6 +412,14 @@ export interface AssistantAnswer {
    *  shared conversations) or `unavailable` (the screen could not run); '' when it did
    *  not, and from an older server. */
   screenWithheld: string;
+  /** Under `clarify: true`, what the answer asks in place of answering a question with two
+   *  or more readings; its `text` is then the question with the numbered choices, its
+   *  `support` `none`. null for an answer, for one that is malformed, and from a server
+   *  that predates the option. */
+  clarification: AssistantClarification | null;
+  /** The change history of each decision it cites two or more versions of, in the order of
+   *  its first citation; [] from an older server. */
+  decisionHistory: DecisionHistory[];
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -377,9 +432,10 @@ export interface AnswerFeedback {
   label: AnswerLabel;
   labeler_kind: string;
   recorded_at: string;
-  /** The review drafts (open knowledge reports on the items the answer cited) the label
-   *  holds, filed now or by an earlier send of it; 0 for any label but a person's `wrong`,
-   *  and absent from an older server. */
+  /** The review drafts (knowledge reports on the items the answer cited) this send filed or
+   *  found on the items that pass every check now; an item skipped counts none, even when an
+   *  earlier send filed its draft. 0 for any label but a person's `wrong`, and absent from
+   *  an older server. */
   drafts_opened?: number;
   /** True when the label waits for the admins of the answer's namespace as an answer report
    *  (a person's thumbs-down with a note); absent from an older server. */
@@ -442,6 +498,10 @@ export interface AskInput {
    *  A server that did not apply it (such a citation without a quote) throws
    *  `NotAppliedError` once the answer ends. */
   requireQuotes?: boolean;
+  /** `true` lets an answer to a question with two or more readings ask which one is meant,
+   *  in place of answering (`answer.clarification`); off by default, so only `true` is sent.
+   *  A server that predates the option answers as usual. */
+  clarify?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -483,6 +543,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.charts === false ? { charts: false } : {}),
       ...(input.citationRetry ? { citation_retry: true } : {}),
       ...(input.requireQuotes ? { require_quotes: true } : {}),
+      ...(input.clarify ? { clarify: true } : {}),
     };
     const body = {
       stream: true,
@@ -558,6 +619,8 @@ export function assistantChat(transport: Transport): AssistantChat {
         charts: [],
         chartsDropped: [],
         screenWithheld: "",
+        clarification: null,
+        decisionHistory: [],
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -806,8 +869,35 @@ function decisionOf(d: Record<string, unknown>): CitationDecision {
     ownerBasis: text(d.owner_basis),
     ownerResolved: d.owner_resolved === true,
     version: text(d.version),
+    state: stateOf(d.state),
     line: text(d.line),
   };
+}
+
+/** A version's state as the server sent it; '' for one this SDK does not know. */
+function stateOf(v: unknown): VersionState {
+  return v === "current" || v === "superseded" ? v : "";
+}
+
+/** A change history as the server sent it, a version that names no citation skipped; null
+ *  when fewer than two are left, since a history holds two or more. */
+function historyOf(h: Record<string, unknown>): DecisionHistory | null {
+  const versions = (Array.isArray(h.versions) ? h.versions : []).filter(isObject).flatMap((v) =>
+    typeof v.citation === "number" && Number.isInteger(v.citation) && v.citation >= 1
+      ? [
+          {
+            citation: v.citation,
+            memoryKey: text(v.memory_key),
+            namespace: text(v.namespace),
+            version: text(v.version),
+            saidAt: text(v.said_at),
+            state: stateOf(v.state),
+            line: text(v.line),
+          },
+        ]
+      : [],
+  );
+  return versions.length >= 2 ? { versions } : null;
 }
 
 /** A chart as the server sent it; null when it is malformed. */
@@ -826,6 +916,29 @@ function chartOf(c: Record<string, unknown>): AssistantChart | null {
   )
     return null;
   return { title, mark, x, y, color: color ?? null, receipt, points, lowerBound: c.lower_bound === true, spec };
+}
+
+/** The clarification `loom.citations` carried; null for none and for one that is malformed:
+ *  no question, a choice without a label and a value, or a recommended index that names no
+ *  choice. */
+function clarificationOf(raw: unknown): AssistantClarification | null {
+  if (!isObject(raw) || typeof raw.question !== "string" || !Array.isArray(raw.choices)) return null;
+  const choices = raw.choices.flatMap((c) =>
+    isObject(c) && typeof c.label === "string" && typeof c.value === "string"
+      ? [{ label: c.label, value: c.value }]
+      : [],
+  );
+  const recommended = raw.recommended;
+  if (
+    choices.length === 0 ||
+    choices.length !== raw.choices.length ||
+    typeof recommended !== "number" ||
+    !Number.isInteger(recommended) ||
+    recommended < 0 ||
+    recommended >= choices.length
+  )
+    return null;
+  return { question: raw.question, choices, recommended };
 }
 
 /** A number the server sent, or null when it is none. */
@@ -912,6 +1025,10 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
       .flatMap((d) =>
         typeof d.title === "string" && typeof d.reason === "string" ? [{ title: d.title, reason: d.reason }] : [],
       );
+    answer.clarification = clarificationOf(event.clarification);
+    answer.decisionHistory = (Array.isArray(event.decision_history) ? event.decision_history : [])
+      .filter(isObject)
+      .flatMap((h) => historyOf(h) ?? []);
     return "";
   }
   // One chart per event, in the order the answer declared them; a malformed one is skipped.

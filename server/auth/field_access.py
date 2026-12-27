@@ -11,14 +11,15 @@ role. A token's claim never adds a class. A grant map that cannot be read raises
 read refuses rather than serve a classed value, and so does a party's role on a collection,
 which is read from the grant maps. Off a collection a role that cannot be read, the
 caller's or another party's, is no admin's: the read shows the classes the grants list and
-never every class.
+never every class, and the failed read stays noted for `field_masking.masking_for`, which
+marks the namespace for a read that refuses.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from server.auth import authz, machines, reach, sharing
+from server.auth import aliases, authz, machines, reach, sharing
 from server.auth.context import current_auth
 from server.auth.gateway import is_end_user
 from server.auth.service_accounts import inheriting_creator
@@ -101,11 +102,20 @@ async def _party(org: str, namespace: str, subject: str) -> Held:
 
 
 async def _audience(org: str, namespace: str, audience: reach.Audience) -> Held:
-    """A person audience reads as that person. A group, everyone or the public reads the
-    classes the grants of its principals list, and never every class: the gate reads such
-    an audience as a viewer at most (`reach.audience_role`)."""
+    """A person audience reads as that person: an account, named by its login handle, whose
+    grants are read under the subjects the gate reads an account's by
+    (`aliases.account_grant_subjects`), every class where one holds admin, else the
+    classes any of them lists. A group, everyone or the public reads the classes the
+    grants of its principals list, and never every class: the gate reads such an audience
+    as a viewer at most (`reach.audience_role`)."""
     if audience.kind == "user":
-        return await _party(org, namespace, audience.name)
+        classes: frozenset[str] = frozenset()
+        for subject in await aliases.account_grant_subjects(org, audience.name):
+            party = await _party(org, namespace, subject)
+            if party.every:
+                return EVERY
+            classes |= party.classes
+        return Held(False, classes)
     return Held(False, await sharing.granted_classes(org, audience.principals(), namespace))
 
 

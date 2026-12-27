@@ -631,7 +631,7 @@ async def resolve_dependents(
     if (closure and closure.resolved) or (deps and (deps.candidates or deps.queued)):
         logger.info(
             "code_ingest: %s dependents: %d candidate paths %s, re-extracted %d "
-            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, scans %d) in %d ms; "
+            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, saved %d) in %d ms; "
             "closure: %d/%d names unique, %d sites bound, %d left declined in %d ms",
             sha[:12],
             deps.candidates if deps else 0,

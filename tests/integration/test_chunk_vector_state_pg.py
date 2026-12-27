@@ -525,11 +525,15 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
         ]
     limit = vi.FILL_TIME_LIMIT_SECONDS
     pg_waits = [
-        await pg_state.fill_wait_seconds(org, None, slot=vi.BUILD, limit_s=limit),
-        await pg_state.fill_wait_seconds(org, ["a", "e"], slot=vi.BUILD, limit_s=limit),
-        await pg_state.fill_wait_seconds(org, ["f"], slot=vi.BUILD, limit_s=limit),
-        await pg_state.fill_wait_seconds(org, None, slot=terms.TERMS, limit_s=terms.FENCE_SECONDS),
-        await pg_state.fill_wait_seconds(org, ["t"], slot=terms.TERMS, limit_s=terms.FENCE_SECONDS),
+        await pg_state.fill_wait_seconds(org, None, slots=vi.FILL_SLOTS, limit_s=limit),
+        await pg_state.fill_wait_seconds(org, ["a", "e"], slots=vi.FILL_SLOTS, limit_s=limit),
+        await pg_state.fill_wait_seconds(org, ["f"], slots=vi.FILL_SLOTS, limit_s=limit),
+        await pg_state.fill_wait_seconds(
+            org, None, slots=(terms.TERMS,), limit_s=terms.FENCE_SECONDS
+        ),
+        await pg_state.fill_wait_seconds(
+            org, ["t"], slots=(terms.TERMS,), limit_s=terms.FENCE_SECONDS
+        ),
     ]
     slack_s = time.monotonic() - started + 0.005
     assert waits[2] == pg_waits[2] == limit  # a fill start that is no time
@@ -723,7 +727,7 @@ async def test_a_name_postgres_cannot_store_has_no_state(dsn: str) -> None:
     rows = await _rows(org)
     assert list(rows) == [("a", vi.RESET)]
     assert (await pg_state.build_state(org, bad)).reset == 0
-    assert await pg_state.fill_wait_seconds(org, [bad], slot=vi.BUILD, limit_s=120) == 0.0
+    assert await pg_state.fill_wait_seconds(org, [bad], slots=(vi.BUILD,), limit_s=120) == 0.0
     assert await pg_state.read_state("org\x00") == []
 
 

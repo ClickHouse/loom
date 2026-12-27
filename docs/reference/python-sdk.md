@@ -156,7 +156,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
       declare_session_protection=False, auth=None, audience=None, membership_cache_s=600,
-      require_write_labels=False)
+      require_write_labels=False, automatic_per_item="own")
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -174,6 +174,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `require_write_labels`      | Send `memory.set`, `memory.pin`, `knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` (`loom.ops.STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: enforced`, every replica then storing a write under the label of what it was derived from. Until then such a call raises `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing. `enforced` is kept for the client's life and `pending` for 30 s. Every other write of content (`knowledge.add`, `memory.update`, `memory.update_by_id`) computes no label and is sent and stored unlabelled whatever the option. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                  |
+| `automatic_per_item`        | What a read the client makes on its own sends as `include_per_item`: a framework adapter's recall callback or knowledge reader, or `agent.automatic_read`. At `"own"` and `False` a document search serves no document read through its own access list; at `True` it serves every one the caller's per-item check admits, within each collection's `recall_per_item` limit ([per-item content in automatic reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)). Any other value raises `LoomError`. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                                                                                                                                                                        |
 
 ### Session protection
 
@@ -312,6 +313,17 @@ process.
   and `request_id=` is the id sent as `X-Request-Id`. A path that does not start
   with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
   `stream`, `post` and `post_with_meta` alike.
+- **A read the client makes on its own.** `await bot.automatic_read(op, body)` is `call`
+  for a read no model or person chose, such as a recall before each turn: it fills the
+  identity as `call` does, sends `include_per_item` with the client's
+  `automatic_per_item` and the header `X-Loom-Read: automatic`, and returns the response
+  dict. The framework adapters' recall callbacks and knowledge readers read through it,
+  and so do the stores, sessions, `Session.resume` and `Session.history` when they read
+  back their own rows
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+  `loom.per_item.left_out(answer)` is what an answer's `include_per_item` entry counts as
+  left out by the request's own `include_per_item` that the caller may read.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
   `data`, `status`, `request_id` (finds the call in the server's ledger),
   `schema_version`, `server_timing_ms`, `rate_limit`, `attempts`, `hint`
@@ -465,20 +477,22 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 ### The assistant
 
 `agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., effort=..., citation_retry=..., require_quotes=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
-asks the
-Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
-the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
-each piece of the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token
-usage, and the `citations` the server checked, each an `AssistantCitation` with
-`verified`, `reason` and `ref`, and for a verified one the display fields of the item it
-matched, such as `title`, `link`, `date` and `snippet`
+asks the Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's
+token, about the Agent's namespace unless `namespace` names another. It yields an
+`AssistantText` for each piece of the answer, then one `AssistantAnswer` (`text`,
+`run_id`, `model`, token usage, and the `citations` the server checked, each an
+`AssistantCitation` with `verified`, `reason` and `ref`, and for a verified one the
+display fields of the item it matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and for a citation of a decision
-`decision`, the server's dict
-([decision citations](../architecture/assistant.md#decision-citations); None for any
-other citation and from an older server); `.verified` holds the verified ones), and its
-`support`
+`decision`, the server's dict ([decision
+citations](../architecture/assistant.md#decision-citations); None for any other citation
+and from an older server); `.verified` holds the verified ones),
+`decision_history`, the change history of each decision it cites two or more versions
+of, as the server's dicts
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`()` from an older server), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
@@ -530,12 +544,19 @@ queries, each an `AssistantChart` (`title`, `mark`, `x`, `y`, `color`, `receipt`
 `points`, `lower_bound` and `spec`, a Vega-Lite v5 spec whose inline values are the rows
 it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `title` and
 `reason` ([charts](../architecture/assistant.md#charts); `()` from an older server);
-`charts=False`, sent in the `loom` object, offers the answer no chart. `screen_withheld`
+`charts=False`, sent in the `loom` object, offers the answer no chart. With
+`clarify=True`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification` is an
+`AssistantClarification` (`question`, `choices`, each an `AssistantChoice` with `label` and
+`value`, and `recommended`, the index of one), its `text` the question with the numbered
+choices and its outcome `needs_choice`
+([asking which one](../architecture/assistant.md#asking-which-one)); None for an answer,
+one that is malformed, and from an older server, which answers as usual. `screen_withheld`
 says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
 withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
-with no text, citation or chart; `""` when it did not, and from an older server. A
-verified `live` citation names the call it verified against: `operation` (also its
-`ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
+with no text, citation, chart or clarification; `""` when it did not, and from an older
+server. A verified `live` citation names the call it verified against: `operation` (also
+its `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
 A citation of a discussion says so in `discussion` (`chat` or `meeting`) and names its
 `topic`, such as a channel, when its store names one; both are empty otherwise.
@@ -552,11 +573,12 @@ header value a request cannot carry, or an `Authorization`, raises the `input`
 that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event voids the text streamed so
-far: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds only the
-text written after it. `require_quotes=True` refuses an answer whose doc, memory or
-live citation carries no verified quote, and an answer from a server that did not apply
-it, one with such a citation without a quote, raises `NotAppliedError`. Both are sent in
-the body's `loom` object when true. With `progress=True` the stream also yields an
+far, as it does when a clarification replaces it: the pieces already yielded stay
+yielded, and `AssistantAnswer.text` holds only the text written after it.
+`require_quotes=True` refuses an answer whose doc, memory or live citation carries no
+verified quote, and an answer from a server that did not apply it, one with such a
+citation without a quote, raises `NotAppliedError`. Both are sent in the body's `loom`
+object when true. With `progress=True` the stream also yields an
 `AssistantProgress` (`steps`) at each `loom.step` and an `AssistantTextRetry` at each
 `loom.text_retry`, in stream order. Otherwise those events, `loom.text_done` and any
 other `loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is
@@ -577,9 +599,10 @@ silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
 it once the answer's `completion.feedback_recorded` is True. The label is stored under the
 person the token stands for (or acts for) and replaces their earlier label on the run. A
 run the caller cannot read, of another org, past retention or with no record raises the
-404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
-`completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
-default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than the server's
+`answer_feedback_note_chars` at submit (2,000 by default; `completion.feedback_note_chars`
+is its value when the answer finished, so a later change of the setting can move the
+bound) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
 returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`),
 `recorded_at`, `drafts_opened` (the review drafts a person's `wrong` filed or found on
 the cited items) and `answer_report` (whether the label waits for the namespace's admins).
@@ -1005,6 +1028,36 @@ SDK's, which writes such numbers differently. The blocking twin is
   the completed turn to `memory.set_from_messages`; install the `[pipecat]`
   extra.
 
+The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
+CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read
+through `agent.automatic_read`; a knowledge reader whose answer left out per-item
+documents the caller may read warns once per process with `loom.LoomPerItemWarning`
+([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
+store and `Session`) read back their own rows through it too, but for Haystack's get of
+a document by its URI. At `True` the LangGraph store, the OpenAI Agents session and Agno
+also read back a row kept for the token's person under any user.
+
+A store or session warns with `loom.LoomKeptWriteWarning` of a save the answer kept where
+it does not read it back: in another namespace, or under another user than it reads
+under. The LangGraph store, the OpenAI Agents session and Agno compare the user only
+below `True`. `Session` compares the session's user at every setting, since `resume()`
+packs a flush's memories under it. The warning names the first line outside the SDK that
+led to the save, which a `SyncAgent` raises in the thread that made the call once it
+returns, and the default `warnings` filter shows it once for each message and line
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with
+`loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each
+row the answer kept outside that scope, and warns as the stores do with
+`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`. Pass `user_id` for a
+store whose reads are scoped to that user. One that reads back through `memory.get`,
+`memory.list` or `memory.bulk_get` passes
+`loom.per_item.read_back_user(automatic_per_item, user_id)`, None at `True`: an automatic
+read of those ops at `True` reads the token's own kept rows whatever user it names, on a
+server of the SDK's release or later. An older server reads them only under the person's
+user, and against it such a store at `True` neither reads such a save back under another
+user nor warns of it.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

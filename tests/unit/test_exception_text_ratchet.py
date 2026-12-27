@@ -132,6 +132,9 @@ BASELINE = {
     # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
     # quotes none of the URL, which can carry a password.
     "server/identity/app/instance_transfers.py": 1,
+    # check_authorized's refusal of the try op's org line: Loom-written, quoting the
+    # caller's own org.
+    "server/identity/app/namespace_ontology_try.py": 1,
     # A JSON document's syntax fault: json's fixed message and the line, neither of which
     # quotes the caller's document.
     "server/identity/app/ontology_plan_apply.py": 2,

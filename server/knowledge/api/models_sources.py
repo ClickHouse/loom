@@ -698,12 +698,12 @@ class PreviewBackfill(BaseModel):
 
 
 class ProfilePreview(BaseModel):
-    """What a profile change would do to the source's stored items: a stable sample of
-    them, read as the caller may read them, and nothing written."""
+    """What a profile change would do to the source's stored items: a sample of them,
+    read as the caller may read them, and nothing written."""
 
-    # The readable items previewed, at most 200; an item the caller cannot read is
-    # neither listed nor counted, nor a mirrored copy search and listing leave out for
-    # the caller.
+    # The items previewed, at most 200: of a mirrored source the copies the caller's
+    # listing of it selects first. An item the caller cannot read is neither listed nor
+    # counted.
     sampled: int
     # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
@@ -2397,8 +2397,11 @@ class KnowledgeSourceSync(BaseModel):
     # needed was refused for a reason of the moment, or failed), out_of_time (its model
     # reads ran past the pass's read deadline), too_large_for_pass (it ran out of a
     # whole pass's read time) or failed:<error>; or why documents wait: over_cap,
-    # switched_off, switch_unread, no_model, held, held:<code> or pass_bound. '' when
-    # none.
+    # switched_off, switch_unread, no_model, held, held:<code>, pass_bound or
+    # label:<reason> (label:rollout_incomplete until every live build stores a decision's
+    # label and keeps its removals on its record, label:derivation_pending until the label
+    # state can be read, label:document_revised for a document written again while the
+    # run read it). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -2738,6 +2741,13 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="linear, add only: a person attests that every reader of the namespace "
         "may read the private teams' issues; required for private_teams access namespace; "
         "refused over MCP (a person gives it).",
+    )
+    issue_event_fields: list[Annotated[str, StringConstraints(max_length=64)]] | None = Field(
+        default=None,
+        max_length=16,
+        description="github, and linear team and workspace sources: the issue fields whose "
+        "changes each issue document lists as History turns after its comments, by default "
+        "status, resolution and assignee where the kind reports them; [] lists none.",
     )
 
 
@@ -4278,8 +4288,13 @@ class KnowledgeSourceDocument(BaseModel):
     source_uri: str
     # The document's title.
     title: str = ""
+    # The class the document's text is read by: `imported` for a mirrored source's
+    # document and for one that stores none or a class Loom does not know, else the class
+    # the document stores. Over MCP the title and the revision stamp of a copied one are
+    # fenced by it.
+    source_class: str = ""
     # The source's own revision stamp of the ingested copy.
-    source_revision: str = ""
+    source_revision: Annotated[str, CONTENT] = ""
     # When the copy was ingested, ISO UTC.
     ingested_at: str = ""
     # The upstream's id of the document, as an exclusion of it would keep it: the id

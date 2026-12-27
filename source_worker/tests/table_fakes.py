@@ -109,6 +109,15 @@ TYPES = {
     "started_at": "Nullable(DateTime64(3, 'UTC'))",
     "participants": "String",
 }
+# The type of each column a profile's `thread` block maps, by its key there.
+THREAD_TYPES = {
+    "number": "String",
+    "state": "LowCardinality(String)",
+    "labels": "Array(String)",
+    "author_email": "Nullable(String)",
+    "comments": "String",
+    "events": "Nullable(String)",
+}
 # The statements of the contract's checks, which `Table.kinds` leaves out by default,
 # and those of them that read the server's own tables, so name no item of the profile.
 KIT = ("grants", "grants_final", "roles", "columns", "clock", "unique", "freshness")
@@ -164,9 +173,11 @@ def profile(password_file: Path, *optional: str, **keys: Any) -> Profile:
 
 def described(held: Profile) -> dict[str, str]:
     """The table's columns as `system.columns` answers them: each column `held` maps,
-    of the type TYPES names for it, and each other column its field profile keeps, as a
-    string."""
+    of the type TYPES or THREAD_TYPES names for it, and each other column its field
+    profile keeps, as a string."""
     columns = {column: TYPES[logical] for logical, column in held.config["columns"].items()}
+    thread = held.config.get("thread") or {}
+    columns |= {column: THREAD_TYPES[key] for key, column in thread.items() if key in THREAD_TYPES}
     fields = held.config.get("fields")
     if fields is not None:
         kept = FieldsSpec.model_validate_json(json.dumps(fields)).profile.columns()
@@ -234,6 +245,8 @@ class Row:
     recording_link: str | None = None
     started_at: int | None = None
     participants: str | None = None
+    # An issue thread's columns, by their key in a profile's `thread` block.
+    thread: dict[str, Any] = field(default_factory=dict)
 
 
 def _json_size(values: list[Any]) -> int:
@@ -479,6 +492,8 @@ class Table(httpx.AsyncBaseTransport):
         listed = []
         for row in found[: int(values["page_rows"])]:
             answer = {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
+            if " AS date" in statement:
+                answer["date"] = self._ms(row.date)
             if " AS acl_at" in statement:
                 answer["acl_at"] = self._ms(row.acl_checked_at)
             if " AS content_sha256" in statement:
@@ -531,12 +546,22 @@ class Table(httpx.AsyncBaseTransport):
             answer["too_large"] = int(too_large)
             answer.update({alias: _default(v) if too_large else v for _, v, alias in kept})
             return [answer]
-        # `length` counts the bytes the table holds, half of a surrogate pair's three too.
+        # `length` counts the bytes the table holds, half of a surrogate pair's three too;
+        # an issue thread's comments and changes count with its body, which a statement
+        # that reads a NULL as '' counts empty.
         held = None if row.body is None else row.body.encode("utf-8", "surrogatepass")
-        too_large = held is not None and len(held) > bound
+        nulls_empty = f"ifNull(`feed`.`documents`.`{COLUMNS['body']}`, '')" in statement
+        if held is None and nulls_empty:
+            held = b""
+        threaded = {key: row.thread.get(key) for key in re.findall(r" AS thread_(\w+)", statement)}
+        texts = [threaded.get(key) or "" for key in ("comments", "events")]
+        too_large = held is not None and len(held) + len("".join(texts).encode()) > bound
         body = "" if too_large else row.body
         answer["too_large"] = int(too_large)
         answer.update(title=row.title, body=body, link=row.link)
+        for key, value in threaded.items():
+            blank = too_large and key in ("comments", "events")
+            answer["thread_" + key] = "" if blank else value
         if " AS tags" in statement:
             answer["tags"] = row.tags
         if " AS links" in statement:

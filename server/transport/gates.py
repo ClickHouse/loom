@@ -522,17 +522,17 @@ async def audience(
     field in `ignored_args`. Beside it, what a content reply's coverage says of the
     consent behind the read (`consent.delegation_state`); the transport binds both
     (`reach.bound`). A refusal is raised for the transport to answer and ledger, a
-    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
-    counted in `loom.auth.refusals` too, and a bot row that cannot be read answers 503
-    before anything is read. A token that may not act in the call's org, and a
-    grants-only bot calling an op the gate refuses it whatever the call names
-    (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
-    group or person is looked up for them, so the answer never tells whether one exists,
-    or has a member. A token pinned to one user's rows, which `read_scope` refuses under
-    an audience that narrows the read, is refused `audience_user_rows` before its
-    audience is looked up, for the same reason, unless the audience is
-    `user:<the person it reads as>`, spelled as the request names that person
-    (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
+    token's `audience_bound`, a public client's `audience_not_permitted` and a bot's
+    missing audience (`AudienceRequiredError`) counted in `loom.auth.refusals` too, and
+    a bot row that cannot be read answers 503 before anything is read. A token that may
+    not act in the call's org, and a grants-only bot calling an op the gate refuses it
+    whatever the call names (`bot_flags.refuses_op`), read for themselves: `authorize`
+    refuses them next, and no group or person is looked up for them, so the answer never
+    tells whether one exists, or has a member. A token pinned to one user's rows, which
+    `read_scope` refuses under an audience that narrows the read, is refused
+    `audience_user_rows` before its audience is looked up, for the same reason, unless
+    the audience is `user:<the person it reads as>`, spelled as the request names that
+    person (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
     `loom.auth.refusals`."""
     from server.auth import consent
     from server.auth.authz import may_act_in_org
@@ -819,7 +819,7 @@ async def handled(
     answer changes nothing. After the handler, a read by a bot that can write whose record
     was not stored is refused, and its answer is dropped with its read receipts and the
     writes it leaves, which wait for the record (`read_receipts.holding`); a call that
-    writes (`content_writes.WRITES`) is never refused then. A reply of a request whose
+    writes (`content_writes.writes`) is never refused then. A reply of a request whose
     label scopes let in a derived shadow names each such shadow as its target
     (`label_scope.present_answer`), after the record took the stored names."""
     from server.memory.app import read_receipts, run_reads

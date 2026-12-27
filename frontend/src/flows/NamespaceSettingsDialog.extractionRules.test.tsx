@@ -32,7 +32,7 @@ const info: NamespaceInfo = {
 
 // The dialog runs on the real clients over a fake `fetch`. `policy` is what
 // extraction_policy.get answers: a status refuses or fails the read. The other controls'
-// reads answer as a server without their operations, so each shows nothing.
+// reads answer as a server without their operations, so none shows an answer or a failure.
 let policy: Record<string, unknown> | number;
 const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
   const answer = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
@@ -42,7 +42,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
     const code = policy === 403 ? "AUTH_INSUFFICIENT" : "BACKEND_UNAVAILABLE";
     return answer({ detail: { code, message: "no answer" } }, policy);
   }
-  return answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+  return answer({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
 });
 
 // The clients are real, so a read is several promise turns: a task later, every one has run.

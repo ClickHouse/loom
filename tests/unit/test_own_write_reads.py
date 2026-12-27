@@ -187,7 +187,7 @@ def test_memory_get_and_list_read_consistently(monkeypatch: pytest.MonkeyPatch) 
         seen.append(sequential_reads_active())
         return MemoryGetOutput(found=False)
 
-    async def _list(inp: Any, *, code_states: bool) -> Any:
+    async def _list(inp: Any, decision_filter: Any, *, code_states: bool) -> Any:
         seen.append(sequential_reads_active())
         return MemoryListOutput(entries=[], truncated=False)
 
@@ -343,7 +343,7 @@ def test_a_centroid_read_sees_a_generation_written_just_before(read: str) -> Non
     """A re-centre, a split and a build read and number generations another holder of
     the clusters lease wrote just before: a read that missed one would keep centroids an
     erasure replaces, or write a second generation under its number."""
-    from server.knowledge.store import vector_centroids
+    from server.core.vectors.index import vector_centroids
 
     ch = _RecCH()
     scope = ("o", "n", "documents", "")

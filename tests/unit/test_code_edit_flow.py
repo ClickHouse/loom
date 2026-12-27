@@ -749,7 +749,9 @@ async def test_inconsistent_source_and_indexed_locations_do_not_prove_a_path(gra
     assert result["boundaries"][0]["form"] == "invocation_unverified"
 
 
-@pytest.mark.parametrize("queue", ["dependents_owed", "dependents_pending", "dependents_scans"])
+@pytest.mark.parametrize(
+    "queue", ["dependents_owed", "dependents_pending", "dependents_scans", "dependents_rederive"]
+)
 async def test_pending_repair_at_a_stable_head_withholds_even_a_direct_hop(graph, queue):
     graph.node("start", "    sink()")
     graph.link("start", "sink")
@@ -761,6 +763,7 @@ async def test_pending_repair_at_a_stable_head_withholds_even_a_direct_hop(graph
             "git_head",
             "dependents_pending",
             "dependents_scans",
+            "dependents_rederive",
             "dependents_owed",
         }
         return states

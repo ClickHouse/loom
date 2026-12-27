@@ -134,7 +134,10 @@ def test_the_postgres_term_is_the_same_form() -> None:
 
 @pytest.mark.parametrize("auth", [None, _platform_admin()])
 async def test_the_gate_admits_no_token_to_a_store(auth: AuthInfo | None) -> None:
-    with pytest.raises(PermissionError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        PermissionError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         await authz.check_authorized(auth, Role.VIEWER, org="o", namespace=STORE)
 
 
@@ -239,7 +242,10 @@ async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
 
 
 def test_the_reserved_names_include_the_store_form() -> None:
-    with pytest.raises(ValidationError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        ValidationError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         refuse_unwritable_name(STORE)
     refuse_unwritable_name(NOT_STORES[0])
 
@@ -261,7 +267,10 @@ async def test_restore_refuses_a_store_as_its_target() -> None:
         audit_tail=[],
     )
     restore = NamespaceRestoreInput(org="o", target_namespace=STORE, payload=payload)
-    with pytest.raises(ValidationError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        ValidationError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         await namespace_snapshot.handle_namespace_restore(restore)
 
 
@@ -643,7 +652,10 @@ def test_the_default_namespace_cannot_be_a_store(monkeypatch: pytest.MonkeyPatch
     from server.settings import Settings
 
     monkeypatch.setenv("LOOM_AUTH_REQUIRED", "false")
-    with pytest.raises(SettingsError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        SettingsError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         Settings(default_namespace=STORE, _env_file=None)  # type: ignore[call-arg]
 
 
@@ -703,13 +715,21 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # source of, and its export, which serves no row a mirror stores, the vector copy that
 # leaves a mirror's chunks the vectors its per-item read ranks, the evidence check that
 # reads a mirrored copy's turns as private work, the read notes and run records that keep
-# a mirrored document as a served item and a mirror read with its run, and the helpers
-# themselves. Any other module that reads a name's form reads both forms.
+# a mirrored document as a served item and a mirror read with its run, the content
+# directory's check that a name was created, which looks a name up in the mirror registry
+# only when it has a mirror's form, the decision mining that refuses a mirror's document,
+# read through an access list no decision row carries, the derivation census, whose
+# docstring names that rule of the mining leg, and the helpers themselves. Any other module
+# that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
     "server/auth/audience_label.py",
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
+    # the mirror registry has no index by mirror name, so a creation check looks a name up
+    # there only when it has a mirror's form; every name is looked up in the namespace
+    # registry, a code store's included
+    "server/core/content_directory.py",
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     # an export serves no derived row or decision stored in a mirror, whose access lists it
@@ -762,11 +782,17 @@ _MIRROR_ONLY = {
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency
+    # a mirror's document is not mined: it is read through its own access list, which no
+    # decision row carries; a code store holds code chunks and no document
+    "server/memory/app/decision_extract.py",
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
     "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
+    # its docstring names the helper where it states the rule of a leg that leaves out a
+    # mirror's documents; the module reads no name
+    "server/workers/derivation_census.py",
 }
 
 

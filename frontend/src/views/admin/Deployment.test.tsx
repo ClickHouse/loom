@@ -176,7 +176,8 @@ describe("Deployment", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
-  // Fails if a failure other than an absent op draws the line in place of the error state.
+  // Fails if a failure other than an absent op draws the line in place of the error state,
+  // or the read Retry starts does not draw the page.
   it("shows the error state with Retry for any other failure, and reads again", async () => {
     vi.mocked(deployment.getDeploymentStatus).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
     vi.mocked(deployment.getDeploymentStatus).mockResolvedValueOnce(STATUS);
@@ -185,6 +186,8 @@ describe("Deployment", () => {
     expect(screen.queryByText("Stores and moves are not available on this deployment yet.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    const stores = await screen.findByRole("table", { name: "Stores" });
+    expect(within(stores).getByText("ch.example:8443/loom")).toBeInTheDocument();
     expect(deployment.getDeploymentStatus).toHaveBeenCalledTimes(2);
   });
 

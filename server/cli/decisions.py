@@ -94,10 +94,13 @@ def register_decisions_cli(sub: Any) -> None:
         "longer states and tags a pinned or attested row source-changed instead: pinning or "
         "attesting freezes a row against re-extraction. Dry run by default (still calls the "
         "model); --apply writes. Exits 1 when it could not run on the document (no "
-        "document, a copy of a rolling source, whose copies are derived again within a "
-        "window, a copy of a Slack channel whose members were not told that a model reads "
-        "it, no chunks, no usable model, model calls held for the org, which stops "
-        "the run with nothing more written and nothing retired, an unknown --repo or a "
+        "document, a document of an access mirror, a copy of a rolling source, whose copies "
+        "are derived again within a window, a copy of a Slack channel whose members were not "
+        "told that a model reads it, a label for its decisions that names a namespace or "
+        "cannot be computed, or that cannot be stored or read yet (rollout_incomplete, "
+        "derivation_pending), the document written again while the run read it "
+        "(document_revised), no chunks, no usable model, model calls held for the org, "
+        "which stops the run with nothing more written and nothing retired, an unknown --repo or a "
         "namespace it may not use, --into without --repo or source on another repository's "
         "namespace, a --repo with no remote to tag rows with, the dashboard's repositories "
         "unread, its own rows unreadable, left in another namespace or linked to another "
@@ -123,9 +126,9 @@ def register_decisions_cli(sub: Any) -> None:
         help="With --repo, where the rows go: the repository's trunk code namespace (repo; "
         "the default for a document in a code namespace), or the document's namespace, "
         "tagged with the repository (source; the default otherwise), served before an edit "
-        "to a session whose own namespace is the document's. A repository reader "
-        "who cannot read the document's namespace sees a repo row's decision but is refused "
-        "its source link.",
+        "to a session whose own namespace is the document's. A document outside the trunk "
+        "is mined under repo only when every reader of the trunk reads its namespace; "
+        "otherwise the run exits 1.",
     )
     p_ext.add_argument(
         "--max-per-section",
@@ -231,10 +234,10 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)
         except GitHubError as e:
-            print(f"error: #{args.pr} of {cfg.repo} could not be read: {e}", file=sys.stderr)
+            print(f"error: #{args.pr} of {cfg.remote_repo} could not be read: {e}", file=sys.stderr)
             return 1
         if pr is None:
-            print(f"error: #{args.pr} is not a merged PR of {cfg.repo}", file=sys.stderr)
+            print(f"error: #{args.pr} is not a merged PR of {cfg.remote_repo}", file=sys.stderr)
             return 1
         repo = display_repo(cfg)
         stripped = strip_for_read_back(pr.title, pr.body)
@@ -271,14 +274,17 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
 
 
 def exit_code(report: ExtractReport) -> int:
-    """1 when the run could not go ahead (no document, a copy of a rolling source, no
-    chunks, no usable model, model calls held for the org, which stops the run where it
-    is and retires nothing, an unknown --repo or a namespace it may not use, --into
-    without --repo or source on another repository's namespace, a --repo with no remote
-    to tag rows with, the dashboard's repositories unread, the extractor's rows
-    unreadable, left in another namespace or linked
-    to another repository, or in a dry run without their lineage edge yet, a PR's missing
-    lineage edge not written, no window read),
+    """1 when the run could not go ahead (no document, a document of an access mirror, a
+    copy of a rolling source, a label for its decisions that names a namespace or cannot
+    be computed, or that cannot be stored or read yet (`rollout_incomplete`,
+    `derivation_pending`), the document written again while the run read it
+    (`document_revised`), no chunks, no usable model, model calls held for the org, which
+    stops the run where it is and retires nothing, an unknown --repo or a namespace it may
+    not use, --into without --repo or source on another repository's namespace, a --repo
+    with no remote to tag rows with, the dashboard's repositories unread, the extractor's
+    rows unreadable, left in another namespace or linked to another repository, or in a
+    dry run without their lineage edge yet, a PR's missing lineage edge not written, no
+    window read),
     2 when a write, or a read it needed (a window or its support check the model could not
     answer readably included), was refused or failed (in a dry run too), else 0. A row
     deleted or rewritten since the run read it, or one whose lineage edge was not written

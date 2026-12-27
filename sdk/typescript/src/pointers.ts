@@ -185,6 +185,45 @@ const NOT_SEARCHED_RES = [
 ];
 const CONTINUATION_RE =
   /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
+// Match whole instructions. A second clause can name the bug or the change.
+const WORKFLOW_START =
+  /^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]? )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?/;
+const WORKFLOW_END = /(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$/;
+const WORKFLOW_ONLY = [
+  /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?|pending))|what remains)$/,
+  /^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$/,
+  /^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged|closed|done)$/,
+  /^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?: yet)?|are you (?:done|still working on it))$/,
+  /^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$/,
+  /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
+  /^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$/,
+  /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
+  /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
+  /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+  /^(?:check|show(?: me)?) (?:the )?git status$/,
+  /^(?:commit|push|commit and push) (?:the|my|these|all) changes$/,
+  /^commit(?: (?:the|my|these|all) changes)? and push$/,
+  /^push (?:this|the current) branch$/,
+  /^(?:(?:commit and )?push(?: and|,? then) )?(?:open|create) a (?:draft )?(?:pr|pull request)$/,
+  /^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$/,
+  /^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test suite|suite)$/,
+  /^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step|remaining (?:work|tasks|items|steps))))?$/,
+  /^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks|items|steps))$/,
+  /^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$/,
+  /^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the) (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug|problem|issue)))?$/,
+  /^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$/,
+  /^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that) (?:work|fail|happen))$/,
+  /^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$/,
+  /^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$/,
+  /^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still working on (?:it|this|that))$/,
+];
+
+function workflowOnly(text: string): boolean {
+  if (text.length > 128) return false;
+  const line = text.toLowerCase().replaceAll("’", "'").replace(WORKFLOW_START, "").replace(WORKFLOW_END, "");
+  return WORKFLOW_ONLY.some((pattern) => pattern.test(line));
+}
+
 const UNNAMED_CHANGE_RE = /^what would (?:this change|these changes|it) (?:affect|impact)\b/i;
 const NAME = "`?([A-Za-z_]\\w*(?:(?:::|\\.)[A-Za-z_]\\w*)*)`?";
 const END_NAME = "(?=\\s|[?,;]|:(?!:)|\\.(?:\\s|$)|$)";
@@ -218,7 +257,8 @@ function isSearched(prompt: string): boolean {
   const trimmed = prompt.trim();
   if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/") || trimmed.startsWith(HOST_NOTICE)) return false;
   // searchQuery can strip a second sentence that names the next task.
-  if (CONTINUATION_RE.test(trimmed.replace(/\s+/g, " "))) return false;
+  const whole = trimmed.replace(/\s+/g, " ");
+  if (CONTINUATION_RE.test(whole) || workflowOnly(whole)) return false;
   const asked = searchQuery(trimmed);
   if (NOT_SEARCHED_RES.some((pattern) => pattern.test(asked))) return false;
   const query = searchQuery(prompt).slice(0, QUERY_MAX_CHARS);
@@ -368,7 +408,7 @@ const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 // test-named file.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
 // HTML outside a published documentation tree can be a template or an application page.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,

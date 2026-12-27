@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from loom.file_selection import _WHERE, _ordered_anchors, _parts, _root
+from loom.file_selection import _OTHER_INTENT, _WHERE, _ordered_anchors, _parts, _root
 from loom.pointers import implementation_path
 
 if TYPE_CHECKING:
@@ -23,6 +23,22 @@ class Link:
 
 def _index(position: Any, rows: Sequence[Any]) -> bool:
     return type(position) is int and 0 <= position < len(rows)
+
+
+def _owners(row: _Declaration) -> tuple[str, ...] | None:
+    if row.path.lower().endswith(".java"):
+        # Java joins nested types and methods with dots after the path-derived module.
+        module = row.path[:-5].replace("/", ".") + "::"
+        if not row.qualified.startswith(module):
+            return None
+        names = row.qualified[len(module) :].split(".")
+        if not all(part.replace("$", "_").isidentifier() for part in names):
+            return None
+    else:
+        names = row.qualified.split("::")
+        if len(names) > 1:
+            names = names[1:]
+    return tuple(names[:-1]) if names[-1] == row.name else None
 
 
 def read_links(
@@ -54,7 +70,7 @@ def read_links(
                 return ()
             seen.add((a, j, b, kind))
             caller, target = declarations[i][a], declarations[j][b]
-            if any(d.qualified.rsplit("::", 1)[-1] != d.name for d in (caller, target)):
+            if any(_owners(d) is None for d in (caller, target)):
                 return ()
             if kind == "calls" and caller.kind not in ("method", "function", "fixture"):
                 return ()
@@ -69,10 +85,6 @@ def read_links(
     return tuple(result)
 
 
-_OTHER_INTENT = re.compile(
-    r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
-    re.I,
-)
 _TYPE = re.compile(r"\b(?:inherits?|inheritance|extends?|base (?:class|type)|subclass)\b", re.I)
 _MULTIPLE = re.compile(r"\b(?:trace|both|between|handoff|which (?:source )?files)\b", re.I)
 _COMMON = frozenset(
@@ -131,7 +143,7 @@ def _terms(text: str) -> set[str]:
 
 def _supports(row: _Declaration, words: set[str], required: set[str]) -> bool:
     # Two separate words must point to the same owner or function.
-    for name in (row.name, *row.qualified.split("::")[1:-1]):
+    for name in (row.name, *(_owners(row) or ())):
         hit = {w for w in _parts(name) & words if len(w) >= 4}
         if len(hit) >= 2 and hit & required:
             return True

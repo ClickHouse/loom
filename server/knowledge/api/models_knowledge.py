@@ -171,7 +171,13 @@ from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_entity import RecordState
-from server.memory.api.models_labels import LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
@@ -223,7 +229,8 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name
-    # it. A new document is not stored at a `catalog://` address, a catalogue card's.
+    # it. A new document is not stored at a `catalog://` address, a catalogue card's, or at
+    # an `entity:<kind>/<key>` address, an entity record's.
     source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
     # The secret screen reads it, the title and the description, and the original bytes
@@ -394,7 +401,7 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
+class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     """The fields of knowledge.add, and what the write declares it came from beside what its
     run recorded. Behavior: replaces existing chunks for the same (org, namespace,
     source_uri); old chunks are superseded by listing their ingestion in
@@ -406,7 +413,7 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
+class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -907,7 +914,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # what people and their agents wrote as their own, not what an agent derived or
     # fetched; one that stores no class matches none, though its hits name `imported`.
     # Empty = every class.
-    source_classes: list[str] = Field(default_factory=list, max_length=8)
+    source_classes: list[str] = Field(default_factory=list, max_length=8, examples=[["asserted"]])
     # Only chunks of documents in these formats: an ingested file's `format` (`sql`,
     # `toml`, `markdown`, ...), or '' for every other document, a synced one included
     # whatever `knowledge.inspect` names it (`knowledge.get` returns null for those).
@@ -923,7 +930,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
-    rerank: RerankName = ""
+    rerank: RerankName = Field(default="", examples=["none"])
     # Rank this request by the exact scan of every namespace, whatever its method:
     # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False
@@ -1068,8 +1075,10 @@ class VectorIndexSkip(BaseModel):
     # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
     # minutes), `cold` (a ClickHouse replica has not loaded the index since it started
     # or dropped it from its cache, or a read of the index passed
-    # vector_index_read_timeout_ms) or `failed` (a read of the index, the clusters or the
-    # copy failed or came back short, or a read of the clusters or the copy timed out).
+    # vector_index_read_timeout_ms), `failed` (a read of the index, the clusters or the
+    # copy failed or came back short, or a read of the clusters or the copy timed out) or
+    # `below_min_size` (the namespace follows the class default, `hnsw`, and holds fewer
+    # chunks than knowledge_vector_index_min_chunks, so no index is built for it).
     reason: str
 
 
@@ -1131,8 +1140,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified`, `cold` or `failed`. A namespace scanned in place of its
-    # copy read is named too, `failed` when that read failed. Empty when there is none.
+    # `requested`, `unverified`, `cold`, `failed` or `below_min_size`. A namespace
+    # scanned in place of its copy read is named too, `failed` when that read failed.
+    # Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -1326,7 +1336,7 @@ class _KnowledgeBulkEntry(LabelFields):
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
+class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1360,7 +1370,7 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
     replace: bool = False
 
 
-class _KnowledgeBulkEntryResult(BaseModel):
+class _KnowledgeBulkEntryResult(PerItemRow):
     source_uri: str
     doc_id: str
     chunks_created: int
@@ -1387,7 +1397,9 @@ class _KnowledgeEntryRefusal(BaseModel):
     message: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(LabelReply):
+class _KnowledgeBulkEntryOutcome(LabelReply, PerItemRow):
+    # Its `withheld` and `withheld_from_readers` are set only for an entry held as a draft,
+    # which has no `written` row; a written entry answers them on its `written` row.
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
     # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
@@ -1444,9 +1456,9 @@ class DocumentChecksHeld(BaseModel):
     content_sha256: str = ""
 
 
-class KnowledgeBulkAddOutput(AudienceEcho):
-    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
-    # chunk count.
+class KnowledgeBulkAddOutput(AudienceEcho, PerItemApplied):
+    # One result per entry written, in input order: its `source_uri`, new `doc_id`, chunk
+    # count and, for an entry drawn from per-item reads, how it was stored.
     written: list[_KnowledgeBulkEntryResult]
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.
@@ -1575,11 +1587,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`,
     # `since`, `history_coverage`) and what says which span the answer holds and how it
     # continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-    # `set_changed`, and with `fresh` `fresh` and `fresh_unavailable`), the answer's
-    # `audience`, and with `links` the graph and how it was read (`applied`,
-    # `ignored_args`, `namespaces_unread_count`): a read with `links` that names
-    # `source_uri` alone reads the graph alone, and any other names read the document. An
-    # unknown name is refused (reason `unknown_field`). Unset = every field.
+    # `set_changed`, and with `fresh` `fresh` and `fresh_unavailable`), the `label` key of
+    # a labelled document, the answer's `audience`, and with `links` the graph and how it
+    # was read (`applied`, `ignored_args`, `namespaces_unread_count`): a read with `links`
+    # that names `source_uri` alone reads the graph alone, and any other names read the
+    # document. An unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, and on an entity address run
     # the live operation its kind binds, answered in `fresh` or `fresh_unavailable` and
@@ -2094,7 +2106,8 @@ class DocumentAnswer(FetchEvidence):
     # unknown.
     evidence_class: str | None = None
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
-    # without, and the removals that lapsed. Absent for an unlabelled document.
+    # without, and the removals that lapsed. Absent for an unlabelled document. A
+    # projection keeps it whatever `fields` names (`read_projection.FETCH_ALWAYS`).
     label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
@@ -3131,7 +3144,8 @@ class KnowledgeIngestInput(BaseModel):
     upload_id: str = ""
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision. A new document is not stored at a
-    # `catalog://` address, a catalogue card's.
+    # `catalog://` address, a catalogue card's, or at an `entity:<kind>/<key>` address, an
+    # entity record's.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the

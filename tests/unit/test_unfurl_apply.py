@@ -426,13 +426,21 @@ def test_a_cancelled_write_gives_back_its_reservation_less_the_time_it_waited(
 def test_a_put_batch_entry_whose_timeout_passes_the_deadline_is_deferred(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when an entry with a link to fetch starts its fetches with less than its
+    timeout left before the batch's deadline, or when an entry with nothing to fetch takes
+    the deadline: the batch's first fetch starts it."""
     asked = _fake_fetch(monkeypatch, lambda _u: _text("x"))
     with pytest.raises(app.UnfurlDeferred):
-        _apply(_cfg(timeout_s=5), "https://docs.example.com/a", deadline=monotonic() + 2)
-    # An entry with nothing to fetch costs no time.
-    u = _apply(_cfg(timeout_s=5), "https://other.example.com/a", deadline=monotonic() + 2)
+        _apply(_cfg(timeout_s=5), "https://docs.example.com/a", deadline=lambda: monotonic() + 2)
+    taken: list[float] = []
+
+    def deadline() -> float:
+        taken.append(monotonic())
+        return monotonic() + 2
+
+    u = _apply(_cfg(timeout_s=5), "https://other.example.com/a", deadline=deadline)
     assert dict(u.counts) == {"not_allowlisted": 1}
-    assert asked == []
+    assert (asked, taken) == ([], [])
 
 
 def test_a_fetch_not_done_by_the_timeout_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:

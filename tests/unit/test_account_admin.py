@@ -1170,7 +1170,11 @@ def test_delegation_is_not_turned_on_over_consents_given_before(
     consents["acme/triage"] = ["c1"]
     held = dict(world["bots"]["triage"])
     again = _consented_bot(["support=writer"])
-    how = "create it in org 'acme' without delegation, disable it" if moved else "disable it"
+    how = (
+        "create it in org 'acme' without delegation or public_client, disable it"
+        if moved
+        else "disable it"
+    )
     with pytest.raises(ValueError, match=f"in org 'acme' are not all revoked: {how}, which"):
         _create(again, replace=True)
     assert world["bots"]["triage"] == held
@@ -1192,6 +1196,133 @@ def test_a_grants_only_bot_cannot_read_as_a_person() -> None:
             delegation="consented",
             redirect_uris=["https://helpdesk.example.com/loom/callback"],
         )
+
+
+_CLIENT_URL = "https://notes.example.com/oauth/client.json"
+
+
+def _public_client(name: str = "notes", *, org: str = "acme", **kw: Any) -> machines.Machine:
+    given: dict[str, Any] = {"public_client": True, "client_id_url": _CLIENT_URL}
+    given |= {"namespace_roles": ["triage=writer"], **kw}
+    return account_admin.bot_from(name=name, org=org, **given)
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        ({"public_client": False}, "a client ID URL names a public client"),
+        ({"client_id_url": ""}, "needs the https URL of its metadata document"),
+        ({"client_id_url": "https://notes.example.com/"}, "client_id_url: a client ID URL"),
+        ({"client_id_url": "https://notes.example.com/c.json?v=1"}, "client_id_url:"),
+        ({"public_key_pem": _KEY}, "holds no key and no trust"),
+        (
+            {"issuer": "https://ci.example", "audience": "loom", "claims": ["repo=acme/x"]},
+            "holds no key and no trust",
+        ),
+        ({"platform_admin": True, "namespace_roles": []}, "holds no key and no trust"),
+        ({"grants_only": True}, "grants-only bot reads no content"),
+        ({"audience_groups": ["group:eng"]}, "which a public client does not have"),
+    ],
+)
+def test_a_public_client_names_its_url_and_holds_nothing_else(
+    given: dict[str, Any], said: str
+) -> None:
+    with pytest.raises(ValueError, match=said):
+        _public_client(**given)
+
+
+def test_a_public_client_holds_no_key() -> None:
+    bot = _public_client()
+    assert (bot["public_client"], bot["client_id_url"], bot["public_keys"]) == (
+        True,
+        _CLIENT_URL,
+        "",
+    )
+
+
+@pytest.fixture
+def documents(world, monkeypatch) -> list[str]:
+    """Each client ID URL a create resolved, every one fetched and verified; the active
+    public clients of the world's bots read as `machines.by_client_id_url` reads them."""
+    from server.auth import client_metadata
+
+    asked: list[str] = []
+
+    async def resolve(url: str, *, issuer: str) -> Any:
+        asked.append(url)
+        return None
+
+    async def by_client_id_url(org: str, url: str) -> machines.Machine | None:
+        held = [
+            b
+            for b in world["bots"].values()
+            if (b["org"], b["client_id_url"]) == (org, url) and b["active"] and b["public_client"]
+        ]
+        return held[0] if len(held) == 1 else None
+
+    monkeypatch.setattr(client_metadata, "resolve", resolve)
+    monkeypatch.setattr(machines, "by_client_id_url", by_client_id_url)
+    return asked
+
+
+def test_a_public_client_is_saved_once_its_document_is_verified(world, documents) -> None:
+    _create(_public_client())
+    assert documents == [_CLIENT_URL]
+    saved = world["bots"]["notes"]
+    assert (saved["public_client"], saved["client_id_url"]) == (True, _CLIENT_URL)
+
+
+def test_a_refused_document_saves_no_public_client(world, documents, monkeypatch) -> None:
+    from server.auth import client_metadata
+
+    async def refused(url: str, *, issuer: str) -> Any:
+        raise client_metadata.ClientMetadataRefused("host_not_public", "resolves to 10.0.0.5")
+
+    monkeypatch.setattr(client_metadata, "resolve", refused)
+    with pytest.raises(client_metadata.ClientMetadataRefused):
+        _create(_public_client())
+    assert world["bots"] == {} and world["audited"] == []
+
+
+def test_one_bot_of_an_org_registers_a_client_id_url(world, documents) -> None:
+    """Fails when two bots of one org hold the same URL: a person signing in through the
+    client could not be told which of them reads as them. Another org's registration of
+    the URL is neither refused nor named."""
+    from server.auth import client_metadata
+
+    _create(_public_client("notes"))
+    with pytest.raises(client_metadata.ClientIdUrlTaken, match="bot notes of this org") as e:
+        _create(_public_client("notes2"))
+    assert e.value.status_code == 409 and "notes2" not in world["bots"]
+    world["bots"]["notes"]["org"] = "globex"  # the same URL in another org
+    _create(_public_client("notes3"))
+    assert world["bots"]["notes3"]["client_id_url"] == _CLIENT_URL
+    # A replace of the bot that holds the URL is no second registration.
+    _create(_public_client("notes3"), replace=True)
+
+
+@pytest.mark.parametrize("again", ["moved", "consented", "plain"])
+def test_a_public_client_keeps_its_consents_only_in_place(
+    world, consents, documents, again: str
+) -> None:
+    """Fails when only a delegating bot's consents are checked on a save: a public client
+    moved to another org, or replaced by a bot that reads as people another way or not at
+    all, leaves the consents people approved in force, and they read as those people again
+    once the bot is a public client of that org again."""
+    world["namespaces"].add("support")
+    _create(_public_client("triage"))
+    consents["acme/triage"] = ["c1"]
+    held = dict(world["bots"]["triage"])
+    saved = {
+        "moved": _public_client("triage", org="globex", namespace_roles=["support=writer"]),
+        "consented": _consented_bot(["triage=writer"]),
+        "plain": _bot(["triage=writer"]),
+    }[again]
+    with pytest.raises(ValueError, match="in org 'acme' are not all revoked: disable it"):
+        _create(saved, replace=True, clear_flags=again != "moved")
+    assert world["bots"]["triage"] == held
+    _create(_public_client("triage", namespace_roles=["triage=viewer"]), replace=True)
+    assert consents == {"acme/triage": ["c1"]}
 
 
 def test_adopting_waits_for_sso_to_be_on(world, monkeypatch) -> None:
@@ -1833,6 +1964,88 @@ def test_a_link_leaves_the_grants_of_the_principal_a_stored_address_spells(
     assert [(a["was"], a["carried_revoked"], a["elsewhere"]) for a in audited] == [
         (stored, ["docs", "team"], True)
     ]
+
+
+def _applied(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Lets `link_account` run over the `_link_over` directory with every claim free;
+    answers the list its grant rows are written to."""
+    from server.auth import grant_claims, identity_index
+    from server.core import leases
+    from server.identity.store import grants as grants_store
+
+    wrote: list[dict[str, Any]] = []
+
+    @contextlib.asynccontextmanager
+    async def claimed(*_a: Any, **_k: Any) -> Any:
+        yield True
+
+    async def insert_rows(rows: list[dict[str, Any]]) -> None:
+        wrote.extend(rows)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(account_admin, "account_change", claimed)
+    monkeypatch.setattr(leases, "holding", claimed)
+    monkeypatch.setattr(grant_claims, "grant_change", claimed)
+    monkeypatch.setattr(grants_store, "insert_rows", insert_rows)
+    monkeypatch.setattr(account_admin.sso_links, "link", nothing)
+    monkeypatch.setattr(account_admin.sso_links, "unlink", nothing)
+    monkeypatch.setattr(identity_index, "account_added", nothing)
+    monkeypatch.setattr(identity_index, "account_gone", nothing)
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    return wrote
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_link_away_from_the_address_public_reads_no_row_under_it(
+    monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    """A stored address `public` is one an account took before the name was reserved,
+    and a row under `public` is the public principal's. The link takes the account
+    whatever rows that principal holds, live, requested or ended, and carries none to
+    the owner."""
+    row = {"org": "acme", "namespace": "lee", "owner_email": "lee", "contact_email": "public"}
+    row |= {"active": True, "password_hash": "h", "updated_at": datetime(2026, 1, 1)}
+    ended = _grant_row("wiki", "public") | {"revoked_at": datetime(2026, 1, 1)}
+    held = [_grant_row("team", "public"), _grant_row("docs", "public", "pending"), ended]
+    _link_over(monkeypatch, row, held, linked=linked)
+    plan = asyncio.run(account_admin.link_plan("lee@corp.io", "acme", "lee"))
+    assert (plan["was"], plan["revoked"], plan["elsewhere"]) == ("public", [], False)
+
+    wrote = _applied(monkeypatch)
+    answer = asyncio.run(account_admin.link_account("lee@corp.io", "acme", "lee", by="op"))
+    assert answer == ("public", [], False)
+    assert wrote == []
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_a_link_carries_no_row_to_an_account_stored_under_public(
+    monkeypatch: pytest.MonkeyPatch, elsewhere: bool
+) -> None:
+    """An account stored under the handle `public` holds no row under it: a row there is
+    the public principal's. The link writes none under `public`, whether the old
+    address's rows were the account's or name another account."""
+
+    async def _held(org: str, namespace: str, email: str) -> bool:
+        return elsewhere
+
+    row = {"org": "acme", "namespace": "lee", "owner_email": "public"}
+    row |= {"contact_email": "lee@home.io", "active": True, "password_hash": "h"}
+    row |= {"updated_at": datetime(2026, 1, 1)}
+    ended = _grant_row("team", "lee@home.io") | {"revoked_at": datetime(2026, 1, 1)}
+    _link_over(monkeypatch, row, [ended])
+    monkeypatch.setattr(account_admin, "_verified_elsewhere", _held)
+    plan = asyncio.run(account_admin.link_plan("lee@corp.io", "acme", "lee"))
+    assert (plan["was"], plan["revoked"], plan["elsewhere"]) == ("lee@home.io", [], elsewhere)
+
+    wrote = _applied(monkeypatch)
+    answer = asyncio.run(account_admin.link_account("lee@corp.io", "acme", "lee", by="op"))
+    assert answer == ("lee@home.io", [], elsewhere)
+    assert wrote == []
 
 
 _ELSEWHERE = "names another account or another principal: its grants stay theirs"

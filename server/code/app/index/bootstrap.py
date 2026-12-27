@@ -43,6 +43,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, se
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed, token_refusal
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
+    DEPENDENTS_REDERIVE_KEY,
     DEPENDENTS_SCANS_KEY,
     REMOTE_KEY,
     SANDBOX_REQUIRED_REFUSAL,
@@ -847,8 +848,9 @@ async def _drain_slice_bindings(
     denylist: Any,
     stop_after: float | None,
 ) -> None:
-    """Until the last slice writes git_head, the regular drain cannot run.
-    Free space before source rounds can exhaust the pass deadline."""
+    """Until the last slice writes git_head, the pass's drain leg skips this entry, so each
+    slice moves its saved lookups and lap on first, before its source rounds can spend the
+    pass deadline."""
     from server.code.app.index import gitrepo
     from server.code.app.index.dependents import drain_staged
     from server.code.app.index.ingest import ingest_file
@@ -856,8 +858,11 @@ async def _drain_slice_bindings(
     if not settings.code_ingest_dependents_enabled:
         return
     with own_write_reads():
-        if await repo.get_state(cfg.org, cfg.namespace, DEPENDENTS_SCANS_KEY) in ("", "0"):
-            return
+        counts = await repo.get_states(
+            cfg.org, cfg.namespace, [DEPENDENTS_SCANS_KEY, DEPENDENTS_REDERIVE_KEY]
+        )
+    if all(value in ("", "0") for value in counts.values()):
+        return
 
     async def rules() -> Any:
         return denylist

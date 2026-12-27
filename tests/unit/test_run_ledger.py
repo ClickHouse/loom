@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.tasks.api.models_run import (
+    CheckIn,
     RunBeginInput,
     RunCode,
     RunCommit,
@@ -281,6 +282,67 @@ def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
         )
     )
     return _stored_metadata(fake)
+
+
+def test_a_close_stores_its_texts_with_their_line_and_answers_how(env, monkeypatch) -> None:
+    """The run row a close writes holds `final_response` with the line of the write
+    (`labels.line_label` over `run.complete`), settled before any write, and its checks'
+    texts the write's own line; a later close that sends no text leaves the row's line."""
+    from server.memory.app import blacklist_guard, labels
+    from server.memory.app.labels import NO_LINE, Line
+
+    fake, _, h = env
+    ops: list[str] = []
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> Any:
+        return op
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE) -> Line:
+        ops.append(ctx)
+        return Line(9, "ana@x.io", None)
+
+    async def no_match(**kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(labels, "line_label", line_label)
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    fake.one.append(_run_row())
+    check = CheckIn(name="pytest", result="fail", summary="1 failed")
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                final_response="done",
+                checks=[check],
+            )
+        )
+    )
+    row = [r for t, rows in fake.inserted if t == "loom.agent_runs" for r in rows][-1]
+    assert (row["final_response"], row["item_set_id"], row["kept_person"]) == (
+        "done",
+        9,
+        "ana@x.io",
+    )
+    (checked,) = [r for t, rows in fake.inserted if t == "loom.run_checks" for r in rows]
+    assert (checked["summary"], checked["item_set_id"], checked["kept_person"]) == (
+        "1 failed",
+        9,
+        "ana@x.io",
+    )
+    assert ops == ["run.complete", "run.complete"] and out.withheld is None
+    closed = _run_row(status="completed", completed_at=T0, item_set_id=7, kept_person="b@x.io")
+    fake.one.append(closed)
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+        )
+    )
+    row = [r for t, rows in fake.inserted if t == "loom.agent_runs" for r in rows][-1]
+    assert (row["item_set_id"], row["kept_person"]) == (7, "b@x.io") and len(ops) == 2
 
 
 def test_a_close_records_the_retain_mode_it_applied(env, monkeypatch) -> None:
@@ -1413,6 +1475,54 @@ def test_next_hint_only_under_a_run() -> None:
     assert run_next_hint(None) == "" and run_next_hint("-") == "" and run_next_hint("") == ""
     hint = run_next_hint("r9")
     assert hint.startswith("run_id=r9") and "run.complete" in hint and "memories_used" in hint
+
+
+def test_a_close_goes_on_past_a_procedure_whose_run_is_refused(env, monkeypatch) -> None:
+    """`run.complete` records its run of each procedure through `procedure.record_run`
+    and goes on where that call refuses a row: the close answers, counts the runs that
+    landed and applies the credits it applies otherwise. Fails when one procedure's
+    refusal ends the close or is counted as a recorded run."""
+    from server.core.errors import ValidationError as Refused
+
+    fake, _events, h = env
+    recorded: list[str] = []
+
+    async def _record(inp: Any) -> Any:
+        if inp.memory_key == "proc:held":
+            raise Refused(
+                "the stored procedure cannot be read",
+                reason="procedure_unreadable",
+                fields=["ledger_folded_through"],
+            )
+        recorded.append(inp.memory_key)
+        return type("Out", (), {"memory_key": inp.memory_key, "version": 0, "run_stats": {}})()
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_record_run", _record)
+    used = {"memory_type": "procedural", "agent": "ops-bot", "user_id": "-", "session_id": "-"}
+    fake.one.append(_run_row())
+    fake.all.append(
+        [
+            {"mid": "id-h", "memory_key": "proc:held"} | used,
+            {"mid": "id-p", "memory_key": "proc:deploy"} | used,
+        ]
+    )
+    fake.all.append([])
+    fake.one.append({"n": 0})
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                final_response="rollback",
+                confidence=0.4,
+                memories_used=["proc:held", "proc:deploy"],
+            )
+        )
+    )
+    assert (out.procedure_runs_recorded, recorded) == (1, ["proc:deploy"])
+    assert out.used_applied == 2 and out.harm_applied == 2
 
 
 def test_procedural_memories_used_land_a_procedure_run(env, monkeypatch) -> None:
