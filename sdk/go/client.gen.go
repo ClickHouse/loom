@@ -4100,6 +4100,9 @@ type LiveSpecDiff = wire.LiveSpecDiff
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
 
+// LostParent is a model used by Loom operations.
+type LostParent = wire.LostParent
+
 // LowConfidenceSpan is a model used by Loom operations.
 type LowConfidenceSpan = wire.LowConfidenceSpan
 
@@ -5102,6 +5105,9 @@ type NamespaceMarkSeenInput = wire.NamespaceMarkSeenInput
 // NamespaceMarkSeenOutput is the response from namespace.mark_seen.
 type NamespaceMarkSeenOutput = wire.NamespaceMarkSeenOutput
 
+// NamespaceName is a model used by Loom operations.
+type NamespaceName = wire.NamespaceName
+
 // NamespaceOntologyVerbsInput is the request to namespace.ontology_verbs.
 type NamespaceOntologyVerbsInput = wire.NamespaceOntologyVerbsInput
 
@@ -5155,6 +5161,9 @@ type NamespaceRollbackInput = wire.NamespaceRollbackInput
 
 // NamespaceRollbackOutput is the response from namespace.rollback.
 type NamespaceRollbackOutput = wire.NamespaceRollbackOutput
+
+// NamespaceSample is a model used by Loom operations.
+type NamespaceSample = wire.NamespaceSample
 
 // NamespaceSearchCategoriesInput is the request to namespace.search_categories.
 type NamespaceSearchCategoriesInput = wire.NamespaceSearchCategoriesInput
@@ -5375,8 +5384,17 @@ type OrgAdminRemoveInput = wire.OrgAdminRemoveInput
 // OrgAdminRemoveOutput is the response from org.admin.remove.
 type OrgAdminRemoveOutput = wire.OrgAdminRemoveOutput
 
+// OrgApplyOntologyInput is the request to org.apply_ontology.
+type OrgApplyOntologyInput = wire.OrgApplyOntologyInput
+
+// OrgApplyOntologyOutput is the response from org.apply_ontology.
+type OrgApplyOntologyOutput = wire.OrgApplyOntologyOutput
+
 // OrgBudget is a model used by Loom operations.
 type OrgBudget = wire.OrgBudget
+
+// OrgChange is a model used by Loom operations.
+type OrgChange = wire.OrgChange
 
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed = wire.OrgClaimed
@@ -5420,6 +5438,12 @@ type OrgDomainVerifyInput = wire.OrgDomainVerifyInput
 // OrgDomainVerifyOutput is the response from org.domain.verify.
 type OrgDomainVerifyOutput = wire.OrgDomainVerifyOutput
 
+// OrgExportOntologyInput is the request to org.export_ontology.
+type OrgExportOntologyInput = wire.OrgExportOntologyInput
+
+// OrgExportOntologyOutput is the response from org.export_ontology.
+type OrgExportOntologyOutput = wire.OrgExportOntologyOutput
+
 // OrgGetInput is the request to org.get.
 type OrgGetInput = wire.OrgGetInput
 
@@ -5462,6 +5486,12 @@ type OrgIssuersSetOutput = wire.OrgIssuersSetOutput
 // OrgListInput is the request to org.list.
 type OrgListInput = wire.OrgListInput
 
+// OrgListOntologyInput is the request to org.list_ontology.
+type OrgListOntologyInput = wire.OrgListOntologyInput
+
+// OrgListOntologyOutput is the response from org.list_ontology.
+type OrgListOntologyOutput = wire.OrgListOntologyOutput
+
 // OrgListOutput is the response from org.list.
 type OrgListOutput = wire.OrgListOutput
 
@@ -5473,6 +5503,24 @@ type OrgModelCallsInput = wire.OrgModelCallsInput
 
 // OrgModelCallsOutput is the response from org.model_calls.
 type OrgModelCallsOutput = wire.OrgModelCallsOutput
+
+// OrgOntologyEntry is a model used by Loom operations.
+type OrgOntologyEntry = wire.OrgOntologyEntry
+
+// OrgPlanOntologyInput is the request to org.plan_ontology.
+type OrgPlanOntologyInput = wire.OrgPlanOntologyInput
+
+// OrgPlanOntologyOutput is the response from org.plan_ontology.
+type OrgPlanOntologyOutput = wire.OrgPlanOntologyOutput
+
+// OrgPlanRow is a model used by Loom operations.
+type OrgPlanRow = wire.OrgPlanRow
+
+// OrgRegisterOntologyInput is the request to org.register_ontology.
+type OrgRegisterOntologyInput = wire.OrgRegisterOntologyInput
+
+// OrgRegisterOntologyOutput is the response from org.register_ontology.
+type OrgRegisterOntologyOutput = wire.OrgRegisterOntologyOutput
 
 // OrgRetentionInput is the request to org.retention.
 type OrgRetentionInput = wire.OrgRetentionInput
@@ -5497,6 +5545,12 @@ type OrgSetIdentitySourceInput = wire.OrgSetIdentitySourceInput
 
 // OrgSetIdentitySourceOutput is the response from org.set_identity_source.
 type OrgSetIdentitySourceOutput = wire.OrgSetIdentitySourceOutput
+
+// OrgSetInheritedOntologyInput is the request to org.set_inherited_ontology.
+type OrgSetInheritedOntologyInput = wire.OrgSetInheritedOntologyInput
+
+// OrgSetInheritedOntologyOutput is the response from org.set_inherited_ontology.
+type OrgSetInheritedOntologyOutput = wire.OrgSetInheritedOntologyOutput
 
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
@@ -5960,6 +6014,9 @@ type ProposalSource = wire.ProposalSource
 // ProposedBoard is a model used by Loom operations.
 type ProposedBoard = wire.ProposedBoard
 
+// ProposedRevisionOut is a model used by Loom operations.
+type ProposedRevisionOut = wire.ProposedRevisionOut
+
 // ProtectedCounts is a model used by Loom operations.
 type ProtectedCounts = wire.ProtectedCounts
 
@@ -6097,6 +6154,9 @@ type Ratio = wire.Ratio
 
 // ReResolved is a model used by Loom operations.
 type ReResolved = wire.ReResolved
+
+// Reach is a model used by Loom operations.
+type Reach = wire.Reach
 
 // ReadTotals is a model used by Loom operations.
 type ReadTotals = wire.ReadTotals
@@ -6262,6 +6322,12 @@ type ReviewEntry = wire.ReviewEntry
 
 // ReviewedProposal is a model used by Loom operations.
 type ReviewedProposal = wire.ReviewedProposal
+
+// RevisionChange is a model used by Loom operations.
+type RevisionChange = wire.RevisionChange
+
+// RevisionSource is a model used by Loom operations.
+type RevisionSource = wire.RevisionSource
 
 // RevisionView is a model used by Loom operations.
 type RevisionView = wire.RevisionView
@@ -6653,6 +6719,9 @@ type SettledNote = wire.SettledNote
 // SettledRow is a model used by Loom operations.
 type SettledRow = wire.SettledRow
 
+// ShadowedSpelling is a model used by Loom operations.
+type ShadowedSpelling = wire.ShadowedSpelling
+
 // Silent is a model used by Loom operations.
 type Silent = wire.Silent
 
@@ -6778,6 +6847,12 @@ type SnapshotAuditRow = wire.SnapshotAuditRow
 
 // SnapshotGrantRow is a model used by Loom operations.
 type SnapshotGrantRow = wire.SnapshotGrantRow
+
+// SnapshotItem is a model used by Loom operations.
+type SnapshotItem = wire.SnapshotItem
+
+// SnapshotLabelledRow is a model used by Loom operations.
+type SnapshotLabelledRow = wire.SnapshotLabelledRow
 
 // SnapshotMemoryRow is a model used by Loom operations.
 type SnapshotMemoryRow = wire.SnapshotMemoryRow
@@ -14625,6 +14700,16 @@ func (s OrgService) AdminRemove(ctx context.Context, subject string, opts ...Opt
 	return callOperation[OrgAdminRemoveOutput](s.client, ctx, "org.admin.remove", in)
 }
 
+// ApplyOntology calls org.apply_ontology.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ApplyOntology(ctx context.Context, opts ...Option[OrgApplyOntologyInput]) (*OrgApplyOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgApplyOntologyOutput](s.client, ctx, "org.apply_ontology", in)
+}
+
 // Create calls org.create.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgCreateInput]) (*OrgCreateOutput, error) {
@@ -14684,6 +14769,16 @@ func (s OrgService) DomainVerify(ctx context.Context, domain string, opts ...Opt
 	return callOperation[OrgDomainVerifyOutput](s.client, ctx, "org.domain.verify", in)
 }
 
+// ExportOntology calls org.export_ontology.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ExportOntology(ctx context.Context, opts ...Option[OrgExportOntologyInput]) (*OrgExportOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgExportOntologyOutput](s.client, ctx, "org.export_ontology", in)
+}
+
 // Get calls org.get.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetInput]) (*OrgGetOutput, error) {
@@ -14741,6 +14836,16 @@ func (s OrgService) List(ctx context.Context, opts ...Option[OrgListInput]) (*Or
 	return callOperation[OrgListOutput](s.client, ctx, "org.list", in)
 }
 
+// ListOntology calls org.list_ontology.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ListOntology(ctx context.Context, opts ...Option[OrgListOntologyInput]) (*OrgListOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgListOntologyOutput](s.client, ctx, "org.list_ontology", in)
+}
+
 // ModelCalls calls org.model_calls.
 // Use WithInput to supply additional request fields.
 func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCallsInput]) (*OrgModelCallsOutput, error) {
@@ -14749,6 +14854,24 @@ func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCalls
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OrgModelCallsOutput](s.client, ctx, "org.model_calls", in)
+}
+
+// PlanOntology calls org.plan_ontology.
+// Use WithInput to supply additional request fields.
+func (s OrgService) PlanOntology(ctx context.Context, opts ...Option[OrgPlanOntologyInput]) (*OrgPlanOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgPlanOntologyOutput](s.client, ctx, "org.plan_ontology", in)
+}
+
+// RegisterOntology calls org.register_ontology.
+func (s OrgService) RegisterOntology(ctx context.Context, in OrgRegisterOntologyInput) (*OrgRegisterOntologyOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgRegisterOntologyOutput](s.client, ctx, "org.register_ontology", in)
 }
 
 // Retention calls org.retention.
@@ -14792,6 +14915,14 @@ func (s OrgService) SetIdentitySource(ctx context.Context, opts ...Option[OrgSet
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OrgSetIdentitySourceOutput](s.client, ctx, "org.set_identity_source", in)
+}
+
+// SetInheritedOntology calls org.set_inherited_ontology.
+func (s OrgService) SetInheritedOntology(ctx context.Context, in OrgSetInheritedOntologyInput) (*OrgSetInheritedOntologyOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSetInheritedOntologyOutput](s.client, ctx, "org.set_inherited_ontology", in)
 }
 
 // SetModelCalls calls org.set_model_calls.
@@ -16936,23 +17067,29 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.retry":          {idempotent: true, readOnly: false, replays: true},
 	"org.admin.add":                          {idempotent: true, readOnly: false, replays: true},
 	"org.admin.remove":                       {idempotent: true, readOnly: false, replays: true},
+	"org.apply_ontology":                     {idempotent: true, readOnly: false, replays: true},
 	"org.create":                             {idempotent: true, readOnly: false, replays: false},
 	"org.delete":                             {idempotent: true, readOnly: false, replays: false},
 	"org.domain.add":                         {idempotent: true, readOnly: false, replays: true},
 	"org.domain.list":                        {idempotent: true, readOnly: false, replays: true},
 	"org.domain.remove":                      {idempotent: true, readOnly: false, replays: true},
 	"org.domain.verify":                      {idempotent: true, readOnly: false, replays: true},
+	"org.export_ontology":                    {idempotent: true, readOnly: false, replays: true},
 	"org.get":                                {idempotent: true, readOnly: false, replays: true},
 	"org.identity_source":                    {idempotent: true, readOnly: false, replays: true},
 	"org.issuers.delete":                     {idempotent: true, readOnly: false, replays: true},
 	"org.issuers.get":                        {idempotent: true, readOnly: false, replays: true},
 	"org.issuers.set":                        {idempotent: true, readOnly: false, replays: true},
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
+	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
+	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
+	"org.register_ontology":                  {idempotent: true, readOnly: false, replays: true},
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
 	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},
 	"org.scim.revoke":                        {idempotent: true, readOnly: false, replays: true},
 	"org.set_identity_source":                {idempotent: true, readOnly: false, replays: true},
+	"org.set_inherited_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"org.set_model_calls":                    {idempotent: true, readOnly: false, replays: true},
 	"org.set_retention":                      {idempotent: true, readOnly: false, replays: true},
 	"org.sso.delete":                         {idempotent: true, readOnly: false, replays: true},
@@ -17189,7 +17326,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}, {"include_per_item", ""}, {"limit", ""}, {"reply_chars", ""}, {"sql", ""}},
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
-	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
+	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_inherited_sha256", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
+	"namespace.set_inherited_ontology":       {{"if_match_inherited_sha256", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"counts", ""}, {"files_source", ""}, {"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"profile", ""}, {"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
@@ -17338,6 +17476,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"curator.status":                         {{"audience", "audience"}},
 	"decision.outcome":                       {{"audience", "audience"}},
 	"decision.pr_block":                      {{"reply_offset", ""}, {"audience", "audience"}},
+	"decision.review":                        {{"audience", "audience"}},
 	"decision.review_queue":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"delegation.list":                        {{"reply_offset", ""}, {"bot", ""}, {"cursor", ""}, {"limit", ""}, {"person", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"scope", ""}},
 	"entity.decide":                          {{"audience", "audience"}},
@@ -17475,7 +17614,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.ontology_verbs":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.plan_ontology":                {{"audience", "audience"}},
 	"namespace.search_categories":            {{"reply_offset", ""}, {"audience", "audience"}},
-	"namespace.set_inherited_ontology":       {{"audience", "audience"}},
 	"namespace.snapshot":                     {{"audience", "audience"}},
 	"namespace.summary":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.taxonomy":                     {{"reply_offset", ""}, {"audience", "audience"}},
@@ -17484,7 +17622,13 @@ var appliedFieldOperations = map[string][]appliedField{
 	"observe.record":                         {{"audience", "audience"}},
 	"ops.incidents":                          {{"reply_offset", ""}},
 	"ops.projection_failures.list":           {{"audience", "audience"}},
+	"org.apply_ontology":                     {{"audience", "audience"}},
+	"org.export_ontology":                    {{"reply_offset", ""}, {"audience", "audience"}},
+	"org.list_ontology":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"org.model_calls":                        {{"audience", "audience"}},
+	"org.plan_ontology":                      {{"audience", "audience"}},
+	"org.register_ontology":                  {{"audience", "audience"}},
+	"org.set_inherited_ontology":             {{"audience", "audience"}},
 	"org.set_model_calls":                    {{"audience", "audience"}},
 	"policy.check":                           {{"reply_offset", ""}},
 	"policy.decisions":                       {{"reply_offset", ""}},

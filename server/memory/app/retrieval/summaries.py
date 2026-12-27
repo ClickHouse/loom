@@ -34,9 +34,10 @@ _SUMMARY_EXCERPT_CHARS = 1200  # not a setting: wire bound on a hit's excerpt
 # Extra candidates leave room for source-state exclusions and duplicate sessions.
 # Deduplication in Python keeps LIMIT BY out of the codes-first vector shortlist.
 _SESSION_SUMMARY_OVERFETCH = 4
-# A pack leaves out a digest for any one memory it would not serve, so its shortlist is this
-# many times as long; the sources of the further digests are read only when it is left short.
-_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one pack's digests
+# A pack leaves out a digest for any one memory it would not serve, and a label scope one
+# for any one memory it leaves out, so their shortlist is this many times as long; the
+# sources of the further digests are read only when it is left short.
+_FILTERED_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one leg's digests
 
 
 def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, Any]]:
@@ -90,10 +91,11 @@ async def fetch_session_summaries(
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
     them; None / empty = every session. `rule` is a pack's: a digest of any memory the
-    pack would not serve is left out (`current_summary_sources`). A digest repeats its
-    memories word for word, so its hit names the copied class of the strictest of them,
-    read from the heads its text was checked against, and whether one of those heads is an
-    `external` head no attestation covers, which probation reads.
+    pack would not serve is left out (`current_summary_sources`), and so is one of any
+    memory the request's label scope leaves out. A digest repeats its memories word for
+    word, so its hit names the copied class of the strictest of them, read from the heads
+    its text was checked against, and whether one of those heads is an `external` head no
+    attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -103,7 +105,8 @@ async def fetch_session_summaries(
     Agent scope mirrors `_build_where`: an explicit agent (not ``"*"``) filters
     on it; ``"*"`` drops the predicate so cross-agent summaries are visible.
 
-    Fail-open ``[]`` on any error — the summary plane is additive.
+    Fail-open ``[]`` on any error reading digests or their sources — the summary plane is
+    additive. A label scope that cannot be built raises, as it does for every read.
     """
     where = [
         "org = {org:String}",
@@ -133,10 +136,12 @@ async def fetch_session_summaries(
         where.append("session_id IN {session_ids:Array(String)}")
         params["session_ids"] = [str(x) for x in session_ids]
     where_sql = " AND ".join(where)
+    label = await label_scope.scope(org, [namespace])
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
-    lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
+    filtered = rule is not None or label.leaves_out(namespace)
+    lim = batch * _FILTERED_SUMMARY_BATCHES if filtered else batch
     base = BASES["session_summaries"]
 
     async def session_rows(
@@ -194,7 +199,6 @@ async def fetch_session_summaries(
         from server.memory.store.summary_sources import current_summary_sources
 
         # A digest one of whose sources the reader's label scope hides is withheld whole.
-        scope = await label_scope.scope(org, [namespace])
         served: list[dict[str, Any]] = []
         for start in range(0, len(rows), batch):
             served += await current_summary_sources(
@@ -204,7 +208,7 @@ async def fetch_session_summaries(
                 namespace=namespace,
                 rule=rule,
                 classed=True,
-                scope=scope,
+                scope=label,
             )
             if len({r["session_id"] for r in served}) >= n:
                 break

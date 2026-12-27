@@ -29,6 +29,7 @@ from server.knowledge.app.item_links_read import (
     Room,
     StrongOnly,
     authority_terms,
+    every_row_terms,
     node_links,
 )
 from server.knowledge.domain.access_list import AccessList
@@ -291,6 +292,8 @@ def test_authority_terms_one_rule() -> None:
     assert only[0] == reserved
     assert "{strong:Array(Tuple(String, String))}" in only[1]
     assert only[2] == {**bound, "strong": [("pub", "extractor:s/r@2")]}
+    # A read that selects no served authority keeps the rows `all` keeps, under any scope.
+    assert (every_row_terms().where, dict(every_row_terms().params)) == (reserved, bound)
 
 
 async def test_a_link_to_a_relation_listing_a_decision_inverse_reads_under_its_own_name(

@@ -633,13 +633,15 @@ their namespace version as they were, so one reader's `memory.list` counts, quer
 spellings or code search directories are never served to another. The conflicts review
 counts are the exception: they key on the caller's credential and principal set
 (`context.principal_of`), not on the label scope (`LabelScope.cache_key`), so a grant
-change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read
-of an agent (`mentor._agent_read`) runs bound to no caller, so the scope of its caller,
-for the token's audience claim or, without one, the audience its request reads for, is
-resolved first and handed to its statements. The read keys on that scope's
-`cache_key`, every plain scope as one key, and a scope that cannot be resolved, or
-rests on removals, label sets or a grant that could not be read, counts no labelled
-row rather than reading the plain filter. A stored `memory.ask` answer (a
+change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read of
+an agent (`mentor._agent_read`) runs bound to no caller, so the scope of its caller, for the
+token's audience claim or, without one, the audience its request reads for, is resolved
+first and handed to its statements. The read keys on that scope's `cache_key`, every plain
+scope as one key, and a scope that cannot be resolved, or rests on removals, label sets or a
+grant that could not be read, counts no labelled row rather than reading the plain filter. A
+read under a scope that is not plain is stored in `loom.scoped_advice` under the key's hash
+(`LabelScope.digest`), the same in every process because `cache_key` holds no set; one past
+the org's removals bound (`summary_unread`) is not. A stored `memory.ask` answer (a
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
@@ -686,6 +688,43 @@ a hidden one too, since a guard that skipped a hidden version would serve what i
 withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serves passes
 the request's, and a write passes the plain filter of the namespace it rewrites
 (`label_scope.every_row`).
+
+An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
+request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
+beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
+lists a link the same way. A page reads on past the items it leaves out until it holds
+`limit` items or the listing ends, and its cursor names the last item it serves, so neither
+a short page that says more follow nor the cursor, which any client can decode, tells of an
+item left out. A page still short after its scan budget refuses rather than answer short.
+Each list of links of `memory.backlinks`, newest first, reads on the same way
+(`filled_pages.filled`), so it holds `limit` links while the caller reads that many.
+A link with an end at a key the caller reads no row of is left out, and a chunk's links
+name only the keys the caller reads a row of (`reads.hidden_keys`). A chunk is cut from
+its parent key's row at the chunk's writer `(agent, user_id)`, in a session the chunk does
+not always name, so it is left out when the caller reads no row of that key, or does not
+read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
+row of those keys in the namespace and its shadow under the plain filter, a deleted one
+included, and judge a key, or a writer's key, by its live rows, else by its newest deleted
+one (`label_scope.judged_rows`), each tested with `admits`. A tombstone carries the label
+of the row it replaced, so a link or a chunk that names a deleted row stays hidden from a
+caller who could not read it, and a key no row holds hides nothing. A link with an end at
+a session's digest key (`summary:<session>`) that no live row holds is also left out
+unless the session's latest digest is proved from rows the caller reads, since the link
+names the session and its place in the chain of digests (`link_ends.unserved_ends`). The
+`high` guard judges a chunk by every row it is linked to before those links are dropped,
+and the audit row of a chunk it would have held back names only the keys it serves.
+`memory.backlinks` checks the asked key before any other read, and when the caller is not
+served it, answers as for a key nothing names: `found` false, and nothing listed or counted.
+
+A session digest is served only while its source rows are, as [derived rows](#derived-rows)
+describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
+`memory.backlinks`, the search's session leg and a context pack's `runs` section) passes
+the request's scope to `summary_sources.current_summary_sources`, which takes it with no
+default, so each call names a scope or `None`. A count of every live digest would tell of
+those left out, so for a caller whose label scope leaves out rows of the namespace
+`memory.outline` counts the digests that caller reads, to one past its page, in
+`sessions_total`. For such a caller the search's session leg reads a shortlist twice as
+long, so the digests it leaves out do not crowd out readable ones ranked below them.
 
 The other labelled tables follow the same placement:
 
@@ -1430,13 +1469,14 @@ for every live build to store labelled rows, and a removal for every build to ap
 (503 `rollout_incomplete`). Once the rows are in, the live version of each restored key
 under the other name (the shadow for a row restored into the target, the target for one
 restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
-key has one current version. A restored row keeps the payload's label: the restore adds
-no entry of what its caller read, and writes no incarnation. The payload of a build that
-does not run migration 420 has no label fields, and its rows restore plain. Such a build
-ignores the label fields and restores every row into the target unlabelled. So a snapshot
-holds labelled rows only once every live build runs the migration, and one taken since is
-restored only by a build that runs it, after a rollback too: no check sees a payload its
-client keeps ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
+key has one current version. The restore writes no incarnation. The payload of a build
+that does not run migration 420 has no label fields: a row of it takes the label of the
+stored version it matches, and any other row is written as the caller's content, as for
+any row no version or seal verifies (below). Such a build ignores the label fields and
+restores every row into the target unlabelled. So a snapshot holds labelled rows only once
+every live build runs the migration, and one taken since is restored only by a build that
+runs it, after a rollback too: no check sees a payload its client keeps
+([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
 
 `loom instance export` exports the memories of each namespace and of its shadow, and in
 its `labels` section each namespace their entries and removals name, with its incarnation
@@ -1467,11 +1507,57 @@ destination user the plan maps the person to, and keeps the bot's form only wher
 maps the bot too; a row whose label names a person the plan drops or never planned is left
 behind (`memories_of_dropped_users`), as that person's own rows are.
 
-Neither carries a row whose label carries [per-item entries](#per-item-entries): a payload
-and a bundle carry a label as its entries alone, and the restore or import would serve the
-row by them. A snapshot reads its rows under `per_item_ceiling(Rows.NONE)`, and
-`loom instance export` leaves behind every shadow row whose label set it did not read,
-before the rows, as one that carries no items (`memories_with_items` in the manifest).
+`loom instance export` carries no row whose label carries [per-item
+entries](#per-item-entries): a bundle carries a label as its entries alone, and the import
+would serve the row by them. It leaves behind every shadow row whose label set it did not
+read, before the rows, as one that carries no items (`memories_with_items` in the
+manifest).
+
+A namespace snapshot is a bulk read (`per_item_scope`). It reads the namespace under the
+caller's own item check with no collection limit, and holds apart, in `labelled_memories`,
+each per-item row (one whose label set carries items, or whose label holds a person's kept
+entry) that the request's scope serves: by default the caller's own (its writer actor
+wrote it), with `include_per_item: true` every one read, less another writer's row that
+carries an item of a collection whose `bulk_per_item` refuses the caller, and with `false`
+none (`snapshot_rows.read_namespace`). Each such row carries its items. Every row read and
+not served is counted in the answer's `applied` entry, and `kept_left_out` counts the
+shadow's live kept rows the payload does not hold. The snapshot leaves rows out after a
+read with no clamp, rather than passing the scope's `rows` as the read's `per_item` mode,
+because it counts each row it leaves out, and a read in that mode never sees them. The
+item memo of a request is keyed by the per-item scope a check runs under
+(`namespace_labels.item_view`), so the snapshot's unclamped read neither takes nor leaves
+an answer for the request's own reads. The audit tail drops the `knowledge:` references of
+the subjects it serves (`audit_label.without_items`).
+
+Each payload row carries `seal`, an HMAC under a key derived from the deployment's
+sealing root (`secrets_at_rest.mac`), over the row as served, less `seal` and the version
+number, with the payload's org and source namespace (`snapshot_rows.seal_text`).
+`version_text` carries the version exactly, since a JavaScript client rounds a number
+above 2^53. A deployment with no sealing root seals nothing. A restore decides each row's
+label before its first write (`snapshot_rows.restore_plan`):
+
+1. A row whose memory id, version and text match a stored version of the org, in a
+   namespace or shadow whose target the caller administers, takes that version's entries,
+   removals, label set's items and item set id (`store.find_history_targets`). A row with
+   no `version_text`, from a payload an earlier build took and a JavaScript client may
+   have saved with each version rounded to a double, matches the stored version of its
+   text nearest the number it sends, within two units in the last place of that double
+   (`snapshot_rows._version_span`). A grant that cannot be read answers 503.
+2. Otherwise a row whose seal verifies under the current or previous root takes its own
+   entries and items, its item set stored before its label set.
+3. Any other row is written as the caller's content, under `labels.one_call`: its
+   namespace entries and removals, its items dropped, joined with the label the caller's
+   reads give a write of content into the target that declares nothing, as an ingest
+   write's implicit `labels: []` (`labels.restore_reads`), and settled by the caller's
+   per-item reads as a write's label is (`labels.restored_label`). A person entry of the
+   caller's own, plain or kept, stays and files the row under that person. A row with a
+   person entry that names anyone else (`labels.held_by_writer`) is not written, since it
+   would be stored in that person's scope. A kept or labelled row is tagged
+   `restored:<snapshot_id>`.
+
+`namespace.rollback` plans and applies the namespace and its shadow, each by its own
+history and within one `max_keys` bound, so a reinstated version carries the label it was
+stored with and nothing of the caller's reads.
 
 ## Storing a labelled write
 
@@ -2721,7 +2807,10 @@ readers. The confirm writes one `governance.declassified` audit row (the id of e
 wrote, by kind, a digest of the selector, counts, never a title) and a widening governance
 journal record for the rows it wrote (counts alone: the ids, up to `declassify_rows_max`,
 are more than a journal record holds), also when a later row failed, each counting those
-rows, and only then lowers the estimates, a failure of which is logged. The selection and
+rows, and only then lowers the estimates, a failure of which is logged. A journal record
+that fails leaves the rows rewritten, logged and counted as any widening record written
+after its change is, so the confirm still answers what it wrote, or the refusal that
+stopped it. The selection and
 the reviewed confirm's read of the audit log decide what a confirm does, so they read with
 the decision settings and sequential consistency. The lists decide nothing and read with
 the default settings, but their reads of the label sets and of what waits for review (the
@@ -2920,7 +3009,13 @@ holds of its namespace, a shadow's document under its target. The memory index o
 namespace that lost a row, and the document index of each that lost a document or version
 with vector copies, are built again at their next audit; the document index's rebuild is
 asked for once the documents are gone, also when the step stopped part way, since a rerun
-no longer finds them.
+no longer finds them. A page of whole documents, in the step or at the release, reads the
+document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
+its steps; a page whose documents had no vector copy in either reads both again after
+them, once `chunk_ivf.recentre` waited out the index build's fill statements that may have
+read their chunks, and asks for the rebuild when a copy is stored then; a page whose steps
+or second read failed asks for it unread
+([legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one

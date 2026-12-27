@@ -89,6 +89,7 @@ from server.erasure.store.mutations import (
     current_saga,
     doc_filter_scope,
     find_pending_mutation,
+    mutation_poll_s,
     namespaces_of,
     recorded,
     recorded_at,
@@ -689,8 +690,6 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
 
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
-# not a setting: the wait between two reads of the purge tables' mutations
-_PURGE_POLL_S: Final = 1.0
 
 
 async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
@@ -701,9 +700,11 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
     version at, in either store, stays. A key a purge leaves unconfirmed is purged again
     once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
-    which carry the step's tag, and any other writer's, behind which it sends none of its
-    own. A run waits for them up to `erasure_mutation_wait_s` in all, then fails with
-    `MutationsAhead`, whose attempt counts: a mutation that keeps failing, or other
+    which carry the step's tag, or with none of those pending, any other writer's, behind
+    which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
+    in all. An own mutation still running then fails the run with `MutationStillRunning`,
+    and a key the purge after the wait still leaves unconfirmed fails it with
+    `MutationsAhead`. Both count the attempt: a mutation that keeps failing, or other
     writers' that never leave the tables idle, end the saga abandoned for a person to see.
     With none of them left, the step purges once more, then fails, and the saga runs it
     again, which finds the key by its history."""
@@ -743,16 +744,22 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:
     """Whether a mutation on a purge table held the purge back, each waited for until
-    `deadline`: the step's own, which carry its `tag` (`wait_for_saga_mutations`), then
-    any other writer's, a poll every `_PURGE_POLL_S`. Outside a saga a mutation carries no
-    tag, so none is the step's."""
-    waited = False
+    `deadline`: the step's own, which carry its `tag` (`wait_for_saga_mutations`, which
+    raises `MutationStillRunning` at the deadline), else any other writer's, read at the
+    pace of a wait for a mutation (`mutation_poll_s`). Once its own end, the purge runs
+    again at once: it sends nothing to a table another writer's mutation runs on, and its
+    residue check confirms the keys whose rows are gone. Outside a saga a mutation carries
+    no tag, so none is the step's."""
+    own = False
     for table in decision_purge.MUTATION_TABLES if tag else ():
         if await find_pending_mutation(table, tag) is not None:
             await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
-            waited = True
+            own = True
+    if own:
+        return True
+    started, waited = time.monotonic(), False
     while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
-        await asyncio.sleep(min(_PURGE_POLL_S, wait))
+        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait))
         waited = True
     return waited
 

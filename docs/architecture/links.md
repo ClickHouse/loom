@@ -919,8 +919,9 @@ or the value spells it. `declared_links.stated` asserts one `references` link un
 `stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
 skipped), at most 500 (each address past them counted `urls_cut`): each address once
 over the stored forms a person may paste of the same document (`document_addresses`),
-none to the item's own address, and none to a URL that holds a contact in its user, path
-or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+none to the item's own address, none to a URL that names no valid address (each mention
+counted `address_invalid`), and none to a URL that holds a contact in its user, path or
+query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
 closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
 test a field value or URL as it stands and percent-decoded once, since a query keeps its
 bytes and an email in a query value is most often encoded (`ada%40example.com`). The
@@ -1469,7 +1470,9 @@ pairs it names; every scope binds one of them. Under both, a row of a decision r
 is kept only when `lineage:decision` asserted it, so a row another writer stored under one
 of their names, such as an earlier build's, is never served. The term is one of two fixed
 SQL texts with every value bound, and it filters in the statement, before the rows are
-joined, so a strong link read with `strong` lists no lead asserter.
+joined, so a strong link read with `strong` lists no lead asserter. A read that keeps
+every row and selects no served authority, such as a decision sample's draw of linked
+documents, takes `every_row_terms`, the rows `all` keeps, and so reads no scope.
 
 ### The end read
 
@@ -1886,38 +1889,51 @@ keeps no document.
   refuses. Each live end it resolves is the copy kept, an entity end none. The item's
   namespace widens this read's scope alone, so the links `not_linked` counts do not
   depend on it.
-- `not_linked` reads all its candidates first, a page of 1,000 at a time in key order
-  (`witness_candidates`): the live documents of the namespaces searched and of the
-  mirrors holding copies of sources registered there, under the label scope, the
-  withhold bound of unverified copies (`copy_freshness.withheld`) and the filters a
-  document row answers as its chunks do. A copy whose stamps could not be read stays a
-  candidate, since a leg that reads them later may serve it. The source filter's homes
-  (`documents.source_homes_term`, the legs' term), the tag filter and the URI prefixes
-  are exact; a date bound passes a document dated by its write time, and one of the
-  kinds an unset `date` compares by creation whose creation time passes, and a creation
-  bound passes one that records no creation time, so the candidates are never fewer
-  than the legs read. A candidate past twenty pages, read by a page of one, refuses
-  before any link is read. Then each page's candidates the reader may read seed one
-  `node_links` call with `want` 0, which stops a candidate at its first whole link, each
-  keyed as a links read keys an item (`with_keys`); seeds that share an address key (two
-  copies of one address) are read in separate calls (`disjoint`), since a call gives a
-  key's rows to one seed. More holders than `knowledge_links_traverse_max_nodes`
-  refuses.
+- `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
+  time in key order (`witness_candidates`). The first reads the live documents of the
+  namespaces searched, under the label scope, the withhold bound of unverified copies
+  (`copy_freshness.withheld`) and the filters a document row answers as its chunks do. A
+  copy whose stamps could not be read stays a candidate, since a leg that reads them
+  later may serve it. The source filter's homes (`documents.source_homes_term`, the legs'
+  term), the tag filter and the URI prefixes are exact; a date bound passes a document
+  dated by its write time, and one of the kinds an unset `date` compares by creation
+  whose creation time passes, and a creation bound passes one that records no creation
+  time, so the candidates are never fewer than the legs read. A candidate past twenty
+  pages, read by a page of one, refuses before any mirror or link is read. The second
+  reads the mirrors holding copies of sources registered there, under the same scope,
+  bound and filters and the two terms a mirror's discovery statements take: the
+  `source-id:` tags of the sources the reader's plan binds and the source filter keeps,
+  and, outside the Postgres authority, the stored keys that may admit the reader
+  (`ReadPlan.discovery_keys`). Each page of it is checked as it is read
+  (`item_links_read.visible`), and only the copies the check keeps are candidates: the
+  bound counts the documents of the first read and those copies, and the first copy kept
+  past it refuses, so the bound falls after the check. The pages of the second read run
+  within the time one caller-shaped read may run (`ch_caller_shaped_max_execution_s`,
+  else the read class timeout); a page that would start past it refuses with the same
+  reason. No mirror is read where the plan binds no such source, failed or could not be
+  read, and a plan that fails while a mirror is read leaves every mirrored copy out. Then
+  each page's candidates the reader may read seed one `node_links` call with `want` 0,
+  which stops a candidate at its first whole link, each keyed as a links read keys an
+  item (`with_keys`), the copies the second read kept with no second check; seeds that
+  share an address key (two copies of one address) are read in separate calls
+  (`disjoint`), since a call gives a key's rows to one seed. More holders than
+  `knowledge_links_traverse_max_nodes` refuses.
 
-Every refusal names the field, the bound and the narrowing to send. `search.query`
-compiles the filters before it prepares the knowledge scope (`compile_links`), so a
-refusal answers the whole request; `knowledge.search` compiles them onto its input
-before its first leg, so the glossary's pass reuses them. A later page of a filtered
-search rebuilds its input from the call's arguments, so it compiles them again for the
-parked refs of the namespaces' own documents it reads, and compiles nothing when it holds
-none: `linked_to` as the search compiles it, and `not_linked` over the documents of those
-refs alone, in their namespaces whatever the source filter selects now, with no candidate
-read and no bound, since the page's first answer kept those documents under the bounds.
-A source gone since the first answer refuses no page. A later page of a `search.query`
-listing by date also plans its knowledge section from the call's arguments
-(`_listed_on`), for the documents past its cursor, its facet counts and `set_changed`:
-that compiles both filters over the scope under their bounds, as the first page does,
-so a filter past a bound by then refuses the page, its parked refs included.
+Every refusal names the field and the narrowing to send; one past a count also names the
+count, and the setting that holds it when one does. `search.query` compiles the filters
+before it prepares the knowledge scope (`compile_links`), so a refusal answers the whole
+request; `knowledge.search` compiles them onto its input before its first leg, so the
+glossary's pass reuses them. A later page of a filtered search rebuilds its input from
+the call's arguments, so it compiles them again for the parked refs of the namespaces'
+own documents it reads, and compiles nothing when it holds none: `linked_to` as the
+search compiles it, and `not_linked` over the documents of those refs alone, in their
+namespaces whatever the source filter selects now, with no candidate read and no bound,
+since the page's first answer kept those documents under the bounds. A source gone since
+the first answer refuses no page. A later page of a `search.query` listing by date also
+plans its knowledge section from the call's arguments (`_listed_on`), for the documents
+past its cursor, its facet counts and `set_changed`: that compiles both filters over the
+scope under their bounds, as the first page does, so a filter past a bound by then
+refuses the page, its parked refs included.
 
 The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
 of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and
@@ -3008,8 +3024,8 @@ build writes is erased by this one.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,
-  `with_keys`, `resolve`, `visible`, `node_links`, `read_links`, `read_item_links`,
-  `answer_graph`, `expand`.
+  `every_row_terms`, `with_keys`, `resolve`, `visible`, `node_links`, `read_links`,
+  `read_item_links`, `answer_graph`, `expand`.
 - `server/knowledge/domain/link_audits.py`: `wilson`, `Verdict`, `verdict`,
   `labels_to_promote`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
@@ -3054,7 +3070,8 @@ build writes is erased by this one.
   where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
-- Every link read takes its authority from `authority_terms`, in the statement.
+- Every link read takes its authority from `authority_terms`, or `every_row_terms` for a
+  read that selects no served authority, in the statement.
 - An unresolved-reference report counts a target resolved only where the admin reads a
   namespace that holds it, and names nothing of the holding item.
 

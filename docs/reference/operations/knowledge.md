@@ -2145,7 +2145,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `progress` | `KnowledgeSourceProgress \| None` | How far the source's current listing has come, as the caller may see it; null from a build that does not report it. |
-| `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose copies live in a mirror, a platform admin gets the mirror's records in place of… |
+| `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose copies live in a mirror, a platform admin whose request is not narrowed to an… |
 | `unread` | `KnowledgeSourceUnread \| None` | What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or when it could not be read (`unread_failed` in `degraded`). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
 | `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
@@ -2650,7 +2650,7 @@ Ask for one turn of one document source assigned to the calling worker subject.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `status` | `str` | `claimed`: a turn is the caller's; `none`: nothing to do now. |
-| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most. |
+| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most; 15 to a claim that names a source another turn of it holds. |
 | `claim` | `str` | With `claimed`: the turn's proof, sent with every commit. |
 | `turn_ends_in_s` | `int` | With `claimed`: seconds until the turn ends by its age. |
 | `source` | `KnowledgeSourceWorkerTurn \| None` | With `claimed`: the source to sync. |

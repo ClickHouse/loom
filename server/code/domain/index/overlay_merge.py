@@ -129,6 +129,8 @@ class SentText:
     defaults: Mapping[str, str] = field(default_factory=dict)
     # the name a Go file has for a package -> the last part of its import path
     packages: Mapping[str, str] = field(default_factory=dict)
+    # Go selectors that share their spelling with a local type, by name and line.
+    go_selectors: frozenset[tuple[str, int]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -599,11 +601,17 @@ class _Merge:
             caller = self.now.unit(norm(e.from_qualified_name), e.line)
             self._group(e.edge_kind, caller, e.to_qualified_name).parsed.append(e)
 
-    def settle(self) -> None:
+    def settle(self, conversions: Iterable[tuple[str, str, int]]) -> None:
         """Find each call of a group in the sent text: at an import in its function, then by a
         parsed edge of its target, then by one the parser is not sure of, then by a call site
         no edge uses, then by its name on a line, last at a site that does not write its name.
         A call not found is removed; a parsed edge left over is new."""
+        converted = set()
+        reserved: dict[tuple[_Caller, str], list[int]] = {}
+        for caller, target, line in conversions:
+            unit = self.now.unit(caller, line)
+            converted.add((unit, target))
+            reserved.setdefault((unit, bare(target)), []).append(line)
         for group in self.groups.values():
             self._keep_imports(group)
             for target in dict.fromkeys(e.to_qualified_name for e in group.parsed):
@@ -617,9 +625,12 @@ class _Merge:
                 self._not_lost(group.calls),  # its target is known better than a guess
                 [e for e in group.parsed if e.confidence < SURE],
             )
+            sites = reserved.get((group.caller, group.name)) if group.kind == "calls" else None
+            if sites and group.calls:
+                self._remove_conversions(group, converted)
             # once each: two functions can import it under one name, or under its own
             names = dict.fromkeys((group.name, *self.text.aliases.get(group.name, ())))
-            self._look_for(group, list(names))
+            self._look_for(group, list(names), sites)
             if group.calls and (defaults := self._default_names(group)):
                 self._look_for(group, defaults)
         self._place_unnamed()
@@ -629,6 +640,19 @@ class _Merge:
                     self._remove(r)
             for e in group.parsed:
                 self._add(e, group)
+
+    def _remove_conversions(self, group: _Group, converted: set[tuple[_Caller, str]]) -> None:
+        """A real call such as d.Size(n) can already have matched a parsed edge.
+        The remaining rows cannot use a Go conversion Size(n) as evidence of a call."""
+        for call in group.calls:
+            keep = []
+            for row in call.rows:
+                if (group.caller, str(row["to_qualified_name"])) in converted:
+                    self._remove(row)
+                else:
+                    keep.append(row)
+            call.rows = keep
+        group.calls = [call for call in group.calls if call.rows]
 
     def _keep_imports(self, group: _Group) -> None:
         """Place the rows the compiler writes where a function imports what it calls. Such a
@@ -658,17 +682,26 @@ class _Merge:
         """The calls whose target the change leaves: a namesake that stays is no removed one."""
         return [c for c in calls if self.lost.isdisjoint(str(r["to_symbol_id"]) for r in c.rows)]
 
-    def _look_for(self, group: _Group, names: list[str]) -> None:
+    def _look_for(
+        self, group: _Group, names: list[str], conversions: list[int] | None = None
+    ) -> None:
         """Place the calls left at the sites, then on the lines, that hold one of `names`."""
         if group.kind == "calls":
             used = group.used()
+            if conversions:
+                used.update(conversions)
             sites = sorted(n for w in names for n in self.sites.get((group.caller, w), ()))
             self._place(group, group.calls, [n for n in sites if not _take(used, n)])
             self.bound.update((w, n) for w in names for n in group.used())
         if group.kind == "inherits" and self.path.endswith(".go"):
             self._keep_go_bases(group)
         elif group.calls:
-            self._place(group, group.calls, self._written(group, names))
+            lines = self._written(group, names)
+            if conversions and lines:
+                # A bare T names the local type even in the signature. A method
+                # value such as d.T still names the method without a call site.
+                lines = [n for n in lines if (group.name, n) in self.text.go_selectors]
+            self._place(group, group.calls, lines)
 
     def _default_names(self, group: _Group) -> list[str]:
         """The names under which the file imports the default export of a callee's module."""
@@ -938,6 +971,7 @@ def merge_file(
     text: SentText,
     lost: frozenset[str] = frozenset(),
     was_path: str = "",
+    conversions: Iterable[tuple[str, str, int]] = (),
 ) -> FileMerge:
     """The edges of one changed file as its sent text has them, and what changed.
 
@@ -959,7 +993,7 @@ def merge_file(
     )
     merge.add_rows(rows, twins)
     merge.add_parsed(parsed)
-    merge.settle()
+    merge.settle(conversions)
     merge.misses += [m for m in missed if (m.name, m.line) not in merge.bound]
     return FileMerge(
         edges=tuple(merge.edges),

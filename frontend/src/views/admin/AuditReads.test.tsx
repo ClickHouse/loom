@@ -241,6 +241,24 @@ describe("what the tab sends", () => {
     expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["ops", "team"]);
   });
 
+  it("offers a `*` admin claim the namespaces it reaches, and not one its token names below admin", async () => {
+    // The gate caps the claim at the grant held on a namespace the token also names
+    // (`authz.claim_cap`).
+    const star: WhoAmI = { ...person(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
+    const rows = [row("team", "viewer"), row("ops", "viewer"), row("ns1", "writer")];
+    useStore.setState({ whoami: star, myNamespaces: Object.assign(rows, { token_roles_read: true }) });
+    reads.mockImplementation(serve([receipt(1)]));
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    await userEvent.click(screen.getByLabelText(words.NAMESPACE_FILTER));
+    const offered = await waitFor(() => {
+      const items = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
+      expect(items).toContain("ops");
+      return items;
+    });
+    expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["ns1", "ops"]);
+  });
+
   it("holds Apply while a kind is picked with no key, since the API filters by an item", async () => {
     reads.mockImplementation(serve([receipt(1)]));
     showTab();

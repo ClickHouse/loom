@@ -1062,6 +1062,9 @@ async def test_one_owner_does_not_settle_two_location_questions(query: str) -> N
     ("query", "expected"),
     [
         ("What normalizes a record and stores it in the current ledger?", ()),
+        ("Find the reconciliation process that checks each ledger for duplicates.", ()),
+        ("Locate the high-priority dispatch which sends records to a ledger.", ()),
+        ("Find the ledger formatter that accepts a payment.", ("pkg/ledger.py",)),
         ("What normalizes a record and updates the ledger?", ("pkg/ledger.py",)),
         ("How does a ledger record values and link them to the ledger?", ("pkg/ledger.py",)),
     ],
@@ -1082,6 +1085,13 @@ async def test_only_the_destination_matches_a_filename(
 
 
 @pytest.mark.parametrize(
+    "query",
+    [
+        "Decode a frame and save it in the ledger",
+        "Find the frame decoder that saves its output in the ledger.",
+    ],
+)
+@pytest.mark.parametrize(
     ("name", "opening", "expected"),
     [
         ("Ledger", "class Ledger:", ()),
@@ -1090,15 +1100,13 @@ async def test_only_the_destination_matches_a_filename(
     ],
 )
 async def test_a_declaration_must_add_evidence_to_an_incidental_module(
-    name: str, opening: str, expected: tuple[str, ...]
+    query: str, name: str, opening: str, expected: tuple[str, ...]
 ) -> None:
     preview = _python_preview(
         ("pkg/ledger.py", f"pkg.ledger::{name}", opening),
         ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
     )
-    result = await CodeClient(_agent(preview)).file_selection(
-        "Decode a frame and save it in the ledger", namespace="code-lib"
-    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == expected
     assert result.preview is preview
 
@@ -1352,3 +1360,155 @@ async def test_multiple_topic_words_are_not_a_definition_with_a_condition(query:
     )
     result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
     assert result.shortlist == ("pkg/jobs.py",)
+
+
+def _member():
+    answer = _package("src.reader::factory::readFrame")
+    answer["results"][0].update(
+        tier="treesitter",
+        path="src/reader.ts",
+        body="1\t  function readFrame() {\n",
+    )
+    return answer
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is factory.readFrame implemented?",
+        "Which file implements `factory::readFrame()`?",
+        "Find the definition of factory.readFrame.",
+        "What file declares src.reader::factory::readFrame?",
+        "Where is the declaration of factory.readFrame?",
+    ],
+)
+async def test_qualified_question_can_use_one_complete_symbol_preview(question):
+    answer = _member()
+    agent = _agent(answer)
+    result = await CodeClient(agent).file_selection(question, namespace="code-lib")
+    assert result.shortlist == ("src/reader.ts",)
+    assert result.preview is answer and result.path is None and result.definition is None
+    agent.transport.post.assert_awaited_once()
+    assert agent.transport.post.await_args.args[0] == "/v1/code.search"
+    assert agent.transport.post.await_args.args[1]["query"] == question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is readFrame implemented?",
+        "Where is Factory.readFrame defined?",
+        "Which file declares other.readFrame?",
+        "What file implements readFrame?",
+        "Where is factory.readFrame implemented for queued jobs?",
+        "Where is factory.readFrame defined and who calls it?",
+        "Which file declares factory.readFrame or factory.writeFrame?",
+        "Where is factory.readFrame implemented? Which tests cover it?",
+        "Why does factory.readFrame drop frames?",
+    ],
+)
+async def test_exact_preview_cannot_answer_a_different_question(question):
+    result = await CodeClient(_agent(_member())).file_selection(question, namespace="code-lib")
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"note": "cut"},
+        {"coverage": {"complete": True}},
+        {"retrieval_work": {"preview_omitted": 1}},
+        {"next_cursor": "more"},
+        {"has_more": True},
+        {"route": "hybrid"},
+        {"retrieval_risk": "high"},
+        {"namespace": "elsewhere"},
+        {"partial": True},
+        {"not_covered": True},
+        {"set_changed": True},
+        {"ignored_args": ["path_prefix"]},
+        {"degraded": True},
+    ],
+)
+async def test_qualified_question_needs_a_complete_exact_response(updates):
+    answer = _member()
+    answer.update(updates)
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Which file defines factory.readFrame?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"via": "vector"},
+        {"kind": "function"},
+        {"symbol": "factory::readFrames"},
+        {"symbol": "notfactory::readFrame"},
+        {"symbol": "src::factory.readFrame"},
+        {"path": "src/reader.test.ts"},
+        {"path": "src/reader.d.ts"},
+        {"path": "src/other.ts"},
+        {"body": "1\t  function readFrame = fallback\n"},
+        {"body": "1\t  function readFrame(): number;\n", "end_line": 1},
+        {"body": "1\t  function readFrame(): number\n", "end_line": 1},
+        {"next": "code.read expected_commit=" + "b" * 40},
+        {"elided": True},
+        {"body": "1\t  readFrame(): number\n"},
+        {"body": "1\t  function readFrames() {}\n"},
+        {"body": "1\t// function readFrame() {}\n"},
+        {"body": "2\t  function readFrame() {\n"},
+        {"path": "src/reader.py"},
+        {"tier": "scip"},
+    ],
+)
+async def test_implementation_preview_must_identify_the_scoped_script_function(updates):
+    answer = _member()
+    answer["results"][0].update(updates)
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Where is factory.readFrame implemented?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+async def test_competing_qualified_implementations_keep_the_preview_open():
+    answer = _member()
+    answer["results"].append({**answer["results"][0], "path": "other.ts"})
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Where is factory.readFrame implemented?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "function* readFrame() {",
+        "async function readFrame<T>() {",
+        "async function *readFrame() {",
+    ],
+)
+async def test_generator_and_async_openings_keep_the_same_member(opening: str):
+    answer = _member()
+    answer["results"][0].update(
+        path="src/Reader.vue", symbol="src.Reader::factory::readFrame", body=f"1\t{opening}\n"
+    )
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Which file implements factory.readFrame?", namespace="code-lib"
+    )
+    assert result.shortlist == ("src/Reader.vue",)
+
+
+async def test_interface_member_answers_a_declaration_question_only():
+    answer = _member()
+    answer["results"][0].update(body="1\t  readFrame(): number;\n")
+    agent = CodeClient(_agent(answer, answer))
+    declared = await agent.file_selection(
+        "Where is factory.readFrame declared?", namespace="code-lib"
+    )
+    implemented = await agent.file_selection(
+        "Where is factory.readFrame implemented?", namespace="code-lib"
+    )
+    assert declared.shortlist == ("src/reader.ts",)
+    assert not implemented.shortlist

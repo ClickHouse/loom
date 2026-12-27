@@ -129,13 +129,23 @@ _DOCUMENT_MATCH = (
 # so a term's whole history is read with no time bound; an org-wide read has no namespace
 # prefix and reads every granule of the org. Every successful call of an audited op writes
 # its row, a dry run too; a preview is no part of the history.
+# The org layer's rows (every namespace of the org inherits it) are filed under namespace
+# `-`; a read of one namespace's audit merges them (`ORG_ONTOLOGY_MATCH`).
+ORG_ONTOLOGY_EVENTS = (
+    "org.register_ontology",
+    "org.set_inherited_ontology",
+    "org.apply_ontology",
+)
 ONTOLOGY_EVENTS = (
     "namespace.register_ontology",
     "namespace.confirm_ontology",
     "namespace.set_inherited_ontology",
     # one row per term an apply wrote; its summary row names no term (kind "-")
     "namespace.apply_ontology",
+    *ORG_ONTOLOGY_EVENTS,
 )
+# A namespace's rows and its org layer's vocabulary rows, each a range of the sort key.
+ORG_ONTOLOGY_MATCH = " OR (namespace = '-' AND event_type IN {org_ontology_events:Array(String)})"
 _TERM_MATCH = (
     " AND event_type IN {term_events:Array(String)}"
     " AND JSONExtractString(subject, 'kind') = {term_kind:String}"

@@ -403,6 +403,11 @@ one listing of them, paged for a large conversation, with a lookup of each membe
 directory does not hold. A public conversation read for its guests is listed on every
 answer. These calls spend the same platform budget as the turns' own lookups, and a call
 the platform refuses for its rate sends the answer to the asker as any failed read does.
+In a mapped private conversation the membership check also asks Loom on every answer:
+one `identity.members_in` call per 500 members, which spends the bot's limit of
+membership checks per caller, the limit the periodic group count paces itself against
+(`audience.BURST`, `audience.PACE_S`). A call Loom refuses or fails reads
+`lookup_failed`: the group rule no longer holds, and the answer goes to the asker.
 
 ## Order
 
@@ -1187,7 +1192,9 @@ The first chat platform's adapter, `slack`:
 - **Scopes.** `METHODS` names the bot scopes each method needs and `scopes.EVENTS` those
   of each event. `scopes.scope_problems` holds them, the methods the code calls and
   `manifest.yaml`, the app's manifest, to one another: the manifest asks for exactly the
-  scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`).
+  scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`). Each call
+  names its method as written; one that names it by a value fails the check, which could
+  not read it.
 - **Conversations.** `conversation` reads `conversations.info`: a direct conversation,
   one of several people, a private or a public channel, and shared when it is shared
   with, or pending to, another organisation. A direct conversation is also shared when

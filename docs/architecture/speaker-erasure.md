@@ -1607,7 +1607,7 @@ text. The direct write ops (`knowledge.upsert`, `knowledge.add`, `knowledge.bulk
 | The turn backfill (`turn_backfill`)                       | Under the turn lease: a map an entry changes is kept only when the stored text is the same without the person; else it reads `section`. The entry ids are compared again before the maps are written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `knowledge.move` into a namespace (`move._claimed`)       | The target's entries: a document whose text or title they change is refused (`suppressed`, with `suppression_entry`); an unchanged one moves with the suppressed map. The content test runs on a document of any kind, refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | A sync write (`source_sync.write_document`)               | The content test ([upstream ids, forms and change history](#upstream-ids-forms-and-change-history)) with the turn's suppressor: a version an entry holds is not written and the stored copy is retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| A source worker's put (`knowledge.source.worker.put`)     | The content test: a version an entry holds is answered `unchanged` and not written, and the source's copy is retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| A source worker's `put` or `put_batch`                    | The content test: a version an entry holds is answered `unchanged` and not written, and the source's copy is retired; a batch reads the entries of all its addresses once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Any upload (`ingest_run._refuse_kept_out`)                | The content test, before the text is chunked: a version an entry holds fails the job `suppressed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Change history (`pr_history`, backfills)                  | The code namespace's entries, by author login: a held author's change, review comment or issue is written with its text empty, and its description is not queued for read-back.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
@@ -1734,22 +1734,22 @@ the speaker request's emails, chat member ids and names alone.
   asks which entries erased the document at its address whole: a sync write
   (`write_document`) asks the suppressor its turn applies, a transcript upload and a
   meeting or chat moved into a namespace ask the suppressor they read for its turns, and a
-  write that applies none (a source worker's put, a move or an upload of another document)
-  reads only those entries, by `has(added_sha256, <address hash>)`. Only when one did does
-  it hash the form-shaped tokens and word runs of the version's title and text, one at a
-  time and once for every such entry, until one is a form an entry holds. That hashing
-  runs in a worker thread, since it takes about 1.7 s a megabyte of text. A held version
-  is not written. A sync write retires the stored copy as an upstream deletion retires
-  one (cause `store_retired`, mechanism `erasure`); a put answers `unchanged`, a status
-  every worker already handles, and retires the source's copy (reason `kept_out`). Under
-  a legal hold either writes a `store_retired` deferral instead, which the release leg
-  runs and a later listing does not cancel. A move is refused `suppressed` naming the
-  entry, and an upload fails `suppressed`. A version that writes none is stored. An
-  address no entry erased is never read. A page a source quotes after the item's text
-  ([quoted pages](document-sources.md#quoted-pages)) is tested alone, as fetched, once
-  the item's own title and text passed: a page that writes a form is not quoted, and the
-  version is stored without it, so a linked page never keeps an item out or retires its
-  copy.
+  write that applies none (a source worker's put or batch, a move or an upload of another
+  document) reads only those entries, by `hasAny(added_sha256, <address hashes>)`, once
+  for a batch's addresses. Only when one did does it hash the form-shaped tokens and word
+  runs of the version's title and text, one at a time and once for every such entry, until
+  one is a form an entry holds. That hashing runs in a worker thread, since it takes about
+  1.7 s a megabyte of text. A held version is not written. A sync write retires the stored
+  copy as an upstream deletion retires one (cause `store_retired`, mechanism `erasure`); a
+  put answers `unchanged`, a status every worker already handles, and retires the source's
+  copy (reason `kept_out`). Under a legal hold either writes a `store_retired` deferral
+  instead, which the release leg runs and a later listing does not cancel. A move is
+  refused `suppressed` naming the entry, and an upload fails `suppressed`. A version that
+  writes none is stored. An address no entry erased is never read. A page a source quotes
+  after the item's text ([quoted pages](document-sources.md#quoted-pages)) is tested
+  alone, as fetched, once the item's own title and text passed: a page that writes a form
+  is not quoted, and the version is stored without it, so a linked page never keeps an
+  item out or retires its copy.
 - **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
   names each author by login. The change-history pass reads the code namespace's entries
   at most once per entry, inside the entry lease, and the merged-change walk at most once

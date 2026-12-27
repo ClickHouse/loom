@@ -48,7 +48,7 @@ from server.assistant.domain.steps import Step, declaration_step, step_of
 from server.assistant.domain.timings import untimed
 from server.auth import reach
 from server.code.app.history import holds_tracker_records
-from server.core import cut_deadline, shielded
+from server.core import cut_deadline, per_item_scope, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import ANSWER_BOUNDS, AssistantUpstreamError
@@ -596,7 +596,6 @@ async def _send_checked(
     the op refused: its record is kept and shown to the model. When the batch ends the
     answer, the calls that ended first are kept all the same, so a failed answer's row
     names what they read; the call that failed and those cancelled are not."""
-    state.calls_used = tools.calls_used
     for refused in checked:
         if isinstance(refused, CallRecord) and refused.outcome == "recoverable":
             metrics.record_assistant_recoverable(refused.code)
@@ -605,6 +604,8 @@ async def _send_checked(
         if prepared:
             await _dispatch_all(tools, state, prepared)
     finally:
+        # Read after the sends: a live request refused as it is sent counts as one call.
+        state.calls_used = tools.calls_used
         records = [
             c if isinstance(c, CallRecord) else c.record
             for c in checked
@@ -1305,6 +1306,9 @@ async def run(
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
+    # The answer's tool calls, and the reads it makes for itself, read per-item content as
+    # its request asked: an `assistant.ask` that sent `include_per_item` binds it in the
+    # scope its gate resolved.
     tools = Tools(
         org,
         namespace,
@@ -1315,6 +1319,7 @@ async def run(
         repeat_results=clearing,
         ends=state.ends,
         live=options.live,
+        include_per_item=per_item_scope.current().requested,
     )
     state.receipts, state.calls = tools.receipts, tools.calls
     if options.live is False:

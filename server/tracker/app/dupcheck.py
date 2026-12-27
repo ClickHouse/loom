@@ -506,11 +506,18 @@ def _apply_picks(
 
 async def _check_one(input: Any, wall: datetime | None, pool_ready: Any = None) -> Any:
     """The duplicate check of one tracker namespace. `pool_ready` receives the namespace's
-    rerank pool as soon as the fit has answered; the caller reranks while this finishes."""
+    rerank pool as soon as the fit has answered; the caller reranks while this finishes.
+    Over a binding on Loom's store what the request reads of the binding is asked before
+    the legs: a request it refuses is answered as for a tracker that cannot serve."""
 
     src = tsource.tracker_source(input.org, input.namespace)
     status: dict[str, str] = {}
     try:
+        if await src.reads_loom():
+            # Over Loom's store a draft's legs can answer without a read of rows: what the
+            # request reads of the binding is asked first, so a request it refuses is
+            # answered as for a tracker that cannot serve, before any leg.
+            await src.read_scope()
         run = await candidates(src, input, wall=wall, status=status)
     except TrackerUnavailable as e:
         common._unavailable("tracker.duplicate_check", input.namespace, e)

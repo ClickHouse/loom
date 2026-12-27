@@ -270,6 +270,23 @@ describe("DuplicatesPanel", () => {
     expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, group]) => group.canonical_id)).toEqual(["c", "c"]);
   });
 
+  it("keeps documents available while duplicate memories catch up and retries the memory list", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "PROJECTION_BEHIND",
+        message: "Earlier writes are still being published. Try again shortly.",
+      }),
+    );
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/Earlier writes are still being published/)).toBeVisible();
+    expect(screen.queryByText("No pair waits for a decision.")).toBeNull();
+    expect(await screen.findByText("Runbook")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
+    expect(await screen.findByRole("button", { name: "user_city" })).toBeVisible();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   it("lets an overdue duplicate read time out even while the tab is open", async () => {
     const deadline = new AbortController();
     const timeout = vi.spyOn(api, "boundedSignal").mockReturnValue(deadline.signal);

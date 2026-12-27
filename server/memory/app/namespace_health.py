@@ -202,7 +202,7 @@ async def _audit(
     started = time.monotonic()
     retry_s = min(ttl, settings.memory_namespace_health_failure_ttl_s)
     advice_key = stored_advice.AdviceKey(
-        org, namespace, KIND, agent="", window_seconds=window_seconds
+        org, namespace, KIND, agent="", window_seconds=window_seconds, scope=""
     )
     compute = functools.partial(_compute, org, namespace, window_seconds)
     try:
