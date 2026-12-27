@@ -152,7 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def write_build(spec: Any, org: str, ns: str, value: str, **kw: Any) -> None:
         w.builds.append((value, json.loads(kw["detail"]), tuple(kw["stamp"])))
 
-    async def build_state(spec: Any, org: str, ns: str) -> vi.IndexState:
+    async def copy_state(spec: Any, org: str, ns: str) -> vi.IndexState:
         value = w.builds[-1][0] if w.builds else ""
         return vi.index_state({"org": org, "namespace": ns, "method": vi.IVF, "build": value})
 
@@ -217,7 +217,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     for name, fake in (
         ("write_build", write_build),
-        ("build_state", build_state),
+        ("copy_state", copy_state),
         ("read_slots", read_slots),
         ("write_slot", write_slot),
     ):
@@ -543,9 +543,14 @@ async def test_a_failed_sweep_costs_no_turn_and_one_the_budget_cut_goes_on_next_
     async def flights() -> budget.Flights:
         return budget.Flights()
 
+    async def copy_states(spec: Any, **_: Any) -> list[vi.IndexState]:
+        # The memory plane's states are its scopes' units: the build reads the copy's.
+        return _Sweep.states()
+
     monkeypatch.setattr(ivf_build, "turn", turn)
     monkeypatch.setattr(ivf_build, "get_client", lambda: None)
     monkeypatch.setattr(ivf_build, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(index_state, "copy_states", copy_states)
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(instances, "read_below", read_below)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)

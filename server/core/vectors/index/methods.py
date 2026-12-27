@@ -43,9 +43,10 @@ one, after its kind and class, which hold none.
   does;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's. The memory
-  copies hold the rows of `ivf` scopes alone, filled by the scope's build, so a memory
-  scope serves `ivf` only once its `build` row is the `ivf` build's own and `ready`
-  (`state.SlotValues.clustered`), and the scan until then. Its `build` and `generation`
+  copies hold the rows of the namespaces with an `ivf` scope alone, filled by the
+  namespace's one `ivf` build, so a memory scope serves `ivf` only once its `build` row
+  is the `ivf` build's own and `ready` (`state.SlotValues.clustered`), and the scan
+  until then. Its `build` and `generation`
   rows are those of its clusters' build scope (`build_scope`): the memory scopes
   `private` and `shared` read the namespace-wide ones, since one `ivf` build of the
   namespace fills its copy with both scopes' rows and one generation clusters both;
@@ -980,8 +981,10 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
 async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> None:
     cls, scope = change.cls, change.scope
     method_slot = slot("method", cls, scope)
-    # A memory scope's clusters are built under the namespace-wide row (`build_scope`).
-    build_slot = slot("build", cls, build_scope(cls, scope, change.method))
+    # A memory scope's `ivf` queues the namespace's one copy build, whose row is the
+    # namespace-wide one (`build_scope`); any other set queues the scope's own row.
+    copy = spec.builds_scope(cls, scope) and change.method == vi.IVF
+    build_slot = slot("build", cls, "" if copy else scope)
     if change.builds:
         body: Mapping[str, Any] = {"method": change.method, "serving": change.current.serving}
         stamp: tuple[str, ...] = (vi.QUEUED_AT,)

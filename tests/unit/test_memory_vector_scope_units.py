@@ -475,7 +475,8 @@ async def test_no_unit_is_turned_off_or_swept_while_a_whole_namespace_build_is_l
     monkeypatch.setattr(engine, "sweep", sweep)
     monkeypatch.setattr(engine.org_registry, "work_refused", work_refused)
     hooks = replace(memory_build.HOOKS, resume_cursor=lambda: "0", set_cursor=lambda _c: None)
-    outcome = await engine.run_once(replace(memory_build.MEMORY, hooks=hooks))
+    # The plane's graph turns alone: the `ivf` build after them is the copy's.
+    outcome = await engine.run_once(replace(memory_build.MEMORY, hooks=hooks, after_pass=None))
 
     if live:
         assert ran == [] and outcome == {engine.WAITING_FLEET: 1}
@@ -534,7 +535,7 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
         resume_cursor=lambda: "0",
         set_cursor=lambda _c: None,
     )
-    plane = replace(memory_build.MEMORY, hooks=hooks, indexed=none_indexed)
+    plane = replace(memory_build.MEMORY, hooks=hooks, indexed=none_indexed, after_pass=None)
     outcome = await engine.run_once(plane)
 
     if live:

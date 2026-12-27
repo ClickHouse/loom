@@ -700,7 +700,8 @@ async def pass_flights(
     index hold (`states`, the plane's, and `others`), and the `ivf` builds of a plane
     whose scopes build apart, which its units' states do not hold
     (`state.clustered_states`)."""
-    every = {**others, plane.spec: [*states, *await index_state.clustered_states(plane.spec)]}
+    clustered = await index_state.clustered_states(plane.spec, states)
+    every = {**others, plane.spec: [*states, *clustered]}
     return budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )

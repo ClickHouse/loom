@@ -33,6 +33,9 @@ HOUR_MS = vi.AUDIT_SECONDS * 1000
 async def test_a_namespace_set_to_ivf_takes_its_build_from_the_queued_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A memory scope set to `ivf` queues the namespace's one copy build on the
+    namespace-wide `build` row, and the build reads it through the namespace's copy
+    state, whose method is `ivf` while a scope's is."""
     written: dict[str, tuple[str, str]] = {}
 
     async def fresh_slot_values(spec: Any, org: str) -> index_state.SlotValues:
@@ -41,25 +44,32 @@ async def test_a_namespace_set_to_ivf_takes_its_build_from_the_queued_row(
     async def write_build(spec: Any, org: str, ns: str, value: str, **kw: Any) -> None:
         written[vi.BUILD] = (value, kw["detail"])
 
-    async def write_method(spec: Any, org: str, ns: str, value: str, **kw: Any) -> None:
-        written[vi.METHOD] = (value, "{}")
+    async def write_slot(spec: Any, org: str, ns: str, slot: str, value: str, **kw: Any) -> None:
+        written[slot] = (value, kw["detail"])
 
     monkeypatch.setattr(index_state, "fresh_slot_values", fresh_slot_values)
     monkeypatch.setattr(index_state, "write_build", write_build)
-    monkeypatch.setattr(index_state, "write_method", write_method)
-    change = await methods.plan(ORG, NS, "memory", "", "ivf", clear=False, spec=MEMORY_INDEX)
+    monkeypatch.setattr(index_state, "write_slot", write_slot)
+    change = await methods.plan(ORG, NS, "memory", "private", "ivf", clear=False, spec=MEMORY_INDEX)
     assert await methods.switch(ORG, NS, change, spec=MEMORY_INDEX, actor="admin")
+    assert set(written) == {vi.BUILD, methods.slot("method", "memory", "private")}
     value, detail = written[vi.BUILD]
     state = vi.index_state(
         {
             "org": ORG,
             "namespace": NS,
-            "method": written[vi.METHOD][0],
+            "method": written[methods.slot("method", "memory", "private")][0],
             "method_age_ms": 60_000,
             "build": value,
             "build_detail": detail,
         }
     )
+    unit = vi.index_state({"org": ORG, "namespace": NS, "scope": "private", "method": vi.IVF})
+
+    async def copy_states(spec: Any, **_: Any) -> list[vi.IndexState]:
+        return [state]
+
+    monkeypatch.setattr(index_state, "copy_states", copy_states)
     # The row names what serves now, as a move's does: no memory move is checked.
     assert (state.build, state.method) == (vi.QUEUED, vi.IVF) and state.move() is not None
 
@@ -82,7 +92,7 @@ async def test_a_namespace_set_to_ivf_takes_its_build_from_the_queued_row(
     monkeypatch.setattr(instances, "read_below", read_below)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
     monkeypatch.setitem(ivf_build._swept, store.FACTS.table, time.monotonic())
-    after = build.AfterPass([state], time.monotonic(), [], flights)
+    after = build.AfterPass([unit], time.monotonic(), [], flights)
 
     assert await ivf_build.run_once(ivf_build.FACTS, after) == {"ivf.clustering": 1}
     assert turned == [(NS, ivf_build.FACTS)]

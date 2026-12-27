@@ -888,7 +888,7 @@ async def budget_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list
     states = await build_states(spec, ch=ch)
     if await whole_builds_live(spec):
         return states + await whole_build_states(spec, ch=ch)
-    return states + await clustered_states(spec, ch=ch)
+    return states + await clustered_states(spec, states, ch=ch)
 
 
 async def copy_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
@@ -914,12 +914,15 @@ async def copy_state(
     return index_state(rows[0] if rows else {"org": org, "namespace": namespace})
 
 
-async def clustered_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
+async def clustered_states(
+    spec: IndexSpec, units: Sequence[IndexState], *, ch: _CHClient | None = None
+) -> list[IndexState]:
     """The `ivf` builds of a spec with scopes (`copy_states`) whose method is `ivf`,
-    which its units' states do not hold: the budget counts their slots in flight
-    (`budget.in_flight`). None, and no read, of any other spec, whose units' states hold
-    its `ivf` builds."""
-    if not spec.scopes:
+    which its units' states (`units`, its `build_states`) do not hold: the budget counts
+    their slots in flight (`budget.in_flight`). A copy's method is `ivf` only while a
+    scope's is, so none, and no read, while no unit's method is `ivf`, and of any other
+    spec, whose units' states hold its `ivf` builds."""
+    if not spec.scopes or not any(s.method == IVF for s in units):
         return []
     return [s for s in await copy_states(spec, ch=ch) if s.method == IVF]
 
@@ -1679,8 +1682,9 @@ async def request_reset_every_clustered(
     each namespace whose `ivf` build is asked for (`domain.asks_clusters`: a build unit
     reads `ivf`, by its own `method` row or the namespace's) and whose newest reset is
     no erasure's with its drop to come, as `request_reset_every_index` writes for
-    `hnsw`. No read routes by the clusters of a class whose copy holds the rows of `ivf`
-    scopes alone until the build is `ready` again (`domain.clustered_reset`)."""
+    `hnsw`. No read routes by the clusters of a class whose copy holds the rows of the
+    namespaces with an `ivf` scope alone until the build is `ready` again
+    (`domain.clustered_reset`)."""
     rows = await read_slots(spec, [*unit_slots(spec, METHOD), RESET], ch=ch)
     pending = {
         (r["org"], r["namespace"])

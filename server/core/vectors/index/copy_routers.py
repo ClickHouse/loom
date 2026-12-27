@@ -3,7 +3,8 @@
 scope, model, row value) and kept in this process, in one cache every class shares, so a
 replica's centroid memory has one bound. The documents' serving rule and load are
 `server/knowledge/app/ivf_routers.py`'s; those of a class whose copy holds the rows of
-`ivf` scopes alone (memory's `loom.memory_ivf` and `loom.memory_chunk_ivf`) are here.
+the namespaces with an `ivf` scope alone (memory's `loom.memory_ivf` and
+`loom.memory_chunk_ivf`) are here.
 
 A generation is written whole and never changed, so a loaded one stays right for as long
 as the row names it; the row is read from the org's cached state. Its value carries a

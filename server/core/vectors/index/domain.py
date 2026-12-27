@@ -1412,11 +1412,12 @@ def reset_version(row: Mapping[str, Any]) -> int | None:
 def clustered_reset(row: Mapping[str, Any]) -> int | None:
     """The reset a state row names when it is a `ready` `build` row, of any scope, that
     an `ivf` build wrote (`detail.method` is `ivf`) and no move; None for any other row.
-    The clusters of a class whose copy holds the rows of `ivf` scopes alone serve while
-    it is the namespace's current reset (`reset_version`, `methods.method_from`), and
-    stop at a newer one, whose build begins again. Only the detail of a `ready` build row
-    that names `ivf` is parsed; a read that selects no detail (Postgres's) reads none as
-    clustered, and no such class keeps its state there."""
+    The clusters of a class whose copy holds the rows of the namespaces with an `ivf`
+    scope alone serve while it is the namespace's current reset (`reset_version`,
+    `methods.method_from`), and stop at a newer one, whose build begins again. Only the
+    detail of a `ready` build row that names `ivf` is parsed; a read that selects no
+    detail (Postgres's) reads none as clustered, and no such class keeps its state
+    there."""
     slot = str(row.get("slot") or "")
     if row.get("value") != READY or (slot != BUILD and not slot.startswith(f"{BUILD}/")):
         return None

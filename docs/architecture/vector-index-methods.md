@@ -126,8 +126,9 @@ scope serves `ivf` as one cluster until its `generation` row names a generation.
 memory scope serves `ivf` only once its `build` row (the namespace-wide one for
 `private` and `shared`, `build/memory/chunks` for the memory chunks) is the `ivf`
 build's own, `ready` under the namespace's current reset (`domain.clustered_reset`), and
-the scan until then: memory's coded copies hold the rows of `ivf` scopes alone, which
-that build fills ([the memory coded copies](clickhouse.md#the-memory-coded-copies)). It
+the scan until then: memory's coded copies hold the rows of the namespaces where a
+scope reads `ivf` alone, which that build fills
+([the memory coded copies](clickhouse.md#the-memory-coded-copies)). It
 then reads the generation of that row's scope, as one cluster with none. An unreadable
 state serves the scan. A move of the documents whole-namespace scope to `exact`,
 `codes_first` or `ivf` serves the method it moves from until the index build's check of

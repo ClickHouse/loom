@@ -575,7 +575,7 @@ def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
     scan method: the copy of a class whose copy holds every namespace's vectors
     (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table keeps the vectors
     only of the namespaces the copy leaves out; else every column of the class but its
-    copies, which hold the rows of `ivf` scopes alone."""
+    copies, which hold the rows of the namespaces with an `ivf` scope alone."""
     tables = CLASS_TABLES[cls]
     if cls in WHOLE_COPY_CLASSES:
         return [(t.copy.removeprefix("loom."), "embedding") for t in tables if t.copy]

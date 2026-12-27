@@ -477,19 +477,26 @@ async def test_every_memory_set_waits_for_every_server_to_build_its_scopes(
     assert (await _set(vi.HNSW)).changed is True
 
 
-async def test_memory_clusters_wait_for_every_server_to_write_copy_rows(world: World) -> None:
-    """A set of memory's `ivf` waits for the copies' migration, past the memory index's,
-    and its dry run is answered."""
-    world.fleet_runs = MEMORY_COPY_MIGRATION - 1
-    assert MEMORY_INDEX.migration <= world.fleet_runs
+async def test_memory_clusters_wait_for_every_server_to_write_copy_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of memory's `ivf` waits for the copies' migration as well as the memory
+    index's, and its dry run is answered. The copies' migration is below the index's,
+    which every memory set waits for, so the gate is told apart past it."""
+    assert MEMORY_COPY_MIGRATION <= MEMORY_INDEX.migration
+    copies = MEMORY_INDEX.migration + 1
+    monkeypatch.setattr(option, "MEMORY_COPY_MIGRATION", copies)
+    world.fleet_runs = copies - 1
     with pytest.raises(OverloadedError) as refused:
-        await _set(vi.IVF, vector_class="memory")
+        await _set(vi.IVF, vector_class="memory", scope="private")
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert world.written == []
-    assert (await _set(vi.IVF, vector_class="memory", dry_run=True)).changed is False
-    assert (await _set(vi.HNSW, vector_class="memory")).changed is True
-    world.fleet_runs = MEMORY_COPY_MIGRATION
-    assert (await _set(vi.IVF, vector_class="memory")).changed is True
+    assert (
+        await _set(vi.IVF, vector_class="memory", scope="private", dry_run=True)
+    ).changed is False
+    assert (await _set(vi.HNSW, vector_class="memory", scope="private")).changed is True
+    world.fleet_runs = copies
+    assert (await _set(vi.IVF, vector_class="memory", scope="shared")).changed is True
 
 
 @pytest.mark.parametrize("cls", list(CLASS_INDEXES))

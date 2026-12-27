@@ -149,13 +149,9 @@ async def copy_rows(org: str, namespace: str) -> int:
     each leg of each head of both scopes, as each scope's graph would
     (`methods.build_scope`): what `knowledge.vector_search_set` prices a memory scope's
     clusters by."""
-    dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
-    model = _model()
-    counts = [
-        await repo.graph_rows(org, namespace, scope=scope, model=model, dim=dim)
-        for scope in MEMORY_INDEX.scopes
-    ]
-    return sum(counts)
+    return sum(
+        [await graph_rows(org, namespace, scope, chunks=False) for scope in MEMORY_INDEX.scopes]
+    )
 
 
 async def chunk_graph_rows(org: str, namespace: str) -> int:

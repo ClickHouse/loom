@@ -5,8 +5,9 @@ method is `ivf`) filled, clustered once large, and checked before
 any read routes by their clusters; then kept: rows moved out of the fresh tier, the rows
 of versions a revision replaced deleted, and copies of namespaces that left `ivf`
 deleted. The documents' build (`server/knowledge/app/vector_ivf_build.py`) is the model;
-memory's differs where its copy differs: the copy holds the rows of `ivf` scopes alone,
-so the build fills it, and reads route by it only once its row is `ready`
+memory's differs where its copy differs: the copy holds the rows of the namespaces with
+an `ivf` scope alone, so the build fills it, and reads route by it only once its row is
+`ready`
 (`methods.method_from`).
 
 One turn per namespace and copy each pass, after the `hnsw` turns of the copy's plane

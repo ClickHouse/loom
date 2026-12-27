@@ -2794,7 +2794,9 @@ hold other namespaces' rows too, and merges merge those namespaces together. A l
 namespace's rewrite costs in proportion to the parts it touches, not to its own rows.
 
 **Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
-rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.
+rows; a memory copy holds those of the namespaces where a memory scope's method, its own
+row or with none the namespace-wide one, is `ivf` (`domain.asks_clusters`), and the
+chunk copy those whose chunk method is `ivf`.
 A write sends the copy rows of a batch first, before its index rows and the batch, at
 the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
 whatever the memory budget, always into the fresh tier, so no write files a row under a
@@ -2809,8 +2811,12 @@ memory.
 **One build a copy.** `memory_ivf` clusters both scopes and both legs of a namespace
 under one generation, named by the namespace's bare `build` and `generation` rows, with
 centroids of scope `''`; `memory_chunk_ivf` under `build/memory/chunks`,
-`generation/memory/chunks` and centroids of scope `chunks`. Each build runs after the
-`hnsw` turns of its plane over the same state read (`build.Plane.after_pass`): it fills
+`generation/memory/chunks` and centroids of scope `chunks`. A set of `ivf` on either
+memory scope queues that one build (`methods.build_scope`), which reads the namespace's
+own `build`, `reset` and `purge` rows (`state.copy_state`). Each build runs after the
+`hnsw` turns of its plane (`build.Plane.after_pass`), the chunk build over the same state
+read and the memory build over a read of each namespace's copy state, since the memory
+plane's states are its scopes' units: it fills
 the copy from the base table's servable rows a range at a time, deletes the dead rows,
 and serves the copy as one cluster below the scan threshold (`thresholds.scan_rows`), or
 trains, rewrites and checks recall@10 on each leg as the document build does
@@ -2819,9 +2825,8 @@ cuts keeps the exact neighbours it read in the build row and goes on from them i
 next pass. A ready build moves its fresh tier into its clusters once it holds a
 cluster's rows, and hourly whatever it holds; those moves rewrite the build row, so the
 generations below the serving one are deleted `SEARCH_HOLD_SECONDS` after the serve
-stamped `ready_at`, not after the row's last write. A namespace set to `ivf` keeps no
-graph: the index build's sweep drops its graph partitions once the `ivf` build's row has
-replaced the graph's.
+stamped `ready_at`, not after the row's last write. A memory scope set to `ivf` keeps
+no graph: the index build turns its graph off as it does a scan's.
 
 **The candidate read** (`vector_copy.candidates`) reads the scope's rows of the probed
 clusters (the fresh tier, the emptied ids and the probes nearest the query,
