@@ -407,33 +407,40 @@ subtracted. The statements' joins and grouping spill to disk past a fixed size.
 A step's corrections are written `knowledge_content_recount_settle_s` after its last read,
 longer than a batch takes from its first row insert until its head insert is acknowledged. A
 batch between its `term_df` insert and its head insert at a read makes the keys its document
-holds read wrong, and its head row lands within the settle time. So the pass holds back the
-corrections of every key that a posting of a document holds whose head has a row inserted
-since the settle time before the step's first read, by the shard's clock, the one a head
-row's `ins_time` is set by, and inserts the rest, after re-reading the namespace's
-`placement` row and its org's state: it writes nothing to a namespace no longer `active` at
-the generation it read or whose org stopped taking work. A key a write touches in every such
-window, such as the corpus row of a namespace under steady writes, waits for a pass that
-finds a window without one. The check reads the postings of the documents written, so it
-relies on the compaction pass leaving an ended version's postings for at least the settle
-time after its end.
+holds read wrong, and its head row lands within the settle time. So the check first asks
+whether any head row of the namespace was inserted since the settle time before the step's
+first read, by the shard's clock, the one a head row's `ins_time` is set by; the heads'
+`ins_time` skip index answers it. If one was, the pass holds back the corrections of the
+keys such a document holds, and holds the step: a batch in flight can also cancel a key's
+drift so that the key reads as no correction, so only a later read can find the step exact.
+It inserts the other corrections after re-reading the namespace's `placement` row and its
+org's state: it writes nothing to a namespace no longer `active` at the generation it read
+or whose org stopped taking work. The check reads the postings of the documents written, so
+it relies on the compaction pass leaving an ended version's postings for at least the
+settle time after its end.
 
-A namespace's sweep reads its steps in term order and may span passes: the pass's cursor
-keeps each unfinished sweep's next step and the mark it began under, and a mark written
-since starts it over. When a sweep ends having held nothing back, the pass clears the mark
-with a row of the same key and `ins_time`, which hides the mark it read and leaves a later
-mark standing; a sweep that held a correction back ends with the mark standing, and the
-next sweep reads every step again. A pass killed between its last insert and the clear
-leaves the mark, and the next sweep finds nothing to correct.
+A namespace's sweep walks its steps in term order and may span passes. A walk that held
+steps is followed by one through the term ranges of the steps it held, adjacent ones joined;
+past a few separate ranges they are joined into one from the first held term to the last.
+The sweep ends with a walk that holds nothing: the pass clears the mark with a row of the
+same key and `ins_time`, which hides the mark it read and leaves a later mark standing. The
+pass's cursor keeps each unfinished sweep's ranges still to read, the ranges its walk held
+and the mark it began under, and a mark written since starts it over. A pass killed between
+its last insert and the clear leaves the mark, and the next sweep finds nothing to correct.
+While writes land in every step's window, the namespace keeps its mark, each walk reads the
+steps again, and a key a written document holds stays uncorrected until the writes stop;
+the other keys' corrections are written at every walk.
 
-Each pass starts its walk after the namespace the previous pass ended on, so a namespace
-too large for one pass does not keep the others waiting. A step starts only while the time
-left after the settle wait covers twice the longest step so far, and its statements end
-within half of that time; a heavy term is read within its step, so the pass's length bounds
-the largest one. A statement that fails stops that namespace's sweep for the pass, and the
-walk goes on. A pass that runs out of time with marks left to read is followed by the next
-after `knowledge_content_recount_behind_interval_seconds`. It reports the corrections it
-held back (`held`) and the oldest standing mark's age (`oldest_mark_s`).
+Each pass starts after the namespace the previous pass ended on, so a namespace too large
+for one pass does not keep the others waiting. A step starts only while the time left after
+the settle wait covers twice the longest step so far, and its statements end within half of
+that time; a heavy term is read within its step, so the pass's length bounds the largest
+one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
+with the next namespace. A pass that runs out of time with a first walk unfinished is
+followed by the next after `knowledge_content_recount_behind_interval_seconds`; a walk
+through held steps goes on at the next interval, since under steady writes a sooner one
+would hold them again. It reports the corrections it held back (`held`) and the oldest
+standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's

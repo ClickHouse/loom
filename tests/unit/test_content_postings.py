@@ -454,7 +454,7 @@ def _mark(ns_id: int = 2, org_id: int = 1) -> store.Mark:
 class Recount:
     """The recount's statements on fake shards: each namespace's marks, placement and plan,
     the corrections each read of a term range returns in turn, the keys documents written
-    meanwhile hold at each check, and what the pass writes."""
+    meanwhile hold at each check (none: no head written), and what the pass writes."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *marks: store.Mark) -> None:
         self.marked = {1: list(marks)}
@@ -465,6 +465,7 @@ class Recount:
         self.reads: dict[tuple[int, int], list[dict[tuple[int, int], tuple[int, int]]]] = {}
         # ns_id -> the keys written documents hold at each check, the last one repeated
         self.written: dict[int, list[set[tuple[int, int]]]] = {}
+        self.checked: set[tuple[int, int]] = set()
         self.failing: set[int] = set()
         self.sent: list[tuple[Any, ...]] = []
         # The time each check asks for writes since, in the shard's epoch milliseconds.
@@ -478,7 +479,8 @@ class Recount:
             "plan",
             "recount",
             "term_slice",
-            "term_df_rows",
+            "heavy_term_df",
+            "written_since",
             "touched",
             "insert_term_counts",
             "clear_mark",
@@ -544,17 +546,21 @@ class Recount:
         self.sent.append(("slice", ns_id, term, first, last))
         return {0: (1, 10)}
 
-    async def term_df_rows(self, c: int, org_id: int, ns_id: int, term: int) -> store.Counts:
+    async def heavy_term_df(self, c: int, org_id: int, ns_id: int, term: int) -> store.Counts:
         return {0: (2, 20), 1: (0, 4)}
+
+    async def written_since(self, c: int, org_id: int, ns_id: int, since_ms: int) -> bool:
+        """Each check starts here: it takes the next of the namespace's written keys."""
+        self.since.append(since_ms)
+        found = self.written.get(ns_id, [set()])
+        self.checked = found.pop(0) if len(found) > 1 else found[0]
+        return bool(self.checked)
 
     async def touched(
         self, c: int, org_id: int, ns_id: int, keys: list[tuple[int, int]], since_ms: int
     ) -> set[tuple[int, int]]:
         self.sent.append(("touched", ns_id, sorted(keys)))
-        self.since.append(since_ms)
-        found = self.written.get(ns_id, [set()])
-        held = found.pop(0) if len(found) > 1 else found[0]
-        return held & set(keys)
+        return self.checked & set(keys)
 
     async def insert_term_counts(self, c: int, rows: list[postings.TermCount], token: str) -> None:
         self.sent.append(("insert", rows[0].ns_id, sorted((r.term, r.chunks) for r in rows)))
@@ -596,8 +602,11 @@ async def test_the_recount_writes_what_no_write_touched_then_clears_the_mark(
     ]
     assert (result.corrections, result.held, result.recounted) == (1, 1, 0)
     assert result.oldest_mark_s == 90 and not ctx.behind
-    # The sweep ended: the next starts over, after the namespace this pass ended on.
-    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": []}
+    # The walk ended having held its one step: the next walk reads that step again.
+    assert json.loads(ctx.cursor) == {
+        "after": [1, 1, 2],
+        "sweeps": [[1, 1, 2, _AT_MS, [[0, postings.LAST_TERM]], [], 1]],
+    }
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor)
     assert fake.sent == [("read", 2, 0), ("clear", 2)]
@@ -645,7 +654,8 @@ async def test_a_namespace_too_large_for_one_pass_resumes_at_its_next_step(
     w = -(-(1 << 64) // 5)
     result, ctx = await _pass(time_left=9.5)
     assert [lo for _, lo in _sent(fake, "read")] == [0, w, 2 * w]
-    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": [[1, 1, 2, _AT_MS, 3 * w, 0]]}
+    sweep = [1, 1, 2, _AT_MS, [[3 * w, postings.LAST_TERM]], [], 0]
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": [sweep]}
     assert result.recounted == 0 and ctx.behind
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor)
@@ -654,34 +664,99 @@ async def test_a_namespace_too_large_for_one_pass_resumes_at_its_next_step(
     # A mark written since the cursor was left starts the namespace over.
     fake.marked[1] = [replace(_mark(), ins_time=_AT + timedelta(seconds=1))]
     fake.sent.clear()
-    await _pass(json.dumps({"after": [1, 1, 2], "sweeps": [[1, 1, 2, _AT_MS, 3 * w, 0]]}))
+    await _pass(json.dumps({"after": [1, 1, 2], "sweeps": [sweep]}))
     assert _sent(fake, "read")[0] == (2, 0)
 
 
-async def test_a_held_step_moves_the_sweep_on_and_the_walk_reaches_the_next_namespace(
+async def test_a_held_step_is_read_again_after_the_walk_and_the_pass_reaches_the_next_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace of ten ranges whose first range a write touches at every read, and one
-    behind it: the first pass reads past the held range until its time runs out, and the
-    next starts with the namespace after it, then goes on with the first one's sweep."""
+    """A namespace of ten ranges whose first range a write touches, and one behind it: the
+    first pass reads past the held range until its time runs out, the next starts with the
+    namespace after it and ends the first one's walk, and the pass after reads the held
+    range alone."""
     fake = Recount(monkeypatch, _mark(2), _mark(3))
     fake.postings[2] = 1000
     w = -(-(1 << 64) // 10)
-    fake.reads[2, 0] = [{(7, 0): (1, 1)}]
-    fake.written[2] = [{(7, 0)}]
+    fake.reads[2, 0] = [{(7, 0): (1, 1)}, {}]
+    fake.written[2] = [{(7, 0)}, set()]
     result, ctx = await _pass(time_left=13.5)
     assert [lo for _, lo in _sent(fake, "read")] == [i * w for i in range(7)]
     assert result.held == 1 and ctx.behind
-    assert json.loads(ctx.cursor)["sweeps"] == [[1, 1, 2, _AT_MS, 7 * w, 1]]
+    sweep = [1, 1, 2, _AT_MS, [[7 * w, postings.LAST_TERM]], [[0, w - 1]], 0]
+    assert json.loads(ctx.cursor)["sweeps"] == [sweep]
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor, time_left=13.5)
     assert _sent(fake, "read") == [(3, 0), (2, 7 * w), (2, 8 * w), (2, 9 * w)]
     assert ("clear", 3) in fake.sent and ("clear", 2) not in fake.sent
-    # The sweep that held a key back ends with the mark standing; the next one starts over.
+    assert result.recounted == 1
+    assert json.loads(ctx.cursor)["sweeps"] == [[1, 1, 2, _AT_MS, [[0, w - 1]], [], 1]]
+    fake.marked[1] = [_mark(2)]
+    fake.sent.clear()
+    result, ctx = await _pass(ctx.cursor)
+    assert fake.sent == [("read", 2, 0), ("clear", 2)]
     assert result.recounted == 1 and json.loads(ctx.cursor)["sweeps"] == []
 
 
-async def test_one_namespace_failing_stops_neither_the_others_nor_the_walk(
+async def test_a_write_holds_a_step_whose_drift_it_cancels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delete batch of a copy of a document counted twice, its delta in and its head not,
+    makes the drifted key read as no correction: the head it writes during the step holds
+    the step, though it holds no key the step corrects, and the next walk finds the drift."""
+    fake = Recount(monkeypatch, _mark())
+    fake.reads[2, 0] = [{}, {(7, 0): (-1, -1)}]
+    fake.written[2] = [{(7, 0)}, set()]
+    result, ctx = await _pass()
+    assert fake.sent == [("read", 2, 0)]
+    assert (result.recounted, result.held) == (0, 0)
+    fake.sent.clear()
+    result, _ = await _pass(ctx.cursor)
+    assert fake.sent == [("read", 2, 0), ("insert", 2, [(7, -1)]), ("clear", 2)]
+    assert result.recounted == 1
+
+
+async def test_under_steady_writes_a_walk_through_held_steps_waits_for_the_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write in every step's window holds every step: the mark stands, the corrections of
+    keys no write holds are written at every walk, and a walk through held steps that runs
+    out of time does not bring the next pass sooner."""
+    fake = Recount(monkeypatch, _mark())
+    fake.postings[2] = 1000
+    w = -(-(1 << 64) // 10)
+    fake.reads[2, 0] = [{(7, 0): (1, 1), (8, 0): (1, 1)}]
+    fake.written[2] = [{(7, 0)}]
+    result, ctx = await _pass()
+    assert len(_sent(fake, "read")) == 10
+    assert _sent(fake, "insert") == [(2, [(8, 1)])]
+    assert json.loads(ctx.cursor)["sweeps"] == [[1, 1, 2, _AT_MS, [[0, postings.LAST_TERM]], [], 1]]
+    assert result.recounted == 0 and not ctx.behind
+    fake.sent.clear()
+    result, ctx = await _pass(ctx.cursor, time_left=13.5)
+    assert [lo for _, lo in _sent(fake, "read")] == [i * w for i in range(7)]
+    assert _sent(fake, "insert") == [(2, [(8, 1)])]
+    assert result.recounted == 0 and not ctx.behind
+    assert json.loads(ctx.cursor)["sweeps"] == [
+        [1, 1, 2, _AT_MS, [[7 * w, postings.LAST_TERM]], [[0, 7 * w - 1]], 1]
+    ]
+
+
+def test_a_walk_keeps_the_ranges_it_held_as_runs_then_reads_them() -> None:
+    ns = content_recount._Marked(1, None, _mark(), 3)  # type: ignore[arg-type]
+    ns.todo = [(0, 49)]
+    for lo in range(0, 50, 10):
+        ns.passed(postings.RecountStep(lo, lo + 9, ()), held=lo in (0, 20, 30))
+    assert (ns.todo, ns.held, ns.retry) == ([(0, 9), (20, 39)], [], True)
+    # A walk that would keep more runs than the cursor holds keeps one over them all.
+    ns.todo, ns.retry = [(0, 399)], False
+    for lo in range(0, 400, 10):
+        ns.passed(postings.RecountStep(lo, lo + 9, ()), held=lo % 20 == 0)
+    assert len(ns.todo) <= content_recount._HELD_RUNS and ns.retry
+    assert ns.todo[0][0] == 0 and ns.todo[-1][1] == 389
+
+
+async def test_one_namespace_failing_stops_neither_the_others_nor_the_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read that fails (a memory limit, say) leaves its namespace marked and noted; the
@@ -729,12 +804,11 @@ async def test_the_pass_writes_only_to_active_namespaces_of_orgs_that_take_work(
         content_recount.org_registry, "takes_work", lambda org, refused: org not in refused
     )
     result, ctx = await _pass()
-    assert {ns for what, ns, *_ in fake.sent} == {2}
-    assert [what for what, *_ in fake.sent] == ["read", "touched"]
+    assert fake.sent == [("read", 2, 0)]
     assert result.recounted == 0 and ctx.count == 0
 
 
-async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df_rows(
+async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The corpus term, with more postings than a range holds, is left out of its range's
@@ -755,7 +829,6 @@ async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df_rows(
     assert [s[2:] for s in _sent(fake, "slice")] == postings.key_slices(3)
     # Three slices of (1, 10) in bucket 0 against term_df's (2, 20), and bucket 1's (0, 4)
     # against none.
-    assert _sent(fake, "touched") == [(2, [(0, 0), (0, 1)])]
     assert _sent(fake, "insert") == [(2, [(0, 0), (0, 1)])]
     assert result.corrections == 2
 
@@ -775,11 +848,21 @@ async def test_each_read_runs_under_the_time_the_pass_can_give(
     assert fake.deadlines == [30]
 
 
-async def test_a_cursor_of_another_shape_starts_a_new_walk(
+async def test_a_cursor_of_another_shape_starts_a_new_sweep(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = Recount(monkeypatch, _mark())
-    for cursor in ("[1, 2]", "nope", '{"after": 5, "sweeps": [[1], "x", null]}'):
+    shapes = (
+        "[1, 2]",
+        "nope",
+        '{"after": 5, "sweeps": [[1], "x", null]}',
+        '{"sweeps": 5}',
+        json.dumps({"sweeps": [[1, 1, 2, _AT_MS, [[5, 4]], [], 0]]}),
+        json.dumps({"sweeps": [[1, 1, 2, _AT_MS, [[0, 1 << 64]], [], 0]]}),
+        json.dumps({"sweeps": [[1, 1, 2, _AT_MS, [], [[0, 9]], 1]]}),
+        json.dumps({"sweeps": [[1, 1, 2, _AT_MS, 7, [], 0]]}),
+    )
+    for cursor in shapes:
         fake.sent.clear()
         await _pass(cursor)
         assert fake.sent == [("read", 2, 0), ("clear", 2)]

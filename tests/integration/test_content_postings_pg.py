@@ -258,6 +258,35 @@ async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_hold
     assert not await _marked(c, ns)
 
 
+async def test_a_head_written_during_a_step_holds_it_with_nothing_to_correct(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch in flight at a read can cancel a drifted key's correction, so a step during
+    which any head row lands keeps the mark though it found nothing to correct; the next
+    pass, with no write since, clears it."""
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-written")
+    rows = await documents.write(c, ns, "plain", ["alpha beta"])
+    await _mark(c, ns)
+    await _quiet()
+    recount = store.recount
+
+    async def head_lands_after_the_read(*args: Any) -> list[postings.TermCount]:
+        found = await recount(*args)
+        await documents.head(c, ns, documents.doc_key("other"), 1)
+        return found
+
+    monkeypatch.setattr(store, "recount", head_lands_after_the_read)
+    result = await content_recount.recount([shard])
+    assert (result.recounted, result.corrections, result.held) == (0, 0, 0)
+    assert await _marked(c, ns)
+    monkeypatch.setattr(store, "recount", recount)
+    await _quiet()
+    result = await content_recount.recount([shard])
+    assert result.recounted == 1 and not await _marked(c, ns)
+    assert await documents.term_df(c, ns) == documents.expected((rows, True))
+
+
 _TEXT = ["alpha beta gamma", "beta gamma delta alpha", "gamma epsilon"]
 
 

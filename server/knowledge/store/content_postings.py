@@ -253,8 +253,8 @@ async def term_slice(
     return {int(r["bucket"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
 
 
-async def term_df_rows(c: ch.ContentShardClient, org_id: int, ns_id: int, term: int) -> Counts:
-    """What `term_df` holds of one term, by bucket: bucket -> (chunks, postings)."""
+async def heavy_term_df(c: ch.ContentShardClient, org_id: int, ns_id: int, term: int) -> Counts:
+    """What `term_df` holds of one heavy term, by bucket: bucket -> (chunks, postings)."""
     rows = await c.query_all(
         "SELECT bucket, sum(chunks) AS chunks, sum(postings) AS postings FROM term_df "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term = {term:UInt64} "
@@ -315,9 +315,25 @@ async def now_ms(c: ch.ContentShardClient) -> int:
     return int(row["ms"])
 
 
-# The keys of `keys` that a posting of a document holds whose head has a row inserted after
-# `since`: a batch of such a document may have been between its `term_df` insert and its
-# head insert when the recount read them.
+# Whether a head row of the namespace was inserted after `since`, read by the `ins_time`
+# skip index.
+WRITTEN_SQL = """
+SELECT 1 AS written FROM heads
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+  AND ins_time > fromUnixTimestamp64Milli({since:Int64})
+LIMIT 1
+"""
+
+
+async def written_since(c: ch.ContentShardClient, org_id: int, ns_id: int, since_ms: int) -> bool:
+    """Whether a head row of the namespace was inserted after `since_ms` (epoch
+    milliseconds, the shard's clock)."""
+    row = await c.query_one(WRITTEN_SQL, {"org_id": org_id, "ns_id": ns_id, "since": since_ms})
+    return row is not None
+
+
+# The keys of `keys` held by a document whose head changed after `since`: its batch may have
+# been in flight, its counts in and its head not, when the recount read them.
 TOUCHED_SQL = """
 SELECT DISTINCT term, bucket FROM postings
 WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
@@ -337,8 +353,8 @@ async def touched(
     keys: Sequence[tuple[int, int]],
     since_ms: int,
 ) -> set[tuple[int, int]]:
-    """The (term, bucket) keys of `keys` held by a posting of a document with a head row
-    inserted after `since_ms` (epoch milliseconds, the shard's clock)."""
+    """The (term, bucket) keys of `keys` held by a document whose head changed after
+    `since_ms` (epoch milliseconds, the shard's clock)."""
     out: set[tuple[int, int]] = set()
     for part in ch_params.chunks(list(keys)):
         rows = await c.query_all(

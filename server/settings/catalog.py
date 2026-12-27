@@ -4009,9 +4009,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_content_recount_behind_interval_seconds: int = Field(default=600, ge=60)
     # Seconds the recount waits after a step's reads before it writes their corrections:
     # longer than a content writer's batch takes from its first row insert until its head
-    # insert is acknowledged. A key a posting of a document holds whose head has a row
-    # inserted since this long before the step's first read is held back. At most 600, so
-    # the wait fits in a pass (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900)
+    # insert is acknowledged. A step is read again later when a document's head changed
+    # since this long before its first read, and the keys such a document holds are held
+    # back until then. At most 600, so the wait fits in a pass
+    # (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900)
     # (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_settle_s: Annotated[float, LIVE] = Field(default=300.0, gt=0, le=600)
     # Postings one statement of the recount reads, about: a namespace with more is recounted
@@ -4022,9 +4023,9 @@ class KnowledgeSettings(BaseModel):
     # fewer heads (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(default=50_000_000, ge=1)
     # Seconds one recount pass may run. A step's statements get half of what is left after
-    # the settle wait, and a term read in slices is read within one step: at the rate above,
-    # the default's 1,650 s read the corpus postings of a namespace of some 3 billion chunks
-    # (docs/architecture/content-shards.md#the-daily-recount).
+    # the settle wait, and a term read in slices is read within one step: at about 2M
+    # postings a second, the default's 1,650 s read the corpus postings of a namespace of
+    # some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_pass_seconds: int = Field(default=3600, ge=900, le=86_400)
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)

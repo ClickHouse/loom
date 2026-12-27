@@ -391,20 +391,25 @@ class RecountStep(NamedTuple):
 
 
 def recount_steps(
-    postings: int, heavy: Mapping[int, int], start: int, range_postings: int
+    postings: int,
+    heavy: Mapping[int, int],
+    start: int,
+    range_postings: int,
+    end: int = LAST_TERM,
 ) -> list[RecountStep]:
-    """A namespace's recount from term `start` on. The term space is cut into even ranges,
-    as many as `range_postings` goes into the `postings` no heavy term holds: term ids are
-    uniform hashes, so a range holds about that many. A heavy term, one with more postings
-    than `range_postings` (`heavy`: term -> its postings), joins the step whose range holds
-    it, read in as many document-key slices as `range_postings` goes into its postings."""
+    """A namespace's recount of the terms `start` to `end`. The term space is cut into even
+    ranges, as many as `range_postings` goes into the `postings` no heavy term holds: term
+    ids are uniform hashes, so a range holds about that many. A heavy term, one with more
+    postings than `range_postings` (`heavy`: term -> its postings), joins the step whose
+    range holds it, read in as many document-key slices as `range_postings` goes into its
+    postings."""
     light = postings - sum(n for t, n in heavy.items() if t != CORPUS_TERM)
     parts = max(1, math.ceil(max(light, 0) / range_postings))
     width = -(-(LAST_TERM + 1) // parts)
     steps: list[RecountStep] = []
     lo = start
-    while lo <= LAST_TERM:
-        hi = min((lo // width + 1) * width - 1, LAST_TERM)
+    while lo <= end:
+        hi = min((lo // width + 1) * width - 1, end)
         held = sorted((t, math.ceil(n / range_postings)) for t, n in heavy.items() if lo <= t <= hi)
         steps.append(RecountStep(lo, hi, tuple(held)))
         lo = hi + 1
