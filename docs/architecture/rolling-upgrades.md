@@ -55,12 +55,13 @@ Namespace invitations are copied for as long as the ClickHouse TTL keeps them, a
 their expiry, so a user's erasure still finds the ones that user made. Every unexpired
 revocation is copied, its text stored escaped so none is skipped, and the boot stops if a
 page's revocations did not all land. OAuth clients registered within 90 days, unexpired
-refresh grants and owed revocations are copied, then ClickHouse's partition of refresh
-grants is dropped, so no identity provider token sealed under a root a later reseal retires
-stays in ClickHouse. SCIM users are copied whole, deactivated and deleted ones too, their
-text stored escaped, since a deactivated row is what keeps an email with no account out; the
-boot stops if a page's users did not all land. ClickHouse-only reads and writes those tables
-in ClickHouse as before.
+refresh grants and owed revocations are copied, then ClickHouse's `session_refresh`
+partition, the sign-in sessions' refresh grants, is dropped, so no identity provider token
+sealed under a root a later reseal retires stays in ClickHouse; a public client's copied
+grants, which hold none, stay there until their TTL. SCIM users are copied whole,
+deactivated and deleted ones too, their text stored escaped, since a deactivated row is
+what keeps an email with no account out; the boot stops if a page's users did not all
+land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6837,7 +6838,8 @@ in ClickHouse as before.
      live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
      `table_copied:revoked_tokens`, which copies every unexpired revocation,
      `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
-     owed revocations and drops ClickHouse's partition of refresh grants,
+     owed revocations and drops ClickHouse's `session_refresh` partition, the sign-in
+     sessions' refresh grants,
      `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
      too, `table_copied:sso_links`, which copies every single sign-on link, unlinked ones
      too, `table_copied:person_aliases`, which copies every person's email alias, removed
@@ -8947,7 +8949,7 @@ in ClickHouse as before.
      admit (`context.repositories_hidden`): those rollups, an export of a user or of a
      namespace list, `erasure.speaker_preview` across namespaces and the sagas
      `erasure.list` shows (`context.org_wide_read_hidden`), the speaker sagas
-     `erasure.status` serves (`speaker_authz.org_wide_view`) and the namespace-list sagas it
+     `erasure.status` serves (`org_view.org_wide_view`) and the namespace-list sagas it
      serves, decided by the names each holds (`context.org_wide_read_shows`), where N-1's
      export, speaker preview, legal hold list and hold waits show an org admin every
      repository. A repository there is a configured entry or a registry row whether or not
@@ -23496,6 +23498,37 @@ in ClickHouse as before.
      (`rollback_kept_sides`). `tests/unit/test_per_item_ready.py` and
      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
      check this rule.
+
+957. **A public client gets a rotating refresh token once every process can find one**
+     (`478_oauth_state_consent.sql`, a new column; `oauth.PUBLIC_REFRESH_MIGRATION`). N
+     saves a public client's refresh grant under the record type
+     `public_delegation_refresh`, never `session_refresh`, with the consent it was issued
+     under in the `consent_id` column the migration adds to `loom.oauth_state`
+     (`183_oauth_state_consent.sql` under the Postgres authority), and names the session
+     among the `parents` of each of the session's access tokens. N-1 reads refresh grants
+     of `session_refresh` alone: it would answer such a token's refresh `invalid_grant`
+     before anything is spent, and its logout and its replay check would find no grant and
+     end nothing, leaving the session refreshing on N. So N's code grant answers a public
+     client the access token alone, naming no session, as N-1 does, until
+     `instances.fleet_at_cached` says every live process runs migration 478, and the client
+     authorizes again for each token meanwhile. N's refresh of such a grant answers 503
+     `temporarily_unavailable` with `Retry-After: 30`, spending nothing, whenever that
+     check fails again, as while an N-1 replica serves during a rollback. N refuses a
+     token whose consent was revoked 401 `delegation_required` and a public client's read
+     under another person's audience 403 `audience_not_permitted`, and adds `client_kind`
+     to `/v1/whoami` on a delegation token; N-1 refuses the first `revoked`, serves the
+     second narrowed to that person's reach, as for any bot, and sends no `client_kind`.
+     `consent_id` defaults to `''`, N writes it on these grants alone, and N-1 never reads
+     it. Under the Postgres authority
+     the one-time copy carries these grants with their consent, and drops ClickHouse's
+     `session_refresh` partition alone, so a public client's grants stay there until their
+     TTL; nothing reads them there. A rollback needs no step: N stops refreshing these
+     grants once an N-1 replica serves, N-1 neither reads nor refreshes them, each lapses
+     within 30 days, and the clients authorize again for each token.
+     `tests/unit/test_oauth_public_client_refresh.py` checks both gates,
+     `tests/unit/test_oauth_store_delegation.py` and
+     `tests/unit/test_revocations_oauth_state_pg.py` the record type and the column on
+     either store; the mixed-version gate does not check this rule.
 
 ## What checks them
 

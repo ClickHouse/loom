@@ -153,6 +153,10 @@ OrgSetInheritedOntologyInput = _org_input(
     facts use it by default; a namespace that chose its own keeps it. Org admins only;
     dry_run previews and answers where the change reaches.""",
     drop=("if_match_inherited_sha256",),
+    described={
+        "dry_run": "Answer what the change would do and where it reaches (reach), and refuse "
+        "as the change would, without saving it.",
+    },
     action=(
         OrgInheritedAction,
         Field(
@@ -264,8 +268,8 @@ class OrgRegisterOntologyOutput(_OrgLayerEcho, NamespaceRegisterOntologyOutput):
     # On a seed relation: whether the saved row follows the seed's relation fields or
     # keeps a copy of them; null on the org's own terms.
     layer_effect: Literal["follows", "copies"] | None = None
-    # True when nothing was saved: entry, sha256 and layer_effect then answer what the save
-    # would store, and written is false.
+    # True when the save was only previewed (echoes the request): entry, sha256 and
+    # layer_effect then answer what the save would store, and written is false.
     dry_run: bool = False
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
@@ -313,19 +317,19 @@ class OrgPlanRow(PlanRow):
 
 # A base of the org plan's and apply's outputs: the apply subclasses the namespace apply,
 # not the org plan, so the field both word for the org layer lives here once.
-class _OrgPlanEcho(_OrgLayerEcho):
+class _OrgPlanFields(_OrgLayerEcho):
     # Always null: an org plan's reach says where a type is a namespace's first
     # (first_type_in).
     first_types: str | None = None
 
 
-class OrgPlanOntologyOutput(_OrgPlanEcho, NamespacePlanOntologyOutput):
+class OrgPlanOntologyOutput(_OrgPlanFields, NamespacePlanOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
     # Where the plan reaches, over every row; null when no row changes a term.
     reach: Reach | None = None
 
 
-class OrgApplyOntologyOutput(_OrgPlanEcho, NamespaceApplyOntologyOutput):
+class OrgApplyOntologyOutput(_OrgPlanFields, NamespaceApplyOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
     # Where the apply reaches, over every row, read before it wrote; null when no row
     # changes a term.

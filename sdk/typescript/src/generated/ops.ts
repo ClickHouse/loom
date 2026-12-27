@@ -27583,6 +27583,7 @@ export interface OrgSetInheritedOntologyInput {
   /** follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. */
   action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts";
   if_match_sha256?: string | null;
+  /** Answer what the change would do and where it reaches (reach), and refuse as the change would, without saving it. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -28245,6 +28246,7 @@ export interface ProfileRenderOutput {
   section_count: number;
   total_chars: number;
   labels?: string[];
+  applied?: Applied[];
 }
 
 export interface ProfileReplaceInput {

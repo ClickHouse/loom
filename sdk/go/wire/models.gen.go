@@ -26446,6 +26446,7 @@ type ProfileRenderOutput struct {
 	SectionCount int64              `json:"section_count"`
 	TotalChars   int64              `json:"total_chars"`
 	Labels       *[]string          `json:"labels,omitempty"`
+	Applied      *[]Applied         `json:"applied,omitempty"`
 }
 
 // ProfileReplaceInput is the request to profile.replace.

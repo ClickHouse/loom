@@ -37,3 +37,54 @@ def location_request(query: str) -> LocationRequest | None:
     if report.endswith((",", ".")):
         report = report[:-1]
     return LocationRequest(report, action)
+
+
+_PREFACE = re.compile(
+    r"^(?:(?:can|could|would|will) you (?:please )?|please |"
+    r"i(?:'m| am) (?:trying|looking) to |i(?:'d| would) like to )",
+    re.I,
+)
+
+
+class Sentence(NamedTuple):
+    """Retain spelling and word order, including the object of a negation."""
+
+    text: str
+    asked: bool
+    words: tuple[str, ...]
+
+    @property
+    def lower(self) -> str:
+        return self.text.lower()
+
+    @property
+    def action(self) -> str:
+        """Remove an optional request preface. Keep exclusions and modifiers."""
+        return _PREFACE.sub("", self.text, count=1)
+
+    def has(self, *alternatives: str) -> bool:
+        """Test for a whole word, without changing the spelling used for binding."""
+        return any(word.lower() in alternatives for word in self.words)
+
+
+def sentences(query: str) -> tuple[Sentence, ...]:
+    """Split a bounded report and its requests without breaking code or decimals."""
+    if len(query) > 256:
+        return ()
+    text = query.replace("’", "'").strip(" ")
+    if not text or not text.isascii() or not text.isprintable():
+        return ()
+    pieces = re.split(r"(?<=[?.]) +", text)
+    if len(pieces) > 3:
+        return ()
+    result = []
+    for part in pieces:
+        asked = part.endswith("?")
+        prose = part[:-1] if part.endswith(("?", ".")) else part
+        if not prose or "?" in prose or prose.endswith("."):
+            return ()
+        words = tuple(re.findall(r"\w+(?:['-]\w+)*", prose))
+        if not words:
+            return ()
+        result.append(Sentence(prose, asked, words))
+    return tuple(result)

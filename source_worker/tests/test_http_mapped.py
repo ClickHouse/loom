@@ -295,34 +295,6 @@ async def test_a_text_result_is_read_in_the_character_set_it_declares(
     assert document.text == text
 
 
-async def test_a_request_reads_its_call_s_result_and_one_that_names_another_is_refused() -> None:
-    """Fails when a profile whose text fetch names no request `result` is refused at
-    load, or when that request asks for JSON and reads its page as UTF-8 whatever
-    character set it declares; or when a request whose `result` contradicts its call
-    loads: a text fetch's that reads JSON, or a structured listing's that reads text,
-    whose answer would hold no JSON to read; or when a JSON text call is refused for
-    either."""
-    unnamed = _text_fetch()
-    del unnamed["fetch"]["http"]["result"]
-    body = "Caf\u00e9 notes.".encode("latin-1")
-    headers = {"content-type": "text/plain; charset=iso-8859-1"}
-    site = Origin(lambda request: httpx.Response(200, content=body, headers=headers))
-    document = await _reader(site, unnamed).fetch("one", deadline=_soon())
-    assert (document.text, site.requests[-1].headers["accept"]) == ("Caf\u00e9 notes.", "text/*")
-    text = _text_fetch()
-    text["fetch"]["http"]["result"] = "json"
-    listing = _mapping()
-    listing["list"]["http"]["result"] = "text"
-    for wrong in (text, listing):
-        with pytest.raises(ValueError, match="an HTTP request's result is text for a text call"):
-            load(json.dumps(wrong).encode())
-    for result in ("json", "text"):
-        either = _mapping()
-        either["fetch"]["result"] = "json_text"
-        either["fetch"]["http"]["result"] = result
-        load(json.dumps(either).encode())
-
-
 _LATIN_NOTES = "Caf\u00e9 notes."
 
 
@@ -331,6 +303,37 @@ def _latin_answer(request: httpx.Request) -> httpx.Response:
     JSON decodes with a replacement character."""
     declared = {"content-type": "text/plain; charset=iso-8859-1"}
     return httpx.Response(200, content=_LATIN_NOTES.encode("latin-1"), headers=declared)
+
+
+async def test_a_request_reads_its_call_s_result_and_one_that_names_another_is_refused() -> None:
+    """Fails when a profile whose text fetch names no request `result` is refused at
+    load, or when that request asks for JSON and reads its page as UTF-8 whatever
+    character set it declares; or when a request whose `result` contradicts its call
+    loads: a text fetch's that reads JSON, or a structured listing's or listing level's
+    that reads text, whose answer would hold no JSON to read; or when a JSON text call is
+    refused for either."""
+    unnamed = _text_fetch()
+    del unnamed["fetch"]["http"]["result"]
+    site = Origin(_latin_answer)
+    document = await _reader(site, unnamed).fetch("one", deadline=_soon())
+    assert (document.text, site.requests[-1].headers["accept"]) == (_LATIN_NOTES, "text/*")
+    text = _text_fetch()
+    text["fetch"]["http"]["result"] = "json"
+    listing = _mapping()
+    listing["list"]["http"]["result"] = "text"
+    level = _mapping()
+    children = ["v1", "pages", {"$value": "parent"}, "children"]
+    level["list"]["levels"] = [
+        {"call": {"path": children, "result": "text"}, "items_path": "$.data", "id_path": "$.id"}
+    ]
+    for wrong in (text, listing, level):
+        with pytest.raises(ValueError, match="an HTTP request's result is text for a text call"):
+            load(json.dumps(wrong).encode())
+    for result in ("json", "text"):
+        either = _mapping()
+        either["fetch"]["result"] = "json_text"
+        either["fetch"]["http"]["result"] = result
+        load(json.dumps(either).encode())
 
 
 async def test_a_text_follow_up_whose_request_names_no_result_reads_text() -> None:

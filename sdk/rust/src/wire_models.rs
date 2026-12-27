@@ -147372,6 +147372,8 @@ pub struct ProfileRenderOutput {
     pub total_chars: Integer,
     #[serde(default = "default_profile_render_output_labels")]
     pub labels: Vec<String>,
+    #[serde(default = "default_profile_render_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192264,6 +192266,9 @@ fn default_profile_render_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_profile_render_output_labels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_profile_render_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_profile_structured_output_audience() -> Option<String> {

@@ -17200,6 +17200,11 @@ fn profile_render() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "profile.render:labels"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "profile.render:applied"
+    );
 }
 #[test]
 fn profile_activity() {
