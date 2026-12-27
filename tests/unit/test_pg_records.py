@@ -11,6 +11,7 @@ import json
 import math
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -631,6 +632,13 @@ def _stored_head(rid: str = PRIOR, **over: Any) -> dict[str, Any]:
     return {**row, **aware, "record_id": rid, "schema_id": str(UUID(int=7))} | over
 
 
+def _replaced_head(**over: Any) -> dict[str, Any]:
+    """A head as a record write reads the one it replaces: with its writer's label fields,
+    none for a writer with no memory head at the key (`_WRITER_LABEL`)."""
+    label = {"input_namespaces": None, "reach_removed": None, "label_set_id": None}
+    return _stored_head(**label) | over
+
+
 def _stored_field(rid: str = PRIOR) -> dict[str, Any]:
     stored = {c: v for c, v in _field(rid).items() if c in pg_records._FIELD[2:]}
     return {**stored, "record_id": rid, "value_string": json.dumps("")}
@@ -675,7 +683,8 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     """The lock first, then the version, so a key's versions follow its commits; the head
     and its fields read; the prior head deleted and its superseded version carried in the
     job beside the new record, which is the new head; the job held by the writer."""
-    conn = _WriteConn(written, head=_stored_head(), fields=[_stored_field()])
+    head = _replaced_head(reach_removed=["k#3:default_label"], label_set_id=Decimal(7))
+    conn = _WriteConn(written, head=head, fields=[_stored_field()])
     _transaction(monkeypatch, conn)
     seen: list[Any] = []
     job, made, retired = await pg_records.write(
@@ -704,6 +713,13 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     ((prior, version),) = seen
     assert version == 10 and prior.record["record_id"] == PRIOR
     assert prior.record["valid_at"] == NOW and prior.fields[0]["value_string"] == ""
+    # The head holds no label column: it is read with its writer's memory row's.
+    assert pg_records._WRITER_LABEL in written[3][1]
+    assert prior.label == {
+        "input_namespaces": (),
+        "label_set_id": 7,
+        "reach_removed": ("k#3:default_label",),
+    }
     records, fields, conflicts = pg_records.decode_payload(_jsonb(job.payload))
     closed, new = records
     assert (closed["record_id"], closed["status"], closed["version"]) == (PRIOR, "superseded", 10)
@@ -727,7 +743,7 @@ async def test_a_writer_with_no_live_row_leaves_no_head(
     """decision.record's write after its row's delete: the prior head goes, no new head is
     inserted, and the job carries the new record active and retired, as ClickHouse would
     hold it after a write and the retirement. The write says it retired the record."""
-    conn = _WriteConn(written, head=_stored_head(), live=False)
+    conn = _WriteConn(written, head=_replaced_head(), live=False)
     _transaction(monkeypatch, conn)
     job, _, retired = await pg_records.write(
         _build([]),
@@ -802,7 +818,7 @@ async def test_a_hypothesis_write_reads_and_replaces_only_its_writers_head(
 ) -> None:
     """Two writers' hypotheses on one key are two heads: the write reads its own writer's,
     under the key's one lock, and deletes that head by its record id alone."""
-    head = _stored_head(schema_name="hypothesis", memory_key="hyp:a")
+    head = _replaced_head(schema_name="hypothesis", memory_key="hyp:a")
     conn = _WriteConn(written, head=head, fields=[_stored_field()])
     _transaction(monkeypatch, conn)
     await pg_records.write(

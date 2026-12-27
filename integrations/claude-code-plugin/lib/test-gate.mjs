@@ -940,8 +940,30 @@ export function remember(sessionId, field, keys) {
   writeSessionState("testadvice", sessionId, { ...state, [field]: newest(map) });
 }
 
+/** The radius and test advice for one tool call share the target file's
+ *  Git read. Empty output includes a timeout or buffer overflow, so let
+ *  advice try that file again. Only the outline leaves the checkout. */
+export function editDiffs(root, target = "") {
+  const read = (rel) =>
+    git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true });
+  const first = target ? read(target) : "";
+  const outline = diffHeaders(first, 200_000);
+  return {
+    outline,
+    adviceLines(payload, files, { repo, token, depth = gateDepth() }) {
+      const asked = [];
+      for (const rel of files) {
+        const shared = rel === target && first;
+        const diff = shared || read(rel);
+        if (!commentOnlyDiff(diff)) asked.push([rel, shared ? outline : diffHeaders(diff, 200_000)]);
+      }
+      return askGate(payload, asked, { root, repo, token, depth });
+    },
+  };
+}
+
 /**
- * The edit-time lines for `files` (from `adviceFiles`), as `{ rel, text,
+ * The edit-time lines for the files in `asked`, as `{ rel, text,
  * test }` for each file that has one: `test` is the first test of
  * `adviceTests` whose runner the checkout proves, and `text` is
  * `renderCheck`'s line for it; where the checkout proves none, the first
@@ -965,13 +987,7 @@ export function remember(sessionId, field, keys) {
  * ranges and function names are sent
  * (`diffHeaders`).
  */
-export async function adviceLines(payload, files, { root, repo, token, depth = gateDepth() } = {}) {
-  const asked = files
-    .map((rel) => [
-      rel,
-      git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true }),
-    ])
-    .filter(([, diff]) => !commentOnlyDiff(diff));
+async function askGate(payload, asked, { root, repo, token, depth }) {
   if (!asked.length) return [];
   const gates = await Promise.all(
     asked.map(([rel, diff]) =>
@@ -981,7 +997,7 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
           org: repo.org,
           namespace: repo.namespace,
           files: [rel],
-          diff: diffHeaders(diff, 200_000),
+          diff,
           depth,
           consumer: "claude-code-testgate",
         },

@@ -2074,7 +2074,7 @@ They answer predicate questions without parsing text.
 | `memory.record.write`     | writer | Write one record; constraint violations are rejected.                                 |
 | `memory.record.query`     | viewer | Filter by field values and typed predicates, optionally `as_of`; rows carry `status`. |
 | `memory.record.history`   | viewer | Every version of one record with its `status`, newest first.                          |
-| `memory.record.conflicts` | viewer | Field values that changed when a record superseded another.                           |
+| `memory.record.conflicts` | viewer | Field values that changed when a record superseded another, neither labelled.         |
 | `memory.aggregate`        | viewer | `count`, `sum`, `avg`, `min`, `max` over records, with `group_by`.                    |
 
 - A field has a `type` (`string`, `number`, `integer`, `boolean`) and may be `required`,

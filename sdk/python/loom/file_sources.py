@@ -39,6 +39,10 @@ _TOTAL_BYTES = 4 * 1024 * 1024
 _FILE_TERMS = 65_536
 _TOTAL_TERMS = 524_288
 _VOCABULARY = 65_536
+_MEMO_WORDS = 2048
+_MEMO_CHARACTERS = 32
+_MEMO_TERMS = 4
+_Spelling = tuple[tuple[bytes, ...], bytes | None]
 _WINDOW = 48
 _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
@@ -233,7 +237,13 @@ class _Document:
     names: frozenset[bytes]
 
 
-def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Document | None:
+def _literal(word: str) -> bytes | None:
+    return _digest("@" + word) if _SPELLED.search(word) else None
+
+
+def _document(
+    module: Topic, text: str, names: set[str], remaining: int, memo: dict[str, _Spelling]
+) -> _Document | None:
     if type(text) is not str or len(text) > _FILE_BYTES or "\x00" in text:
         return None
     try:
@@ -245,14 +255,24 @@ def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Doc
     length = 0
     for token in _IDENTIFIER.finditer(text):
         start = length
-        for term in _terms(token[0]):
+        word = token[0]
+        entry = memo.get(word)
+        # Stream large identifiers and new spellings once the table fills.
+        if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
+            terms = tuple(_terms(word))
+            entry = terms, _literal(word) if terms else None
+            if len(terms) <= _MEMO_TERMS:
+                memo[word] = entry
+        for term in entry[0] if entry is not None else _terms(word):
             if length >= remaining or length >= _FILE_TERMS:
                 return None
             positions[term].append(length)
             length += 1
         # Keep exact spellings out of the word counts. They can veto a match.
-        if start < length and _SPELLED.search(token[0]):
-            positions[_digest("@" + token[0])].append(start)
+        if start < length:
+            literal = entry[1] if entry is not None else _literal(word)
+            if literal is not None:
+                positions[literal].append(start)
     return _Document(
         module.path,
         length,
@@ -282,8 +302,12 @@ def source_catalog(
     total = 0
     documents = []
     frequency: Counter[bytes] = Counter()
+    # Reuse hashes across files in this checkout. Never retain source words in the catalog.
+    memo: dict[str, _Spelling] = {}
     for module in catalog._modules:
-        doc = _document(module, sources[module.path], names[module.path], _TOTAL_TERMS - total)
+        doc = _document(
+            module, sources[module.path], names[module.path], _TOTAL_TERMS - total, memo
+        )
         if doc is None:
             return None
         total += doc.length
@@ -291,6 +315,7 @@ def source_catalog(
         if len(frequency) > _VOCABULARY:
             return None
         documents.append(doc)
+    del memo
     count = len(documents)
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)

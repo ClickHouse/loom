@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from scripts.scip_harness import scip_to_delta as converter
+from server.code.domain.extract.lang_python import parse_python
 
 pb = converter._ensure_scip_pb2()
 _HEAD = {
@@ -124,6 +125,36 @@ def test_callable_child_and_typed_enclosing_span(tmp_path: Path, encoding: int):
     span = occ.multi_line_enclosing_range
     span.start_line, span.end_line, span.end_character = 1, 3, 6
     assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 3, ["(obj.target)()"])]
+
+
+@pytest.mark.parametrize(
+    ("position", "span"),
+    [
+        ([], (0, 0)),
+        ([5, 3, 8], (6, 6)),
+        ([5, 0, 5, 0], (6, 6)),
+        ([5, 3, 6, 0], (6, 6)),
+        ([5, 3, 8, 0], (6, 8)),
+        ([5, 3, 8, 1], (6, 9)),
+    ],
+)
+def test_span_covers_only_lines_inside_the_range(position, span):
+    assert converter._span_of(position) == span
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_definition_ending_at_next_line_start_agrees_with_parser(tmp_path: Path, typed: bool):
+    source = "def run():\n    pass\n"
+    idx = _index(tmp_path, "py", source)
+    occ = idx.documents[0].occurrences[0]
+    if typed:
+        occ.multi_line_enclosing_range.end_line = 2
+    else:
+        occ.enclosing_range.extend([0, 0, 2, 0])
+    (row,) = _entry(tmp_path, idx)["symbols"]
+    (parsed,) = parse_python("main.py", source.encode()).symbols
+    assert row["qualified_name"] == parsed.qualified_name
+    assert (row["line_start"], row["line_end"]) == (parsed.start_line, parsed.end_line) == (1, 2)
 
 
 def test_same_line_arrows_exclude_global_and_unindexed_bodies(tmp_path: Path):
