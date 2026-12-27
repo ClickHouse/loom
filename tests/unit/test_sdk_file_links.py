@@ -769,6 +769,13 @@ def test_the_call_that_returns_the_error_must_be_on_the_same_receiver():
     [
         ("return s.addRule(r)", True),
         ("return s.addRule(newRule(r))", True),
+        ("r, _ = previous(b)\n    return s.addRule(r)", False),
+        ("other, _ = previous(b)\n    return s.addRule(r)", True),
+        (
+            "if s.err != nil {\n        var r []Frame\n        return s.addRule(r)\n    }\n    return s",
+            False,
+        ),
+        ("if s.err != nil {\n        return s\n    }\n    return s.addRule(r)", True),
         ("return s.addRule(oldRule)", False),
         ("return s.deleteRule(r)", False),
         ("return s.addRule(oldRule) // s.addRule(r)", False),

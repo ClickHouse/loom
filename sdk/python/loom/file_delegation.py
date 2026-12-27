@@ -239,11 +239,12 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> set[str
             value
             and value.isidentifier()
             and value != "_"
-            and re.fullmatch(
-                rf"(?:return )?\w+\.add[A-Z]\w*\((?:\w+\()?{re.escape(value)}\)?\)", code
-            )
+            and re.search(rf"\b{re.escape(value)}\b", code)
         ):
-            terms.add("register")
+            # An earlier use could bind or overwrite the value.
+            if re.fullmatch(rf"(?:return )?\w+\.add[A-Z]\w*\((?:{value}|\w+\({value}\))\)", code):
+                terms.add("register")
+            break
     return terms
 
 
