@@ -287,8 +287,15 @@ def _synthesized_result(
     )
 
 
-def _presupposition_on(presupposition_rule: bool | None) -> bool:
-    return True if presupposition_rule is None else bool(presupposition_rule)
+def _presupposes(presupposition_rule: bool | None, question: str | None) -> bool:
+    """Whether the answer may say the memories do not record what the question presupposes:
+    the rule is on (the default, with none given) and the question is no advice request,
+    which presupposes no recorded event ("would it be a good idea to attend my reunion?"):
+    its answer is the advice, never a note that the memories hold no reunion."""
+    from server.memory.app.ask_when_evidence import is_advice_request
+
+    on = True if presupposition_rule is None else bool(presupposition_rule)
+    return on and not is_advice_request(question or "")
 
 
 def _start_knowledge_read(
@@ -546,22 +553,12 @@ async def ask(
     with prepared_knowledge.scope():
         # Run notes are no part of a precedent's key or evidence, and neither is the row
         # probation holds a source passage by.
-        if (
-            prepared_knowledge.plan.marked
-            or scratchpad
-            or _shows_held_passages(search_input, held_out)
-        ):
+        shows_held = _shows_held_passages(search_input, held_out)
+        if prepared_knowledge.plan.marked or scratchpad or shows_held:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
-        # An advice request presupposes no recorded event ("would it be a good idea to
-        # attend my reunion?"): its answer is the advice, never a note that the
-        # memories hold no reunion.
-        from server.memory.app.ask_when_evidence import is_advice_request
-
-        presupposition = _presupposition_on(presupposition_rule) and not is_advice_request(
-            question or ""
-        )
+        presupposition = _presupposes(presupposition_rule, question)
         _knowledge_task = _start_knowledge_read(
             search_input, question, knowledge, prepared_knowledge
         )

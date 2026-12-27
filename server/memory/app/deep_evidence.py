@@ -335,7 +335,8 @@ async def fetch_raw_evidence(
     both reads are of the request's namespace. Nor does a computed row, an entity summary or
     an injected chunk: its key names no memory. When `held_out` (the ask's pool holds
     probationary rows out), a turn probation holds is not opened either (`_unheld_links`):
-    its link leaves before the scoped-first rule and the caps below read it.
+    its link leaves before the caps below read it, and still counts for the scoped-first
+    rule, so a memory whose scoped turn is held opens no window turn in its place.
 
     Two keyed reads, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
@@ -377,8 +378,11 @@ async def fetch_raw_evidence(
         degradations.partial("memory.ask", "raw_evidence_dropped", e)
         log.warning("deep-evidence fetch failed (fail-open): %s", e)
         return []
-    rows = join_links_to_evidence(
-        _unheld_links(links, evidence, hits, cited) if held_out else links, evidence
+    joined = join_links_to_evidence(links, evidence)
+    rows = (
+        join_links_to_evidence(_unheld_links(links, evidence, hits, cited), evidence)
+        if held_out
+        else joined
     )
 
     out: list[EvidenceTurn] = []
@@ -388,10 +392,10 @@ async def fetch_raw_evidence(
     total = 0
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
-    # there is.
+    # there is. A scoped row the hold leaves out is one too.
     has_scoped = {
         r["memory_id"]
-        for r in rows
+        for r in joined
         if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
     }
     # A turn that reads as high never reaches the synthesis prompt. The check reads

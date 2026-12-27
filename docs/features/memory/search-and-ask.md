@@ -942,8 +942,9 @@ value a count question names, and the turns of waiting batches, whose read still
 the newest batches whatever class they declared. The answer's `deep_chars`,
 `pending_evidence` and `when_evidence_turns` count only the turns that stay. A kept turn
 copied from outside Loom is fenced in the synthesis prompt as a memory's text is, and the
-prompt names the role of a source turn or a dated turn as `user`, `assistant`, `system`
-or `tool`, and as `turn` for any other role its row stores.
+prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
+and as `turn` for any other role its row stores, `system` included; a dated turn that
+stores no role is named `user`.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

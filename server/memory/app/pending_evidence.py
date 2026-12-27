@@ -82,6 +82,7 @@ def rank_pending_turns(
     if not q_tokens:
         return []
     out: list[PendingTurn] = []
+    held = 0
     for b in batches:
         try:
             data = json.loads(b.get("payload") or "{}")
@@ -97,6 +98,7 @@ def rank_pending_turns(
         declared = str(data.get("source_class") or "")
         named = fenced_class(declared) if declared else ""
         if held_out and turn_is_probationary(named):
+            held += 1
             continue
         for i, m in enumerate(msgs):
             if not isinstance(m, dict):
@@ -120,6 +122,8 @@ def rank_pending_turns(
                     source_class=named,
                 )
             )
+    if held:
+        log.info("memory.ask held %d waiting external batch(es) out of synthesis", held)
     out.sort(key=lambda t: (-t.score, t.queue_id, t.index))
     return out[: max(0, int(max_turns))]
 

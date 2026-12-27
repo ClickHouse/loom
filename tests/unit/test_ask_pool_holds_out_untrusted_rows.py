@@ -346,12 +346,12 @@ async def test_every_leg_holds_out_what_it_adds_as_it_joins_the_pool(
     """A hit any leg other than the question's own search adds (a compound part's or a
     decomposed hop's search, the bridge follow by key or by meaning, the rows and chunks
     the question names, their chase, the chunks of the dates it mentions, the rows stating
-    its options, bridge and facet completion and the turns of batches waiting for
-    extraction) never joins the pool, so synthesis never reads it, when it is an
-    `external` row nobody attested or repeats one, whatever class it names; an attested
-    one joins. The leg runs with only its reads stubbed and nothing after it. Fails when a
-    leg adds a hit without passing it through probation. Literal completion adds only
-    turns, which its own read holds (`tests/unit/test_ask_holds_out_external_turns.py`)."""
+    its options, bridge and facet completion) never joins the pool, so synthesis never
+    reads it, when it is an `external` row nobody attested or repeats one, whatever class
+    it names; an attested one joins. The leg runs with only its reads stubbed and nothing
+    after it. Fails when a leg adds a hit without passing it through probation. Literal
+    completion and the stage of batches waiting for extraction add only turns, which
+    their own reads hold (`tests/unit/test_ask_holds_out_external_turns.py`)."""
     settings_override(memory_ask_exclude_unverified_external=held_out)
     held, kept = _leg_hits(leg)
     run = await _LEGS[leg](monkeypatch, [*held, *kept])

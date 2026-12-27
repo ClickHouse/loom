@@ -119,8 +119,9 @@ def fence(label: str, text: str, nonce: str) -> str:
     return fence_block("memory", label, text, nonce)
 
 
-# The roles a prompt names beside a raw conversation turn (`turn_role`).
-_TURN_ROLES: Final = frozenset({"user", "assistant", "system", "tool"})
+# The roles a prompt names beside a raw conversation turn (`turn_role`). `system` is not
+# one: beside a stored turn it would read as the role of the prompt's own instructions.
+_TURN_ROLES: Final = frozenset({"user", "assistant", "tool"})
 
 
 def turn_role(stored: str) -> str:

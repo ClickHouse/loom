@@ -17,11 +17,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
 
+import server
 from server.knowledge.app import bm25 as kb
 from server.knowledge.app import evidence_recall
 from server.knowledge.store import session_lexical
@@ -118,11 +120,13 @@ class _Turn:
     content: str
     memory_id: str = ""
     own_key: bool = True
+    support: str = "extracted_from"
 
 
 class _TurnsCH:
-    """The deep pass's two keyed reads: a scoped link per turn, then the evidence rows
-    with the class each stores, the first turn the oldest."""
+    """The deep pass's two keyed reads: a link per turn, scoped unless the turn names
+    another support type, then the evidence rows with the class each stores, the first
+    turn the oldest."""
 
     def __init__(self, *turns: _Turn) -> None:
         self.turns = turns
@@ -138,9 +142,9 @@ class _TurnsCH:
                     "memory_key": t.key,
                     "memory_id": t.memory_id or f"id-{t.key}",
                     "own_key": int(t.own_key),
-                    "support_type": "extracted_from",
+                    "support_type": t.support,
                     "char_start": 0,
-                    "char_end": 10,
+                    "char_end": 10 if t.support == "extracted_from" else 0,
                     "evidence_id": f"ev-{i}",
                 }
                 for i, t in enumerate(self.turns)
@@ -244,6 +248,18 @@ async def test_a_held_turn_spends_none_of_the_character_caps(
     ch = _TurnsCH(_Turn("m1", "external", "p" * 400), _Turn("m1", "extracted", "u" * 400))
     deep = await _deep(monkeypatch, ch, [_memory("m1")], held=True, max_chars=500)
     assert [t.content for t in deep.turns] == ["u" * 400]
+
+
+@HOLD
+async def test_a_held_scoped_turn_opens_no_window_turn_in_its_place(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """A memory with a scoped turn opens none of its window turns, whether the scoped
+    turn is opened or held. Fails when the held link leaves before the scoped-first rule
+    reads it, so the memory opens the conversation around the turn instead."""
+    ch = _TurnsCH(_Turn("m1", "external", PAGE), _Turn("m1", "extracted", SAID, support="window"))
+    deep = await _deep(monkeypatch, ch, [_memory("m1")], held=held)
+    assert [t.content for t in deep.turns] == ([] if held else [PAGE])
 
 
 async def test_the_evidence_read_names_no_class_as_a_predicate(
@@ -769,7 +785,7 @@ ROLES = pytest.mark.parametrize(
     [
         ("user", "user"),
         ("assistant", "assistant"),
-        ("system", "system"),
+        ("system", "turn"),
         ("tool", "tool"),
         ("", "turn"),
         ("User", "turn"),
@@ -784,7 +800,7 @@ ROLES = pytest.mark.parametrize(
 @ROLES
 def test_a_turns_role_is_named_from_a_closed_set(stored: str, named: str) -> None:
     """A turn's role is a string its writer chose: a prompt names it only when it is
-    `user`, `assistant`, `system` or `tool`, and `turn` for any other."""
+    `user`, `assistant` or `tool`, and `turn` for any other, `system` included."""
     assert prompt_fence.turn_role(stored) == named
 
 
@@ -943,6 +959,23 @@ async def test_a_held_literal_turn_takes_none_of_the_rows_the_read_is_limited_to
 
 
 # ---- stored answers ----------------------------------------------------------
+
+
+def test_only_the_handler_and_the_past_time_ask_read_the_hold_setting() -> None:
+    """Every stage takes the hold its ask read once (`_AskRun.held_out`). Fails when
+    another module under `server/` names the live setting: a stage that read it could
+    hold by another value than the one the stored answer's key was hashed with."""
+    root = Path(server.__file__).parent
+    named = sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if "memory_ask_exclude_unverified_external" in path.read_text(encoding="utf-8")
+    )
+    assert named == [
+        "memory/app/ask/handler.py",
+        "memory/app/ask/past_time.py",
+        "settings/catalog.py",
+    ]
 
 
 async def test_an_answer_stored_with_the_hold_off_is_keyed_apart_from_an_ask_with_it_on() -> None:
