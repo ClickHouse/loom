@@ -61,14 +61,16 @@ class NotShared(LookupError):
 @dataclass(frozen=True, slots=True)
 class Share:
     """A share the checks let through: the label the row's next version stores, how its
-    answer reads (`resolved`), the key's versions under the other name it replaces, and
-    the label columns the revision stores in place of the kept row's (`columns`; None for
-    a row shared already, which keeps its own)."""
+    answer reads (`resolved`), the key's versions under the other name it replaces, the
+    label columns the revision stores in place of the kept row's (`columns`; None for a
+    row shared already, which keeps its own), and the cap it stores (`char_limit`): the
+    one the call sends, else the row's own, since a share stores the row as it is."""
 
     label: LabelSet
     resolved: Resolved
     replaced: tuple[MemoryRow, ...]
     columns: Mapping[str, Any] | None
+    char_limit: int | None
 
 
 def asks_share(input: MemoryUpdateByIdInput) -> bool:
@@ -122,23 +124,20 @@ async def refuse_unwritten(org: str, memory_id: str) -> None:
     raise AuthInsufficientError(SHARE_WRITER_TEXT, reason="writer_required")
 
 
-async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | None:
+async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | None:
     """The share of `existing`, fetched for a caller with write access on its target
-    whatever its label, as the revision `input` asks it; None for a row that carries no
-    item, which the revision writes as any other. A row the request is not served
-    (`labels.serves`) is answered as missing (`NotShared`). Its checks over a kept row, in
-    order: the row is kept for the caller's person (`NotShared` otherwise); its target is
-    no personal collection (403 `personal_collection`); its items are within
-    `write_label_max_items` (422 `per_item_label_over_limit`, cause `share_width`); its
-    label carries no person entry from an audience read (422 `audience_person_entry`).
-    Then, over any row, no version it replaces is one a person stands behind, as memory.set
-    refuses (`protection_gate`). The label set the next version of a kept row carries is
-    stored here, before the row. A row that carries items and no kept entry is shared
-    already: the share replaces what the other name still holds of its key, and writes it
-    again under its own label. A share stores the row as it is, its cap too: the revision
-    keeps the row's `char_limit` unless the input sends one."""
-    if input.char_limit is None:
-        input.char_limit = existing.char_limit
+    whatever its label, as the revision `input` asks it, checked, with the label set its
+    next version carries stored; None for a row that carries no item, which the revision
+    writes as any other. A row the request is not served (`labels.serves`) is answered as
+    missing (`NotShared`). Its checks over a kept row, in order: the row is kept for the
+    caller's person (`NotShared` otherwise); its target is no personal collection (403
+    `personal_collection`); its items are within `write_label_max_items` (422
+    `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
+    from an audience read (422 `audience_person_entry`). Then, over any row, no version it
+    replaces is one a person stands behind, as memory.set refuses (`protection_gate`). The
+    label set the next version of a kept row carries is stored last, before the row. A
+    row that carries items and no kept entry is shared already: the share replaces what
+    the other name still holds of its key, and writes it again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
     if not revised.kept and not revised.items:
         return None
@@ -165,15 +164,16 @@ async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | 
     # A row shared already names no person: its answer is the caller's.
     person = revised.person or labels.request_person()
     resolved = await labels.shared_outcome(input.org, revised.home, revised.items, person)
+    cap = existing.char_limit if input.char_limit is None else input.char_limit
     if not revised.kept:
-        return Share(label, resolved, replaced, None)
+        return Share(label, resolved, replaced, None, cap)
     await labels.record_write(input.org, revised.home, label, actor=own)
     columns = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
-    return Share(label, resolved, replaced, columns)
+    return Share(label, resolved, replaced, columns, cap)
 
 
 def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
-    """`planned`'s checks of a kept row, in order, each storing nothing and naming no
+    """`prepare`'s checks of a kept row, in order, each storing nothing and naming no
     item."""
     if not _callers(revised):
         raise NotShared()

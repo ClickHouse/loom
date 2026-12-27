@@ -885,7 +885,7 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerIte
     # its label is audited as the bulk op.
     _audited_as: str = PrivateAttr(default="memory.set")
     # The user the request named, before a label that names a person filed the row under
-    # that person (`labels.file_under_person`).
+    # that person (`labels.file_under_person`, `write._kept_beside`).
     _asked_user: str = PrivateAttr(default="")
     # The person's user whose key's write lock a conditional write or a pin settled kept
     # over another user's version holds too (`write._kept_beside`); '' for none.

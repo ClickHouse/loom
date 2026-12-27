@@ -4,7 +4,9 @@ copy `P`, whose list names x and l, and keeps a row in `eng`, which r reads too.
 
 The share stores the row's next version without x's kept entry and with `P`'s item: l
 reads it, r does not, and the answer counts r. Beside a shared version of the key under
-x's user, the share becomes the key's one current version. A revision with no option
+x's user, the share becomes the key's one current version; a kept row whose write named
+`-` is filed under x's user, and its share leaves the version under `-` as it was. A
+revision with no option
 keeps the row kept. Past `write_label_max_items` the share is refused `share_width` with
 nothing stored, and from a token of x's that cannot write `eng`, or once x's writer grant
 there is lowered to viewer, it is refused 403. A row whose label also carries a person
@@ -142,6 +144,29 @@ async def test_a_shared_kept_revision_is_the_keys_one_current_version(
     assert await _sides(writes) == [(SHADOW, KEPT, False)]
     assert await _value(writes, "l") == KEPT
     assert await _value(writes, "r") is None
+
+
+async def test_a_share_of_a_row_filed_under_its_person_leaves_the_version_under_dash(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """x's kept write named `-` and was filed under x's user beside the shared version
+    under `-`: the share is the key's one current version under x's user, and leaves the
+    version under `-`, which carries none of its items, as it was for that identity's
+    readers."""
+    await writes.ok("close", SHARED)
+    await writes.read(writes.w.item_p)
+    memory_id = str((await writes.ok("close", KEPT))["memory_id"])
+    r = await _share(writes, memory_id)
+    assert r.status_code == 200, r.text
+    rows = await writes.heads("close")
+    assert sorted((h["namespace"], h["user_id"], h["value"]) for h in rows) == sorted(
+        [(ENG, "-", SHARED), (SHADOW, "x", KEPT)]
+    )
+    assert await _value(writes, "l") == KEPT
+    assert await _value(writes, "r") is None
+    for who in ("l", "r"):
+        body = {"namespace": ENG, "agent": AGENT, "memory_key": "close"}
+        assert (await writes.w.ok(who, "memory.get", body))["value"] == SHARED, who
 
 
 async def test_a_revision_with_no_option_keeps_the_row_kept(

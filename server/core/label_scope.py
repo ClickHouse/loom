@@ -100,6 +100,11 @@ LINE_PER_ITEM_MIGRATION: Final = 466
 # (schemas/migrations/468_question_readers.sql): a question, or its answer, carries an item
 # once every live build reads a question's line and readers.
 QUESTION_READERS_MIGRATION: Final = 468
+# The gate of kept versions (schemas/migrations/477_kept_sides_gate.sql): a write drawn
+# from per-item reads is stored only once every live build runs it, since a build below
+# it reads a person's kept version beside a shared one as its key's other version and
+# removes it with its next write or delete of the shared one.
+KEPT_SIDES_MIGRATION: Final = 477
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the

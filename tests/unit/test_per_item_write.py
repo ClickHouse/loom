@@ -1135,6 +1135,56 @@ async def test_every_write_filed_under_its_person_notes_the_user_the_request_nam
     assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
 
 
+async def test_a_kept_write_filed_under_its_person_carries_the_items_of_what_it_replaces(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write settled kept by the items of the version under `-` is filed under its
+    person's user, where it is served the person's earlier kept version, whose row key it
+    lands on: its label is settled again over that version, so the row keeps that
+    version's items beside the ones under `-`, as a write naming the person's user does,
+    and stays kept under the person's handle."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    sets = (ShadowSet(7, (), 70, 1), ShadowSet(8, (label_scope.kept_entry(P1),), 80, 1))
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {"team~derived": ShadowSets(sets)}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {70: (_item(9),), 80: (_item(5),)}
+
+    earlier = {
+        **revising,
+        "label_set_id": 8,
+        "input_namespaces": [label_scope.kept_entry(P1)],
+        "memory_id": "m-kept",
+    }
+    monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+    _serve(monkeypatch, lambda user: revising if user == "-" else earlier)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read()
+    world.admitted = frozenset()
+    body = MemorySetInput(org=ORG, namespace="team", agent="a", memory_key="k", value="v")
+    body._label = await write._write_label(body, "memory.set")
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == ["-", P1] and (body.user_id, body._asked_user) == (P1, "-")
+    assert reads.pair.served is earlier and reads.label is not None
+    assert reads.label.items == (_item(5), _item(9))
+    assert reads.label.entries == (label_scope.kept_entry(P1),)
+    assert reads.label.resolved is not None and reads.label.resolved.kept_in == ("team", P1)
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
+
+
 @pytest.mark.parametrize("sent", ["shared", "absent"])
 async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served(
     world: World,
@@ -1202,6 +1252,42 @@ async def test_a_write_its_own_reads_file_under_its_person_checks_the_hash_it_re
     reads = await write._set_fetch_existing(body, None)
     assert key_reads == [P1, "-"] and reads.pair.served is None
     await _checked_against(body, reads, shared, sent)
+
+
+async def test_an_absent_compare_filed_under_its_person_holds_the_named_key_empty(
+    world: World, person_read: Any, key_reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`absent`, filed under its person's user by its own reads and served no version
+    under `-`, the user its request named, passes there; under Postgres its commit holds
+    that key's target to having no live head, beside the person's own key, so a version
+    created under `-` since sends the write back."""
+    from server.memory.app import set_commit, write
+
+    _serve(monkeypatch, None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read(1)
+    world.admitted = frozenset()
+    body = _compare_and_set("absent")
+    body._label = await write._write_label(body, "memory.set")
+    reads = await write._set_fetch_existing(body, None)
+    assert reads.asked is not None and reads.asked.served is None
+    await write._set_check_if_match(SimpleNamespace(input=body, existing=None, asked=reads.asked))  # type: ignore[arg-type]
+    row = {"org": ORG, "namespace": "team~derived", "agent": "a", "memory_key": "k"}
+    w = SimpleNamespace(
+        input=body,
+        asked=reads.asked,
+        existing=None,
+        head=None,
+        stored_apart=True,
+        memory_row={**row, "user_id": P1, "session_id": body.session_id},
+    )
+    named = (ORG, "team", "a", "-", body.session_id, "k")
+    own = (ORG, "team", "a", P1, body.session_id, "k")
+    assert set_commit._other_name_guard(w) == {named: None, own: None}  # type: ignore[arg-type]
 
 
 def _compare_and_set(sha: str) -> Any:

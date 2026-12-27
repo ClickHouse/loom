@@ -133,20 +133,20 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
 ) -> None:
     body = _input()
     assert share.asks_share(body)
-    planned = await share.planned(body, _row())
-    assert planned is not None
-    assert planned.label.entries == ("r1#0",) and planned.label.items == (ITEM,)
-    assert planned.label.reach_removed == ("r9#1:bot",) and planned.label.item_set_id == 70
+    prepared = await share.prepare(body, _row())
+    assert prepared is not None
+    assert prepared.label.entries == ("r1#0",) and prepared.label.items == (ITEM,)
+    assert prepared.label.reach_removed == ("r9#1:bot",) and prepared.label.item_set_id == 70
     # The label set is stored before the row, which takes its columns.
-    assert world.recorded == [(T, planned.label)]
-    assert planned.columns == {
+    assert world.recorded == [(T, prepared.label)]
+    assert prepared.columns == {
         "input_namespaces": ["r1#0"],
-        "label_set_id": planned.label.label_set_id,
+        "label_set_id": prepared.label.label_set_id,
     }
-    assert planned.replaced == (world.shared_head,)
+    assert prepared.replaced == (world.shared_head,)
     # The version it replaces is judged as memory.set judges a row over it.
     assert world.judged == [((world.shared_head,), "text")]
-    parts = await share.finished(planned, "memory.update_by_id")
+    parts = await share.finished(prepared, "memory.update_by_id")
     assert world.superseded == [((world.shared_head,), "memory.update_by_id")]
     assert parts == {"withheld": None, "withheld_from_readers": 2}
 
@@ -156,27 +156,31 @@ async def test_a_share_keeps_the_rows_cap_unless_it_sends_one(
     world: World, sent: int | None
 ) -> None:
     """A revision by id stores the cap its input sends, none when it sends none: a share,
-    which stores the row as it is, carries the kept row's own."""
+    which stores the row as it is, carries the kept row's own. Its input is left as sent."""
     body = _input()
     body.char_limit = sent
-    assert await share.planned(body, _row()) is not None
-    assert body.char_limit == (4000 if sent is None else sent)
+    prepared = await share.prepare(body, _row())
+    assert prepared is not None and prepared.char_limit == (4000 if sent is None else sent)
+    assert body.char_limit == sent
 
 
 async def test_a_share_whose_readers_cannot_be_counted_answers_withheld(world: World) -> None:
     world.outside = None
-    planned = await share.planned(_input(), _row())
-    assert planned is not None
-    parts = await share.finished(planned, "memory.update_by_id")
+    prepared = await share.prepare(_input(), _row())
+    assert prepared is not None
+    parts = await share.finished(prepared, "memory.update_by_id")
     withheld = parts["withheld"]
     assert parts["withheld_from_readers"] is None and withheld is not None
     assert withheld.kept_in is None and withheld.items is None
 
 
 async def test_a_row_that_carries_no_item_is_revised_as_any_other(world: World) -> None:
+    """Nothing of the share reaches a revision of a row it does not share: no label set,
+    no judgement and no cap it did not send."""
     world.revised = RevisedRow(items=(), kept=False, person="", home=T)
-    assert await share.planned(_input(), _row(T, "r1#0")) is None
-    assert world.recorded == [] and world.judged == []
+    body = _input()
+    assert await share.prepare(body, _row(T, "r1#0")) is None
+    assert world.recorded == [] and world.judged == [] and body.char_limit is None
 
 
 async def test_a_share_sent_again_over_a_row_it_shared_replaces_what_the_other_name_holds(
@@ -187,11 +191,11 @@ async def test_a_share_sent_again_over_a_row_it_shared_replaces_what_the_other_n
     them, storing no label set and keeping the row's own label."""
     world.revised = RevisedRow(items=(ITEM,), kept=False, person="", home=T)
     world.person = "y@example.com"
-    planned = await share.planned(_input(), _row(SHADOW, "r1#0"))
-    assert planned is not None and planned.columns is None
-    assert planned.label.entries == ("r1#0",) and planned.label.items == (ITEM,)
-    assert planned.replaced == (world.shared_head,) and world.recorded == []
-    parts = await share.finished(planned, "memory.update_by_id")
+    prepared = await share.prepare(_input(), _row(SHADOW, "r1#0"))
+    assert prepared is not None and prepared.columns is None
+    assert prepared.label.entries == ("r1#0",) and prepared.label.items == (ITEM,)
+    assert prepared.replaced == (world.shared_head,) and world.recorded == []
+    parts = await share.finished(prepared, "memory.update_by_id")
     assert world.superseded == [((world.shared_head,), "memory.update_by_id")]
     assert parts == {"withheld": None, "withheld_from_readers": 2}
 
@@ -208,7 +212,7 @@ async def test_a_share_of_a_row_the_request_is_not_served_answers_as_missing(
         world.revised = RevisedRow(items=(ITEM,), kept=False, person="", home=T)
         world.person = "y@example.com"
     with pytest.raises(share.NotShared):
-        await share.planned(_input(), _row() if kept else _row(SHADOW, "r1#0"))
+        await share.prepare(_input(), _row() if kept else _row(SHADOW, "r1#0"))
     assert world.judged == [] and world.recorded == [] and world.superseded == []
 
 
@@ -218,7 +222,7 @@ async def test_a_share_over_a_version_a_person_stands_behind_is_refused(world: W
     stored, not the label set either."""
     world.protected = True
     with pytest.raises(MemoryProtectedError):
-        await share.planned(_input(), _row())
+        await share.prepare(_input(), _row())
     assert world.judged == [((world.shared_head,), "text")]
     assert world.recorded == [] and world.superseded == []
 
@@ -273,10 +277,10 @@ def test_a_revision_by_id_takes_no_kept_outcome() -> None:
 async def test_a_row_kept_for_someone_else_answers_as_missing(world: World, person: str) -> None:
     world.person = person
     with pytest.raises(share.NotShared):
-        await share.planned(_input(), _row())
+        await share.prepare(_input(), _row())
     world.person, world.revised = X, RevisedRow(items=(), kept=True, person="", home=T)
     with pytest.raises(share.NotShared):
-        await share.planned(_input(), _row(SHADOW, label_scope.kept_entry("tok:abc")))
+        await share.prepare(_input(), _row(SHADOW, label_scope.kept_entry("tok:abc")))
     assert world.recorded == []
 
 
@@ -288,7 +292,7 @@ async def test_a_row_kept_in_a_personal_collection_is_refused_whatever_the_grant
     home = f"{PERSONAL_PREFIX}x"
     world.revised = RevisedRow(items=(ITEM,), kept=True, person=X, home=home)
     with pytest.raises(AuthInsufficientError) as raised:
-        await share.planned(_input(), _row(naming.shadow_of(home)))
+        await share.prepare(_input(), _row(naming.shadow_of(home)))
     assert raised.value.extra["reason"] == "personal_collection"
     assert "doc://plan" not in str(raised.value) and world.recorded == []
 
@@ -299,7 +303,7 @@ async def test_a_row_past_the_width_of_a_share_is_refused_with_a_disclosure_next
     monkeypatch.setattr(settings, "write_label_max_items", 1)
     world.revised = RevisedRow(items=(ITEM, OTHER), kept=True, person=X, home=T)
     with pytest.raises(PerItemLabelOverLimitError) as raised:
-        await share.planned(_input(), _row())
+        await share.prepare(_input(), _row())
     e = raised.value
     assert str(e) == PER_ITEM_SHARE_TOO_WIDE_TEXT
     assert e.extra == {
@@ -315,7 +319,7 @@ async def test_a_row_with_a_person_entry_from_an_audience_read_is_refused(
     world: World, entry: str
 ) -> None:
     with pytest.raises(AudiencePersonEntryError) as raised:
-        await share.planned(_input(), _row(SHADOW, "r1#0", entry, label_scope.kept_entry(X)))
+        await share.prepare(_input(), _row(SHADOW, "r1#0", entry, label_scope.kept_entry(X)))
     assert str(raised.value) == AUDIENCE_PERSON_ENTRY_TEXT
     assert raised.value.extra == {"reason": "audience_person_entry"}
     assert world.recorded == []

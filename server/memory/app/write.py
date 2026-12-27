@@ -599,15 +599,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
         )
     heads, holder = found
     pair = _compared(input, await labels.split_key(identity, _live(heads)))
-    replaced = (
-        label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
-    )
-    stored = label_rules.stored_label(replaced, input._label)
     # A write the server makes (no label) keeps the served version's items as they are.
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
-    stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
-    if stored is not None:
-        labels.held_to_width(stored, replaced)
+    stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
@@ -619,6 +613,31 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
 
 def _live(heads: Sequence[Any]) -> list[Any]:
     return [h for h in heads if h.tombstoned_at is None]
+
+
+def _row_label(served: Any) -> label_rules.RowLabel:
+    """The stored label of the version a write is served, none for no version."""
+    return label_rules.row_label(served) if served is not None else label_rules.UNLABELLED
+
+
+async def _label_over(
+    input: MemorySetInput,
+    ctx: labels.WriteContext | None,
+    label: LabelSet | None,
+    served: Any,
+    *over: label_rules.RowLabel,
+) -> LabelSet | None:
+    """The label the write stores over `served`, the version it is served: `label` with
+    that version's label and items joined (`labels.stored_label`) and settled again over
+    them (`labels.with_revised_items`), refused `label_too_wide` where that widens it past
+    the limit and past the labels it was built over, that version's and `over`
+    (`labels.held_to_width`)."""
+    replaced = _row_label(served)
+    stored = label_rules.stored_label(replaced, label)
+    stored = await labels.with_revised_items(input.org, stored, served, ctx=ctx)
+    if stored is not None:
+        labels.held_to_width(stored, replaced, *over)
+    return stored
 
 
 def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
@@ -645,7 +664,9 @@ async def _kept_beside(
     replaces, and, for a kept row filed under its person's user, the key as the request
     read it under the user it named (`_KeyReads.asked`). A version settled kept for its
     person over one of another user is that person's own row (`labels.kept_user`), so the
-    key is read again under the person's user; a conditional write or a pin, which holds
+    key is read again under the person's user, and its label is settled again over the
+    version served there (`_label_over`), which the row replaces: a person's earlier kept
+    version keeps its items in the next one. A conditional write or a pin, which holds
     the named key's lock, first runs again holding the person's key's lock too
     (`_FiledUnderPerson`). A write its own reads filed under its person before the key was
     read (`labels.file_under_person`) reads the key under the user it named. The answer
@@ -660,13 +681,15 @@ async def _kept_beside(
         if (input.if_match_sha256 or input.pinned) and input._locked_person != handle:
             raise _FiledUnderPerson(handle)
         asked = pair
+        input._asked_user = input._asked_user or input.user_id
         input.user_id = handle
-        stored = labels.stored_under(stored, handle) if stored is not None else None
         identity = _writer(input)
         heads = await _mr.live_heads_of_key(
             identity, input.memory_key, scope=request_scope(), strong=True, include_tombstoned=True
         )
         pair = await labels.split_key(identity, _live(heads))
+        stored = await _label_over(input, ctx, stored, pair.served, _row_label(asked.served))
+        stored = labels.stored_under(stored, handle) if stored is not None else None
     elif input._asked_user not in ("", input.user_id):
         named = _writer(input).model_copy(update={"user_id": input._asked_user})
         read = await labels.key_pair(named, input.memory_key, scope=request_scope())

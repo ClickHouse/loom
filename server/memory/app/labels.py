@@ -777,20 +777,23 @@ _ROUTE_CHANGES: Final[Mapping[Route, str]] = {
 
 # The marks every live replica must run before a row whose label carries items is stored:
 # item entries recorded and a label set's items read, a person erasure that tells such rows
-# apart, and every write over such a row keeping its items. Separate migrations, each read.
+# apart, every write over such a row keeping its items, and a person's kept version left
+# beside the shared one. Separate migrations, each read.
 _PER_ITEM_MARKS: Final = (
     label_scope.PER_ITEM_MIGRATION,
     PERSON_PER_ITEM_MIGRATION,
     label_scope.PER_ITEM_WRITE_MIGRATION,
+    label_scope.KEPT_SIDES_MIGRATION,
 )
 
 
 async def per_item_ready() -> bool:
     """Whether a row whose label carries items may be stored: every live replica records
     item entries and reads a label set's items (`label_scope.PER_ITEM_MIGRATION`), its
-    person erasure tells such rows apart (`PERSON_PER_ITEM_MIGRATION`), and its writes
-    over such a row keep the row's items (`label_scope.PER_ITEM_WRITE_MIGRATION`). An
-    unread fleet answers False."""
+    person erasure tells such rows apart (`PERSON_PER_ITEM_MIGRATION`), its writes over
+    such a row keep the row's items (`label_scope.PER_ITEM_WRITE_MIGRATION`), and none of
+    its writes or deletes removes a person's kept version beside the shared one in passing
+    (`label_scope.KEPT_SIDES_MIGRATION`). An unread fleet answers False."""
     for mark in _PER_ITEM_MARKS:
         if not await instances.fleet_at_cached(mark):
             return False

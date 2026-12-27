@@ -288,9 +288,11 @@ async def handle_memory_update_by_id(
         return _no_live_row()
     await gate_row("memory.update_by_id")
     try:
-        shared = await share.planned(input, existing) if share.asks_share(input) else None
+        shared = await share.prepare(input, existing) if share.asks_share(input) else None
     except share.NotShared:
         return _no_live_row()
+    if shared is not None:
+        input.char_limit = shared.char_limit
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
@@ -1575,7 +1577,7 @@ async def _write_revision(
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
     `relabel`: the label columns the row stores in place of its own, a share's
-    (`share.planned`)."""
+    (`share.prepare`)."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)

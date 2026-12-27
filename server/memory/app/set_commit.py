@@ -596,12 +596,16 @@ def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
     held to the target having no live head, its generation judged too
     (`Admission.absent_keys`), so a row created there since sends it back. A conditional
     kept row filed under its person is held to the version its hash was matched against
-    under the user the request named (`_SetWrite.asked`) too. Empty for any other
-    write."""
+    under the user the request named (`_SetWrite.asked`) too, or, served none there, to
+    that key's target having no live head. Empty for any other write."""
     guard: dict[IdentityKey, Any] = {}
-    compared = w.asked.served if w.asked is not None and w.input.if_match_sha256 else None
-    if compared is not None and compared is not w.existing and compared is not w.head:
-        guard[identity_key(compared)] = compared
+    if w.asked is not None and w.input.if_match_sha256:
+        compared = w.asked.served
+        if compared is None:
+            named = {**w.memory_row, "namespace": w.input.namespace}
+            guard[identity_key({**named, "user_id": w.input._asked_user})] = None
+        elif compared is not w.existing and compared is not w.head:
+            guard[identity_key(compared)] = compared
     if w.existing is not None and w.existing is not w.head:
         return {**guard, identity_key(w.existing): w.existing}
     if w.input.if_match_sha256 and w.stored_apart:

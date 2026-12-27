@@ -5,8 +5,9 @@ names x and l, and writes into `eng`, which r reads too.
 The shared version is written first, by x before any read, under `-` or under x's own
 user. x's next write of the key is kept: it is stored beside the shared version, which the
 answer names (`shared_unchanged`), r keeps reading the shared one, and x reads the kept one
-by key, by id and in a list, which names the key once. A delete by x served the kept
-version removes it alone. x's compare-and-set naming the kept version revises it and stays
+by key, by id and in a list, which names the key once, as `memory.keys` does. A delete by
+x served the kept version removes it alone. A second kept write under `-`, from a session
+of x's that read another item, replaces x's kept version and carries both items. x's compare-and-set naming the kept version revises it and stays
 kept; naming the shared version, it is x's newer kept version, or, from a session of x's
 that read nothing, the key's current version for every reader, with x's kept version left
 live. A compare-and-set filed under x's user is matched against the version x read under
@@ -118,6 +119,46 @@ async def test_x_reads_the_kept_version_by_id_and_lists_the_key_once(
         assert [e["value"] for e in listed["entries"] if e["memory_key"] == "close"] == [value]
         counted = await writes.w.ok(who, "memory.list", {**body, "count_only": True})
         assert counted["total"] == 1, who
+
+
+async def test_memory_keys_names_a_key_once_beside_its_kept_version(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """x's kept version under the shadow and the shared one under x's user are two live
+    rows of one identity and key: x's `memory.keys` names the key once, as r's does."""
+    await _kept_beside_shared(writes, "close", "x")
+    for who in ("xw", "r"):
+        got = await writes.w.ok(who, "memory.keys", {"namespace": ENG})
+        named = [(k["user_id"], k["memory_key"]) for k in got["keys"]]
+        assert named.count(("x", "close")) == 1, (who, named)
+
+
+async def test_a_second_kept_write_keeps_the_items_of_the_kept_version_it_replaces(
+    writes: Writes,  # noqa: F811
+    mint_test_token: Any,
+) -> None:
+    """Two kept writes under `-` from x's sessions that read different items: both are
+    filed under x's user, and the second replaces the first there, so its row carries
+    both items."""
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("close", KEPT)
+    w.tokens["x2"] = mint_test_token(
+        org=w.org,
+        namespaces=[ENG, R1],
+        roles=["writer"],
+        subject="x",
+        is_service_account=False,
+        session_id="s-x-second",
+        first_party=True,
+    )
+    await writes.read(w.item_q, key="wid:ses:s-x-second")
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "close"}
+    out = await w.ok("x2", "memory.set", {**body, "value": f"{KEPT} Again."})
+    assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
+    (head,) = await writes.heads("close")
+    assert (head["user_id"], head["value"]) == ("x", f"{KEPT} Again."), head
+    assert await writes.items_of(int(head["item_set_id"])) == {w.item_p, w.item_q}
 
 
 async def test_rs_compare_and_set_is_held_to_the_shared_version(

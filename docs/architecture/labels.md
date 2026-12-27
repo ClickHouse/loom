@@ -2297,7 +2297,10 @@ version's readers beside the new kept row. A write its own reads do not keep rea
 under the `user_id` it names, and when the settle over the served version keeps it over a
 version of another user, such as one stored under `-` for its whole target, it is filed
 under the person's `user_id` beside that version, which stays as it was ([kept versions
-and sharing](#kept-versions-and-sharing)). A document is one row at its address
+and sharing](#kept-versions-and-sharing)). It reads the key again there and is settled
+again over the version it is served, which it replaces, so a person's earlier kept
+version passes its items on, as it does to a write that names the person's `user_id`. A
+document is one row at its address
 whatever its `user_id`, so a document revision kept for its person is that person's
 document, and its `kept_in` names that person. Under the Postgres memory authority a
 working-memory write whose own per-item reads settled its label stores its item set and
@@ -2816,8 +2819,9 @@ function under `server/` that calls `pair_of` without either.
 - **Compare-and-set.** A person who reads both versions may name either one's hash in
   `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
   person's `user_id` is compared against the version it was served under the `user_id` the
-  request named, and under Postgres its commit is held to that version too, so a write to
-  it in between sends the call back. It holds the write locks of both keys from its read
+  request named, and under Postgres its commit is held to that version too, or, served
+  none there, to that key having no live version, so a write to it in between, or a
+  version created there, sends the call back. It holds the write locks of both keys from its read
   to its insert, the named one's first: one settled kept while it reads the key runs
   again holding the person's key's lock too. Naming the kept one revises it, and the
   revision stays kept unless `labelled` is sent. Naming the shared one revises the shared one: a
@@ -2879,13 +2883,24 @@ leaves both live; the same share sent again finds the row shared already (items 
 kept entry), runs the protection check, retires what the other name still holds, and
 writes the row again under its own label.
 
-A build without kept sides serves a person the newest version they are admitted to and
-still supersedes a kept version under the other name when it writes the shared one, until
-every replica runs this build. Its working-memory read serves a block's newest row, a
-tombstone included, and a delete tombstones at a version above every row of the block. So
-on that build a person reads their block as missing in both directions: after their kept
-block is deleted, until the shared block is written again, and after the shared block is
-deleted, which hides their live kept block until it is written again.
+A share replaces no version under another `user_id`. A kept row whose write named `-` is
+filed under its person's `user_id`, so after a share the version under `-` stays as it
+was for that identity's readers. It carries none of the kept row's items, so nothing the
+items' lists refuse reaches a reader through it. Retiring it would remove a version of an
+identity that neither the share nor the kept write revised, and would leave that identity
+with no version for any reader, the ones the lists admit included, since the shared row
+stays under the person's `user_id`. Sharing the row as that identity's version would need
+the row to record the `user_id` its write named, which no column holds.
+
+A build before `label_scope.KEPT_SIDES_MIGRATION`, a migration with no statement, serves
+a person the newest version they are admitted to and removes a kept version under the
+other name when it writes or deletes the shared one; its working-memory read serves a
+block's newest row, a tombstone included. So a write that per-item reads attribute waits
+for every live build to run that migration, a fourth mark `labels.per_item_ready` reads,
+and no kept version beside a shared one is stored while such a build serves. A write
+this build serves that no item read attributes leaves live a kept version an older build
+stored; that build's next write or delete of the shared version removes it, as its own
+first write would have.
 
 ## Working memory
 
@@ -3360,9 +3375,11 @@ A write that per-item reads attribute is stored only once every live process rec
 reads and reads a label set's items (`PER_ITEM_MIGRATION`), every live process's person
 erasure tells per-item rows apart (`PERSON_PER_ITEM_MIGRATION`, in
 `server/erasure/domain/per_item_rows.py`), and every live process keeps a row's items on
-each write over it (`PER_ITEM_WRITE_MIGRATION`, a migration with no statement), three
-marks of separate migrations (`labels.per_item_ready`): until all three hold, it is
-refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build
+each write over it (`PER_ITEM_WRITE_MIGRATION`, a migration with no statement), and every
+live process leaves a person's kept version beside the shared one
+(`KEPT_SIDES_MIGRATION`, a migration with no statement), four marks of separate
+migrations (`labels.per_item_ready`): until all four hold, it is refused 503
+`OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build
 before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too, where it
 is a top-level field.
 
