@@ -1400,7 +1400,7 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these eight the caller is the pin. `knowledge.search` is one: every listing that
+    these seven the caller is the pin. `knowledge.search` is one: every listing that
     carries `loom_op` calls it by name, and the assistant toolset's sessions have no run.
     `memory.suggest_change` is another: a memory outside the pin's scope reads as missing."""
     from server.identity.domain.read_scope import honours_read_scope
@@ -1413,7 +1413,6 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
         and honours_read_scope(name)
     }
     assert reached == {
-        "knowledge.citations.check",
         "knowledge.get",
         "knowledge.grep",
         "knowledge.list",

@@ -6,10 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Awaitable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
@@ -1280,42 +1280,6 @@ async def _orphan_row_links_left(
     return sum(left.values())
 
 
-class _CountLate(Protocol):
-    """A count of a scope's rows that landed after its census (`count_late_read_receipts`)."""
-
-    def __call__(
-        self,
-        org: str,
-        scope_type: str,
-        scope_value: str | Sequence[str],
-        *,
-        spellings: Sequence[str],
-        verified_at: datetime,
-        ch: Any = ...,
-    ) -> Awaitable[int]: ...
-
-
-class _DeleteByNamespace(Protocol):
-    """A namespace step's delete (`delete_read_receipts_by_namespace`)."""
-
-    def __call__(
-        self,
-        org: str,
-        namespace: str | Sequence[str],
-        *,
-        before: datetime | None = ...,
-        ch: Any = ...,
-    ) -> Awaitable[int]: ...
-
-
-class _DeleteByUser(Protocol):
-    """A user step's delete (`delete_read_receipts_by_user`)."""
-
-    def __call__(
-        self, org: str, spellings: Sequence[str], *, up_to_recorded: bool = ..., ch: Any = ...
-    ) -> Awaitable[int]: ...
-
-
 @dataclass(frozen=True)
 class _LateTable:
     """A table whose rows a completed erasure's scope can gain after its census, re-verified
@@ -1323,9 +1287,9 @@ class _LateTable:
 
     name: str
     step: str
-    count: _CountLate
-    delete_ns: _DeleteByNamespace
-    delete_user: _DeleteByUser
+    count: Callable[..., Awaitable[int]]
+    delete_ns: Callable[..., Awaitable[int]]
+    delete_user: Callable[..., Awaitable[int]]
 
 
 def _late_tables() -> tuple[_LateTable, ...]:

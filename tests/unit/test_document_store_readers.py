@@ -71,7 +71,6 @@ READS: dict[str, frozenset[str]] = {
         {
             "admitted_at",
             "admitted_heads",
-            "admitted_sources",
             "committed_lists",
             "copies_owed",
             "copies_owed_at",

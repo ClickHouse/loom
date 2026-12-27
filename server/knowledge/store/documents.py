@@ -634,13 +634,21 @@ def held_addresses_sql(
 
 
 async def admitted_heads(
-    org: str, namespace: str, source_uris: list[str]
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    columns: Sequence[str] = _HEAD_LABELS,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """`head_labels` less the heads the label condition leaves out: what a read that
-    serves a head's existence, revision or labels without its text answers from."""
+    """Each live head of `source_uris` as `get_many_by_uris` finds it (`head_columns`),
+    `columns` and the label columns, less the heads the label condition leaves out: what a
+    read that serves a head's existence, revision or labels without its text answers
+    from."""
     if not source_uris:
         return {}
-    heads = await head_labels(org, namespace, source_uris)
+    selected = (*columns, *label_scope.DEPENDENT_COLUMNS)
+    heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
     return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
 
 
@@ -1120,20 +1128,6 @@ async def live_versions(
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
-
-
-async def admitted_sources(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """The sources of `source_uris` whose newest row, as `get_many_by_uris` finds it, is a
-    live document of `namespace` itself that the request's label scope admits, read by
-    its label columns alone (`head_columns`): no text. Under the Postgres authority the
-    newer of the head and the ClickHouse row, so a commit ClickHouse does not have yet
-    counts."""
-    live = await head_columns(org, namespace, source_uris, _SOURCE_LABELS, deleted=False, ch=ch)
-    if not live:
-        return set()
-    return set(_admitted(live, namespace, await label_scope.scope(org, [namespace])))
 
 
 class PageDocument(TypedDict):

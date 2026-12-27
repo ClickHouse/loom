@@ -28,6 +28,7 @@ from typing import Literal
 from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
 from server.core.naming import is_reserved_name, named
+from server.identity.domain.read_scope import pinned_user
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.citation_credits import BASIS_OPERATION, Basis, CreditItem, distinct
 from server.knowledge.store import citation_credits as store
@@ -63,8 +64,8 @@ def record(
     """Queue one credit per distinct item of `items` against `run_id`, else the request's
     ledger run, else `req:<request_id>`. `bound_user` is a person the credential already
     vouched for (an answer's folded asker, a label's folded labeler); without one the user
-    is the one the request read as, bound only when it is the user the token's scope
-    binds. The rows queued; never raises."""
+    is the one the request read as, bound only when the token is pinned to it. The rows
+    queued; never raises."""
     try:
         kept = distinct(items)
         if not kept:
@@ -121,7 +122,7 @@ async def live_items(org: str, namespace: str, items: Sequence[CreditItem]) -> s
     found: set[tuple[str, str]] = set()
     if uris:
         served = await copy_freshness.served(org, namespace, uris)
-        admitted = await documents_repo.admitted_sources(org, namespace, served)
+        admitted = await documents_repo.admitted_heads(org, namespace, served, columns=())
         found.update(("document", uri) for uri in admitted)
     if keys:
         found.update(("memory", row.memory_key) for row in await rows_by_keys(org, namespace, keys))
@@ -131,13 +132,17 @@ async def live_items(org: str, namespace: str, items: Sequence[CreditItem]) -> s
 def _citer(basis: Basis, org: str, run_id: str, bound_user: str) -> store.Citer:
     """Who cites, identified as the receipts identify a reader, with the actor as
     `kind:subject` from the token. The input names no user, so the reader's user is the
-    one the token's read scope binds whenever it binds one, vouched for only when it is a
-    named user: an audience's scope binds the sentinel, no one user's rows."""
-    # Imported here: the receipts module reads the memory plane's serving paths.
-    from server.memory.app.read_receipts import reader_in_scope, request_scope_or_none
+    one the token's read scope binds, else the one the request named to the transport.
+    The credential vouches for it only when the token is pinned to it: a token without a
+    pin reads as any user its request names, so the users it names count as one citer."""
+    # Imported here: the receipts module reads the memory plane's serving paths, and the
+    # auth context imports the handlers.
+    from server.auth.context import current_auth
+    from server.memory.app.read_receipts import receipt_reader
 
-    scope = request_scope_or_none()
-    reader = reader_in_scope(_OrgOnly(org), scope)
+    reader = receipt_reader(_OrgOnly(org))
+    user_id = bound_user or reader.user_id
+    pinned = named(pinned_user(current_auth()))
     return store.Citer(
         org=org,
         operation=BASIS_OPERATION[basis],
@@ -145,8 +150,8 @@ def _citer(basis: Basis, org: str, run_id: str, bound_user: str) -> store.Citer:
         request_id=reader.request_id,
         actor=writer_actor(),
         agent=reader.agent,
-        user_id=bound_user or reader.user_id,
-        user_bound=bool(bound_user) or (scope is not None and named(scope.user_id) is not None),
+        user_id=user_id,
+        user_bound=bool(bound_user) or (pinned is not None and user_id == pinned),
         session_id=reader.session_id,
     )
 

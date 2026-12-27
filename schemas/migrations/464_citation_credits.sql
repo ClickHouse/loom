@@ -41,8 +41,8 @@ CREATE TABLE IF NOT EXISTS loom.citation_credits
     `source_class` LowCardinality(String) DEFAULT 'observed',
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
-    -- 1 when the credential vouches for user_id: the token's scope user, an answer's
-    -- asker or a label's labeler. A user the request only names is 0.
+    -- 1 when the credential vouches for user_id: the user the token is pinned to, an
+    -- answer's asker or a label's labeler. A user the request only names is 0.
     `user_bound` UInt8 DEFAULT 0,
     `session_id` String DEFAULT '-',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,

@@ -10120,7 +10120,9 @@ the namespace's document heads. The text read is the one `knowledge.get` uses: u
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
 confirms that with one more read and leaves the document out of its answer, as it does
 for every caller; it writes nothing to Postgres. For its documents a call leaves only
-its ledger row and the audit rows above, and no
+its ledger row, the audit rows above and one
+[citation credit](../architecture/read-receipts.md#citation-credits) per document a
+`found` citation cites (no text), and no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document. Each `memory.get` read a draft's memory citations ask for leaves
 the decision row of a history policy rule that judges it and, once admitted, the read

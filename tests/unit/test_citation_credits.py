@@ -98,18 +98,21 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 @pytest.fixture
 def caller(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """Sets the request's token, the user its read scope binds and what the request named
-    to the transport; a person's token binding no user until a test says otherwise."""
+    """Sets the request's token, the user its read scope binds (the token's pin with
+    `pinned`) and what the request named to the transport; a person's token binding no
+    user until a test says otherwise."""
 
     def set_caller(
         subject: str = "ada@example.com",
         *,
         service: bool = False,
         scope_user: str | None = None,
+        pinned: bool = False,
         named: dict[str, str] | None = None,
     ) -> None:
         shape = bot_auth_shapes.service_token if service else bot_auth_shapes.person
-        token = shape(subject, token_id="tok-1")
+        pin = {"read_scope": "own_user", "read_user_id": scope_user or ""} if pinned else {}
+        token = shape(subject, token_id="tok-1", **pin)
         scope = ReadFilters(
             scope="own_user" if scope_user else "namespace", user_id=scope_user, session_id=None
         )
@@ -286,9 +289,12 @@ def test_the_actor_is_the_tokens_principal_kind_and_subject(
 def test_a_user_is_bound_only_where_the_credential_vouches_for_it(
     caller: Callable[..., None], fleet: list[bool], queued: list[Any]
 ) -> None:
-    """The token's scope user is bound; a user a whole-namespace token names to the
-    transport is stored, unbound; a person the credential already vouched for is bound;
-    an audience's scope, the rows of no one user, binds none."""
+    """The user the token is pinned to is bound; one an unpinned `own_user` scope binds
+    from the body, or a whole-namespace token names to the transport, is stored, unbound;
+    a person the credential already vouched for is bound; an audience's scope, the rows of
+    no one user, binds none."""
+    caller(scope_user="u", pinned=True)
+    _record(DOC)
     caller(scope_user="u")
     _record(DOC)
     caller(named={"user_id": "v", "session_id": "s1", "agent": "planner"})
@@ -298,8 +304,42 @@ def test_a_user_is_bound_only_where_the_credential_vouches_for_it(
     caller("sa:triage", service=True, scope_user=naming.SENTINEL)
     _record(DOC)
     users = [(b[0]["user_id"], b[0]["user_bound"]) for b in queued]
-    assert users == [("u", 1), ("v", 0), ("p", 1), ("-", 0)]
-    assert (queued[1][0]["session_id"], queued[1][0]["agent"]) == ("s1", "planner")
+    assert users == [("u", 1), ("u", 0), ("v", 0), ("p", 1), ("-", 0)]
+    assert (queued[2][0]["session_id"], queued[2][0]["agent"]) == ("s1", "planner")
+
+
+@pytest.mark.parametrize(
+    ("claims", "body_user", "bound"),
+    [
+        ({}, "u1", 0),
+        ({"read_scope": "own_user"}, "u1", 0),
+        ({"read_user_id": "u1"}, "u1", 1),
+        ({"read_user_id": "u1"}, "-", 1),
+    ],
+    ids=["whole namespace", "own_user without a pin", "pinned, named", "pinned, unnamed"],
+)
+def test_a_user_the_check_names_is_bound_only_under_the_tokens_pin(
+    fleet: list[bool], queued: list[Any], claims: dict[str, Any], body_user: str, bound: int
+) -> None:
+    """The check's input names a user for a draft's memory citations, and the transport
+    binds it as the read scope's user. A token without a pin may name any user, so the
+    credit stores that user unbound; under a token pinned to the user, named in the body
+    or not, the credit is bound."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from tests.unit.principals import acting_as, principal
+
+    token = principal("viewer", org=ORG, namespaces=(HOME,), subject="sa:triage", **claims)
+    body = KnowledgeCitationsCheckInput(org=ORG, namespace=HOME, user_id=body_user)
+    try:
+        with acting_as(token):
+            gates.read_scope(OPERATIONS_BY_NAME["knowledge.citations.check"], token, body)
+            assert _record(DOC) == 1
+    finally:
+        bind_request_read_filters(None, WHOLE_NAMESPACE)
+    [[row]] = queued
+    assert (row["actor"], row["user_id"], row["user_bound"]) == ("process:sa:triage", "u1", bound)
 
 
 def test_a_failure_is_counted_and_never_raised(
@@ -313,7 +353,7 @@ def test_a_failure_is_counted_and_never_raised(
     def refused(*_: Any) -> Any:
         raise RuntimeError("kb://acme/refunds.md was not readable")
 
-    monkeypatch.setattr(receipts_app, "reader_in_scope", refused)
+    monkeypatch.setattr(receipts_app, "receipt_reader", refused)
     with caplog.at_level(logging.WARNING, logger=citation_credits.__name__):
         assert _record(DOC) == 0
     assert queued == [] and ticks == [("citation_check", "", "error", 1)]
@@ -761,15 +801,19 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
 ) -> None:
     reads: list[tuple[str, str, list[str]]] = []
 
-    async def admitted_sources(org: str, namespace: str, uris: list[str], **_: Any) -> set[str]:
+    async def admitted_heads(
+        org: str, namespace: str, uris: list[str], *, columns: Sequence[str] = ()
+    ) -> dict[str, Any]:
+        # the label columns alone (`admitted_heads` adds them), never a title or metadata
+        assert columns == ()
         reads.append(("documents", namespace, uris))
-        return {"kb://acme/refunds.md"}
+        return {"kb://acme/refunds.md": {}}
 
     async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
         reads.append(("memory", namespace, keys))
         return [SimpleNamespace(memory_key="refunds/window")]
 
-    monkeypatch.setattr(documents_repo, "admitted_sources", admitted_sources)
+    monkeypatch.setattr(documents_repo, "admitted_heads", admitted_heads)
     monkeypatch.setattr(handlers, "rows_by_keys", rows_by_keys)
     items = [
         CreditItem("document", HOME, "kb://acme/refunds.md", 4),
@@ -828,10 +872,9 @@ async def test_a_document_is_live_for_a_label_only_where_its_label_scope_admits_
         tmp_path,
     )
     uris = [f"kb://acme/{key}.md" for key in "abcde"]
-    assert await documents_repo.admitted_sources(ORG, HOME, uris, ch=ch) == {  # type: ignore[arg-type]
-        "kb://acme/a.md"
-    }
-    assert await documents_repo.admitted_sources(ORG, HOME, [], ch=ch) == set()  # type: ignore[arg-type]
+    admitted = await documents_repo.admitted_heads(ORG, HOME, uris, columns=(), ch=ch)  # type: ignore[arg-type]
+    assert set(admitted) == {"kb://acme/a.md"}
+    assert await documents_repo.admitted_heads(ORG, HOME, [], columns=(), ch=ch) == {}  # type: ignore[arg-type]
 
 
 async def test_a_document_is_live_for_a_label_as_the_postgres_head_answers(
@@ -888,7 +931,5 @@ async def test_a_document_is_live_for_a_label_as_the_postgres_head_answers(
         .on("FROM loom.document_removals FINAL", [])
     )
     uris = [f"kb://acme/{key}.md" for key in ("new", "deleted", "held", "settled")]
-    assert await documents_repo.admitted_sources(ORG, HOME, uris, ch=ch) == {  # type: ignore[arg-type]
-        "kb://acme/new.md",
-        "kb://acme/settled.md",
-    }
+    admitted = await documents_repo.admitted_heads(ORG, HOME, uris, columns=(), ch=ch)  # type: ignore[arg-type]
+    assert set(admitted) == {"kb://acme/new.md", "kb://acme/settled.md"}

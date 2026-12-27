@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings
+from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.citation_credits import CREDIT_KINDS, Basis, CreditItem
@@ -40,29 +40,33 @@ class Citer:
 
 
 def build_rows(citer: Citer, basis: Basis, items: Sequence[CreditItem]) -> list[dict[str, Any]]:
-    """The rows of one call's credits, each under the namespace that holds its item."""
+    """The rows of one call's credits, each under the namespace that holds its item. Each
+    shares its insert with every credit the batch sends, so a string UTF-8 cannot encode
+    (a token's claim can hold a lone surrogate) is stored as `?` (`encodable_row`)."""
     now = naive_utc_now_seconds()
     return [
-        {
-            "ts": now,
-            "org": citer.org,
-            "namespace": item.namespace,
-            "kind": item.kind,
-            "item_key": item.item_key,
-            "version": item.version,
-            "doc_version": item.doc_version,
-            "chunk_idx": item.chunk_idx,
-            "run_id": citer.run_id,
-            "basis": basis,
-            "operation": citer.operation,
-            "request_id": citer.request_id,
-            "actor": citer.actor,
-            "source_class": "observed",
-            "agent": citer.agent or "-",
-            "user_id": citer.user_id or "-",
-            "user_bound": int(citer.user_bound),
-            "session_id": citer.session_id or "-",
-        }
+        encodable_row(
+            {
+                "ts": now,
+                "org": citer.org,
+                "namespace": item.namespace,
+                "kind": item.kind,
+                "item_key": item.item_key,
+                "version": item.version,
+                "doc_version": item.doc_version,
+                "chunk_idx": item.chunk_idx,
+                "run_id": citer.run_id,
+                "basis": basis,
+                "operation": citer.operation,
+                "request_id": citer.request_id,
+                "actor": citer.actor,
+                "source_class": "observed",
+                "agent": citer.agent or "-",
+                "user_id": citer.user_id or "-",
+                "user_bound": int(citer.user_bound),
+                "session_id": citer.session_id or "-",
+            }
+        )
         for item in items
     ]
 

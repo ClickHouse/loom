@@ -63,14 +63,16 @@ def _head_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every read of heads without text finds the head at URI, carrying the entry, and no
     source withholds it."""
 
-    async def head_labels(org: str, ns: str, uris: Any, **_k: Any) -> dict[str, dict[str, Any]]:
+    async def head_columns(
+        org: str, ns: str, uris: Any, *_a: Any, **_k: Any
+    ) -> dict[str, dict[str, Any]]:
         head = {"source_uri": URI, "version": 3, "revision": 1, "title": "Plan"}
         return {URI: head | {"reach_removed": [ENTRY]}} if URI in uris else {}
 
     async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:
         return list(uris)
 
-    monkeypatch.setattr(documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
     monkeypatch.setattr(copy_freshness, "served", served)
 
 
