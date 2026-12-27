@@ -20,8 +20,8 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import hashing, request_tail
-from server.core.ch import current_query_tag, query_tag, set_query_tag
+from server.core import diagnostics, hashing, request_tail
+from server.core.ch import current_query_tag, query_tag, sequential_reads_active, set_query_tag
 from server.core.ch_errors import retry_may_pass
 from server.core.errors import (
     AuthInsufficientError,
@@ -846,6 +846,32 @@ async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
     assert moved not in got.model_dump_json() and "written again" not in got.model_dump_json()
 
 
+async def test_preview_leaves_out_an_item_the_visibility_check_admits_as_a_mirrored_copy(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run of a source that is not mirrored samples the items the visibility check
+    of a links read admits as ordinary rows, and retains no proof: an item the check
+    answers an admission for, as it does for a mirrored copy, is neither listed nor
+    counted and its text is not read. Fails when the draw keeps every address the check
+    answers, whatever the answer."""
+    kept, copy = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, copy)]
+    _sampling(monkeypatch, rows, unread=frozenset({copy}))
+    inner = item_links_read.visible
+
+    async def visible(org: str, scope: LinkScope, heads: Any) -> dict[Any, Admitted | None]:
+        admission = Admitted("eng", {"namespace": "eng", "source_uri": copy}, {})
+        return await inner(org, scope, heads) | {("eng", copy): admission}
+
+    retained: list[Any] = []
+    monkeypatch.setattr(item_links_read, "visible", visible)
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert copy not in got.model_dump_json()
+    assert retained == []
+
+
 # A mirrored source and the mirror its copies are stored in.
 MIRROR = "acl-" + "1" * 24
 DRIVE = replace(SOURCE, access=MIRRORED_ACCESS, mirror=MIRROR)
@@ -870,9 +896,10 @@ def _mirror(
     fails. For a copy in `ahead` the plan checks the access list of a row one version past
     the stored one. A copy in `unlisted` is one search and listing do not show the caller,
     though its list admits them. The listing's selection answers the copies the plan
-    admits and shows, the page asked and the copy past it, leaves its own query tag set
-    as `_Selection.read` does, and notes each call in the plan's `selections`. A read of
-    the hash sample fails the test."""
+    admits and shows, each in the namespace its row names, the page asked and the copy
+    past it, leaves its own query tag set as `_Selection.read` does, and notes each call
+    in the plan's `selections` and, in its `scoped`, whether the call ran as private work
+    and under sequential reads. A read of the hash sample fails the test."""
     by_uri = {r.source_uri: r for r in rows}
 
     def document(uri: str) -> dict[str, Any]:
@@ -902,6 +929,7 @@ def _mirror(
         discovery_sources={(MIRROR, DRIVE.source_id): DRIVE.namespace},
         discovery_keys=lambda: ["anyone"],
         selections=[],
+        scoped=[],
     )
 
     async def prepare(org: str, namespaces: list[str]) -> SimpleNamespace:
@@ -912,8 +940,9 @@ def _mirror(
         held: Any, asked: KnowledgeListInput, cursor: Any, **scope: Any
     ) -> tuple[list[Admitted], None]:
         plan.selections.append((held, asked, cursor, scope))
+        plan.scoped.append((diagnostics.codes_only(), sequential_reads_active()))
         set_query_tag("knowledge.mirror.select")
-        stored = [{"namespace": MIRROR, "source_uri": r.source_uri} for r in rows]
+        stored = [{"namespace": r.namespace, "source_uri": r.source_uri} for r in rows]
         shown = [a for a in await check(stored) if plan.discoverable(a)]
         return shown[: asked.limit + 1], None
 
@@ -960,7 +989,8 @@ async def test_a_mirrored_preview_samples_the_copies_its_callers_listing_selects
     past the 200 a dry run samples, whose text is not read; the first 50 are listed and
     the answer retains one proof over the 200. Fails when the dry run takes its sample
     from anything but that selection."""
-    copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 301)]
+    # The listing selects these copies in another order than that of their addresses.
+    copies = [f"https://tracker.example.com/acme/{n}" for n in range(300, 99, -1)]
     rows = [_copy(u, "no URL", parent="40") for u in copies]
     stored_at = [r.source_uri for r in rows]
     _sampling(monkeypatch, rows, unread=frozenset({stored_at[-1]}))
@@ -979,6 +1009,8 @@ async def test_a_mirrored_preview_samples_the_copies_its_callers_listing_selects
             {"namespaces": [DRIVE.namespace], "source_id": DRIVE.source_id},
         )
     ]
+    # the selection ran as private work, under sequential reads
+    assert plan.scoped == [(True, True)]
     ((held, items),) = retained
     assert held is plan and [a.candidate["source_uri"] for a in items] == stored_at[:200]
 
@@ -1021,6 +1053,29 @@ async def test_preview_leaves_out_a_copy_whose_checked_row_is_not_the_one_it_rea
     got = await source_profile.preview(DRIVE, _profile(links=[PARENT]))
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
     assert moved not in got.model_dump_json()
+
+
+async def test_preview_leaves_out_a_selected_copy_whose_candidate_names_another_mirror(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run of a mirrored source samples, of the copies its listing selects, those
+    stored in the source's home: a selected copy whose candidate names another mirror is
+    neither listed nor counted, its text is not read and the retained proof does not hold
+    it. Fails when the dry run reads, in the source's home, the address of a copy selected
+    in another mirror."""
+    kept, elsewhere = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    home, other = (_copy(u, "no URL", parent="40") for u in (kept, elsewhere))
+    other = other.model_copy(update={"namespace": "acl-" + "2" * 24})
+    _sampling(monkeypatch, [home, other], unread=frozenset({other.source_uri}))
+    plan = _mirror(monkeypatch, [home, other], {home.source_uri, other.source_uri})
+    retained: list[Any] = []
+    monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(DRIVE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert elsewhere not in got.model_dump_json()
+    ((held, items),) = retained
+    assert held is plan and [a.candidate["source_uri"] for a in items] == [home.source_uri]
 
 
 @pytest.mark.parametrize("ended", [False, True])
@@ -1114,19 +1169,22 @@ async def test_a_mirrored_preview_keeps_the_request_tag_for_its_later_reads(
     assert tags == ["knowledge.source.update req-1 knowledge.source.profile"]
 
 
-@pytest.mark.parametrize("after", [{"version": 2}, {"superseded_at": links_doc("-").ingested_at}])
+@pytest.mark.parametrize(
+    "after", [{"version": 2}, {"superseded_at": links_doc("-").ingested_at}, None]
+)
 async def test_preview_leaves_out_an_item_whose_head_moved_after_its_plan(
     profile_world: ProfileWorld,
     links: Store,
     monkeypatch: pytest.MonkeyPatch,
-    after: dict[str, Any],
+    after: dict[str, Any] | None,
 ) -> None:
     """An item is written again, and its newer row derived, between the read of its text
-    and its chunk's plan, or deleted there: the heads read once the chunk is planned
-    answer `after` for it. The plan compared the text of the row the visibility check
-    read with link rows a derive of the newer row stored, so the item is neither counted,
-    listed nor receipted, and the end only its newer row states is nowhere in the answer.
-    The other item of the chunk is listed and receipted."""
+    and its chunk's plan, or deleted there, or its address holds no row by then: the
+    heads read once the chunk is planned, a sequential read, answer `after` for it, and
+    no head where `after` is None. The plan compared the text of the row the visibility
+    check read with link rows a derive of the newer row stored, so the item is neither
+    counted, listed nor receipted, and the end only its newer row states is nowhere in
+    the answer. The other item of the chunk is listed and receipted."""
     kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
     change, newer_change = (f"https://code.example.com/acme/app/changes/{n}" for n in (8, 9))
     rows = [_ticket(kept, "no address", fixed_by=change), _ticket(moved, "no address")]
@@ -1140,13 +1198,15 @@ async def test_preview_leaves_out_an_item_whose_head_moved_after_its_plan(
     mark = links.mark()
     _sampling(monkeypatch, rows)
     inner = item_links_read.documents.head_columns
-    reads: list[list[str]] = []
+    reads: list[bool] = []  # of each head read, whether it ran under sequential reads
 
     async def heads(org: str, ns: str, uris: list[str], *args: Any, **kwargs: Any) -> Any:
         got = await inner(org, ns, uris, *args, **kwargs)
-        reads.append(uris)
+        reads.append(sequential_reads_active())
         if len(reads) > 1:  # the read after the chunk's plan
-            got[moved] = got[moved] | after
+            head = got.pop(moved)
+            if after is not None:
+                got[moved] = head | after
         return got
 
     noted: list[tuple[str, str]] = []
@@ -1158,7 +1218,8 @@ async def test_preview_leaves_out_an_item_whose_head_moved_after_its_plan(
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
     assert got.totals["removed"] == 0 and got.totals["items_changed"] == 1
     assert moved not in got.model_dump_json() and newer_change not in got.model_dump_json()
-    assert noted == [("eng", kept)] and len(reads) == 2
+    assert noted == [("eng", kept)]
+    assert len(reads) == 2 and reads[1]  # the read after the plan is sequential
     assert links.since(mark) == []
 
 
