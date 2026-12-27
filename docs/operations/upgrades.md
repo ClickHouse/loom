@@ -407,7 +407,7 @@ loom knowledge vector-search set ivf --namespace support --class memory --scope 
 
 ## Memory graphs build per scope
 
-From migration 485, which has no statement, each memory scope of a namespace, `private`
+From migration 488, which has no statement, each memory scope of a namespace, `private`
 and `shared`, has a graph of its own, built under its own state rows
 (`build/memory/<scope>`, `reset/memory/<scope>`) and set with
 `knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
@@ -439,7 +439,7 @@ While the previous build serves beside this one:
   here.
 
 So set memory scopes only after the previous build has stopped serving
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 972).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 973).
 
 ## Document namespaces kept on their scan
 
@@ -3702,14 +3702,14 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
-Before rolling back to a build below migration 485, which builds each namespace's memory
+Before rolling back to a build below migration 488, which builds each namespace's memory
 graph whole under the namespace-wide `method` and `build` rows, its chunk graph by that
 `method` row alone, and none for a scope's own row, write a `reset` over every memory
 namespace once only the previous build serves.
 That build then builds each graph again from an empty partition, and its searches scan
 until it is ready: this build built and dropped the partitions per scope, which the
 namespace-wide `build` row vouches for none of
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 972). The statement skips
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 973). The statement skips
 a namespace whose newest `reset` is an erasure's with its partition drop to come: a reset
 written over it would let a build begin before the drop and hide the drop from the
 erasure. That erasure's own reset gives the namespace the same rebuild.
