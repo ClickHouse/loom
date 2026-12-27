@@ -9,12 +9,12 @@ namespace."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, Field, create_model
 
 from server.identity.api.models_namespace_catalog import (
-    SHA256_OR_ABSENT,
     NamespaceListOntologyInput,
     NamespaceListOntologyOutput,
     NamespaceRegisterOntologyInput,
@@ -35,9 +35,6 @@ from server.identity.api.models_ontology_inherited import (
     NamespaceSetInheritedOntologyInput,
     NamespaceSetInheritedOntologyOutput,
 )
-from server.identity.domain.code_refs import REF_TEXT_MAX
-from server.identity.domain.vocabulary import CODE_REFS_MAX
-from server.memory.domain.entity_kinds import EntitySpec
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
@@ -48,6 +45,7 @@ def _org_input(
     drop: tuple[str, ...] = (),
     *,
     fitted: bool = False,
+    described: Mapping[str, str] | None = None,
     **extra: Any,
 ) -> Any:
     """`model` without `namespace` and the fields `drop` names, plus `extra` (one that
@@ -58,11 +56,12 @@ def _org_input(
     so a census keyed by the declaring class (`content.field_key`) reads them as the shared
     ones; every field keeps its bounds. A read whose reply the transport fits (`fitted`)
     keeps the reply budget and the fields a cut reply continues by, as `model` takes them;
-    any other op takes none, as its reply is not fitted. Like `model` it ignores a key it
-    does not declare, so the `namespace` and `agent` every client sends with its identity
-    are not refused. It names `model` as `fields_from`: the input has no class statement of
-    the fields it copies, so the generated reference reads their meanings from the comments
-    `model` holds."""
+    any other op takes none, as its reply is not fitted. A field `described` names keeps its
+    type, bounds and default from `model`, with the org's meaning given there. Like `model`
+    it ignores a key it does not declare, so the `namespace` and `agent` every client sends
+    with its identity are not refused. It names `model` as `fields_from`: the input has no
+    class statement of the fields it copies, so the generated reference reads their
+    meanings from the comments `model` holds."""
     budget: tuple[type[BaseModel], ...] = () if fitted else (ReplyChars,)
     held = [
         b
@@ -80,6 +79,10 @@ def _org_input(
         for n, f in model.model_fields.items()
         if n != "namespace" and n not in drop and n not in resume and n not in inherited
     }
+    for n, text in (described or {}).items():
+        f = model.model_fields[n]
+        # the assigned Field merges over the annotation's: only the description changes
+        fields[n] = (Annotated[f.annotation, f], Field(description=text))
     fields.update(extra)  # a field `model` declares keeps its place
     source: Any = (ClassVar[type[BaseModel]], model)  # a class attribute, not a field
     return create_model(name, __base__=cast(Any, bases), __doc__=doc, fields_from=source, **fields)
@@ -97,35 +100,17 @@ OrgRegisterOntologyInput = _org_input(
     saving it.""",
     # above the org there is only the seed, which a build fixes
     drop=("if_match_inherited_sha256",),
-    # declared, with the twin's bounds, rather than dropped: the input ignores a key it does
-    # not declare, so a sent ref or spec would be lost unseen instead of refused
-    code_refs=(
-        list[Annotated[str, Field(min_length=1, max_length=REF_TEXT_MAX)]] | None,
-        Field(
-            default=None,
-            max_length=CODE_REFS_MAX,
-            description="Refused (422 org_field_not_allowed) when it holds a ref: code refs "
-            "resolve per namespace, so add them in each namespace that follows the term.",
-        ),
-    ),
-    entity=(
-        EntitySpec | None,
-        Field(
-            default=None,
-            description="Refused (422 org_field_not_allowed) when set: an entity spec ties "
-            "records stored per namespace, so set it in each namespace that follows the term.",
-        ),
-    ),
-    if_match_sha256=(
-        str | None,
-        Field(
-            default=None,
-            pattern=SHA256_OR_ABSENT,
-            description="The sha256 org.list_ontology served for the term, or 'absent' for a "
-            "term the org sets nothing of: refused (409) when it changed since; null checks "
-            "nothing.",
-        ),
-    ),
+    # code_refs and entity are kept rather than dropped: the input ignores a key it does not
+    # declare, so a sent ref or spec would be lost unseen instead of refused
+    described={
+        "code_refs": "Refused (422 org_field_not_allowed) when it holds a ref: code refs "
+        "resolve per namespace, so add them in each namespace that follows the term.",
+        "entity": "Refused (422 org_field_not_allowed) when set: an entity spec ties records "
+        "stored per namespace, so set it in each namespace that follows the term.",
+        "if_match_sha256": "The sha256 org.list_ontology served for the term, or 'absent' for "
+        "a term the org sets nothing of: refused (409) when it changed since; null checks "
+        "nothing.",
+    },
     dry_run=(
         bool,
         Field(
@@ -263,9 +248,16 @@ class Reach(BaseModel):
     lines: list[str] = Field(default_factory=list)
 
 
-class OrgRegisterOntologyOutput(NamespaceRegisterOntologyOutput):
+# A base of each org output that echoes `namespace`, so the reference words it for the org
+# layer rather than as the namespace an op is sent.
+class _OrgLayerEcho(BaseModel):
+    # Always `_org`, the reserved namespace that holds the org layer's terms.
+    namespace: str
+
+
+class OrgRegisterOntologyOutput(_OrgLayerEcho, NamespaceRegisterOntologyOutput):
     # The entry as org.list_ontology now serves it, for a decision relation's name the org's
-    # own row (listed with origin `org`); null from a server a release behind.
+    # own row (listed with origin `org`).
     entry: _OntologyEntry | None = None
     # On a seed relation: whether the saved row follows the seed's relation fields or
     # keeps a copy of them; null on the org's own terms.
@@ -276,7 +268,7 @@ class OrgRegisterOntologyOutput(NamespaceRegisterOntologyOutput):
     reach: Reach | None = None
 
 
-class OrgSetInheritedOntologyOutput(NamespaceSetInheritedOntologyOutput):
+class OrgSetInheritedOntologyOutput(_OrgLayerEcho, NamespaceSetInheritedOntologyOutput):
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
 
@@ -289,7 +281,7 @@ class OrgOntologyEntry(_OntologyEntry):
     shadowed_in: NamespaceSample | None = None
 
 
-class OrgListOntologyOutput(NamespaceListOntologyOutput):
+class OrgListOntologyOutput(_OrgLayerEcho, NamespaceListOntologyOutput):
     # The matching terms, ordered by kind, then name.
     entries: list[OrgOntologyEntry]  # type: ignore[assignment]
     # Whether agents are told the org's terms, as in a namespace with no term of its own,
@@ -314,13 +306,13 @@ class OrgPlanRow(PlanRow):
     reach_lines: list[str] = Field(default_factory=list)
 
 
-class OrgPlanOntologyOutput(NamespacePlanOntologyOutput):
+class OrgPlanOntologyOutput(_OrgLayerEcho, NamespacePlanOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
     # Where the plan reaches, over every row.
     reach: Reach | None = None
 
 
-class OrgApplyOntologyOutput(NamespaceApplyOntologyOutput):
+class OrgApplyOntologyOutput(_OrgLayerEcho, NamespaceApplyOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
     # Where the apply reaches, over every row, read before it wrote; null when no row
     # changes a term.

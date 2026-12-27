@@ -507,13 +507,18 @@ _ORG_DECLARED = {
 
 
 @pytest.mark.parametrize("name", ORG_OPS)
-def test_every_input_field_of_an_org_op_has_a_meaning_in_the_reference(name: str) -> None:
-    """Fails when the generated reference leaves an org input field's meaning empty: the
-    input copies its namespace twin's fields, whose meanings are the comments above them
-    there (`fields_from`), and each field only the org op takes has a description."""
+def test_every_field_of_an_org_op_has_a_meaning_in_the_reference(name: str) -> None:
+    """Fails when the generated reference leaves an org input or output field's meaning
+    empty: the input copies its namespace twin's fields, whose meanings are the comments
+    above them there (`fields_from`), each field only the org op takes has a description,
+    and the output reads the comments of its namespace twin's output."""
     from scripts.codegen import docs_reference
 
-    rows = docs_reference._field_rows(OPERATIONS_BY_NAME[name].input_model, True)
+    op = OPERATIONS_BY_NAME[name]
+    rows = [
+        *docs_reference._field_rows(op.input_model, True),
+        *docs_reference._field_rows(op.output_model, False),
+    ]
     assert [r for r in rows if r.endswith("|  |")] == []
 
 
@@ -533,8 +538,8 @@ def test_an_org_input_field_has_its_namespace_twin_s_http_schema(name: str) -> N
 
 @pytest.mark.parametrize("field", ["if_match_sha256", "code_refs", "entity"])
 def test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds(field: str) -> None:
-    """Fails when a field the org register redeclares for its own meaning accepts another
-    value than its namespace twin's."""
+    """Fails when a field the org register gives its own meaning (`described`) accepts
+    another value or default than its namespace twin's."""
     mine = models.OrgRegisterOntologyInput.model_json_schema()["properties"][field]
     theirs = NamespaceRegisterOntologyInput.model_json_schema()["properties"][field]
     assert {k: v for k, v in mine.items() if k != "description"} == theirs
@@ -574,7 +579,7 @@ def test_no_org_field_meaning_speaks_of_the_namespace(name: str) -> None:
         *docs_reference._field_rows(op.input_model, True),
         *docs_reference._field_rows(op.output_model, False),
     ]
-    worded = [r for r in rows if re.search(r"\bthe namespace(?!s)\b", r)]
+    worded = [r for r in rows if re.search(r"\bthe namespace(?!s)\b", r, re.IGNORECASE)]
     assert [r for r in worded if r.split("`")[1] not in _NAMESPACE_WORDED] == []
 
 
@@ -589,6 +594,14 @@ def test_no_org_field_meaning_is_a_type_checker_pragma(name: str) -> None:
         *docs_reference._field_rows(op.output_model, False),
     ]
     assert [r for r in rows if "type: ignore" in r] == []
+
+
+def test_the_org_register_s_entry_is_never_said_to_be_null() -> None:
+    """Fails when the org register's reference tells a client to expect a null entry: every
+    build that serves org.register_ontology answers the entry it stores."""
+    from scripts.codegen.docs_reference import _class_comments
+
+    assert "null" not in _class_comments(models.OrgRegisterOntologyOutput)["entry"]
 
 
 def test_the_org_list_says_which_namespace_fields_never_carry_data() -> None:

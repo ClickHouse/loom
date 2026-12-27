@@ -1006,15 +1006,15 @@ Follow, hide or show a seed term in this namespace, or choose whether memory fac
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `kind` | `str` |  |
-| `name` | `str` |  |
-| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` |  |
+| `kind` | `str` | Kind of the term (echoes the request). |
+| `name` | `str` | Name of the term (echoes the request). |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | The action asked (echoes the request). |
 | `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
 | `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
-| `dry_run` | `bool` |  |
+| `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 
 ## `namespace.snapshot`
 

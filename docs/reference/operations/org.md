@@ -76,7 +76,7 @@ Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
+| `namespace` | `str` | Always `_org`, the reserved namespace that holds the org layer's terms. |
 | `rows` | `list[OrgPlanRow]` | One row per term, by kind and name. |
 | `totals` | `dict[str, int]` | Rows per action. |
 | `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
@@ -388,7 +388,7 @@ List the org's vocabulary: its own terms, which every namespace of the org inher
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `entries` | `list[OrgOntologyEntry]` | The matching terms, ordered by kind, then name. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
+| `namespace` | `str` | Always `_org`, the reserved namespace that holds the org layer's terms. |
 | `derived_max_path` | `int \| None` | Steps a derived rule's path may hold on this deployment (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. |
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told the org's terms, as in a namespace with no term of its own, once per answer; null under a `kind` or a `status` other than accepted, which read only some of them. |
 | `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, 20 per input, those the input names first. |
@@ -456,7 +456,7 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
+| `namespace` | `str` | Always `_org`, the reserved namespace that holds the org layer's terms. |
 | `rows` | `list[OrgPlanRow]` | One row per term, by kind and name. |
 | `totals` | `dict[str, int]` | Rows per action. |
 | `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
@@ -506,12 +506,12 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `registered` | `bool` | Always true once the entry is written. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
+| `namespace` | `str` | Always `_org`, the reserved namespace that holds the org layer's terms. |
 | `kind` | `str` | The kind registered (echoes the request). |
 | `name` | `str` | The name registered (echoes the request). |
 | `status` | `str` | The status stored (echoes the request). |
 | `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
-| `entry` | `_OntologyEntry \| None` | The entry as org.list_ontology now serves it, for a decision relation's name the org's own row (listed with origin `org`); null from a server a release behind. |
+| `entry` | `_OntologyEntry \| None` | The entry as org.list_ontology now serves it, for a decision relation's name the org's own row (listed with origin `org`). |
 | `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the org's own terms. |
@@ -609,16 +609,16 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
-| `kind` | `str` |  |
-| `name` | `str` |  |
-| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` |  |
+| `namespace` | `str` | Always `_org`, the reserved namespace that holds the org layer's terms. |
+| `kind` | `str` | Kind of the term (echoes the request). |
+| `name` | `str` | Name of the term (echoes the request). |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | The action asked (echoes the request). |
 | `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
 | `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
-| `dry_run` | `bool` |  |
+| `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.set_model_calls`
