@@ -2970,7 +2970,13 @@ holds of its namespace, a shadow's document under its target. The memory index o
 namespace that lost a row, and the document index of each that lost a document or version
 with vector copies, are built again at their next audit; the document index's rebuild is
 asked for once the documents are gone, also when the step stopped part way, since a rerun
-no longer finds them.
+no longer finds them. A page of whole documents, in the step or at the release, reads the
+document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
+its steps; a page whose documents had no vector copy in either reads both again after
+them, once `chunk_ivf.recentre` waited out the index build's fill statements that may have
+read their chunks, and asks for the rebuild when a copy is stored then; a page whose steps
+or second read failed asks for it unread
+([legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one

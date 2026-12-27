@@ -94,7 +94,7 @@ async def _symbol_shaped_route(
         selected = units[:top_k]
         with code_span("search.bodies", route="symbol_exact"):
             if bodies == "auto":
-                await _fill_symbol_bodies(repo, org, ns, model, selected)
+                await _fill_symbol_bodies(repo, org, ns, model, selected[result.page_offset :])
             elif bodies == "none":
                 selected = [_card_of(unit) for unit in selected]
             await fill_page(

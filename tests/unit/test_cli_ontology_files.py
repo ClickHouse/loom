@@ -833,6 +833,12 @@ def test_a_starter_s_apply_says_when_extraction_uses_its_terms_or_how_to_accept_
         "Added 11 terms from engineering@1. Extraction uses them within a minute; agents are "
         "told nothing new until a term has usage notes.\n",
     )
+    # one term written: the pronoun follows the count
+    server.applied = {**server.plan, "applied": {"written": 1, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply")[1] == (
+        "Added 1 term from engineering@1. Extraction uses it within a minute; agents are told "
+        "nothing new until a term has usage notes.\n"
+    )
     follow = [{"field": "layer", "result": "follow"}, {"field": "memory_facts", "result": True}]
     server.plan = _starter_plan(ADD, _row("relation_verb", "caused_by", "add", fields=follow))
     server.applied = {**server.plan, "applied": {"written": 2, "skipped": []}}
