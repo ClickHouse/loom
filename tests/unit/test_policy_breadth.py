@@ -336,6 +336,7 @@ class _Judged:
                 query=payload.query,
                 top_k=payload.top_k,
                 namespace_scope="this",
+                namespaces=(payload.namespace,),
                 input=payload,
                 parked=None,
                 exclude=Seen(),
