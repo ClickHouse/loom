@@ -4367,7 +4367,7 @@ Follow its lines:
   every reader of the inbox. Under the Postgres memory authority it also reads the
   questions Postgres holds. Erase those questions first, or roll forward instead.
 - `rollback_link_check_labels`, for a target that has link target checks (migration 381)
-  and is below the release whose checks carry removals (migration 473), fails while a
+  and is below the release whose checks carry removals (migration 474), fails while a
   check row carries one, its link's or its target holders'. The older build rewrites a
   check row without them, and its unresolved report would count links some admins may
   not see. Roll forward instead. Its read waits up to

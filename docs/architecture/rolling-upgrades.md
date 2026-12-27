@@ -23177,7 +23177,7 @@ in ClickHouse as before.
      `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
      check this rule.
 
-946. **Link target checks carry removals** (`473_link_check_labels.sql`: `label_set_id`,
+947. **Link target checks carry removals** (`474_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
      `link_checks.LINK_CHECK_LABELS_MIGRATION`; no wire change). N's check row carries the
      removals of its link row and, in `holder_removed`, those of the rows that hold its
@@ -23185,7 +23185,7 @@ in ClickHouse as before.
      leaves out a link an admin's scope hides and resolves no link through holding rows it
      hides. N-1 names its columns, so it reads and writes the table as before, and its
      rewrite of a check row drops the three columns. So N's worker writes nothing until
-     `machines.fleet_at` says every live replica runs migration 473. N stamps each cursor
+     `machines.fleet_at` says every live replica runs migration 474. N stamps each cursor
      write with a digest of the state it writes; N-1 rewrites the cursor and keeps the old
      digest, and N then walks that namespace's links again, which rebuilds each row's
      removals, and replays the tail from where N-1 left it, so a link N-1 never saw
