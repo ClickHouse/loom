@@ -22759,16 +22759,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      its namespace waits with it. A candidate whose shown decisions pass on a removal the
      document does not is deferred before the model reads them. A candidate compared with
      a link scope's decisions, which pass on their namespace's removal, is written with its
-     scope link left unsent. The run reports the same wait for either: `loom decisions
-     extract` exits 2. For every such wait the mining worker counts no try and mines the
-     document again only once the mark holds. A document whose decisions carry no removal,
-     in a namespace with no link scope, is mined as before. **Rollback**: below the
-     migration the rows and records N wrote stay, and N-1 reads them by their label
-     columns; N-1's rewrite of such a decision writes the new record version without the
-     removals. `tests/unit/test_decision_gates.py` checks the gate and ties the constant to
-     the file, `tests/unit/test_decision_extract.py` checks that the miner waits for it,
-     and `tests/unit/test_decision_mining_pass.py` that the worker mines a waiting document
-     again only once it holds; the mixed-version gate does not check this rule.
+     scope link left unsent. The run reports the same wait for either:
+     `loom decisions extract` exits 2. For every such wait the mining worker counts no try
+     and mines the document again only once the mark holds. A document whose decisions
+     carry no removal, in a namespace with no link scope, is mined as before.
+     **Rollback**: below the migration the rows and records N wrote stay, and N-1 reads
+     them by their label columns; N-1's rewrite of such a decision writes the new record
+     version without the removals. `tests/unit/test_decision_gates.py` checks the gate and
+     ties the constant to the file, `tests/unit/test_decision_extract.py` checks that the
+     miner waits for it, and `tests/unit/test_decision_mining_pass.py` that the worker
+     mines a waiting document again only once it holds; the mixed-version gate does not
+     check this rule.
 
 931. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
