@@ -12,8 +12,8 @@ store. Under the Postgres authority they are read from it first: the creator is 
 the column the server lowers, and a lineage is lowered in Python, each as lowerUTF8 lowers
 it, whatever the database's locale. The heads' writers are matched folded under "C". A
 writer longer in bytes than in characters, which that fold may leave a capital in, is read
-once when its fold matches a pattern of a spelling behind a kind or of a token
-(`pg_spellings.like_pattern`) and lowered in Python, and the count matches those that are
+once when its fold matches a pattern of a kind prefix followed by a spelling, or of a token
+(`pg_spellings.like_pattern`), and lowered in Python, and the count matches those that are
 the person's, so a writer is matched as lowerUTF8 matches it there too. When no spelling or
 token has a pattern, each writer lowering to one folds to it, and that read is skipped.
 Nothing is cached and no list is cut. A revoked token whose name a later token took has no
