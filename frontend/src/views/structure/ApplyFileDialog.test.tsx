@@ -164,8 +164,8 @@ describe("ApplyFileDialog", () => {
     await waitFor(() => expect(rows[0]).toHaveFocus());
   });
 
-  // Fails when the row is looked up with a selector built from the term's name, which a
-  // double quote in the name makes invalid, so the focus stays where it was.
+  // Fails when the row's selector holds the term's name unescaped, which a double quote in
+  // the name makes invalid, so the focus stays where it was.
   it("focuses the row of a term whose name holds a double quote", async () => {
     const conflict = { ...CONFLICT, name: 'de"al' };
     vi.mocked(planOntology).mockResolvedValue(plan([conflict, { ...REFUSED, name: 'inci"dent' }, CHANGE]));

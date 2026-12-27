@@ -131,12 +131,11 @@ export const addsType = (plan: OntologyPlan, choices: Choices) =>
   plan.rows.some((r) => writes(r, choices) && r.type_delta === 1);
 
 /** Once the table is drawn, the focus on the first of `rows`: its conflict choice, else the
- *  row. The row is matched on its key, not with a selector, which a term name holding a
- *  double quote would break. */
+ *  row. */
 export function focusFirstRow(rows: readonly PlanRow[]) {
   const key = termKey(rows[0]);
   requestAnimationFrame(() => {
-    const row = [...document.querySelectorAll<HTMLElement>("[data-row]")].find((el) => el.dataset.row === key);
+    const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(key)}"]`);
     (row?.querySelector<HTMLElement>('[role="radio"]') ?? row)?.focus();
   });
 }
