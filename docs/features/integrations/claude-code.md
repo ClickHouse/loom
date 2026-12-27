@@ -2626,10 +2626,17 @@ the hooks redact before sending are in [data handling](#data-handling).
 
 ### Model-picked pointers for a bug report
 
-Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one that reads
-as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
-`rerank: "builtin:pick"`, except under `LOOM_PROMPT_PLAN=compact`: on a server that
-names a pick model, one call of it reads the prompt against one line for each of the
+The [prompt hook](#what-a-prompt-gets) asks for `rerank: "builtin:pick"` when a
+prompt has twelve or more words or describes a failure. Compact mode skips the pick.
+
+A single-line question about where code lives can qualify on length alone. The
+hook allows the server to use two supporting definitions from one file
+when the search and the source agree. In that case the hook checks just those
+candidates under the ordinary confidence rules. The server skips both model
+calls. A server that ignores `allow_source_pick` still handles
+the request as a regular pick.
+
+Otherwise, on a server that names a pick model, one call reads one line for each of the
 first 100 ranked units, puts the definitions it would change first and says one word for
 how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).

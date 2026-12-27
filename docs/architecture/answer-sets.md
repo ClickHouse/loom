@@ -78,6 +78,13 @@ an audience that narrows the request, so the setting never names a namespace its
 or the audience, cannot read. `namespace.get` also serves the deployment's
 `assistant_max_namespaces`, so a client bounds a choice before it sends one.
 
+The setting also decides where mined decisions are linked. Two namespaces whose default
+sets list each other are each other's decision link scopes: mining one compares a new
+decision with the other's mined decisions in a placement call, and a match writes a
+`restates` or `revises` link between the two decisions, owned by the one said later, so
+in either namespace. A namespace named by one side alone is no link scope
+([lineage links](decision-lineage.md#lineage-links)).
+
 ## Choosing the set
 
 The set is the home namespace first, then each named namespace (or member of the

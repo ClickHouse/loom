@@ -222,6 +222,28 @@ async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
         assert await admin.fetchval(runs, org) == ["run:x1"]
 
 
+async def test_a_user_erasure_leaves_a_writer_identitys_kept_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user spelled like a writer identity (`bot:<family>`) loses its plain entry, never
+    the kept entry of that writer identity, which a person's kept entry would match."""
+    async with _authority(monkeypatch) as admin:
+        org = unique_org("label-pg")
+        for set_id, entries in (
+            (1, ["user:bot:sa:b"]),
+            (2, ["r1#0", "user:bot:sa:b#kept"]),
+            (3, ["user:p1#kept"]),
+        ):
+            await label_sets_pg.insert_set(org, "c~derived", set_id, entries, actor="sa:x")
+        assert await steps_pg.delete_pg_label_sets_by_user(org, "Bot:SA:b", ["bot:sa:b"]) == 1
+        assert await steps_pg.delete_pg_label_sets_by_user(org, "P1", SPELLINGS) == 1
+        kept = (
+            "SELECT array_agg(label_set_id ORDER BY label_set_id) FROM loom.label_sets"
+            " WHERE org = $1"
+        )
+        assert await admin.fetchval(kept, org) == [2]
+
+
 AT = datetime(2026, 1, 2, 3, 4, 5)  # a ClickHouse DateTime reads back naive, in UTC
 PERSON = f"{label_scope.PERSON_ENTRY_PREFIX}alice"
 # A person entry beyond ASCII, with a character outside the BMP: JSON text escapes both.

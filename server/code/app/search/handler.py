@@ -185,6 +185,7 @@ async def _single_search(
             focus_paths=input.focus_paths or None,
             delivered_ranges=input.delivered_ranges if not input.fresh else None,
             rerank_endpoint=rerank,
+            allow_source_pick=input.allow_source_pick,
             embedder=embedder,
             abstain_threshold=abstain_threshold,
             kind_prior=input.kind_prior,
@@ -1145,6 +1146,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "vector_model",
         "deadline_ms",
         connectivity=input.connectivity if input.connectivity != "off" else None,
+        allow_source_pick=input.allow_source_pick or None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

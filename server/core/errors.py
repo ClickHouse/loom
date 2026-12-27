@@ -434,15 +434,19 @@ class ValidationError(LoomServerError):
     words out of alone; nothing was removed.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
-    `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
-    `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, `label_person` for an item of
-    `derived_from` whose namespace is a person's label entry (`user:`), or for such an
-    entry in the `labels` of a writer under the person rules, `label_alias` for
-    `@me` from a writer with no personal collection, `declares_derivation_required` for
-    `derived_from_complete` from a writer not registered with `--declares-derivation`, and
-    `person_entry_user` for a write whose label holds a person's entry while the request
-    names another `user_id`. Nothing was written.
+    `derivation_required`, `derivation_unknown` and `label_too_wide`
+    (`DerivationRequiredError` and the classes after it); `per_item_label_over_limit` for a
+    write drawn from more per-item reads than one row carries
+    (`PerItemLabelOverLimitError`); `label_shadow` for `labels` or `derived_from` naming a
+    derived shadow, `label_person` for an item of `derived_from` whose namespace is a
+    person's label entry (`user:`), or for such an entry in the `labels` of a writer under
+    the person rules, `label_alias` for `@me` from a writer with no personal collection,
+    `declares_derivation_required` for `derived_from_complete` from a writer not registered
+    with `--declares-derivation`, and `person_entry_user` for a write whose label holds a
+    person's entry while the request names another `user_id`. Nothing was written.
+    A copy of a row (`memory.copy_to`, a copy rule, `memory.cross_promote`) answers
+    `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
+    entries, which a copy does not carry.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -496,11 +500,44 @@ class DerivationUnknownError(ValidationError):
 
 
 class DerivedFromMirrorError(ValidationError):
-    """422 VALIDATION_FAILED, reason `derived_from_mirror`: the write's label would name an
-    access-mirrored namespace (`namespaces`), whose items each have their own readers."""
+    """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
+    whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
+    entries, which it cannot carry. A write that stores content takes such reads into its
+    per-item entries instead (`PerItemLabelOverLimitError` past the most one row carries)."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
         super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
+
+
+# The refusal of a write drawn from more per-item reads than one row carries
+# (`kept_label_max_items`). It names no item and no count, and never sends the content to
+# another run, session, token or person, whose write would store restricted content for
+# every reader.
+PER_ITEM_OVER_KEPT_LIMIT_TEXT: Final = (
+    "This write is attributed to reads of more restricted items than one row can carry, "
+    "so nothing was stored, and the key's current version is unchanged."
+)
+PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
+    "Writes from this run and session are attributed to those reads while they last, and "
+    "this token's writes for labels_token_run_window_s seconds after each one. Start a new "
+    "run only for work unrelated to those items."
+)
+
+
+class PerItemLabelOverLimitError(ValidationError):
+    """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
+    per-item reads than one row carries, and nothing was stored. `cause` says which bound
+    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do. Every write that
+    takes per-item reads names a key (a memory key, a document's address, a block), whose
+    current version the refusal leaves as it was."""
+
+    def __init__(self, *, cause: Literal["kept_limit"]) -> None:
+        super().__init__(
+            PER_ITEM_OVER_KEPT_LIMIT_TEXT,
+            reason="per_item_label_over_limit",
+            cause=cause,
+            next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,
+        )
 
 
 class LabelTooWideError(ValidationError):
@@ -2766,11 +2803,22 @@ class DerivationPendingError(BackendUnavailableError):
     write, into a namespace that labels people's writes, from a run that lost reads, that
     continues one or that cites one (`run_incomplete`): that one passes only from a new run
     that neither continues nor cites such a run (the message says so), so it carries no
-    retry hint and is classed `configuration`, which no SDK resends."""
+    retry hint and is classed `configuration`, which no SDK resends. A write held by its
+    writer's reads within `labels_token_run_window_s` that were not all recorded passes,
+    from any run, only once they have left that window: its retry hint is how long that
+    may take (`held_s`), and its `next_step` says so."""
 
-    def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
+    def __init__(
+        self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
+    ) -> None:
         if not run_incomplete:
-            super().__init__(message, retry_after_s=5, reason="derivation_pending")
+            wait = 5 if held_s is None else held_s
+            super().__init__(message, retry_after_s=wait, reason="derivation_pending")
+            if held_s is not None:
+                self.extra["next_step"] = (
+                    f"Retry after {held_s} seconds, once those reads have left "
+                    "labels_token_run_window_s; a write from a new run is held as well."
+                )
             return
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"

@@ -2,14 +2,15 @@
 process: an org admin enters an alias `pending`, which admits nothing until the person
 proves it (`alias_rows.prove`, as the proof's callback calls it; the browser round trip is
 `tests/unit/test_alias_proof.py`'s), after which the reads that name the person
-(`aliases.verified_tie`), the mirrored reader (`reader_identity.resolve_reader`) and the
-gate's grant reads, a grant stored under the address before the proof included, hold it,
-and a removal takes it back everywhere. Two concurrent entries of one address store one
-alias. An address another account is, or another person holds, is refused; an alias stops
-tying once its person is deactivated or another account comes to hold its address; an
-admin of another org, and another person of this one, are answered as for an alias nobody
-entered; a user erasure leaves no alias row of the user. The file runs under each memory authority; the cases of
-the Postgres authority's head (`server/auth/pg_alias_rows.py`) alone skip elsewhere."""
+(`aliases.verified_tie`), the mirrored reader (`reader_identity.resolve_reader`, and its
+batched form for many readers) and the gate's grant reads, a grant stored under the
+address before the proof included, hold it, and a removal takes it back everywhere. Two
+concurrent entries of one address store one alias. An address another account is, or
+another person holds, is refused; an alias stops tying once its person is deactivated or
+another account comes to hold its address; an admin of another org, and another person of
+this one, are answered as for an alias nobody entered; a user erasure leaves no alias row
+of the user. The file runs under each memory authority; the cases of the Postgres
+authority's head (`server/auth/pg_alias_rows.py`) alone skip elsewhere."""
 
 from __future__ import annotations
 
@@ -183,6 +184,10 @@ async def test_a_verified_alias_admits_its_person_and_a_pending_one_nothing(
     assert f"old-{domain}" not in reader.domains  # an alias vouches for no domain
     via_alias = await reader_identity.resolve_reader(org, old.lower())
     assert via_alias is not None and via_alias.subject == "lee"
+    # The batched read answers each subject as the single one does: the alias's address
+    # with every account and alias of its person.
+    many = await reader_identity.resolve_readers(org, [old.lower(), "lee"])
+    assert many == {old.lower(): via_alias, "lee": reader}
 
     removed = await _post(
         client,
