@@ -1166,8 +1166,8 @@ read decides it with the decision's trust fields. Its `reasons` gain four values
 after the rule's own reason; a `memory.get` or `memory.get_by_id` decides
 `people_unconfirmed` only when it serves the people fields or a field of the review
 (`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
-`caller_review`, `review_kinds`, `proposed_revision`), so one whose `fields` name
-`use_guidance` and none of those leaves it out:
+`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
+name `use_guidance` and none of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
