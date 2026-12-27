@@ -710,6 +710,12 @@ class MemorySearchHit:
     origin: str | None = field(default=None, kw_only=True)
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
+    decision_maker: str | None = field(default=None, kw_only=True)
+    decision_maker_basis: str | None = field(default=None, kw_only=True)
+    owner: str | None = field(default=None, kw_only=True)
+    owner_basis: str | None = field(default=None, kw_only=True)
+    due: str | None = field(default=None, kw_only=True)
+    due_basis: str | None = field(default=None, kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -1037,6 +1043,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         origin=_opt_str(r.get("origin")),
         confirmation=None if r.get("confirmation") is None else dict(r["confirmation"]),
         check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
+        decision_maker=_opt_str(r.get("decision_maker")),
+        decision_maker_basis=_opt_str(r.get("decision_maker_basis")),
+        owner=_opt_str(r.get("owner")),
+        owner_basis=_opt_str(r.get("owner_basis")),
+        due=_opt_str(r.get("due")),
+        due_basis=_opt_str(r.get("due_basis")),
     )
 
 

@@ -1,5 +1,4 @@
-"""The Python SDK's search hit carries a decision's origin, confirmation and check flags
-as the server serves them, and leaves them None on a row that is no decision."""
+"""The Python SDK keeps a decision's trust fields when the server sends them."""
 
 from loom.memory import _parse_search_hit
 
@@ -30,6 +29,25 @@ def test_an_unconfirmed_meeting_hit_reads_as_one() -> None:
     assert hit.check_flags == []
 
 
+def test_a_decision_keeps_its_people_due_date_and_the_basis_for_each() -> None:
+    hit = _parse_search_hit(
+        _wire(
+            decision_maker="lead",
+            decision_maker_basis="reviewed",
+            owner="maintainer",
+            owner_basis="stated",
+            due="2026-01-06",
+            due_basis="field",
+        )
+    )
+    assert (hit.decision_maker, hit.decision_maker_basis) == ("lead", "reviewed")
+    assert (hit.owner, hit.owner_basis) == ("maintainer", "stated")
+    assert (hit.due, hit.due_basis) == ("2026-01-06", "field")
+
+
 def test_a_row_that_is_no_decision_carries_no_trust_fields() -> None:
     hit = _parse_search_hit(_wire())
     assert (hit.origin, hit.confirmation, hit.check_flags) == (None, None, None)
+    assert (hit.decision_maker, hit.decision_maker_basis) == (None, None)
+    assert (hit.owner, hit.owner_basis) == (None, None)
+    assert (hit.due, hit.due_basis) == (None, None)
