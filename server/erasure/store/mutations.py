@@ -640,6 +640,13 @@ async def run_keeper_delete(
     )
 
 
+def mutation_poll_s(elapsed: float) -> float:
+    """The wait before the next read of `system.mutations`, `elapsed` seconds into a wait
+    for a mutation: `_MUTATION_POLL_S`, then `_MUTATION_POLL_SLOW_S` past
+    `_MUTATION_POLL_SLOW_AFTER_S`."""
+    return _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
+
+
 async def wait_for_mutation(
     table: str,
     tag: str,
@@ -726,9 +733,7 @@ async def wait_for_mutation(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
                 f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
-        await asyncio.sleep(
-            _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
-        )
+        await asyncio.sleep(mutation_poll_s(elapsed))
 
 
 def ns_list_predicate(where: str) -> str:

@@ -19,15 +19,20 @@ cross-module imports of a platform repository are file edges.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.edges_treesitter import Edge
 
 LANG_GO = "go"
 
@@ -610,6 +615,90 @@ def parse_go(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
+def _conversions(decl: Any, source: bytes, names: set[str]) -> set[tuple[str, int, int, int]]:
+    """A local binding anywhere in the function vetoes the spelling, including in closures."""
+    shadowed: set[str] = set()
+    sites = []
+    for token in named_descendants(decl):
+        if token.type not in ("identifier", "type_identifier"):
+            continue
+        name = node_text(token, source)
+        if name not in names:
+            continue
+        parent = token.parent
+        if token.type == "type_identifier":
+            # Local declarations and a generic receiver's implicit type parameters.
+            if parent.type in ("type_spec", "type_alias", "type_elem"):
+                shadowed.add(name)
+            continue
+        if parent.type != "call_expression" or parent.child_by_field_name("function") != token:
+            shadowed.add(name)
+            continue
+        if parent.parent.type in ("expression_statement", "go_statement", "defer_statement"):
+            continue
+        args = parent.child_by_field_name("arguments")
+        if (
+            args is not None
+            and args.named_child_count == 1
+            and args.named_children[0].type not in ("variadic_argument", "comment")
+            and parent.child_by_field_name("type_arguments") is None
+        ):
+            sites.append((name, parent.start_point[0] + 1, parent.start_byte, parent.end_byte))
+    return {site for site in sites if site[0] not in shadowed}
+
+
+def go_type_uses(pf: ParsedFile, edges: list[Edge]) -> list[Edge]:
+    """A bare T(x) naming a type declared here uses T. Check every site in a line key."""
+    if pf.tree is None or pf.tree.root_node.has_error:
+        return edges
+    targets = {e.to_qualified_name for e in edges if e.edge_kind == "calls" and e.site_ranges}
+    declarations = Counter(s.qualified_name for s in pf.symbols if s.qualified_name in targets)
+    types = {
+        (s.qualified_name, s.id): s.name
+        for s in pf.symbols
+        if s.kind in ("type", "struct", "interface")
+        and s.path == pf.path
+        and declarations[s.qualified_name] == 1
+    }
+    if not types:
+        return edges
+    candidates = {
+        i: name
+        for i, e in enumerate(edges)
+        if e.edge_kind == "calls"
+        and e.path == pf.path
+        and e.site_ranges
+        and (name := types.get((e.to_qualified_name, e.to_symbol_id)))
+    }
+    if not candidates:
+        return edges
+    callers = {edges[i].from_qualified_name for i in candidates}
+    owners = {
+        (s.start_line, s.name)
+        for s in pf.symbols
+        if s.kind == "function" and s.qualified_name in callers
+    }
+    names = set(candidates.values())
+    sites = set()
+    for top in pf.tree.root_node.named_children:
+        if top.type not in ("function_declaration", "method_declaration", "var_declaration"):
+            continue
+        # Each package-level function literal binds its own parameters in its var spec.
+        for decl in _specs(top) if top.type == "var_declaration" else [top]:
+            ident = decl.child_by_field_name("name")
+            if (
+                ident is not None
+                and (decl.start_point[0] + 1, node_text(ident, pf.source)) in owners
+            ):
+                sites.update(_conversions(decl, pf.source, names))
+    out = edges.copy()
+    for i, name in candidates.items():
+        edge = edges[i]
+        if all((name, edge.line, a, b) in sites for a, b in edge.site_ranges):
+            out[i] = replace(edge, edge_kind="uses_type", site_ranges=())
+    return out
+
+
 def go_import_aliases(pf: ParsedFile) -> dict[str, str]:
     """{name a file refers to a package by: import path} — the explicit alias or the
     path's last element (`v5` of `…/pgx/v5` → `pgx`); dot and blank imports name
@@ -886,6 +975,7 @@ __all__ = [
     "go_sql_units",
     "go_string_value",
     "go_struct_fields",
+    "go_type_uses",
     "go_wanted_paths",
     "parse_go",
 ]

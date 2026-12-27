@@ -263,6 +263,7 @@ from server.memory.app import (
     decision_lineage_write,
     decision_people_read,
     decision_purge,
+    decision_sample,
     decision_versions_read,
     declassify,
     derived_erasure,
@@ -2061,6 +2062,24 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 
+async def _decision_sample_rows(client: _SettingsRecorder) -> None:
+    """Whether a decision sample lists a precision item, or releases a claim on it: the
+    read of the sampled rows by id, which locates their keys and reads those keys' heads."""
+    read = client.query_all
+    located = {"agent": "loom-decisions", "user_id": "-", "session_id": "-", "memory_key": "k"}
+
+    async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
+        await read(sql, params, **kwargs)
+        return [located] if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql else []
+
+    mid = "00000000-0000-0000-0000-000000000001"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", rows)
+        served = await decision_sample.served_decisions("acme", "policies", [("decision:k", mid)])
+    assert served == set()
+    assert len(client.sent) == 2, client.sent
+
+
 async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     """The reads that decide which rows a provider's terms purge with a decision and how:
     the edges into its key, a derived decision's own terms marks, the edges a wait between
@@ -2390,6 +2409,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
+    "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.

@@ -582,6 +582,7 @@ def test_the_journal_files() -> None:
         "470_ontology_org_gate.sql",
         "471_code_ingest_refusals.sql",
         "472_reserved_names_org_layer.sql",
+        "473_scoped_advice.sql",
         "473_citation_credits.sql",
     ]
 

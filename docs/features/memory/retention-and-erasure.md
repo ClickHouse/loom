@@ -970,12 +970,13 @@ flowchart TD
   rewritten row, and the skill fetch counts leave it out.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
-  `LOOM_MENTOR_TTL_SECONDS`, built from its read of the agent or, under a plain label
-  scope, from the deployment's read in `loom.stored_advice`, which expires 7 days after it
-  was computed.
-  Beside it the process keeps, under the claims of each token that asked and the host its
-  request came in on, the profile as that token is told it (its repository count and its
-  `code.*` call counts), for the same time at most.
+  `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent
+  (`loom.stored_advice` under a plain label scope, `loom.scoped_advice` under any other;
+  each row expires 7 days after it was computed), or from its own read when a step of it
+  failed, the caller's scope could not be worked out, or the org is past
+  `LOOM_LABEL_REMOVALS_MAX`. Beside it the process keeps, under the claims of each token
+  that asked and the host its request came in on, the profile as that token is told it
+  (its repository count and its `code.*` call counts), for the same time at most.
   A profile holds counts, hint codes and names from the server's configuration, and the
   stored read holds counts, flags and the server's own operation and fact names; neither
   holds a memory key or a value, so no step clears them, and their counts stay until the

@@ -50,6 +50,7 @@ from typing import Any, Final, Literal, NamedTuple, cast, get_args
 from pydantic import BaseModel
 
 from server.core import ch_params, collection_tree, naming, readiness, set_ids
+from server.core.hashing import sha256_value
 from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
 from server.core.set_ids import pg_int64
@@ -1018,7 +1019,8 @@ class LabelScope:
         are the sets read on the reader's own rows and the writer they bind (`own_only`,
         `own_actor`). The mode itself is not: a caller that caches by the key and reads
         under another mode than `admitted`, by its `per_item` or a block's ceiling, keys on
-        that mode as well."""
+        that mode as well. It holds no set, only tuples, strings, numbers, booleans and
+        None, so its JSON is the same in every process."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -1033,10 +1035,20 @@ class LabelScope:
             self.own_actor,
         )
 
+    @property
+    def digest(self) -> str:
+        """`cache_key` hashed, the same in every process: what a store that every process
+        shares keys a read's answer on. A stored answer outlives the build that counted it,
+        so a change to what a condition admits under an unchanged key raises the store's
+        kind (`mentor.KIND`)."""
+        return sha256_value(self.cache_key)
+
 
 def _admit_key(admit: AdmitContext) -> tuple[Any, ...]:
-    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`."""
-    return (tuple(sorted(admit.allowed)), admit.persons, admit.writer_entry)
+    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`: its entries and
+    its person entries, each sorted, and its writer identity's kept entry."""
+    exact, prefix = admit.persons
+    return tuple(sorted(admit.allowed)), (tuple(sorted(exact)), prefix), admit.writer_entry
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:

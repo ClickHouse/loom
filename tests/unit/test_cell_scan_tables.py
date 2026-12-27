@@ -299,6 +299,10 @@ _DATA_TABLES = frozenset(
         # session's run, as for loom.agent_runs) and incomplete markers.
         "loom.run_reads",
         "loom.run_state",
+        # Written only under a caller's token, keyed by its label scope
+        # (`mentor._read_and_keep`); a `loom mentor` command reads under the plain scope,
+        # whose read goes to loom.stored_advice.
+        "loom.scoped_advice",
         "loom.search_misses",
         "loom.search_trace_log",
         # A round's org is security_canary_org, run only where it takes the org's work.

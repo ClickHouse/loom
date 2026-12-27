@@ -3766,6 +3766,11 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
+A rollback below migration 473 needs no step and no wait for `loom.scoped_advice`: the older
+build's mentor never reads it, an org's deletion reaches it under either build, and its
+rows, the mentor's counts with no memory content, expire 7 days after they were computed
+(rule 946).
+
 Before rolling back to a build that cannot read a saved local embedder, local LLM or
 embedding-only configuration, reset the model settings to the environment (Admin › Models,
 or `POST /v1/admin/models/reset`), once any model change in progress has finished: a

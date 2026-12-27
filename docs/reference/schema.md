@@ -467,6 +467,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `run_state` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  | `toDateTime(updated_at) + toIntervalDay(30)` | 1 skip index (bloom_filter) |
 | `runtime_overrides` | `ReplacingMergeTree(version)` | `(kind, key)` |  |  |  |
 | `scim_users` | `ReplacingMergeTree(version)` | `id` |  |  | 1 skip index (bloom_filter) |
+| `scoped_advice` | `ReplacingMergeTree(computed_at)` | `(org, namespace, kind, agent, window_seconds, scope)` |  | `toDateTime(computed_at) + toIntervalDay(7)` |  |
 | `search_misses` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(16)` |  |
 | `search_trace_log` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
 | `security_canaries` | `MergeTree` | `(org, started_at, round_id, check)` | `toYYYYMM(started_at)` | `toDateTime(started_at) + toIntervalDay(400)` |  |

@@ -114,8 +114,14 @@ namespace keeps it, and do not withhold its copy. A document the namespace reads
 its own access list (a mirrored source's per-item copy) is listed only when the caller's
 access list admits that copy now, by the check a get of the copy runs at its exact
 address. It reads as the namespace with `access: per_item`, never as the mirror. A
-decision is listed only when the caller's reads also return its record. The page's items
-the caller's read does not admit are counted in `hidden_items`.
+decision is listed only while the caller's reads also serve the decision it sampled, as a
+read of it by memory id does: the miner's live row at its key still holds the sampled
+memory id, the caller's label admits that row, and it is not a `high` row past its
+retention. Its item is hidden once that decision is purged or deleted, whichever writer's
+record holds the key, once the miner holds the key under a new memory id, whose review
+never counts for the item, while the row carries a removal the caller does not hold, and
+once a `high` row's retention has passed. The page's items the caller's read does not
+admit are counted in `hidden_items`.
 
 ## Labelling
 

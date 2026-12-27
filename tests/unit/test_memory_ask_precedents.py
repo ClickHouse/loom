@@ -655,6 +655,28 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     assert await ask_shape_sha256(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> None:
+    """Fails when the JSON of a scope that is not plain changes, such as `admit`'s entries
+    nested another way: every precedent stored under such a scope would stop matching. The
+    order of the person entries across processes is `test_label_scope`'s digest test."""
+    from server.core.label_scope import AdmitContext, LabelScope
+    from server.memory.app.ask.handler import _label_shape
+
+    held = frozenset({"g2#0", "g1#0"})
+    admit = AdmitContext(
+        allowed=held, reader="p@o.test", bot="bot", audience="user:p@o.test", writer="bot:fam"
+    )
+    scope = LabelScope(
+        targets=("a",), shadows={"a~derived": (5,)}, allowed=held, org="o", admit=admit
+    )
+    shape = json.dumps(_label_shape("a", {"a": scope}), sort_keys=True, separators=(",", ":"))
+    assert shape == (
+        '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
+        '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
+        '"user:bot:fam#kept"],[],[],""]]}'
+    )
+
+
 @pytest.mark.asyncio
 async def test_cited_used_credit_fires_for_a_precedent(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app.ask import handler as ask_mod
