@@ -179,27 +179,42 @@ def unique_local_method_at(pf: ParsedFile) -> Callable[[int, tuple[str, str]], b
     return direct
 
 
+def _package_path(path: str, caller: str) -> bool:
+    return (
+        path.isprintable()
+        and not posixpath.basename(path).startswith((".", "_"))
+        and path.endswith(".go")
+        and not path.endswith("_test.go")
+        and posixpath.dirname(path) == posixpath.dirname(caller)
+        and not path.startswith("/")
+        and "\\" not in path
+        and ".." not in path.split("/")
+    )
+
+
 def verified_method_keys(pf: ParsedFile, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
-    """A dotted scope may also describe a Python module or a different Go directory."""
+    """A qualified name alone cannot distinguish a dotted directory or another language."""
     from server.code.domain.index.overlay_merge import build_constrained
 
-    here = posixpath.dirname(pf.path)
-    confirmed = {(s.qualified_name, s.id) for s in pf.symbols if s.kind == "function"}
+    local = [s for s in pf.symbols if s.kind == "function" and s.path == pf.path]
+    counts = Counter(s.qualified_name for s in local)
+    counts.update(r["qualified_name"] for r in rows)
+    keys = {(s.qualified_name, s.id) for s in local if counts[s.qualified_name] == 1}
     for row in rows:
+        qn = row["qualified_name"]
         path = str(row.get("path") or "")
         if (
-            row.get("tier") == "treesitter"
+            counts[qn] == 1
+            and row.get("tier") == "treesitter"
             and row.get("kind") == "function"
-            and path.endswith(".go")
+            and row.get("name") == qn.rpartition("::")[2]
             and path != pf.path
-            and not path.endswith("_test.go")
-            and not posixpath.basename(path).startswith((".", "_"))
-            and posixpath.dirname(path) == here
+            and _package_path(path, pf.path)
             and row.get("signature")
             and not build_constrained(path, (row,))
         ):
-            confirmed.add((row["qualified_name"], row["symbol_id"]))
-    return confirmed
+            keys.add((qn, row["symbol_id"]))
+    return keys
 
 
 def factory_receivers(
@@ -605,6 +620,8 @@ class GoReceiverTyper:
             if not nxt and self.field_lookup is not None:
                 nxt = self.field_lookup(current, fld) or ""
             current = self._element_of(nxt) if idx and nxt else nxt
+        if not current and self.type_elems and not _hops and len(parts) == 1:
+            return self.type_elems.get((line, key), "")
         return current
 
     def _element_of(self, tname: str) -> str:
