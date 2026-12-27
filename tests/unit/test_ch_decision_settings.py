@@ -268,6 +268,7 @@ from server.memory.app import (
     derived_erasure,
     entity_person_erasure,
     labels,
+    link_ends,
     person_identity,
     run_reads,
     speaker_decisions,
@@ -277,14 +278,17 @@ from server.memory.domain.lineage import LineageEdge
 from server.memory.store import (
     Identity,
     MemoryRow,
+    WriterKey,
     decision_sources,
     entity_records,
+    hidden_keys,
     history,
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
     label_sets,
     review_gate,
+    withheld_writer_keys,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -3624,6 +3628,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The rows an evidence export's links and chunks name decide which it leaves out, and
+    # the digests of the sessions a served link names which links are left out.
+    "hidden keys of exported evidence": lambda c: hidden_keys(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "withheld parents of exported chunks": lambda c: withheld_writer_keys(
+        "acme",
+        "team",
+        [WriterKey("a", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "session digests named by served links": lambda c: _through(
+        link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",
