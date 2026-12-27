@@ -113,7 +113,7 @@ _MEMBER_VALUE_CHARS = 600
 
 
 def _consolidation_compatible(row: Mapping[str, Any], seed: Mapping[str, Any]) -> bool:
-    """Whether two candidate memories may be consolidated into one cluster.
+    """Whether two candidate memories agree on type and polarity.
 
     Guards applied before the cosine/entity-overlap test: same memory_type, and
     same polarity — a suppression/negative memory must never merge into a positive
@@ -660,21 +660,56 @@ def _entities_of(row: Mapping[str, Any], names: identity.EntityIdentity | None) 
     return {names.display(n) for n in written if not names.hidden(n)}
 
 
+class _MergeScope(NamedTuple):
+    files: frozenset[str]
+    repos: frozenset[str]
+
+    def fits(self, scopes: set[_MergeScope]) -> bool:
+        """An unscoped seed can match two rows that cannot merge with each other."""
+        if self in scopes:
+            return True
+        for other in scopes:
+            if self.files and other.files and self.files.isdisjoint(other.files):
+                return False
+            if self.repos and other.repos and self.repos.isdisjoint(other.repos):
+                return False
+        return True
+
+
+def _merge_scope(row: Mapping[str, Any]) -> _MergeScope:
+    tags = row.get("tags") or ()
+    return _MergeScope(
+        frozenset(row.get("files") or ()),
+        frozenset(tag for tag in tags if tag.startswith(fact_scope.REPO_PREFIX)),
+    )
+
+
+def _compatible_cluster(rows: list[dict[str, Any]]) -> bool:
+    """Check the current scopes of a preview without rerunning similarity scoring."""
+    scopes: set[_MergeScope] = set()
+    for row in rows:
+        scope = _merge_scope(row)
+        if not _consolidation_compatible(row, rows[0]) or not scope.fits(scopes):
+            return False
+        scopes.add(scope)
+    return True
+
+
 def _cluster_rows(
     rows: list[dict[str, Any]],
     threshold: float,
     names: identity.EntityIdentity | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Greedy single-link agglomeration: each row joins the first cluster whose
-    seed it's close to, else starts a new singleton. Entity overlap is read through
-    the namespace's identity `names`."""
-    clusters: list[list[dict[str, Any]]] = []
+    seed it's close to and whose scopes it fits, else starts a new singleton.
+    Entity overlap is read through the namespace's identity `names`."""
+    clusters: list[tuple[list[dict[str, Any]], set[_MergeScope]]] = []
     for row in rows:
+        scope = _merge_scope(row)
         row_entities = _entities_of(row, names)
-        merged_into = False
-        for cluster in clusters:
+        for cluster, scopes in clusters:
             seed = cluster[0]
-            if not _consolidation_compatible(row, seed):
+            if not _consolidation_compatible(row, seed) or not scope.fits(scopes):
                 continue
             seed_entities = _entities_of(seed, names)
             # Require entity overlap OR very-high similarity, so memories that
@@ -683,12 +718,12 @@ def _cluster_rows(
             if sim >= threshold and (
                 (row_entities & seed_entities) or sim >= max(threshold + 0.05, 0.92)
             ):
+                scopes.add(scope)
                 cluster.append(row)
-                merged_into = True
                 break
-        if not merged_into:
-            clusters.append([row])
-    return clusters
+        else:
+            clusters.append(([row], {scope}))
+    return [cluster for cluster, _ in clusters]
 
 
 _MERGE_SYSTEM = (

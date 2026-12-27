@@ -422,6 +422,9 @@ async def _apply(
         return _answer(sent, SKIPPED, CHANGED)
     # Oldest first, as the merge read them: the summary takes the newest row's type.
     cluster = sorted(previewed.values(), key=lambda r: r["created_at"])
+    # Files and repository tags can change without changing the previewed text.
+    if not consolidate._compatible_cluster(cluster):
+        return _answer(sent, SKIPPED, CHANGED)
     # A cluster with a key a required regression suite covers is left as it is, as
     # `memory.consolidate` leaves it.
     if any(cover.covers(str(r["memory_key"])) for r in cluster):

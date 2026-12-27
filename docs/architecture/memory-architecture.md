@@ -2145,7 +2145,9 @@ cosine and entity overlap (never a redacted one, nor a row judged alone:
 joins a cluster when its cosine to the cluster's first row
 reaches `similarity_threshold` and either the two share an entity, read from the rows'
 vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
-summary carries the union of its sources' entities. A mark the entity extractor leaves on
+summary carries the union of its sources' entities. Any two rows that name files must
+share a file, and any two that name repositories through `repo:` tags must share a
+repository. A row that names neither can still merge. A mark the entity extractor leaves on
 a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
 so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
 identifier or name one of its sources carried, or holds fewer of a negation than one of them
@@ -2196,7 +2198,8 @@ takes the clusters in the order sent and starts none after 30 seconds. For each 
 recomputes the hash from the request, reads the members again through the candidate
 statement narrowed to their ids and keys, and writes only while the hash verifies and
 every member is still a candidate with the key and content hash that were previewed. The
-merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
+rows must still agree on memory type and polarity and have compatible file and repository
+scopes. The merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
 tombstones and the run row are the ones a merging call writes, and the run names no model.
 Nothing is stored between the preview and the apply: the request carries the cluster and
 the hash binds it, so a rotated secret makes every earlier preview read as `changed`. A

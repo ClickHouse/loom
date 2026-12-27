@@ -330,7 +330,7 @@ async def test_a_hash_made_for_another_identity_is_skipped_as_changed(
     assert world.ch.inserts == [] and len(world.ch.reads) == reads
 
 
-@pytest.mark.parametrize("left", ["edited", "out of the read", "reads as high"])
+@pytest.mark.parametrize("left", ["edited", "out of the read", "reads as high", "disjoint repos"])
 @pytest.mark.asyncio
 async def test_a_member_that_left_the_candidates_skips_the_cluster_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, left: str
@@ -343,6 +343,9 @@ async def test_a_member_that_left_the_candidates_skips_the_cluster_and_writes_no
     food = world.ch.rows[0]
     if left == "edited":
         food["content_sha256"] = "b" * 64
+    elif left == "disjoint repos":
+        food["tags"] = ["repo:one"]
+        world.ch.rows[1]["tags"] = ["repo:two"]
     elif left == "reads as high":
         food["value"] = "deploy token:\nghp_" + "a" * 36
     else:

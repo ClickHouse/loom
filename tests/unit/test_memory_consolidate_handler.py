@@ -238,6 +238,30 @@ class _Emb:
         return [await self.embed(text) for text in texts]
 
 
+@pytest.mark.parametrize(
+    ("field", "left", "right"),
+    [("files", "auth/client.py", "billing/client.py"), ("tags", "repo:auth", "repo:billing")],
+)
+def test_disjoint_scopes_stay_apart_even_with_a_shared_seed(
+    field: str, left: str, right: str
+) -> None:
+    a, b = _two_row_cluster()
+    a[field], b[field] = [left], [right]
+    assert consolidate._cluster_rows([a, b], 0.85) == [[a], [b]]
+
+    seed = _cand("general", "general", age_days=2, emb=a["embedding"])
+    for scope in ([], [left, right]):
+        seed[field] = scope
+        assert consolidate._cluster_rows([seed, a, b], 0.85) == [[seed, a], [b]]
+
+
+def test_a_row_rejected_by_similarity_does_not_restrict_the_cluster_scope() -> None:
+    seed = _cand("general", "general", age_days=3, emb=[1.0, 0.0])
+    other = _cand("other", "other", age_days=2, emb=[0.0, 1.0], files=["other.py"])
+    close = _cand("close", "close", age_days=1, emb=[1.0, 0.0], files=["close.py"])
+    assert consolidate._cluster_rows([seed, other, close], 0.85) == [[seed, close], [other]]
+
+
 def test_rows_naming_one_entity_under_two_names_share_it_and_a_hidden_name_none() -> None:
     """Below the similarity that merges on its own, two rows merge only on a shared
     entity, read through the namespace's identity: `bowie` and `david bowie` joined are
