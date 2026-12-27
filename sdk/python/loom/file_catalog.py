@@ -92,7 +92,7 @@ class FileCatalog:
     _links: tuple[Link, ...] = field(default=(), repr=False)
     _contracts: frozenset[_Declaration] = field(default_factory=frozenset, repr=False)
 
-    _locals: tuple[LocalFunction, ...] = field(default=(), repr=False)
+    _locals: tuple[LocalFunction, ...] | None = field(default=(), repr=False)
 
     def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
@@ -178,6 +178,8 @@ class FileCatalog:
         stored = _is_package_reference(name)
         if stored or looks_named(name):
             normalized = name.replace("::", ".")
+            if self._locals is None and "." in normalized:
+                return ()
             if self._locals and "." in normalized:
                 scoped = [
                     d

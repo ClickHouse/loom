@@ -950,3 +950,38 @@ def test_sparse_scope_counts_cover_all_returned_files(change):
     else:
         other["local_functions"]["total"] = {"conflict": 3, "negative": -1, "bool": True}[change]
     assert not _scoped(script, other)._locals
+
+
+@pytest.mark.parametrize("extension", [".vue", ".svelte", ".astro"])
+def test_component_and_script_scopes_share_the_same_count(extension):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    component = _script("component" + extension)
+    component["local_functions"] = {"total": 2, "spans": [[0, "paintFrame", 3, 5]]}
+    component["declarations"][0]["qualified_name"] = "component::factory"
+    catalog = _scoped(script, component)
+    assert catalog.shortlist("factory.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert catalog.shortlist("factory.paintFrame", expected_commit=_HEAD) == (component["path"],)
+    component["local_functions"]["spans"][0][1] = "readFrame"
+    both = _scoped(script, component)
+    assert not both.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert both.shortlist("component::factory::readFrame", expected_commit=_HEAD) == (
+        component["path"],
+    )
+
+
+def test_partial_scopes_cannot_make_an_ordinary_qualified_match_unique():
+    script = _script()
+    public = _file(
+        "other.ts",
+        _symbol("readFrame", "other::factory::readFrame"),
+        _symbol("sendFrame", "other::sendFrame"),
+    )
+    query = "factory.readFrame"
+    assert _scoped(public).shortlist(query, expected_commit=_HEAD) == ("other.ts",)
+    assert not _scoped(public, script).shortlist(query, expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    incomplete = _scoped(public, script)
+    assert not incomplete.shortlist(query, expected_commit=_HEAD)
+    assert not incomplete.shortlist("Which file defines factory.readFrame?", expected_commit=_HEAD)
+    assert incomplete.shortlist("sendFrame", expected_commit=_HEAD) == ("other.ts",)
