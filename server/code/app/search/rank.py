@@ -10,6 +10,7 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app.search.connectivity import rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
+from server.code.app.search.navigation import source_picks
 from server.code.app.search.preview import preview_source_path
 from server.code.app.search.priors import (
     _apply_fusion_signals,
@@ -116,6 +117,7 @@ async def _rank_units(
     rerank_endpoint: str,
     user_recent_dirs: list[str] | None,
     preview: bool,
+    allow_source_pick: bool,
 ) -> list[CodeUnit]:
     """Turn the fused rows into units and apply the relevance priors in
     order: provenance, fan-in, fusion signals, kind prior, outcome boost, the personal
@@ -223,7 +225,15 @@ async def _rank_units(
     # service (builtin:openai / builtin:cohere / builtin:local / operator endpoint).
     # Fail-open: any error keeps the fused order. Under a request budget it is skipped or
     # cut at what is left (rerank.py). The named definitions take their place with it.
-    ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st, org=org)
+    ranked = await _rerank_and_place(
+        rerank_plan,
+        rerank_query,
+        ranked,
+        held,
+        st,
+        org=org,
+        allow_source_pick=allow_source_pick and not constrained and not history_units,
+    )
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
@@ -250,6 +260,7 @@ async def _rerank_and_place(
     st: _SearchState,
     *,
     org: str,
+    allow_source_pick: bool,
 ) -> list[CodeUnit]:
     """The rerank stage and the named definitions' place. The definitions go in after
     every stage that orders the ranking: the priors and the tie-break decide on a score
@@ -260,6 +271,21 @@ async def _rerank_and_place(
     pick = plan[0] == BUILTIN_PICK
     if pick:
         ranked = _place_definitions(ranked, held, st.definition_rows)
+        result = st.result
+        if (
+            allow_source_pick
+            and not result.abstain
+            and not result.partial
+            and result.retrieval_risk == "low"
+            and not st.definition_rows
+            and (picks := source_picks(query, ranked))
+        ):
+            st.reranked = frozenset(u.unit_id for u in picks)
+            st.work["source_picks"] = len(picks)
+            prior = result.score_explanation_extra
+            extra = f"source_picks={len(picks)}"
+            result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
+            return picks + [u for u in ranked if u.unit_id not in st.reranked]
     ranked, st.reranked = await _rerank_stage(plan, query, ranked, st.work, st.result, org=org)
     st.picker = plan[3]
     return ranked if pick else _place_definitions(ranked, held, st.definition_rows)

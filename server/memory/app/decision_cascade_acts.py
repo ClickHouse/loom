@@ -748,14 +748,16 @@ async def act_deletes(
                 continue
         keys = [batch.key(k) for k in memory_keys]
         try:
-            confirmed = await decision_purge.purge_decisions(
-                batch.org,
-                keys,
-                cause=cause,
-                pass_id=batch.pass_id,
-                vectors="window",
-                due_by=due,
-            )
+            # The lineage link erase and the holders' sets the purge sends are the cascade's.
+            with pipeline_actor(CASCADE_ACTOR):
+                confirmed = await decision_purge.purge_decisions(
+                    batch.org,
+                    keys,
+                    cause=cause,
+                    pass_id=batch.pass_id,
+                    vectors="window",
+                    due_by=due,
+                )
             left: set[str] = set()
             if confirmed < len(keys):
                 stored = await store.edges_of_decisions(batch.org, keys)

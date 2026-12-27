@@ -127,7 +127,8 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "derived_from_mirror",
         status=422,
         code="VALIDATION_FAILED",
-        next_step="Do not store text derived from a mirror copy.",
+        next_step="Write the text with an op that stores content, which carries the items it "
+        "came from, and name no mirror in its `labels`.",
         sdk_class="LabelRefused",
         carries=("namespaces",),
     ),
@@ -138,6 +139,15 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         next_step="Narrow the inputs, or ask a holder of the declassify role.",
         sdk_class="LabelRefused",
         carries=("namespaces",),
+    ),
+    # Its body names its own step, which says how long the write's reads attribute it.
+    *_rows(
+        "per_item_label_over_limit",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Start a new run only for work unrelated to the restricted items read.",
+        sdk_class="LabelRefused",
+        carries=("cause", "next_step"),
     ),
     *_rows(
         "preview_required",

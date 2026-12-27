@@ -406,6 +406,28 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
 
+## Graphs of the documents default
+
+Once every live server runs `461_vector_default_graph_gate.sql`, which has no statement,
+the index worker builds graphs no admin set. Within about an hour it queues the graph of
+each document namespace that follows the documents default, `hnsw`, once the namespace
+holds `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, each of its sources has
+completed its first full listing, and its graph fits the vector index memory budget
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds)).
+These builds take build slots and CPU, and each graph takes room in the vector index
+cache. Before the upgrade, size `vector_similarity_index_cache_size`, or
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES`, for the graphs of those namespaces
+([document vector index](deployment.md#document-vector-index)). To keep them on their
+scan, set `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` to `codes_first` or `exact`. Until
+every live server runs the migration, a set of `default` that would queue or keep such a
+graph, and a set of any method over one, answers 503 `rollout_incomplete`.
+
+A server below the migration reads the graph of a namespace that follows the default
+as none. While one is live, after a rollback or beside newer servers, searches rank such
+a namespace by its scan again within a minute of its first beat, and every index build
+turns those graphs off. A namespace whose `method` row says `hnsw` keeps its graph. Once
+no such server is live, the index worker queues those graphs again within about an hour.
+
 ## Class graph indexes
 
 Migration 454 creates a graph table, a staging table and a state table for each of the
@@ -853,6 +875,27 @@ reads over HTTP without the field gets the same documents, and from `knowledge.s
 No migration runs. During the rollout a replica of the previous build serves the pack's
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
+
+## Writes drawn from per-item reads
+
+A content write that draws on documents of an access-mirrored source is stored labelled
+with those documents, or kept in its writer's own scope
+([outcomes](../architecture/labels.md#outcomes)), once every live process runs
+migrations 435, 439 and 463. Until then it answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, and stores nothing.
+
+A process below migration 435 records no per-item read, nor lets any process of its
+deployment record one while it is live. Up to two live windows and the shutdown drain
+after its last beat, a read may have gone unrecorded, so writes that drew on such reads
+answer 503 `derivation_pending` and store nothing:
+
+- A write from a run that read an access mirror by then, or that continues or cites such
+  a run, is held for good: it is not `retryable`. Write from a new run.
+- A bot's content write after its token read an access mirror by then is held until that
+  time leaves `labels_token_run_window_s` (8 hours by default), so each such bot's content
+  writes are held for up to that window and the margin after the last beat of a process
+  below 435. `Retry-After` names the wait. Neither a new run nor reading the mirror again
+  passes it sooner.
 
 ## Rows derived from a decision a provider's terms remove
 
@@ -4217,11 +4260,15 @@ Follow its lines:
   those threads again with `conversation.update`, which stores a title with no removals,
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
-- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
-  set carries per-item entries. Under the Postgres memory authority it fails while any
-  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
-  Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
-  too. Erase those rows first, or roll forward instead.
+- `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
+  fails while a shadow row's label set carries them: a build below the per-item release
+  serves such a row by its namespaces alone, and a later one below the write release
+  stores its own revision, consolidation, declassification or copy of the row without
+  them, for every reader of its target. Under the Postgres memory authority it fails while
+  any label set carries them, read from Postgres, since ClickHouse may not yet hold every
+  row Postgres committed. Its ClickHouse reads wait up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
+  instead.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item
