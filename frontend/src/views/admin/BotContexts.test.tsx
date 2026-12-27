@@ -45,7 +45,7 @@ const bot = (over: Partial<AdminBotRow> = {}, flags: Partial<NonNullable<AdminBo
     acting_for: "attribution",
     require_audience: false,
     unknown: [],
-    delegation: "none",
+    delegation: "",
     ...flags,
   },
   label: "",

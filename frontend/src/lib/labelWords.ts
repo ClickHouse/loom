@@ -3,7 +3,8 @@
 // it is kept. The server names each reason (`LapseReason`); a reason a newer server adds is
 // shown as it names it.
 import type { LabelView, OutcomeAnswer, Withheld } from "../api/labels";
-import { andList, fmtInt } from "./format";
+import { andList, fmtCount, fmtInt } from "./format";
+import { isPersonalCollection } from "./namespace";
 
 /** Why a removal no longer holds, in a reader's words. */
 export const LAPSE_WORDS: Record<string, string> = {
@@ -81,9 +82,12 @@ export const SAVE_LABELLED = "Save for readers its items admit";
 export const publishTo = (namespace: string): string => `Publish to ${namespace}…`;
 export const REQUEST_PUBLICATION = "Request publication…";
 
-/** The drawer's line for a row kept in the caller's own scope. */
+/** The drawer's line for a row kept in the caller's own scope. A row kept in a personal
+ *  collection has no target of its own, so its line names none. */
 export const keptRowLine = (namespace: string): string =>
-  `Kept in your own scope: not every reader of ${namespace} may open the items it draws on.`;
+  isPersonalCollection(namespace)
+    ? "Kept in your own scope: it draws on items that not everyone may open."
+    : `Kept in your own scope: not every reader of ${namespace} may open the items it draws on.`;
 
 /** What a stored write's own answer says of where it went, once it is drawn from restricted
  *  items: kept in the writer's own scope, stored for the readers its items admit, and how
@@ -93,7 +97,7 @@ export function savedOutcomeLine(answer: Partial<OutcomeAnswer>, namespace: stri
   if (answer.withheld) return `Saved for the readers of ${namespace} that every item's list admits.`;
   const n = answer.withheld_from_readers;
   if (!n) return null;
-  return `Saved for the readers its items admit: ${fmtInt(n)} ${n === 1 ? "reader" : "readers"} of ${namespace} will not see it.`;
+  return `Saved for the readers its items admit: ${fmtCount(n, "reader")} of ${namespace} will not see it.`;
 }
 
 /** The drawer's share of a row kept in the caller's own scope (`label.can_share`). */
@@ -104,7 +108,7 @@ export const SHARE_KEPT = "Share with readers its items admit";
  *  of a count); every reader when the lists leave none out (the server omits a count of 0). */
 export function shareCountLine(answer: OutcomeAnswer, namespace: string): string {
   const n = answer.withheld_from_readers;
-  if (n) return `${fmtInt(n)} ${n === 1 ? "reader" : "readers"} of ${namespace} will not see it; the others will.`;
+  if (n) return `${fmtCount(n, "reader")} of ${namespace} will not see it; the others will.`;
   if (answer.withheld) return `Shares with the readers of ${namespace} that every item's list admits.`;
   return `Every reader of ${namespace} will see it.`;
 }

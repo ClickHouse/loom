@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Withheld } from "../api/labels";
-import { keptSaveNotice } from "./labelWords";
+import { keptRowLine, keptSaveNotice } from "./labelWords";
 
 // The notice before a kept save names at most three items and counts the rest, from the
 // items the server names and the total it counts, which a lower item limit can leave apart.
@@ -32,5 +32,18 @@ describe("keptSaveNotice", () => {
     expect(keptSaveNotice(kept(null, 4), "team")).toBe(
       "Saves privately, for you only: it draws on items that not every reader of team may open.",
     );
+  });
+});
+
+describe("keptRowLine", () => {
+  it("names the target its readers are counted in", () => {
+    expect(keptRowLine("team")).toBe(
+      "Kept in your own scope: not every reader of team may open the items it draws on.",
+    );
+  });
+
+  // A row kept in a personal collection has no target of its own.
+  it("names no target for a row kept in a personal collection", () => {
+    expect(keptRowLine("col-me-ada")).toBe("Kept in your own scope: it draws on items that not everyone may open.");
   });
 });

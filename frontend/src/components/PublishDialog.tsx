@@ -59,6 +59,7 @@ export function PublishDialog({
   target,
   keeps = [],
   read = null,
+  beforeConfirm,
   onClose,
   onDone,
 }: {
@@ -73,6 +74,9 @@ export function PublishDialog({
   /** A preview already read for the subject, shown on open in place of reading one; a confirm
    *  whose preview went stale is refused, and the dialog reads it again. */
   read?: DisclosurePreview | null;
+  /** Run at each confirm before anything is published: false publishes nothing and closes
+   *  the dialog, and the caller says why. */
+  beforeConfirm?: () => Promise<boolean>;
   onClose: () => void;
   /** The row is published: the drawer reads it again. `version`: what a new write stored. */
   onDone: (version?: number) => void;
@@ -106,6 +110,10 @@ export function PublishDialog({
     setBusy(true);
     setError(null);
     try {
+      if (beforeConfirm && !(await beforeConfirm())) {
+        onClose();
+        return;
+      }
       const s = held.current.subject;
       let version: number | undefined;
       if ("write" in s) version = await confirmWriteDisclosure(s.write, preview);

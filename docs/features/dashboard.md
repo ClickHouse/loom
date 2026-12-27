@@ -1620,8 +1620,9 @@ upstream: Still true's confirm says which notes go, and a line above **Save** sa
 edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
 the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
 instead of {upstream}** re-points the edge first, so its next change is watched, and Still
-true's confirm names each re-point. **Verify** in the menu settles the notes and re-points
-nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
+true's confirm names each re-point. An edit published before its save re-points at the
+publish's confirm, so a cancelled publish moves no edge. **Verify** in the menu settles the
+notes and re-points nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
 the tab and the section offer **Rest on {key} too** for each of them. A row whose upstream
 notes could not be read says "Could not check what this rests on." A superseded memory's
 status names the row that superseded it.

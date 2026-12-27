@@ -2,7 +2,8 @@
 // scope says so, and, on its own label view's `can_share`, offers Share with the readers its
 // items admit, whose dry run states the count before the confirm. Before an edit is saved,
 // its dry run says when it would be kept, and offers the same saves as Add memory: Publish
-// runs Save's checks first, and Request publication asks for the row the save kept.
+// runs Save's check of the draft first and its re-points at the confirm, and Request
+// publication asks for the row the save kept.
 import { cleanup, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,8 +18,10 @@ import {
   type OutcomeAnswer,
 } from "../api/labels";
 import { publicationRequest } from "../api/publication";
+import { linkEdge, type UpstreamChange } from "../api/upstream";
 import { ApiError } from "../lib/errors";
 import { keptRowLine, keptSaveNotice, REQUEST_PUBLICATION, SAVE_LABELLED, SHARE_KEPT } from "../lib/labelWords";
+import { editNotPublished, nowRestsOn } from "../lib/upstream";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -44,6 +47,10 @@ vi.mock("../api/labels", async (importOriginal) => ({
   previewOutcome: vi.fn(),
   previewWriteDisclosure: vi.fn(),
   confirmWriteDisclosure: vi.fn(),
+}));
+vi.mock("../api/upstream", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/upstream")>()),
+  linkEdge: vi.fn(),
 }));
 vi.mock("../api/publication", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/publication")>()),
@@ -104,8 +111,8 @@ const drawer = () => (
   <MemoryInspector identity={identity} memoryKey="launch_plan" onClose={() => {}} onChanged={() => {}} />
 );
 
-function mount(l: LabelView) {
-  vi.mocked(getMemory).mockResolvedValue(memory(l));
+function mount(l: LabelView, over: Partial<MemoryDetail> = {}) {
+  vi.mocked(getMemory).mockResolvedValue({ ...memory(l), ...over });
   useStore.setState({ authed: true, whoami: who, myNamespaces: [writer], identity });
   render(drawer());
 }
@@ -191,6 +198,16 @@ describe("Share in the memory drawer", () => {
     expect(await screen.findByText(keptRowLine("team"))).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: SHARE_KEPT })).toBeNull();
   });
+
+  // A row kept in a personal collection has no target of its own.
+  it("names no target for a row kept in the caller's personal collection", async () => {
+    const own = { ...identity, namespace: "col-me-ada" };
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    useStore.setState({ authed: true, whoami: who, myNamespaces: [writer], identity: own });
+    render(<MemoryInspector identity={own} memoryKey="launch_plan" onClose={() => {}} onChanged={() => {}} />);
+    const line = await screen.findByText(keptRowLine("col-me-ada"));
+    expect(line.textContent).not.toContain("col-me-ada");
+  });
 });
 
 describe("An edit in the memory drawer", () => {
@@ -214,6 +231,50 @@ describe("An edit in the memory drawer", () => {
     },
     withheld_from_readers: null,
   };
+
+  // An upstream of the edited row replaced at another key, ticked to re-point before a save.
+  const replaced: UpstreamChange = {
+    key: "assumption/x",
+    memory_id: "u-1",
+    agent: "a",
+    user_id: "-",
+    session_id: "-",
+    relation: "depends_on",
+    change: "superseded",
+    changed_at: "2026-12-12 14:05:00",
+    successor: { key: "assumption/x2", memory_id: "u-2", agent: "a", user_id: "-", session_id: "-" },
+    since: "2026-12-03 09:00:00",
+    also_settles_other_writers: 0,
+    keep_call: {
+      op: "memory.link",
+      arguments: {
+        namespace: "team",
+        from_key: "launch_plan",
+        to_key: "assumption/x",
+        relation: "depends_on",
+        reaffirm: true,
+      },
+    },
+  };
+
+  /** Opens the editor of a row resting on `replaced`, whose edit would be kept and may be
+   *  published; its Publish button. */
+  async function editResting(): Promise<HTMLElement> {
+    vi.mocked(previewOutcome).mockResolvedValue(kept);
+    vi.mocked(previewWriteDisclosure).mockResolvedValue(preview);
+    vi.mocked(linkEdge).mockResolvedValue({
+      linked: true,
+      from_key: "launch_plan",
+      to_key: "assumption/x",
+      relation: "depends_on",
+      repointed_to: "assumption/x2",
+      notes_settled: [],
+    });
+    mount(label(), { upstream_changes: [replaced] });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await userEvent.type(await screen.findByLabelText("Memory value"), " Then June.");
+    return screen.findByRole("button", { name: "Publish to team…" });
+  }
 
   it("says before the save that it would be kept, and saves it for the readers its items admit", async () => {
     vi.mocked(previewOutcome).mockResolvedValue(kept);
@@ -242,6 +303,28 @@ describe("An edit in the memory drawer", () => {
     );
     // A text edit sends no other dry run.
     expect(previewOutcome).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the notice's saves stay pressable: a second press sends a second write.
+  it("holds every save of the edit while one is in flight", async () => {
+    vi.mocked(previewOutcome).mockResolvedValue(kept);
+    vi.mocked(previewWriteDisclosure).mockRejectedValue(refused);
+    let answer: (saved: Awaited<ReturnType<typeof setMemory>>) => void = () => {};
+    vi.mocked(setMemory).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    mount(label());
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const labelled = await screen.findByRole("button", { name: SAVE_LABELLED });
+    await userEvent.click(labelled);
+    await waitFor(() => expect(labelled).toBeDisabled());
+    expect(screen.getByRole("button", { name: REQUEST_PUBLICATION })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    expect(setMemory).toHaveBeenCalledTimes(1);
+    answer({ version: 2, pinned: false });
+    await waitFor(() => expect(screen.queryByLabelText("Memory value")).toBeNull());
   });
 
   // Fails when Publish skips Save's checks: the object would be replaced by a string.
@@ -285,6 +368,49 @@ describe("An edit in the memory drawer", () => {
     expect(previewWriteDisclosure).toHaveBeenCalledTimes(1);
     expect(setMemory).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByLabelText("Memory value")).toBeNull());
+  });
+
+  // Fails when Publish re-points on open: a cancelled dialog would leave the edge moved and
+  // say the row rests on it, with no edit stored.
+  it("re-points an edit's upstream at the Publish confirm, once, and never on a cancel", async () => {
+    const stale = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { reason: "preview_changed" } });
+    vi.mocked(confirmWriteDisclosure).mockRejectedValueOnce(stale).mockResolvedValueOnce(5);
+    const publish = await editResting();
+
+    await userEvent.click(publish);
+    let dialog = await screen.findByRole("dialog", { name: "Publish to team" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Publish to team" })).toBeNull());
+    expect(linkEdge).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+
+    await userEvent.click(publish);
+    dialog = await screen.findByRole("dialog", { name: "Publish to team" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Publish to team" }));
+    // The stale preview is read again; the second confirm moves no edge twice.
+    await waitFor(() => expect(previewWriteDisclosure).toHaveBeenCalledTimes(2));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Publish to team" }));
+    await waitFor(() => expect(confirmWriteDisclosure).toHaveBeenCalledTimes(2));
+    expect(linkEdge).toHaveBeenCalledTimes(1);
+    expect(linkEdge).toHaveBeenCalledWith("dev", expect.objectContaining({ successor_key: "assumption/x2" }));
+    expect(vi.mocked(linkEdge).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(confirmWriteDisclosure).mock.invocationCallOrder[0],
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(nowRestsOn(["assumption/x2"]), "ok"));
+    expect(toast).not.toHaveBeenCalledWith(editNotPublished(["assumption/x2"]), "error");
+    expect(setMemory).not.toHaveBeenCalled();
+  });
+
+  it("says the re-point stands when the Publish after it failed", async () => {
+    vi.mocked(confirmWriteDisclosure).mockRejectedValue(new ApiError({ status: 500, code: "INTERNAL" }));
+    await userEvent.click(await editResting());
+    const dialog = await screen.findByRole("dialog", { name: "Publish to team" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Publish to team" }));
+    expect(await within(dialog).findByRole("alert")).toBeVisible();
+    expect(linkEdge).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(editNotPublished(["assumption/x2"]), "error"));
+    expect(toast).not.toHaveBeenCalledWith(nowRestsOn(["assumption/x2"]), "ok");
   });
 
   // The kept row is filed under its person's `user_id`; the drawer reads the edited row's

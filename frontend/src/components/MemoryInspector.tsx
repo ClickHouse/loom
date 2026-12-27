@@ -200,6 +200,7 @@ import {
   deleteAdds,
   editAlert,
   editLine,
+  editNotPublished,
   editNotSaved,
   forgetAttestation,
   lineNames,
@@ -429,6 +430,16 @@ function draftValue(draft: string): unknown {
  *  settles the row's upstream notes. */
 type EditPrep = { moved: string[]; settles: boolean };
 
+/** Publish of an edit before its save: the preview its dry run read, the re-points its confirm
+ *  runs first (false: one was refused, so nothing is published), and what the drawer does once
+ *  the write is stored at `version` and once the dialog closes. */
+type EditPublish = {
+  read: DisclosurePreview | null;
+  repoint: () => Promise<boolean>;
+  published: (version: number | undefined) => void;
+  closed: () => void;
+};
+
 /** The app drawer reads a selected memory under the identity that wrote it. */
 export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "identity" | "memoryKey">) {
   const agent = useStore((s) => s.inspectedAgent);
@@ -529,6 +540,8 @@ export function MemoryInspector({
   const [keepUndecided, setKeepUndecided] = useState(false);
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
+  // An edit's save in flight, from its re-points to its answer: another waits for it.
+  const [saving, setSaving] = useState(false);
   // The history row whose difference with the current value is open (`historyRowId`).
   const [diffVersion, setDiffVersion] = useState<string | null>(null);
   // The versions ticked in History, as decimal strings, oldest tick first: two are compared.
@@ -555,13 +568,12 @@ export function MemoryInspector({
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
   // Publish to <namespace>…: the row by its id, or an edit before its save by its body, and
-  // the target, fixed when the dialog opened. An edit's carries the preview its dry run read
-  // and what its write settles.
+  // the target, fixed when the dialog opened.
   const [publishing, setPublishing] = useState<{
     subject: PublishSubject;
     target: string;
     keeps: string[];
-    edit?: { detail: MemoryDetail; prep: EditPrep; read: DisclosurePreview | null };
+    edit?: EditPublish;
   } | null>(null);
   // A kept memory's request for publication: the dialog's row, and a count the drawer's
   // status reads again by after a request.
@@ -1687,16 +1699,20 @@ export function MemoryInspector({
     dryRunOf ? `${JSON.stringify(rowIdentity(identity, dryRunOf))}\n${memoryKey}` : null,
   );
 
-  // What an edit's write runs first, Save new version's and Publish's before its preview. Over
-  // a stored object, text that is no JSON is refused: saved as it is, it would replace the
-  // object with a string. A write settles every upstream note on the row, but moves no edge:
-  // each ticked upstream replaced at another key is re-pointed first, and a refusal writes
-  // nothing. Text that differs only in whitespace settles nothing. Null: nothing is written.
-  const prepareEdit = async (d: MemoryDetail): Promise<EditPrep | null> => {
-    if (isStoredObject(d.value) && !parsesAsJson(draft)) {
-      setDraftRefused(true);
-      return null;
-    }
+  // Whether the draft may be written over `d`, Save new version's check and Publish's before
+  // its preview. Over a stored object, text that is no JSON is refused: saved as it is, it
+  // would replace the object with a string.
+  const draftFits = (d: MemoryDetail): boolean => {
+    const fits = !isStoredObject(d.value) || parsesAsJson(draft);
+    if (!fits) setDraftRefused(true);
+    return fits;
+  };
+
+  // What an edit's write runs first, Save new version's before the write and Publish's at its
+  // confirm. A write settles every upstream note on the row, but moves no edge: each ticked
+  // upstream replaced at another key is re-pointed first, and a refusal writes nothing. Text
+  // that differs only in whitespace settles nothing. Null: nothing is written.
+  const repointEdit = async (d: MemoryDetail): Promise<EditPrep | null> => {
     const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
     const settles = upstreamNow.length > 0 && collapse(draft) !== collapse(formatValue(d.value));
     const moved = settles ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
@@ -1715,17 +1731,26 @@ export function MemoryInspector({
   /** `labelled`: store an edit drawn from restricted items for the readers its items admit.
    *  `request`: once it is saved kept, ask for its publication. */
   const onSaveEdit = async (as: "auto" | "labelled" | "request" = "auto") => {
-    if (!detail || setReason) return;
+    if (!detail || setReason || saving || !draftFits(detail)) return;
+    setSaving(true);
+    try {
+      await saveEdit(detail, as);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveEdit = async (d: MemoryDetail, as: "auto" | "labelled" | "request") => {
     const session = formSession.current;
-    const prep = await prepareEdit(detail);
+    const prep = await repointEdit(d);
     if (prep === null) return;
     const { moved } = prep;
     // The row the save kept, by its own id: it is filed under its person's `user_id`, so the
     // drawer, reading the edited row's identity again, may read another version of the key.
     let requestFor: string | null = null;
     try {
-      const saved = await setMemory(...editWrite(detail, as === "labelled"));
-      settleEdit(detail, prep, saved.version);
+      const saved = await setMemory(...editWrite(d, as === "labelled"));
+      settleEdit(d, prep, saved.version);
       // The write's own answer says where it went, which a read since its dry run may have
       // changed.
       toast([savedLine(moved), savedOutcomeLine(saved, identity.namespace)].filter(Boolean).join(" "), "ok");
@@ -1752,19 +1777,33 @@ export function MemoryInspector({
     if (requestFor && showing()) setRequesting(requestFor);
   };
 
-  // Publish to <namespace>… before the save: the checks and re-points Save new version runs,
-  // then the preview of the write it would send, the one its dry run read when it read one.
-  const onPublishEdit = async () => {
-    if (!detail || setReason) return;
-    const read = editKept.preview;
-    const prep = await prepareEdit(detail);
-    if (prep === null || !showing()) return;
-    if (prep.moved.length > 0) toast(nowRestsOn(prep.moved), "ok");
+  // Publish to <namespace>… before the save: Save new version's check of the draft, then the
+  // preview of the write it would send, the one its dry run read when it read one. Its
+  // re-points run at the confirm, so a cancelled dialog moves no edge, and once: a confirm
+  // after a stale preview moves none twice. Moves that stand under a publish that failed are
+  // said when the dialog closes, as a failed save says them.
+  const onPublishEdit = () => {
+    if (!detail || setReason || !draftFits(detail)) return;
+    const d = detail;
+    let prep: EditPrep | null = null;
+    let done = false;
     setPublishing({
-      subject: { write: memorySetBody(...editWrite(detail)) },
+      subject: { write: memorySetBody(...editWrite(d)) },
       target: identity.namespace,
       keeps: [],
-      edit: { detail, prep, read },
+      edit: {
+        read: editKept.preview,
+        repoint: async () => (prep ??= await repointEdit(d)) !== null,
+        published: (version) => {
+          done = true;
+          if (prep && version !== undefined) settleEdit(d, prep, version);
+          if (prep?.moved.length) toast(nowRestsOn(prep.moved), "ok");
+          setEditing(false);
+        },
+        closed: () => {
+          if (!done && prep?.moved.length) toast(editNotPublished(prep.moved), "error");
+        },
+      },
     });
   };
 
@@ -2349,9 +2388,9 @@ export function MemoryInspector({
                       <KeptSaveNotice
                         save={editKept}
                         namespace={identity.namespace}
-                        busy={false}
+                        busy={saving}
                         onLabelled={() => void onSaveEdit("labelled")}
-                        onPublish={() => void onPublishEdit()}
+                        onPublish={onPublishEdit}
                         onRequest={() => void onSaveEdit("request")}
                       />
                       {upstreamNow.length > 0 && (
@@ -3336,13 +3375,13 @@ export function MemoryInspector({
                 target={publishing.target}
                 keeps={publishing.keeps}
                 read={publishing.edit?.read}
-                onClose={() => setPublishing(null)}
+                beforeConfirm={publishing.edit?.repoint}
+                onClose={() => {
+                  publishing.edit?.closed();
+                  setPublishing(null);
+                }}
                 onDone={(version) => {
-                  const edit = publishing.edit;
-                  if (edit) {
-                    if (version !== undefined) settleEdit(edit.detail, edit.prep, version);
-                    setEditing(false);
-                  }
+                  publishing.edit?.published(version);
                   void reread();
                 }}
               />

@@ -129,9 +129,10 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   edit. When it would be kept in your own scope they say so before the save, naming the
   items when the server names them, and offer **Save for readers its items admit**, and
   **Publish to** the namespace when you could publish it, else **Request publication…**,
-  which saves it kept and then asks. The drawer says a kept row is kept, and offers
-  **Share with readers its items admit** where the row's label view allows it, stating
-  first, from the share's dry run, how many of the target's readers will not see it.
+  which saves it kept and then asks. The drawer says a row kept for you is kept where its
+  label view lets you share it or request its publication, and offers **Share with readers
+  its items admit** where it lets you share it, stating first, from the share's dry run,
+  how many of the target's readers will not see it.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
