@@ -25,15 +25,21 @@
 // a compaction summary written over a span. They run on every send, also in
 // a session that never went off, and drop the switch lines themselves.
 //
-// Imports only node: modules, tmp-state, attention, end-strip and the other
-// off-the-record modules (lib/loom-client.mjs imports the send gate).
+// A session that saw a mirrored answer (lib/session-protection.mjs) reads off
+// in `offView`, so every hook sends it what it sends an off session; the
+// agent's own calls go on (hooks/loom-tool-hold.mjs reads the record alone).
+//
+// Imports only node: modules, tmp-state, attention, end-strip, the session
+// rule and the other off-the-record modules (lib/loom-client.mjs imports the
+// send gate).
 
 import crypto from "node:crypto";
 
-import { compose } from "./attention.mjs";
+import { compose, onceNotice } from "./attention.mjs";
 import { durablePath, updateDurable } from "./durable-state.mjs";
 import { withoutTrailing } from "./end-strip.mjs";
 import { failedLine } from "./save-report.mjs";
+import { PROTECTED_LINE, payloadProtection, protectedNotice } from "./session-protection.mjs";
 import {
   boundWorkName,
   capSpans,
@@ -128,6 +134,7 @@ const A_OFF_NOW =
 const A_STILL = "Loom: off the record (still); no Loom tool calls or memory saves until `loom: on-record`.";
 const A_NR = "Loom: recall and file context skipped for this prompt; no Loom lookups for it.";
 const A_ON = "Loom: back on the record from this prompt; Loom tools work again.";
+const A_ON_PROTECTED = "Loom: Loom tools work again; this session still keeps nothing automatically.";
 const T_DURABLE =
   " Loom could not record this durably; it stays off until this session ends or the temp directory is cleared.";
 // A work switch that changed nothing for a request that failed, or a plugin
@@ -210,6 +217,8 @@ const TEXTS = {
     `Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. ${SWITCH_LIST} ` +
     `In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: ${ctx.state || "on the record"}.`,
   "T-UNREAD": () => `Loom: still off the record: ${UNREAD}`,
+  "T-PROTECTED": () => PROTECTED_LINE,
+  "T-ON-PROTECTED": () => PROTECTED_LINE,
   "T-UNREAD-OFF": () =>
     `Loom: off the record from this prompt on. ${UNREAD} This session stays off after that, until \`loom: on-record\` or until the temp directory is cleared.`,
   "T-UNREAD-DOUBLE": () =>
@@ -228,6 +237,7 @@ const AGENT_LINES = {
   "T-UNREAD": A_STILL,
   "T-UNREAD-DOUBLE": A_STILL,
   "T-ON": A_ON,
+  "T-ON-PROTECTED": A_ON_PROTECTED,
   "T-NR": A_NR,
   "T-NR-NEXT": A_NR,
   "T-NR-PART": A_NR,
@@ -303,15 +313,25 @@ export const SWITCHES_LINE =
   "# Loom: asked not to save or recall something, give the user the line to type, which you cannot set yourself: `loom: off-record` keeps the rest of the session out of Loom, `loom: no-recall` skips recall for one prompt.";
 
 /** The start of an off session, which sends nothing: the agent's slot-1 line
- *  and the person's notice, `compose`d (lib/attention.mjs). */
-export function offStartAnswer(view, { systemMessage = false } = {}) {
-  const text = view.unreadable
+ *  and the person's notice, `compose`d (lib/attention.mjs). `notice` is the
+ *  session rule's line where its state could not be kept, which stands for its
+ *  flagged line and follows the off-the-record one, so a session the person
+ *  switched off still says why. `also`, a further notice, comes at a start of a
+ *  session the rule alone holds once its flagged line is said: the off-the-record
+ *  line and `notice` are said at every start, so no other notice is due beside them. */
+export function offStartAnswer(view, { systemMessage = false, notice, also = null } = {}) {
+  // The session rule alone: the agent's own calls go on, so the agent gets no line.
+  if (view.protected && !view.offRecord)
+    return compose({ notices: notice ? [notice] : [protectedNotice(view.session), also], systemMessage });
+  const off = view.unreadable
     ? UNREAD_NOTICE
     : view.durableFail
       ? DURABLE_NOTICE
       : view.carried === "clear"
         ? "Loom: still off the record after /clear; `loom: on-record` resumes."
         : STILL_NOTICE;
+  // One notice a start: the two lines go as one.
+  const text = notice ? `${off} ${notice.text}` : off;
   return compose({
     items: [{ slot: 1, key: "off-record", line: A_OFF, noun: "off-the-record session" }],
     notices: [{ priority: 2, key: "off-record", always: true, text }],
@@ -547,11 +567,29 @@ export function unrecordedLines(turns, view) {
  *  (`loom_off_record`) and replayed later, is off before or whatever its
  *  record says, and any other prompt reads as stored, so a hook beside a
  *  failed or not yet written `on-record` stays off. */
-export function offView(payload, { env = process.env, now = Date.now() } = {}) {
-  const view = sessionView(String(payload?.session_id ?? ""), { env });
+export function offView(payload, { env = process.env, now = Date.now(), protection = true } = {}) {
+  const stored = sessionView(String(payload?.session_id ?? ""), { env });
   const off = payload?.loom_off_record === true || parseSwitch(String(payload?.prompt ?? "")).kind === "off-record";
-  if (!off || view.off) return view;
-  return { ...view, off: true, everOff: true, spans: [...view.spans, [now, null]] };
+  const view =
+    !off || stored.off ? stored : { ...stored, off: true, everOff: true, spans: [...stored.spans, [now, null]] };
+  return protection ? protectedView(view, payloadProtection(payload, { env }).protected) : view;
+}
+
+/** `view` of a session the session rule flags (`flagged`): off for the whole
+ *  session, `protected`, and `offRecord` saying whether the person's own switch
+ *  holds it off too. Else `view` as it is. */
+export function protectedView(view, flagged) {
+  if (!flagged) return view;
+  return { ...view, off: true, everOff: true, spans: [[0, null]], protected: true, offRecord: view.off };
+}
+
+/** The session rule's once-said line at a prompt of a session `view` reads flagged,
+ *  as onceNotice gives it (`options`), else null. A switch whose answer (`person`,
+ *  applyPromptSwitch's) is that line has said it: the notice is marked said, and null. */
+export function protectedPromptNotice(view, sessionId, person, options) {
+  if (!view.protected) return null;
+  const notice = onceNotice(protectedNotice(sessionId), options);
+  return String(person ?? "").startsWith(PROTECTED_LINE) ? null : notice;
 }
 
 /** "" for blank text, else the first 16 hex of sha1 of it with whitespace folded. */
@@ -794,6 +832,10 @@ export function applyPromptSwitch(
   const sid = String(payload?.session_id ?? "");
   const sw = parseSwitch(payload?.prompt);
   const view = sessionView(sid, { env });
+  // A session the session rule flags keeps it whatever is typed: nothing is saved
+  // or bound to a workstream from it. `on-record` lifts only the person's own
+  // switch, which holds the agent's Loom tools, and answers with the rule's line.
+  const flagged = payloadProtection(payload, { env }).protected;
   const file = sid ? durablePath("sessions", sid, { env }) : "";
   const key = promptKey(payload);
   const nr = view.noRecall;
@@ -828,6 +870,8 @@ export function applyPromptSwitch(
     if (sw.kind === "off-record")
       outcome = view.durableFail || writeOffhold(payload, now) ? "T-UNREAD-OFF" : "T-UNREAD-DOUBLE";
     else outcome = sw.kind === "help" ? "T-HELP" : "T-UNREAD";
+  } else if (flagged && (sw.kind === "save" || sw.kind === "work" || (sw.kind === "on-record" && !view.off))) {
+    outcome = "T-PROTECTED";
   } else if (sw.kind === "off-record") {
     if (view.off) outcome = "T-STILL";
     else {
@@ -851,7 +895,7 @@ export function applyPromptSwitch(
         no_recall: CLEARED,
       }));
       // An offhold that cannot be removed still holds the session off.
-      outcome = done && removeFile(offholdPath(sid)) ? "T-ON" : "T-ON-FAIL";
+      outcome = !done || !removeFile(offholdPath(sid)) ? "T-ON-FAIL" : flagged ? "T-ON-PROTECTED" : "T-ON";
     }
   } else if (sw.kind === "no-recall") {
     if (view.off) outcome = "T-STILL-NR";
@@ -868,14 +912,17 @@ export function applyPromptSwitch(
     else if (!runsActions) outcome = "T-NO-WORK";
     // The client names a session record the binding starts, where there is none.
     else action = { kind: "work", sw, client };
-  } else if (sw.kind === "help" && runsActions && view.work && !view.off) {
+  } else if (sw.kind === "help" && runsActions && view.work && !view.off && !flagged) {
     // Whether the bound workstream is closed is the server's to say: the action asks.
     action = { kind: "help", sw };
   } else outcome = sw.kind === "help" ? "T-HELP" : (USAGE_OUTCOMES[sw.usage] ?? "T-REFUSE");
   if (noRecall && !wrote && !view.unreadable) write(() => ({}));
   const state = view.unreadable
     ? "off the record because ~/.loom/state cannot be read"
-    : workState(view.off ? "off the record" : "on the record", view.work?.name);
+    : workState(
+        view.off ? "off the record" : flagged ? "keeping nothing automatically" : "on the record",
+        view.work?.name,
+      );
   const ctx = {
     client,
     durableFail,
