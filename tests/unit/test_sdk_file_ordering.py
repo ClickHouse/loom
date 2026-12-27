@@ -495,3 +495,64 @@ def test_a_position_cannot_establish_an_unrelated_noun_or_reversed_value(questio
     catalog, texts = _catalog()
     local = catalog.with_sources(texts, expected_commit=_COMMIT)
     assert local and not local.shortlist(question, expected_commit=_COMMIT)
+
+
+_RELATIVE = "Which part of the ordering for TaskRank values makes an empty tag sort higher than a nonempty tag?"
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _RELATIVE,
+        _RELATIVE.replace("Which part of", "What rule in").replace(
+            "for TaskRank values", "of TaskRank"
+        ),
+        _RELATIVE.replace("ordering", "default ordering").replace("higher than", "after"),
+        "When sorting TaskRank values, an empty tag sorts higher than a nonempty tag. Where is that order implemented?",
+    ],
+)
+def test_comparison_with_an_explicit_type_and_two_operands(q: str) -> None:
+    catalog, texts = _guarded()
+    assert catalog.source_paths_for(q, expected_commit=_COMMIT) == tuple(texts)
+    for local in (
+        catalog.with_sources(texts, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(q, expected_commit="c" * 40)
+        assert local.shortlist(q, expected_commit=_COMMIT) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _RELATIVE.replace("higher", "lower"),
+        _RELATIVE.replace("sort higher than a nonempty tag", "sort"),
+        _RELATIVE.replace("ordering", "reverse ordering"),
+        _RELATIVE.replace("higher than", "before"),
+        _RELATIVE.replace("nonempty", "nonurgent"),
+        _RELATIVE.replace("sort higher", "ranked higher"),
+        _RELATIVE.replace("a nonempty tag", "a nonempty value"),
+        _RELATIVE.replace("nonempty tag", "nonempty tag in a different locale"),
+        _RELATIVE.replace("TaskRank", "QueueRank"),
+        _RELATIVE.replace("TaskRank", "TaskRank and Parcel"),
+        _RELATIVE.replace("sort higher", "never sort higher"),
+        _RELATIVE.replace("?", "? Show the tests too."),
+    ],
+)
+def test_a_sort_rule_needs_the_requested_direction_and_nouns(query: str) -> None:
+    catalog, texts = _guarded()
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_higher_and_lower_are_relative_to_the_verified_comparison() -> None:
+    body = (
+        _GUARDED.replace("Ordering::Less", "Ordering::X")
+        .replace("Ordering::Greater", "Ordering::Less")
+        .replace("Ordering::X", "Ordering::Greater")
+    )
+    catalog, texts = _guarded(body)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(_RELATIVE, expected_commit=_COMMIT)
+    assert view.shortlist(_RELATIVE.replace("higher", "lower"), expected_commit=_COMMIT) == (_PATH,)
