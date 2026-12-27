@@ -1297,7 +1297,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   cache in both stores, as any erasure does. An erasure the reconcile counts as still
   open is left to the recovery worker, its checkpoint written again with the steps the
   restore undid reopened; after a ClickHouse restore, one whose restored row shows it
-  completed or abandoned has its Postgres ledger row marked so instead. After a
+  completed or abandoned has its Postgres ledger row marked so instead. One of an org
+  with a legal hold the journal's replay did not make again is held back instead: the
+  run prints it as held back and lists it `re-issue`, writes no checkpoint for it and
+  leaves its Postgres ledger row as it is, whatever the restored ledger shows of it
+  ([replaying the governance journal](#replaying-the-governance-journal)). After a
   ClickHouse restore the open ones are the erasures the Postgres ledger records with no
   terminal state, or as abandoned since the point, that were requested in the last 88
   days, the last five for a session erasure: a day inside the 89 and six days the
@@ -1967,11 +1971,12 @@ The run lists for the operator (`re-issue`):
   it;
 - every erasure of an org with a legal hold that the run did not make again: each one
   that completed after the hold, by its receipt or by the erasure ledger under the
-  Postgres authority, and each one the journal records with no receipt, which may have
-  been running when the hold was placed. The restored store lacks the hold, and an
-  erasure keeps the documents a hold names only through the holds it reads. Place the hold
-  again, then make each of those erasures again. A hold covers documents alone, so a
-  redaction or a clear runs;
+  Postgres authority, and each one with no completion, which may have been running when
+  the hold was placed: one the journal records with no receipt and, under the Postgres
+  authority, one the reconcile counts as still open, whose checkpoint it then does not
+  write again. The restored store lacks the hold, and an erasure keeps the documents a
+  hold names only through the holds it reads. Place the hold again, then make each of
+  those erasures again. A hold covers documents alone, so a redaction or a clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

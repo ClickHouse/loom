@@ -2451,6 +2451,145 @@ def test_the_journal_replay_skips_the_erasure_a_clickhouse_reconcile_names_for_a
     assert report.recovery_target_met
 
 
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("made_again", [False, True])
+def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal_hold_was_not_made_again(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply: bool,
+    made_again: bool,
+) -> None:
+    """Under the Postgres authority after a ClickHouse restore, the journal holds a legal
+    hold's record of `org-a`, placed after the point, and the request record of `e2`, an
+    open erasure of that org. The ledger lists `e1` of `org-a` as completed after the hold,
+    and `e2` and `e3` of `org-b` as open. With the hold's row absent from the restored
+    store the replay lists the hold `re-issue`, and the run holds back `e1` and `e2`: it
+    prints each as held back, the completed one first, lists both in the checklist, reads
+    the journal's record of `e2` as `re-issue`, replays none and requeues `e3` alone, which
+    is the one its `open_erasures` step and its record count; a dry run lists the same and
+    requeues none; either exits 3. With the hold's row in the restored store nothing is
+    held back: an apply replays `e1`, requeues both open ones and counts two."""
+    from server.cli import journal_replay
+    from server.core import governance_journal, governance_replay
+    from server.core import governance_journal_store as journal_store
+    from tests.fixtures.governance import (
+        MemoryJournalStore,
+        genesis_pending,
+        journal_env,
+        outbox_row,
+    )
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    point = _now() - timedelta(hours=1)
+    placed = point + timedelta(minutes=30)
+    key = {"org": "org-a", "namespace": "a", "hold_no": 1}
+    hold = outbox_row(
+        placed, body={"rows": [{"key": key, "fields": {"row": {"set": True}}}]}, kind="legal_holds"
+    )
+    request = outbox_row(
+        placed + timedelta(minutes=1),
+        body={"erasure_id": "e2", "scope_type": "namespace", "scope_value": "a"},
+        kind="erasure.request",
+        record_id=governance_journal.erasure_record_id("e2"),
+    )
+    st = MemoryJournalStore()
+    genesis = genesis_pending(
+        journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
+    )
+    rows = ({**hold, "org": "org-a", "namespace": "a"}, {**request, "org": "org-a"})
+    asyncio.run(st.append([genesis, *(journal_store.Pending.from_row(r) for r in rows)]))
+
+    restored = {**key, "state": "active", "version": 7}
+
+    async def heads(table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
+        return {governance_replay.key_of(table, restored): restored} if made_again else {}
+
+    open_ones = {"completed_at": None, "abandoned_at": None}
+    e1 = {"id": "e1", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+    e2 = {"id": "e2", "org": "org-a", "scope_type": "namespace", "scope_value": "a"}
+    e3 = {"id": "e3", "org": "org-b", "scope_type": "user_id", "scope_value": "u2"}
+    replayed: list[str] = []
+    requeued: list[str] = []
+    recorded: list[dict[str, int] | None] = []
+
+    async def completed_since(store: str, since: datetime) -> list[dict[str, Any]]:
+        return [{**e1, "completed_at": placed + timedelta(minutes=2), "abandoned_at": None}]
+
+    async def still_open(store: str, since: datetime) -> list[dict[str, Any]]:
+        return [{**e2, **open_ones}, {**e3, **open_ones}]
+
+    async def run_again(entry: Any, store: str, at: datetime) -> str:
+        replayed.append(str(entry["id"]))
+        return "completed"
+
+    async def requeue(entry: Any, store: str, at: datetime) -> None:
+        requeued.append(str(entry["id"]))
+
+    async def restore_mark(store: str, at: datetime, tally: Any, **k: Any) -> int:
+        recorded.append(tally.listed)
+        return 0
+
+    monkeypatch.setattr(governance_replay, "heads", heads)
+    monkeypatch.setattr(governance_replay, "column_types", AsyncMock(return_value={}))
+    monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(replay, "still_open", still_open)
+    monkeypatch.setattr(replay, "replay", run_again)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    monkeypatch.setattr(cli_restore, "_restore_mark", restore_mark)
+    points = journal_replay.parse_points([point.isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=apply, store=st.kind)
+    journal = journal_replay.JournalRun(points, report, st)
+    steps: list[cli_restore.StepTime] = []
+    run = cli_restore.reconcile(
+        "clickhouse", point, apply=apply, ch=_CH(), steps=steps, journal=journal
+    )
+    code = asyncio.run(run)
+    out = capsys.readouterr().out
+    held_lines = [line for line in out.splitlines() if "held back" in line]
+    records = [(r.kind, r.status) for r in report.restrictive]
+    open_rows = [step.rows for step in steps if step.step == "open_erasures"]
+    # Printed before the journal is read: every open one, held back or not.
+    assert (
+        "  erasures still open: 2, 0 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+    ) in out
+    if made_again:
+        assert code == 0
+        assert report.recovery_target_met
+        assert records == [("legal_holds", "held"), ("erasure.request", "skipped")]
+        assert held_lines == []
+        assert replayed == (["e1"] if apply else [])
+        assert requeued == (["e2", "e3"] if apply else [])
+        if apply:
+            assert open_rows == [2]
+            assert recorded == [{"erasures": 1, "open_erasures": 2, "redactions": 1}]
+        return
+    hold_id, erase_id = (r.record_id for r in report.restrictive)
+    assert (hold_id, erase_id) == (hold["record_id"], governance_journal.erasure_record_id("e2"))
+    why = (
+        f"legal hold record {hold_id} of its org was not made again: place the hold again, "
+        "then make this erasure again"
+    )
+    assert code == 3
+    assert not report.recovery_target_met
+    assert records == [("legal_holds", "re-issue"), ("erasure.request", "re-issue")]
+    assert report.restrictive[1].detail == why
+    # The completed one first, then the open one; none for the other org's.
+    assert held_lines == [
+        f"  erasure e1 (user_id): held back, {why}",
+        f"  erasure e2 (namespace): held back, {why}",
+    ]
+    listed = [line for line in report.checklist if line.startswith("  erasure e")]
+    assert listed == [f"  erasure e1: {why}", f"  erasure e2: {why}"]
+    assert replayed == []
+    assert requeued == (["e3"] if apply else [])
+    if apply:
+        assert open_rows == [1]
+        assert recorded == [{"erasures": 1, "open_erasures": 1, "redactions": 1}]
+
+
 def test_a_postgres_reconcile_hands_the_journal_replay_no_erasure_to_request_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2531,7 +2670,8 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(cli_restore.time, "monotonic", clock.monotonic)
     erasure = {"id": "e1", "org": "o", "scope_type": "user_id", "scope_value": "u"}
     monkeypatch.setattr(replay, "completed_since", taking(1, [erasure]))
-    monkeypatch.setattr(replay, "still_open", taking(0, [{"id": "e2", "scope_type": "user_id"}]))
+    still_open = {"id": "e2", "org": "o", "scope_type": "user_id"}
+    monkeypatch.setattr(replay, "still_open", taking(0, [still_open]))
     redaction = {"memory_id": "m", "version": 1}
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", taking(0, [redaction]))
     monkeypatch.setattr(knowledge_reconcile, "hold", taking(2, 1))
