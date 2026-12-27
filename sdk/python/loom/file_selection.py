@@ -12,6 +12,7 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_intent import _COMMAND, command_text, sentences
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -268,7 +269,10 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     """A name only in the target of a later action may identify the wrong file."""
     # In "find the batch exporter that writes to the ledger", a file named
     # ledger needs some declaration evidence for the exporter itself.
-    if description := _DESCRIBED.match(query) or _WALK.fullmatch(query):
+    # A request preface must not hide the subject. Strip it for this veto
+    # only, since two bare words can also match a file and a declaration.
+    command = command_text(query)
+    if description := _DESCRIBED.match(command) or _WALK.fullmatch(command):
         subject = _parts(description[1])
         if (
             len(subject) >= 2
@@ -476,9 +480,46 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_OTHER_INTENT = re.compile(
+    r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
+    re.I,
+)
+_OTHER_OWNER = re.compile(
+    r"\b(?:(?:callers?|callees?|users?|consumers?) of|references? to|usages? of"
+    r"|(?:their|its) (?:callers?|callees?|references|users|uses)"
+    r"|(?:who|what|which (?:functions?|methods?|files?|class(?:es)?)) (?:calls?|invokes?|uses?)"
+    r"|where (?:are|were) .+ (?:called|invoked|used|referenced|tested))\b",
+    re.I,
+)
+
+
+def _context_only(query: str) -> bool:
+    """Named operations can be inputs to a request for another artifact."""
+    if len(query) > 256 or len(_ordered_anchors(query)) < 2:
+        return False
+    # The report can name the operations or mention other artifacts.
+    # When there is an explicit request, use it to determine their role.
+    questions = [
+        part.action
+        for part in sentences(query)
+        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+    ]
+    for part in questions or [query]:
+        prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part)
+        if _OTHER_INTENT.search(prose):
+            return True
+        question = " ".join(part.split())
+        # In "find X, the caller of Y and Z" the caller is already named.
+        if any(
+            not _ordered_anchors(question[: m.start()]) for m in _OTHER_OWNER.finditer(question)
+        ):
+            return True
+    return False
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Withhold suggestions that conflict with the number of requested locations."""
-    if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
+    if not paths or (len(paths) > 1 and (_EXCLUSION.search(query) or _context_only(query))):
         return ()
     # Count only requested results. A decoder reading two files is one operation.
     if requested := _requested_count(query):

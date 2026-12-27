@@ -4338,14 +4338,17 @@ Follow its lines:
   the rollback is done. Both flags are refused without `--rollback-to`.
 - `rollback_label_state`, below the reading release, fails while a shadow row, a row with
   removal entries or a namespace default label exists. It reads every row of the labelled
-  tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Declassify or erase
-  that state first, or roll forward instead.
+  tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Under the Postgres
+  authority it first counts, with the same wait, the memory and document rows Postgres
+  has not yet delivered to ClickHouse and every working-memory block, which only Postgres
+  holds. Declassify or erase that state first, or roll forward instead.
 - `rollback_labelled_blocks`, below the block release, fails while a working-memory block
   is stored in a shadow, read from Postgres under the Postgres authority, and names each
-  block as `<org>/<namespace>/<agent>/<block_key>`, the first 20 of them before it counts
-  the rest. The older build does not read such a block, and its next write to the block
-  drops the block's earlier text. Roll forward instead, or delete those blocks
-  (`working_memory.delete`) first. On ClickHouse it waits up to
+  block as `<org>/<namespace>/<agent>/<user_id>/<session_id>/<run_id>/<block_key>`, the
+  first 20 of them before it counts the rest. The older build does not read such a block,
+  and its next write to the block drops the block's earlier text. Roll forward instead, or
+  delete those blocks first: `working_memory.delete` takes each one's namespace, agent,
+  user_id, session_id, run_id and block_key. On ClickHouse it waits up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `rollback_derived_state`, below the derived release, fails while a derived row in
   ClickHouse, or a thread head in Postgres under its authority, carries removals. Title

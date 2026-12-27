@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from loom.file_selection import _WHERE, _ordered_anchors, _parts, _root
+from loom.file_selection import _OTHER_INTENT, _WHERE, _ordered_anchors, _parts, _root
 from loom.pointers import implementation_path
 
 if TYPE_CHECKING:
@@ -85,10 +85,6 @@ def read_links(
     return tuple(result)
 
 
-_OTHER_INTENT = re.compile(
-    r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
-    re.I,
-)
 _TYPE = re.compile(r"\b(?:inherits?|inheritance|extends?|base (?:class|type)|subclass)\b", re.I)
 _MULTIPLE = re.compile(r"\b(?:trace|both|between|handoff|which (?:source )?files)\b", re.I)
 _COMMON = frozenset(

@@ -1091,9 +1091,9 @@ reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `pa
 speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
 and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
 that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
-`origin` and `source_uri` and, for an unconfirmed decision, has an item time inside the window or none. A read that
-could not decide the actions, the read of that source among them, offers none and names
-`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+`origin` and `source_uri` and, when `unconfirmed` is the row's first kind (no pending proposed revision of the list
+comes before it), has an item time inside the window or none. A read that could not decide the actions, the read of
+that source among them, offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Decisions** tab reads this list, with its count
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,

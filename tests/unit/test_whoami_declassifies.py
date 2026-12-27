@@ -28,7 +28,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return SimpleNamespace(settings=state["facts"])
 
     async def incarnations(org: str, names: Any) -> dict[str, int]:
-        return {}
+        raise AssertionError("whoami read an incarnation for a declassify role")
 
     async def groups_of(org: str, subject: str) -> list[str]:
         if isinstance(state["groups"], Exception):
@@ -44,6 +44,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 AUTH = SimpleNamespace(org="acme", subject="ana")
+_REVIEW_NAMES = namespace_labels.review_names
 
 
 async def test_false_for_an_admin_in_an_org_with_nothing_to_review(world: dict[str, Any]) -> None:
@@ -85,3 +86,23 @@ async def test_false_while_the_callers_groups_cannot_be_read(world: dict[str, An
     world["reach"] = {("legal", Role.VIEWER): True}
     world["groups"] = RuntimeError("the grant store cannot be read")
     assert await namespace_labels.declassifies(AUTH) is False  # type: ignore[arg-type]
+
+
+async def test_the_orgs_review_names_are_read_once_per_grant_poll(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each `whoami` reads the org's label sets again: the review names are kept
+    per org until a change or the grant cache's TTL (`grant_cache.org_value`), so a
+    dashboard that polls `whoami` reads them once."""
+    loads: list[str] = []
+
+    async def load_review(org: str) -> ReviewNames:
+        loads.append(org)
+        return ReviewNames(review=frozenset({"team"}))
+
+    monkeypatch.setattr(namespace_labels, "review_names", _REVIEW_NAMES)
+    monkeypatch.setattr(namespace_labels, "_load_review", load_review)
+    world["reach"] = {("team", Role.ADMIN): True}
+    for _ in range(3):
+        assert await namespace_labels.declassifies(AUTH) is True  # type: ignore[arg-type]
+    assert loads == ["acme"]

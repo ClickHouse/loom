@@ -458,6 +458,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.drafts._publish": "writer",
     "knowledge.app.document_rules.rules_note": "count",
     "knowledge.app.document_gate.admit": "writer",
+    # a write's label reads the label columns of the newest copy of each address that a
+    # mirror the namespace marks holds, in that mirror, once the copy's access list
+    # admitted it (`source_documents.admitted_copies`)
+    "knowledge.app.document_reads._admitted_copy_heads": "mirror",
     "knowledge.app.document_reads._ordinary_rows": (
         "inner",
         "knowledge.app.document_reads.run_checked_list",

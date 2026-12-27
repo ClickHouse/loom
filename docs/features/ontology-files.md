@@ -159,24 +159,24 @@ Every document loads back as the tree it was written from under both PyYAML's lo
 
 Both take `audience`, as every read of content does, and serve only what you and that audience may both read: a code ref in a repository either of you cannot read is never named. A plan for an audience leaves the live binding check to the apply, as a viewer's plan does. A plan past its reply budget (`reply_chars`, or over MCP `mcp_reply_max_chars`) is refused with `reply_budget_too_small`, never cut, since an apply sent its `expect` writes what the plan previewed: narrow it with `only`.
 
-| Input         | Default         | Means                                                                                                                                            |
-| ------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `document`    | none            | The `loom-ontology/1` document. Send it or `starter`, not both.                                                                                  |
-| `starter`     | none            | A starter vocabulary, `engineering` or `engineering@1`; without a version, the latest. Takes no `base`, `prune`, `source` or `commit`.           |
-| `format`      | `yaml`          | `yaml` or `json`.                                                                                                                                |
-| `base`        | none            | The version of the file Loom last applied, in the file's `format`: it turns on the three-way comparison below.                                   |
-| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds; a starter is always `create_only`.                                                    |
-| `prune`       | `false`         | Also retire terms the file does not hold; with `base`, only the ones the base held, at the layer it held them. Refused with `create_only`.       |
-| `take_file`   | `[]`            | Terms whose conflicts take the file's values.                                                                                                    |
-| `keep_loom`   | `[]`            | Terms that keep Loom's version, whatever the file or `prune` would change in them.                                                               |
-| `only`        | none            | Only these terms; every other row is `untouched`.                                                                                                |
-| `retarget`    | `false`         | Allow `prune` for a file whose `scope` names another namespace.                                                                                  |
-| `source`      | none            | The file's label, such as `acme/shop:ontology.yaml`: an apply records the version it applied, and a plan answers the last one in `last_applied`. |
-| `commit`      | none            | The file's commit, recorded with `source`.                                                                                                       |
-| `keep_source` | `false`         | Keep each written term's recorded source, for an edit built from listed terms; refused with `source`, `commit` or `starter`.                     |
-| `on_refusal`  | `stop`          | `stop` writes nothing while a term is refused; `skip` leaves refused terms out. A conflict nobody resolved stops either way.                     |
-| `status`      | `accepted`      | The status of the terms an apply adds; `pending` adds them for review.                                                                           |
-| `expect`      | none            | Apply only, optional: the plan's `expect`, so the apply writes exactly what the plan showed; left out, it writes what it plans now.              |
+| Input         | Default         | Means                                                                                                                                                                             |
+| ------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document`    | none            | The `loom-ontology/1` document. Send it or `starter`, not both.                                                                                                                   |
+| `starter`     | none            | A starter vocabulary, `engineering` or `engineering@1`; without a version, the latest. Takes no `base`, `prune`, `source` or `commit`.                                            |
+| `format`      | `yaml`          | `yaml` or `json`.                                                                                                                                                                 |
+| `base`        | none            | The version of the file Loom last applied, in the file's `format`: it turns on the three-way comparison below.                                                                    |
+| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds or an org term the namespace inherits; it still writes a seed relation the org sets. A starter is always `create_only`. |
+| `prune`       | `false`         | Also retire terms the file does not hold; with `base`, only the ones the base held, at the layer it held them. Refused with `create_only`.                                        |
+| `take_file`   | `[]`            | Terms whose conflicts take the file's values.                                                                                                                                     |
+| `keep_loom`   | `[]`            | Terms that keep Loom's version, whatever the file or `prune` would change in them.                                                                                                |
+| `only`        | none            | Only these terms; every other row is `untouched`.                                                                                                                                 |
+| `retarget`    | `false`         | Allow `prune` for a file whose `scope` names another namespace.                                                                                                                   |
+| `source`      | none            | The file's label, such as `acme/shop:ontology.yaml`: an apply records the version it applied, and a plan answers the last one in `last_applied`.                                  |
+| `commit`      | none            | The file's commit, recorded with `source`.                                                                                                                                        |
+| `keep_source` | `false`         | Keep each written term's recorded source, for an edit built from listed terms; refused with `source`, `commit` or `starter`.                                                      |
+| `on_refusal`  | `stop`          | `stop` writes nothing while a term is refused; `skip` leaves refused terms out. A conflict nobody resolved stops either way.                                                      |
+| `status`      | `accepted`      | The status of the terms an apply adds; `pending` adds them for review.                                                                                                            |
+| `expect`      | none            | Apply only, optional: the plan's `expect`, so the apply writes exactly what the plan showed; left out, it writes what it plans now.                                               |
 
 Each row names the term's `kind` and `name`, its `action`, the `fields` whose versions differ (each with its value in the base, in Loom, in the file and as the apply writes it), a `consequence` sentence, who last changed the term in Loom and when, its `sha256` in Loom now, and `type_delta`, what the row does to the count of accepted entity types.
 
@@ -185,7 +185,7 @@ Each row names the term's `kind` and `name`, its `action`, the `fields` whose ve
 | `same`      | Loom holds the term as the file does.                                                                                                                                                                        |
 | `add`       | The term is new.                                                                                                                                                                                             |
 | `change`    | The apply writes the file's fields over Loom's.                                                                                                                                                              |
-| `kept`      | Loom's values stay: `keep_loom`, a field only Loom changed since the base, or a term `create_only` leaves.                                                                                                   |
+| `kept`      | Loom's values stay: `keep_loom`, a field only Loom changed since the base, or a term `create_only` leaves: one Loom holds, or an org term the namespace inherits and holds no row of.                        |
 | `conflict`  | Loom and the file both changed the term since the base; `take_file` or `keep_loom` resolves it.                                                                                                              |
 | `retire`    | `prune` retires a term the file does not hold.                                                                                                                                                               |
 | `follow`    | A seed relation's copy is dropped and the namespace follows the seed again.                                                                                                                                  |

@@ -8,8 +8,15 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
-from loom.file_links import _OTHER_INTENT, Link
-from loom.file_selection import _locations, _ordered_anchors, _parts, _root, _spelling
+from loom.file_links import Link
+from loom.file_selection import (
+    _OTHER_INTENT,
+    _locations,
+    _ordered_anchors,
+    _parts,
+    _root,
+    _spelling,
+)
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
