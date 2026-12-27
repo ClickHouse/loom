@@ -91,7 +91,8 @@ class AssistantCitation:
 
     A verified citation of a decision carries `decision`, the server's dict: `origin`,
     `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
-    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version` and
+    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version`,
+    `state` (`current` or `superseded` as a `memory.history` read gives it, else `""`) and
     `line`, the one line to show for it; its `title` is the title of the source the
     decision's quote is from, its `link` the quote's link at the quote's offset, and its
     `modified_at`, and so its `date` (`date_kind` `modified`), the decision's `said_at`.
@@ -349,7 +350,13 @@ class AssistantAnswer:
     question with two or more readings (`AssistantClarification`); its `text` is then the
     question with the numbered choices, its `support` `none` and its outcome
     `needs_choice`. None for an answer, for one that is malformed, and from a server that
-    predates the option."""
+    predates the option.
+
+    `decision_history`: the change history of each decision it cites two or more
+    versions of, as the server's dicts, each with `versions`, in the order they were
+    said: each version's `citation` (its 1-based number in `citations`), `memory_key`,
+    `namespace`, `version`, `said_at`, `state` and `line`, the one line to show for it.
+    Empty from an older server."""
 
     text: str
     run_id: str
@@ -376,6 +383,7 @@ class AssistantAnswer:
     charts_dropped: tuple[ChartDropped, ...] = ()
     screen_withheld: str = ""
     clarification: AssistantClarification | None = None
+    decision_history: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -408,6 +416,7 @@ class _Reading:
     echo: dict[str, Any] = field(default_factory=dict)
     screen_withheld: str = ""
     clarification: AssistantClarification | None = None
+    decision_history: tuple[dict[str, Any], ...] = ()
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -437,6 +446,7 @@ class _Reading:
             self.charts_dropped,
             self.screen_withheld,
             self.clarification,
+            self.decision_history,
         )
 
 
@@ -886,7 +896,11 @@ class AssistantClient:
         """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
         `retracted` to withdraw your label. The label is stored under the person the token
         stands for (or acts for), replaces your earlier label on the run, and answers 404 for
-        a run you cannot read."""
+        a run you cannot read. A person's `wrong` also files an open `incorrect` knowledge
+        report, with you as its reporter, on each verified item the answer cited that you
+        read, in that item's namespace. Returns the server's output: `run_id`, `label`,
+        `labeler_kind`, `recorded_at`, `drafts_opened` (the reports filed or found) and
+        `answer_report` (whether the label waits for the namespace's admins)."""
         body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
         if note:
             body["note"] = note
@@ -914,6 +928,12 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.not_checked = _not_checked(event.get("not_checked"))
         reading.history_used = _history_used(event.get("history_used"))
         reading.charts_dropped = _charts_dropped(event.get("charts_dropped"))
+        histories = event.get("decision_history")
+        reading.decision_history = (
+            tuple(h for h in histories if isinstance(h, dict))
+            if isinstance(histories, list)
+            else ()
+        )
         reading.echo = {k: event[k] for k in _ECHO if k in event}
         reading.clarification = _clarification(event.get("clarification"))
         return ""

@@ -786,10 +786,7 @@ async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     inside the replication window after the namespace's last graph write. A request that
     reads none of the namespace's graph (`graph_support.withheld`) is served no neighbour."""
     if await _withheld(input.org, input.namespace):
-        spellings = entity_spellings(input.entity)
-        return _dated(
-            FactsRelatedOutput(entity=spellings[0] if spellings else "", related=[]), input
-        )
+        return _dated(FactsRelatedOutput(entity=_related_name(input.entity), related=[]), input)
     out = await _reads_own_graph_writes(
         "facts.related", input.org, input.namespace, lambda: _facts_related(input)
     )
@@ -806,8 +803,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     EMPLOYS alice" (acme is subject); `both` when both are stated.
     """
 
-    spellings = entity_spellings(input.entity)
-    if not spellings:
+    name = _related_name(input.entity)
+    if not name:
         return FactsRelatedOutput(entity="", related=[])  # no canonical form, no node
     ch = get_client()
     # A type filter resolves, or is refused, before the neighbours are read.
@@ -819,7 +816,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     block = identity.block() or None
     names = identity.matching(input.entity)
     if not names:
-        return FactsRelatedOutput(entity=spellings[0], related=[], identity=block)
+        return FactsRelatedOutput(entity=name, related=[], identity=block)
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
@@ -864,7 +861,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     )
     # The type of the entity returned, from its cluster's votes: another spelling can be
     # another entity ("mar"). Under `neighbor_type` each neighbour served shows its type too.
-    named = spellings[:1] if typed is None else [spellings[0], *(str(r["neighbor"]) for r in rows)]
+    named = [name] if typed is None else [name, *(str(r["neighbor"]) for r in rows)]
     types = await served_types(
         ch,
         input,
@@ -883,8 +880,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         for r in rows
     ]
     return FactsRelatedOutput(
-        entity=spellings[0],
-        entity_type=types.get(spellings[0], ""),
+        entity=name,
+        entity_type=types.get(name, ""),
         related=related,
         truncated=cut,
         identity=block,
@@ -1481,8 +1478,7 @@ async def walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
     written for "alice" and "user", and memory.ask's expansion step passes seeds in the
     question's own words. The walk leaves from every name of the seed's cluster in the
     namespace's identity, in every spelling a node can have for it."""
-    raw = input.seed_entity.strip().lower()
-    spellings = entity_spellings(input.seed_entity) or [raw]
+    spellings = _spelled(input.seed_entity)
     identity = await identity_app.resolve(
         input.org, input.namespace, [input.seed_entity], op="facts.traverse", ch=ch
     )
@@ -1817,6 +1813,12 @@ def _spelled(raw: str) -> list[str]:
     """The spellings a stored node can have for the asked name `raw` (`entity_spellings`),
     or `raw` lower-cased when it has no canonical form."""
     return entity_spellings(raw) or [raw.strip().lower()]
+
+
+def _related_name(raw: str) -> str:
+    """The name `facts.related` answers for the asked name `raw`: its first spelling
+    (`entity_spellings`), '' when it has no canonical form, which names no node."""
+    return next(iter(entity_spellings(raw)), "")
 
 
 def _no_path(a_text: str, b_text: str) -> FactsPathOutput:

@@ -1,18 +1,18 @@
 /**
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
- * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
- * stays available, "1 refused: show it" applying its chip and focusing the refused row, the
- * ticks sent as `only` with Add as, a pick and a re-plan on Add as
+ * words, the picked one planned, a refused term unticked and locked so "Add 11 terms" stays
+ * available, "1 refused: show it" ("{n} refused: show them") applying its chip and focusing
+ * the refused row, the ticks sent as `only` with Add as, a pick and a re-plan on Add as
  * that leave the focus on their radio and a Retry that moves it to the summary, no Add
- * while the plan of a new Add as has not answered, only the latest plan's answer shown,
- * the first-types line and the types warning following the ticks, a term the apply
- * refuses put back in the table, a busy plan tried once more after the server's wait
- * unless a newer plan was asked for, busy vocabulary checks on the plan and the apply and
- * a busy vocabulary said, the newer version line, also over rows a bulk
- * Accept kept, only for a version that adds terms and counting a seed relation the
- * namespace stores no row of, the list's loading, failure and
- * absent states, a plan or an apply a server without starters refused, a viewer's preview,
- * and the status line's sentence, which under Pending counts a seed relation as accepted.
+ * while the plan of a new Add as has not answered, only the latest plan's answer shown, the
+ * first-types line and the types warning following the ticks, a term the apply refuses put
+ * back in the table, a busy plan tried once more after the server's wait unless a newer
+ * plan was asked for, busy vocabulary checks on the plan and the apply and a busy
+ * vocabulary said, the newer version line, also over rows a bulk Accept kept, only for a
+ * version that adds terms and counting a seed relation the namespace stores no row of but
+ * not an org term it inherits, the list's loading, failure and absent states, a plan or an
+ * apply a server without starters refused, a viewer's preview, and the status line's
+ * sentence, which under Pending counts a seed relation as accepted.
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -545,6 +545,9 @@ describe("StarterDialog", () => {
     const follows = { ...next, terms: [...ENGINEERING.terms, dependsOn] };
     const seed = { kind: "relation_verb", name: "depends_on", origin: "seed", sha256: "absent" } as OntologyEntry;
     expect(newerLines([older, follows], [...all, seed])).toEqual(["engineering@2 is available: 1 new term"]);
+    // an org term the namespace inherits and stores no row of is kept, so it is not new
+    const org = { ...entry("runbook"), origin: "org", sha256: "absent" } as OntologyEntry;
+    expect(newerLines([older, next], [...all, org])).toEqual([]);
   });
 
   it("says while the starters load, offers Retry when they could not be read, and names an older server", async () => {

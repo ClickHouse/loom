@@ -423,7 +423,7 @@ test("the notice names what was not stored, the setting and the cause, once per 
     // A /clear keeps the connection and its run: only a restart opens a new one.
     [
       { cause: "run_refused", why: "HTTP 403" },
-      /refused to open the session's run\. Restart Claude Code .* reason: HTTP 403$/,
+      /refused to open the session's run \(HTTP 403\)\. Restart Claude Code once that is fixed\.$/,
     ],
     [{ cause: "run_unknown" }, /no record of the session's run .*Restart Claude Code/],
   ];

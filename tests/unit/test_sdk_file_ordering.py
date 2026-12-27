@@ -230,6 +230,161 @@ def test_unsupported_order_or_missing_operand_yields_to_live_search(query: str) 
     assert not local.shortlist(query, expected_commit=_COMMIT)
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which method implements the natural ordering of TaskRank?",
+        "Where does TaskRank implement Ord?",
+        "Where is TaskRank's natural ordering defined?",
+        "Urgent tasks come first when sorting TaskRank values. Where are urgent tasks compared?",
+        "Where does TaskRank get its default sort order?",
+        "Where is the Ord implementation for TaskRank?",
+        "When I sort TaskRank values, urgent tasks come first. Where is that order defined?",
+        "Where is the default ordering defined? Urgent tasks sort ahead of others in TaskRank.",
+        "Urgent tasks come first when sorting TaskRank values. Which method compares them?",
+        "When sorting TaskRank values, where does the comparison put urgent tasks before others?",
+    ],
+)
+def test_bind_an_observed_order_to_its_type_and_compared_operand(query):
+    catalog, texts = _catalog()
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(texts)
+    local = catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which method implements the natural ordering of TeamRank?",
+        "Which method implements the natural ordering of TaskRank by name?",
+        "Which method implements the natural ordering of TaskRank and TeamRank?",
+        "Where does TaskRank get its custom sort order?",
+        "Where is the PartialOrd implementation for TaskRank?",
+        "When I sort TaskRank values, urgent tasks come last. Where is that order defined?",
+        "When I sort TaskRank values, archived tasks come first. Where is that order defined?",
+        "When I sort TaskRank values, urgent customers come first. Where is that order defined?",
+        "Where is the default ordering defined? Urgent tasks sort behind others in TaskRank.",
+        "When sorting TaskRank values, where does the comparison put urgent tasks before archived tasks?",
+        "When sorting TaskRank values, where does the comparison put urgent tasks after others?",
+        "Urgent tasks come first when sorting TaskRank values in reverse. Which method compares them?",
+    ],
+)
+def test_relative_order_does_not_hide_a_different_type_operand_or_direction(query):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_direction_depends_on_the_verified_comparison_arms():
+    source = (
+        _SOURCE.replace("Ordering::Less", "Ordering::X")
+        .replace("Ordering::Greater", "Ordering::Less")
+        .replace("Ordering::X", "Ordering::Greater")
+    )
+    catalog, texts = _catalog(source)
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local is not None
+    query = "Urgent tasks come first when sorting TaskRank values. Which method compares them?"
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert local.shortlist(query.replace("first", "last"), expected_commit=_COMMIT) == (_PATH,)
+
+
+_GUARDED = (
+    _SOURCE.partition("        // Archived")[0]
+    + """        if self.data.ptr_eq(&other.data) { return Ordering::Equal; }
+        match self.is_empty() {
+            true => return Ordering::Greater,
+            false if other.is_empty() => return Ordering::Less,
+            false => {}
+        }
+        self.as_str().split('.').cmp(other.as_str().split('.'))
+    }
+}
+"""
+)
+_EMPTY = "When sorting TaskRank values, where is an empty label ordered above a nonempty one?"
+_GREATER = (
+    "Where in the ordering for TaskRank is an empty tag considered greater than a nonempty one?"
+)
+
+
+def _guarded(text=_GUARDED):
+    rows, texts = _rows(text)
+    rows[1]["declarations"][1]["end_line"] = len(text.splitlines()) - 1
+    return _listing(rows), texts
+
+
+@pytest.mark.parametrize(
+    "query", [_EMPTY, _GREATER, _EMPTY.replace("above", "after"), _GREATER.replace("tag", "value")]
+)
+def test_relative_order_requires_both_complementary_returns(query):
+    catalog, texts = _guarded()
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(texts)
+    for local in (
+        catalog.with_sources(texts, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT),
+    ):
+        assert local and local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _EMPTY.replace("above", "below"),
+        _EMPTY.replace("above", "before"),
+        _EMPTY.replace("nonempty", "nonurgent"),
+        _EMPTY.replace("label", "account"),
+        _EMPTY.replace("nonempty one", "nonempty customer"),
+        _GREATER.replace("greater", "less"),
+        _GREATER.replace("considered", "not considered"),
+        _GREATER.replace("ordering", "reverse ordering"),
+        _GREATER.replace("empty tag", "empty tag or item"),
+    ],
+)
+def test_relative_order_does_not_supply_a_different_operand(query):
+    catalog, texts = _guarded()
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("other.is_empty()", "self.is_empty()"),
+        ("other.is_empty()", "other.is_locked()"),
+        ("if other.is_empty()", "if !other.is_empty()"),
+        ("Ordering::Less", "Ordering::Greater"),
+        ("Ordering::Greater", "Ordering::Equal"),
+        ("Ordering::Equal", "Ordering::Less"),
+        ("other.data", "other.key"),
+        ("if self.data", "if self.urgent { return Ordering::Less; } if self.data"),
+        ("other.as_str()", "other.title()"),
+        ("other.as_str()", "another.as_str()"),
+        ("self.as_str()", "item.self.as_str()"),
+        ("other.as_str()", "item.other.as_str()"),
+    ],
+)
+def test_an_unrelated_or_overriding_guard_cannot_establish_direction(old, new):
+    catalog, texts = _guarded(_GUARDED.replace(old, new))
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_EMPTY, expected_commit=_COMMIT)
+
+
+def test_the_reverse_comparison_places_the_empty_value_first():
+    text = (
+        _GUARDED.replace("Ordering::Less", "Ordering::X")
+        .replace("Ordering::Greater", "Ordering::Less")
+        .replace("Ordering::X", "Ordering::Greater")
+    )
+    catalog, texts = _guarded(text)
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_EMPTY, expected_commit=_COMMIT)
+    assert local.shortlist(_GREATER.replace("greater", "less"), expected_commit=_COMMIT) == (_PATH,)
+    assert local.shortlist(_EMPTY.replace("above", "below"), expected_commit=_COMMIT) == (_PATH,)
+
+
 def test_an_overlong_span_cannot_take_an_operand_from_the_next_method() -> None:
     source = (
         _SOURCE
@@ -287,3 +442,117 @@ def test_a_secondary_comparison_requires_its_own_operand() -> None:
     query = _REQUEST.replace("before others", "with priority breaking ties")
     assert local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
     assert not local.shortlist(query.replace("priority", "hours"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        "ranks 6 before 4 and both before 01",
+        "orders 5 above 03 and both above 0",
+        "places 2 after 00 and both after 3",
+    ],
+)
+def test_a_sequence_of_examples_is_context_for_the_sort_operand(sequence):
+    rows, texts = _rows(_SOURCE)
+    local = _listing(rows).with_sources(texts, expected_commit=_COMMIT)
+    assert local
+    query = f"Sorting TaskRank {sequence}. Where are urgent tasks compared?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+    assert not local.shortlist(query.replace("urgent", "archived"), expected_commit=_COMMIT)
+    assert not local.shortlist(query.replace("both", "other jobs"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "key,phrase",
+    [
+        ("status_flag", "flags"),
+        ("serial_number", "numbers"),
+        ("important_task", "tasks"),
+    ],
+)
+def test_a_plural_can_name_an_operand_inside_a_compound_identifier(key, phrase):
+    rows, texts = _rows(_SOURCE.replace("urgent", key))
+    texts["src/lib.rs"] = _TYPE.replace("urgent", key)
+    rows[0]["size_bytes"] = len(texts["src/lib.rs"].encode())
+    local = _listing(rows).with_sources(texts, expected_commit=_COMMIT)
+    assert local
+    q = f"Sorting TaskRank puts 7 before 9 and both before 11. Where are {phrase} compared?"
+    assert local.shortlist(q, expected_commit=_COMMIT) == (_PATH,)
+    assert not local.shortlist(q.replace(phrase, "salaries"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Urgent customers come before another when sorting TaskRank values. Which method compares them?",
+        "Urgent products come before another when sorting TaskRank values. Which method compares them?",
+        "When sorting TaskRank values, where is an urgent task ordered above others?",
+        "When sorting TaskRank values, where is an urgent task ordered above another?",
+        "When sorting TaskRank values, where is an urgent task ordered above a nonurgent task?",
+    ],
+)
+def test_a_position_cannot_establish_an_unrelated_noun_or_reversed_value(question):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+
+
+_RELATIVE = "Which part of the ordering for TaskRank values makes an empty tag sort higher than a nonempty tag?"
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _RELATIVE,
+        _RELATIVE.replace("Which part of", "What rule in").replace(
+            "for TaskRank values", "of TaskRank"
+        ),
+        _RELATIVE.replace("ordering", "default ordering").replace("higher than", "after"),
+        "When sorting TaskRank values, an empty tag sorts higher than a nonempty tag. Where is that order implemented?",
+    ],
+)
+def test_comparison_with_an_explicit_type_and_two_operands(q: str) -> None:
+    catalog, texts = _guarded()
+    assert catalog.source_paths_for(q, expected_commit=_COMMIT) == tuple(texts)
+    for local in (
+        catalog.with_sources(texts, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(q, expected_commit="c" * 40)
+        assert local.shortlist(q, expected_commit=_COMMIT) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _RELATIVE.replace("higher", "lower"),
+        _RELATIVE.replace("sort higher than a nonempty tag", "sort"),
+        _RELATIVE.replace("ordering", "reverse ordering"),
+        _RELATIVE.replace("higher than", "before"),
+        _RELATIVE.replace("nonempty", "nonurgent"),
+        _RELATIVE.replace("sort higher", "ranked higher"),
+        _RELATIVE.replace("a nonempty tag", "a nonempty value"),
+        _RELATIVE.replace("nonempty tag", "nonempty tag in a different locale"),
+        _RELATIVE.replace("TaskRank", "QueueRank"),
+        _RELATIVE.replace("TaskRank", "TaskRank and Parcel"),
+        _RELATIVE.replace("sort higher", "never sort higher"),
+        _RELATIVE.replace("?", "? Show the tests too."),
+    ],
+)
+def test_a_sort_rule_needs_the_requested_direction_and_nouns(query: str) -> None:
+    catalog, texts = _guarded()
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_higher_and_lower_are_relative_to_the_verified_comparison() -> None:
+    body = (
+        _GUARDED.replace("Ordering::Less", "Ordering::X")
+        .replace("Ordering::Greater", "Ordering::Less")
+        .replace("Ordering::X", "Ordering::Greater")
+    )
+    catalog, texts = _guarded(body)
+    view = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert view and not view.shortlist(_RELATIVE, expected_commit=_COMMIT)
+    assert view.shortlist(_RELATIVE.replace("higher", "lower"), expected_commit=_COMMIT) == (_PATH,)

@@ -2221,8 +2221,9 @@ async def _finding_record_written(client: _SettingsRecorder) -> None:
 
 
 async def _finding_confirmation(client: _SettingsRecorder) -> None:
-    """A person's confirmation of a finding, from the head read under the lease on; the
-    schema read before it only refuses early, so it is stood in."""
+    """A person's confirmation of a finding, from the record read before the lease, which
+    answers a hidden record, through the reads under it; the schema read before them only
+    refuses early, so it is stood in."""
 
     async def schema(org: str, namespace: str, name: str) -> dict[str, Any]:
         return {"name": name, "status": "active", "link_json": _FINDING_LINK}
@@ -2337,19 +2338,6 @@ _PLACING = decision_lineage_write.PlaceContext(
 )
 
 
-async def _content_placement(client: _SettingsRecorder) -> None:
-    """A content shard's `placement` reads, which decide what a read serves, whether `place`
-    may issue an id and whether a writer's head insert lands."""
-    from server.core import content_directory, content_placement
-
-    entry = content_directory.Entry(
-        "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
-    )
-    await content_placement.rows(client, 7, [11])
-    await content_directory.held(client, 7, [11])
-    await content_placement.admits(client, entry)
-
-
 async def _reader_check(client: _SettingsRecorder) -> None:
     """A per-item write's check of a target's readers against its items' lists, past the
     evidence that does not depend on the reader: the batched read of the lists' owners
@@ -2433,7 +2421,6 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
-    "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
     "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
@@ -3776,6 +3763,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A label's items, which decide whether a row whose label carries them is served, the
     # namespace each item's reach is checked on, and the sets that hold an item that left.
     "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    # The label sets of a key's heads a capped shadow's load did not reach: whether a head
+    # is a person's kept version, which no write removes in passing.
+    "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]

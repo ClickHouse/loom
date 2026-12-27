@@ -152,6 +152,7 @@ describe("loom.assistant.stream", () => {
         chartsDropped: [],
         screenWithheld: "",
         clarification: null,
+        decisionHistory: [],
       },
     });
     expect(out).toHaveLength(3);
@@ -850,14 +851,19 @@ describe("loom.assistant.stream", () => {
       owner_basis: "field",
       owner_resolved: false,
       version: "7",
+      state: "superseded",
       line: 'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)',
     };
     const cited = { kind: "memory", text: "[memory:decision:0a1b@v7]", verified: true, ref: "decision:0a1b" };
     const older = {
       ...cited,
-      decision: { line: "Decision", offset_ms: "12", owner_basis: null, owner_resolved: "yes" },
+      decision: { line: "Decision", offset_ms: "12", owner_basis: null, owner_resolved: "yes", state: "old" },
     };
-    const odd = [-1000, 1.5].map((offset_ms) => ({ ...cited, decision: { ...decision, offset_ms } }));
+    const odd = [
+      { ...cited, decision: { ...decision, offset_ms: -1000 } },
+      { ...cited, decision: { ...decision, offset_ms: 1.5 } },
+      { ...cited, decision: { ...decision, state: "stale" } },
+    ];
     const stream = sse(chunk("Seven."), {
       object: "loom.citations",
       id: "chatcmpl-1",
@@ -880,6 +886,7 @@ describe("loom.assistant.stream", () => {
       ownerBasis: "field",
       ownerResolved: false,
       version: "7",
+      state: "superseded",
       line: decision.line,
     };
     expect(read).toEqual([
@@ -898,11 +905,57 @@ describe("loom.assistant.stream", () => {
         ownerBasis: "",
         ownerResolved: false,
         version: "",
+        state: "",
         line: "Decision",
       },
-      ...odd.map(() => ({ ...sent, offsetMs: null })),
+      { ...sent, offsetMs: null },
+      { ...sent, offsetMs: null },
+      { ...sent, state: "" },
       null,
     ]);
+  });
+
+  it("reads an answer's decision histories, and none from an older server", async () => {
+    const version = {
+      citation: 2,
+      memory_key: "decision:0a1b",
+      namespace: "handbook",
+      version: "6",
+      said_at: "2026-03-02T09:00:00+00:00",
+      state: "superseded",
+      line: 'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+    };
+    const history = {
+      versions: [version, { ...version, citation: 1, version: "7", state: "current", line: "Version 2" }],
+    };
+    const odd = {
+      versions: [
+        { ...version, citation: 0 },
+        { ...version, citation: "2", state: "old" },
+        { ...version, citation: 3, state: "old" },
+      ],
+    };
+    const histories = async (event: Record<string, unknown>) => {
+      const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], ...event });
+      const { loom } = client(() => new Response(body(stream, [])));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.decisionHistory : null;
+    };
+    const read = {
+      citation: 2,
+      memoryKey: "decision:0a1b",
+      namespace: "handbook",
+      version: "6",
+      saidAt: "2026-03-02T09:00:00+00:00",
+      state: "superseded",
+      line: version.line,
+    };
+    // A history left with fewer than two versions is no history.
+    expect(await histories({ decision_history: [history, odd, { versions: [] }, "a history"] })).toEqual([
+      { versions: [read, { ...read, citation: 1, version: "7", state: "current", line: "Version 2" }] },
+    ]);
+    expect(await histories({})).toEqual([]);
+    expect(await histories({ decision_history: "a history" })).toEqual([]);
   });
 
   it("reads display fields an older server leaves out, or sends in another shape, as empty", async () => {

@@ -49,7 +49,6 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
-    countMemories: vi.fn(async () => 12),
     listCodeRepos: vi.fn(async () => []),
     listBlacklist: vi.fn(async () => ({ rows: [] })),
     importCuratedDoc: vi.fn(async (): Promise<ImportCuratedResult> => RESULT),

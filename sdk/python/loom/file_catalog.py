@@ -11,6 +11,7 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
+from loom.file_intent import command_text
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
@@ -23,6 +24,7 @@ from loom.file_selection import (
     looks_named,
     repository_path,
 )
+from loom.file_slices import split_matcher
 from loom.file_sources import (
     DeferredSources,
     SourceCatalog,
@@ -130,7 +132,7 @@ class FileCatalog:
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
-        return paths if paths and can_use_sources(query, paths, self) else ()
+        return paths if paths and can_use_sources(command_text(query), paths, self) else ()
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
@@ -234,7 +236,9 @@ class FileCatalog:
         # A lowercase request can match the filename of the contract itself.
         if implementation and any(self._contract_at(path, name) for path in answer):
             return ()
-        return () if names_annotation(query, answer) else answer
+        return (
+            () if names_annotation(query, answer) or split_matcher(query, answer, self) else answer
+        )
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

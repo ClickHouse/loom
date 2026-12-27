@@ -33,7 +33,6 @@ from server.memory.domain.request_repo import (
     set_request_repo,
     set_request_repos,
 )
-from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.operations.toolsets import namespace_from_connection
 from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
@@ -81,16 +80,15 @@ def _not_accessible_result(
     ns: str,
     *,
     org: str,
-    assistant: bool = False,
+    no_router: bool = False,
     unverified: bool = False,
     away: bool = False,
     role: Role = Role.VIEWER,
 ) -> dict[str, Any]:
     """A namespace the token may not read in `org`, the org the call acts in (a code or
-    tracker index's refusal names it), refused to a call needing `role`. `assistant`: the
-    connection is the assistant toolset, which reaches no loom_op and whose loom_search
-    reads only the connection's default namespace, the first the token names and may read,
-    so neither is suggested.
+    tracker index's refusal names it), refused to a call needing `role`. `no_router`: the
+    assistant and recall toolsets offer no loom_op and default to searching one
+    namespace, so suggest neither the router nor a wider search.
     `away`: the call acts in an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
@@ -143,7 +141,7 @@ def _not_accessible_result(
     msg = not_listed
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
-    if assistant:
+    if no_router:
         if collection:
             msg += (
                 f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
@@ -597,7 +595,7 @@ def _token_refused(
 
 
 async def _screen_tool_call(
-    req: dict[str, Any], auth: AuthInfo, *, consumer: str = ""
+    req: dict[str, Any], auth: AuthInfo, *, consumer: str = "", no_router: bool = False
 ) -> dict[str, Any] | None:
     """The pre-dispatch screen of an authenticated `tools/call`: the call's
     `org` must be one the token may act in (ORG_MISMATCH), and a `namespace`
@@ -679,7 +677,17 @@ async def _screen_tool_call(
     role = op.required_role if op is not None else Role.VIEWER
     try:
         return await _screen_namespace(
-            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, away=away, role=role
+            req,
+            tool_name,
+            args,
+            auth,
+            target_org,
+            read_org,
+            req_ns,
+            consumer,
+            away=away,
+            role=role,
+            no_router=no_router,
         )
     except ActedForRefused as e:
         # The subject's refusal, answered as the op gate's (no namespace, index reason or
@@ -710,6 +718,7 @@ async def _branch_namespace(
     req_ns: str,
     consumer: str,
     *,
+    no_router: bool,
     role: Role,
 ) -> str | dict[str, Any] | None:
     """For the `namespace` of a tool that may name a branch (`nr.names_branch`) spelled
@@ -742,7 +751,7 @@ async def _branch_namespace(
         raise  # the subject's, which the screen answers
     except PermissionError:
         refusal = _not_accessible_result(
-            tool_name, auth, req_ns, org=org, unverified=True, role=role
+            tool_name, auth, req_ns, org=org, unverified=True, role=role, no_router=no_router
         )
         code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
@@ -764,6 +773,7 @@ async def _screen_namespace(
     req_ns: str,
     consumer: str,
     *,
+    no_router: bool,
     away: bool,
     role: Role,
 ) -> dict[str, Any] | None:
@@ -788,7 +798,16 @@ async def _screen_namespace(
     branch: str | dict[str, Any] | None = None
     if read_org:
         branch = await _branch_namespace(
-            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, role=role
+            req,
+            tool_name,
+            args,
+            auth,
+            target_org,
+            read_org,
+            req_ns,
+            consumer,
+            role=role,
+            no_router=no_router,
         )
     if isinstance(branch, dict):
         return branch  # UNKNOWN_BRANCH
@@ -811,7 +830,7 @@ async def _screen_namespace(
                 tool_name,
                 auth,
                 req_ns,
-                assistant=consumer == ASSISTANT_CONSUMER,
+                no_router=no_router,
                 unverified=given_unverified,
                 away=away,
                 org=read_org,

@@ -904,6 +904,18 @@ async def test_a_scope_that_admits_items_serves_the_copy(world):
     assert len(await plan.check([candidate()], chunks=True)) == 1
 
 
+async def test_a_scope_that_checks_rows_items_alone_checks_the_copy_and_marks_nothing(world):
+    """Fails when the item check of a profile render at `own` flags the call as one that
+    served a mirrored copy (`profile._checked_scope`): it reads the copy's list alone."""
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED, per_item_scope.Rows.OWN, checks_rows=True
+    )
+    with per_item_scope.bound(scope):
+        plan = await app.prepare("acme", ["docs"], clamps=False)
+        assert len(await plan.check([candidate()], chunks=True)) == 1
+    assert plan.sources and not plan.marked and not world["bag"].mirror_marked
+
+
 def _clamped(caller_kind: per_item_scope.CallerKind = "other") -> per_item_scope.PerItemScope:
     """A recall read's scope that asks for per-item content: the recall limit clamps it."""
     facts = per_item_scope.RequestFacts(op="context.pack", transport="mcp", caller_kind=caller_kind)

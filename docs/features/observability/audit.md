@@ -331,9 +331,10 @@ from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
 source, a label change's namespaces, a repository group's members, a trunk access
-change's branches) answers `row_hash` as `''`. A row returned as stored, or without its
-labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
-an evidence pack answer no `row_hash`.
+change's branches, a document move's other end, a declassification's dropped namespaces)
+answers `row_hash` as `''`. A row returned as stored, or without its labels alone,
+answers the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence
+pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 
@@ -567,23 +568,32 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
-answers the same way, and the audit tail of `namespace.snapshot` withholds them for every
-caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the members
-`code.repos` lists to the caller and counts the others in `hidden_members`
+and the audit tail of `namespace.snapshot` answer the same way. A `code.repo_group.set`
+or `code.repo_group.delete` row names only the members `code.repos` lists to the caller
+and counts the others in `hidden_members`
 ([repository groups](../../architecture/repository-groups.md#audit)). A
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
 ([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
-A `namespace.label_settings` row names in `default_label`, before and after, only the
-label namespaces the caller reads, in stored order, and counts the others beside each
-list in `default_label_hidden`, as the settings read does; a row that leaves a name out
-carries its `preview_sha256`, which covers the names, as `{"chars": 64}`
-([default label](../../architecture/labels.md#setting-it)). `erasure.export` and the
-audit tail of `namespace.snapshot` answer the same way.
-A row that names a labelled row, one stored apart because a bot wrote it from a restricted
-read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,
-the audit tail of `namespace.snapshot` and the audit chain of `memory.lineage` alike, and
-never with its label
+The audit tail of `namespace.snapshot` names no member of a group and no branch of a
+trunk, for every caller. A `namespace.label_settings` row names in `default_label`,
+before and after, only the label namespaces the caller reads, in stored order, and counts
+the others beside each list in `default_label_hidden`, as the settings read does; a row
+that leaves a name out carries its `preview_sha256`, which covers the names, as
+`{"chars": 64}` ([default label](../../architecture/labels.md#setting-it)). A
+`knowledge.move` row names the namespace at the move's other end only to a caller who
+reads it and leaves it blank for any other: `to_namespace` on the row filed where the
+documents were, `from_namespace` on the row filed where they went
+([moving documents](../knowledge.md#moving-documents)). A `governance.declassified` row
+names in `dropped` only the namespaces the caller reads, in stored order, and counts the
+others in `dropped_hidden`; a row that leaves a name out carries its `preview_sha256`,
+which covers the entries dropped, as `{"chars": 64}`
+([declassify](../../architecture/labels.md#declassify)). `erasure.export` and the audit
+tail of `namespace.snapshot` answer the three the same way. A row that names a labelled
+row, one stored apart because a bot wrote it from a restricted read, is listed only to a
+caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
+`namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
+label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 A page whose rows the caller is served none of still carries the next page's cursor.
 

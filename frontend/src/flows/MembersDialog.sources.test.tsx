@@ -15,7 +15,14 @@ vi.mock("../api/knowledgeSources", () => ({ listKnowledgeSources: vi.fn() }));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => false) }));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, listGrants: vi.fn(), listCollections: vi.fn(), revokeGrant: vi.fn(async () => ({})) };
+  return {
+    ...actual,
+    listGrants: vi.fn(),
+    listCollections: vi.fn(),
+    revokeGrant: vi.fn(async () => ({})),
+    // The real read unless a case holds it open.
+    listMine: vi.fn(actual.listMine),
+  };
 });
 
 const ORG = "acme";
@@ -67,6 +74,7 @@ const WIDE = "Anyone you add can read every copy imported by handbook, whatever 
 const STOPS =
   "Removing a person, or lowering them below writer, stops a connected source they own here and deletes its copies.";
 const CONFIRM_STOPS = "If they own a connected source here, it stops and its copies are deleted.";
+const NOT_READ = "The sources here were not read: this change may open imported documents.";
 // What Remove says of carol without a source: the grant to everyone still lets her in.
 const REVOKED = `Their grant here is revoked. Everyone in ${ORG} can still see it.`;
 
@@ -85,7 +93,7 @@ async function removeMessage(name: string): Promise<string> {
 beforeEach(() => {
   vi.clearAllMocks();
   invalidateShared();
-  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: ORG, roles: [] } });
+  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: ORG, roles: [] }, myNamespaces: null });
   vi.mocked(api.listGrants).mockResolvedValue({ rows: ROWS } as never);
   vi.mocked(api.listCollections).mockResolvedValue({
     collections: [{ namespace: PLACE, parent: "", personal: false, role: "admin" }],
@@ -173,6 +181,120 @@ describe("MembersDialog and the place's sources", () => {
     expect(await removeMessage("Remove agent ci")).not.toContain("connected source");
     // The dialog's own controls stay available.
     expect(screen.getByRole("button", { name: "Add member" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  // An org admin's own token, which the gate admits to the ops that administer access on a
+  // repository of its org, and to no other op there without a role.
+  const asOrgAdmin = (...mine: api.MyNamespaceEntry[]) =>
+    useStore.setState({
+      whoami: { authenticated: true, subject: "olga", org: ORG, roles: ["ORG_ADMIN"], namespaces: [], reads_org: true },
+      myNamespaces: Object.assign(mine, { token_roles_read: true }),
+    });
+  const repository = () => <MembersDialog open onOpenChange={() => {}} org={ORG} namespace="code-x" kind="code" />;
+
+  // Fails if the sources are read on the strength of the grant ops: listing them administers
+  // no access, and the server refuses a token that holds no role on the repository.
+  it("reads no sources for an org admin's own token with no role on the repository, and says so", async () => {
+    listed(source("handbook", "collection_wide"));
+    asOrgAdmin();
+    render(repository());
+    await screen.findByText("carol");
+    // The readers stay this caller's to change.
+    expect(screen.getByRole("button", { name: "Add reader" })).not.toHaveAttribute("aria-disabled");
+    expect(await screen.findByText(NOT_READ)).toBeInTheDocument();
+    expect(screen.queryByText("Loading the repository's document sources")).toBeNull();
+    expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
+  });
+
+  // Fails if the dialog says nothing of the imported documents while the role read is out,
+  // or reads the sources before the role says whether it may: the readers are already this
+  // caller's to change.
+  it("shows the loading line while an org admin's role on a repository is unread, then says no source was read", async () => {
+    listed(source("handbook", "collection_wide"));
+    let answer: (rows: api.MineRows) => void = () => {};
+    vi.mocked(api.listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    asOrgAdmin();
+    useStore.setState({ myNamespaces: null });
+    render(repository());
+    await screen.findByText("carol");
+    expect(screen.getByRole("button", { name: "Add reader" })).not.toHaveAttribute("aria-disabled");
+    expect(await screen.findByText("Loading the repository's document sources")).toBeInTheDocument();
+    expect(screen.queryByText(NOT_READ)).toBeNull();
+    answer(Object.assign([], { token_roles_read: true }));
+    // Announced, as the loading line it takes the place of is.
+    expect(await screen.findByText(NOT_READ)).toHaveAttribute("role", "status");
+    expect(screen.queryByText("Loading the repository's document sources")).toBeNull();
+    expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: the same caller as a reader by grant reads the sources.
+  it("reads the sources for an org admin's own token that is a reader of the repository by grant", async () => {
+    listed(source("handbook", "collection_wide"));
+    asOrgAdmin({
+      namespace: "code-x",
+      role: "viewer",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      kind: "code",
+    });
+    render(repository());
+    expect(await screen.findByText(WIDE)).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalledWith({ org: ORG, namespace: "code-x" }, expect.anything());
+  });
+
+  // Fails if a failed list_mine leaves a reader by grant with no word of the imported
+  // documents: the list read here names the caller's role, and the server admits the read.
+  // While list_mine is out nothing is sent: the role it answers decides.
+  it("reads the sources once list_mine failed, for an org admin's own token the dialog's list names a reader", async () => {
+    listed(source("handbook", "collection_wide"));
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [...ROWS, grant("olga", "viewer")] } as never);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.listMine).mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    asOrgAdmin();
+    useStore.setState({ myNamespaces: null });
+    render(repository());
+    await screen.findByText("carol");
+    expect(await screen.findByText("Loading the repository's document sources")).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
+    fail(new Error("down"));
+    expect(await screen.findByText(WIDE)).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalledWith({ org: ORG, namespace: "code-x" }, expect.anything());
+    expect(screen.queryByText(NOT_READ)).toBeNull();
+  });
+
+  // Fails if an admin claim's reach alone opens the read where the gate answered that the
+  // token holds no role: a restricted namespace the token names with no direct grant, whose
+  // members it still changes.
+  it("reads no sources where the gate answered that the token holds no role, and says so", async () => {
+    listed(source("handbook", "collection_wide"));
+    const sealed: api.MyNamespaceEntry = {
+      namespace: "sealed",
+      role: "jwt",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+    };
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "olga",
+        org: ORG,
+        roles: ["ORG_ADMIN"],
+        namespaces: ["sealed"],
+        reads_org: true,
+      },
+      myNamespaces: Object.assign([sealed], { token_roles_read: true }),
+    });
+    render(<MembersDialog open onOpenChange={() => {}} org={ORG} namespace="sealed" />);
+    await screen.findByText("carol");
+    expect(screen.getByRole("button", { name: "Add member" })).not.toHaveAttribute("aria-disabled");
+    expect(await screen.findByText(NOT_READ)).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
   });
 
   it("words a namespace's and a repository's note without the collections read", async () => {
