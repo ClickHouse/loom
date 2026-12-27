@@ -132,11 +132,7 @@ def test_calls_absence_refuted_only_when_compiler_indexed_and_unmentioned(
     async def _body_without_f(repo, org, ns, sym):
         return "void h() { return 42; }"
 
-    async def _complete(repo, org, ns, seeds):
-        return True
-
     monkeypatch.setattr(cs, "symbol_body", _body_without_f)
-    monkeypatch.setattr(cs, "_body_complete", _complete)
     out = _run("calls", "DB::C::h", "DB::A::f")  # against the arrow, `f` never mentioned
     assert out.verdict == "refuted" and out.reason == "no_edge_no_mention"
     assert "does not appear" in out.explanation
@@ -159,11 +155,7 @@ def test_calls_absence_with_treesitter_only_subject_is_floored(
     async def _body_without_f(repo, org, ns, sym):
         return "void h() { return 42; }"
 
-    async def _complete(repo, org, ns, seeds):
-        return True
-
     monkeypatch.setattr(cs, "symbol_body", _body_without_f)
-    monkeypatch.setattr(cs, "_body_complete", _complete)
     import asyncio
 
     from server.code.api.models_verify import CodeVerifyInput

@@ -38,7 +38,6 @@ from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.code.store.index.symbol_rank import _bare_name
 from server.core.errors import NotFoundError
-from server.observability import degradations
 
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 
@@ -64,37 +63,19 @@ async def _resolve_claim_symbol(
     return await _resolve_symbols(repo, org, ns, symbol_id="", name=_normalize_claim_name(name))
 
 
-async def _body_complete(repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]) -> bool:
-    """Do the indexed chunks cover the subject's whole definition span? The
-    span comes from the row that has one (tree-sitter; scip rows are
-    single-line). No span, or a gap in chunk coverage, means an absent name
-    proves nothing. Fail-closed (False) on any error."""
-    spans = [
-        (str(s["path"]), int(s.get("start_line") or 0), int(s.get("end_line") or 0))
-        for s in seeds
-        if int(s.get("end_line") or 0) > int(s.get("start_line") or 0)
-    ]
-    if not spans:
-        return False
-    path, start, end = max(spans, key=lambda t: t[2] - t[1])
-    try:
-        span = await repo.chunk_line_span(org, ns, path, start, end)
-    except Exception as err:  # noqa: BLE001 — an unreadable span proves nothing
-        degradations.partial("code_index", "body_span_unread", err)
-        return False
-    return span is not None and span[0] <= start and span[1] >= end
-
-
 async def _subject_bodies(
     repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]
 ) -> tuple[list[str], bool]:
-    """The seeds' definition bodies and whether the chunks cover the definition span, read
-    together."""
-    bodies, covered = await asyncio.gather(
-        asyncio.gather(*(symbol_body(repo, org, ns, s) for s in seeds)),
-        _body_complete(repo, org, ns, seeds),
+    """Only a whole body for every definition supports a negative verdict."""
+    # symbol_body checks every line for gaps and conflicting source. A single
+    # compiler location still cannot establish the extent of a definition.
+    bodies = await asyncio.gather(*(symbol_body(repo, org, ns, s) for s in seeds))
+    complete = (
+        bool(bodies)
+        and all(bodies)
+        and all(0 < int(s.get("start_line") or 0) < int(s.get("end_line") or 0) for s in seeds)
     )
-    return bodies, covered and bool(bodies) and all(bodies)
+    return bodies, complete
 
 
 def _name_in_body(body: str, bare: str) -> bool:
@@ -505,15 +486,6 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
         # for a macro, template, lambda or dispatch to hide behind. A mention
         # without an edge stays not_established, with the reason.
         if input.kind == "calls" and objects:
-            # Job.run can appear as job.run() or run() in the caller. Only
-            # the negative proof uses the leaf. The walk still needs the owner.
-            bare = _bare_name(want)
-            with code_span("verify.body_check", seeds=min(len(seeds), 3)) as sp:
-                bodies, complete = await _subject_bodies(repo, org, ns, seeds[:3])
-                mentioned = any(_name_in_body(b, bare) for b in bodies)
-                span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
-            # a parser row of an overload carries its file's compiler ids in `overload_ids`
-            scip_subject = any(str(s.get("tier")) == "scip" or s.get("overload_ids") for s in seeds)
             # A refutation is about the DIRECT call only: the lexical check reads
             # the subject's own body, which says nothing about intermediates, so
             # the verdict text says "directly" and the transitive absence stays
@@ -533,7 +505,18 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                     "(Class::method or path:line) before treating absence as evidence.",
                     floors={"visited_symbols": visited, "depth": input.depth, **graph_floors},
                 )
-            if scip_subject and any(bodies) and complete and not mentioned:
+            # Job.run can appear as job.run() or run() in the caller. Only
+            # the negative proof uses the leaf. The walk still needs the owner.
+            bare = _bare_name(want)
+            checked = seeds[:3]
+            with code_span("verify.body_check", seeds=len(checked)) as sp:
+                bodies, complete = await _subject_bodies(repo, org, ns, checked)
+                complete = complete and len(checked) == len(seeds)
+                mentioned = any(_name_in_body(b, bare) for b in bodies)
+                span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
+            # a parser row of an overload carries its file's compiler ids in `overload_ids`
+            scip_subject = all(str(s.get("tier")) == "scip" or s.get("overload_ids") for s in seeds)
+            if scip_subject and complete and not mentioned:
                 return CodeVerifyOutput(
                     verdict="refuted",
                     reason="no_edge_no_mention",
@@ -549,7 +532,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                             "tier": str(s.get("tier") or ""),
                             "body_chars": len(b),
                         }
-                        for s, b in zip(seeds[:3], bodies, strict=False)
+                        for s, b in zip(checked, bodies, strict=True)
                     ],
                 )
             if mentioned or not complete:
@@ -558,7 +541,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                     repo,
                     org,
                     ns,
-                    seeds[:3],
+                    checked,
                     objects,
                     bare,
                     floors={"visited_symbols": visited, "depth": input.depth, **graph_floors},
@@ -577,7 +560,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 reason, why = (
                     "no_edge_subject_not_compiler_indexed",
                     (
-                        "subject is not compiler-indexed (tree-sitter only), "
+                        "at least one matching definition is not compiler-indexed, "
                         "so absence is not evidence"
                     ),
                 )
@@ -585,8 +568,8 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 reason, why = (
                     "no_edge_body_incomplete",
                     (
-                        "the subject's definition text is not fully indexed, so the name's absence "
-                        "proves nothing"
+                        "the check did not cover the complete source of every matching "
+                        "definition, so the name's absence proves nothing"
                     ),
                 )
             return CodeVerifyOutput(
