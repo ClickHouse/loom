@@ -4848,6 +4848,7 @@ a5031a74a23a	SELECT source_uri, count() AS n FROM loom.document_open_marks WHERE
 a50816477cfe	SELECT suite, head_revision AS revision, required, documents.? AS source_uris, documents.? AS source_uri_prefixes, head.? AS memory_keys, head.? AS memory_key_prefixes, head.? AS case_kinds, head.? AS
 a519238116fd	SELECT path, line, name FROM loom.code_test_facets FINAL WHERE org = {org:String} AND namespace = {ns:String} AND facet_kind = ? AND tombstoned_at IS NULL AND NOT startsWith(name, ?) AND NOT startsWit
 a53c9a6fe0e5	SELECT namespace, source_uri, chunk_idx, doc_version, JSONExtractUInt(chunk_metadata, ?) AS revision FROM loom.chunks PREWHERE (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} AND (
+a5415bfa4e52	INSERT INTO loom.erasure_requests SELECT * REPLACE (? AS status, {pending:String} AS failure_reason, version + ? AS version) FROM (SELECT * FROM loom.erasure_requests FINAL WHERE id IN {ids:Array(UUID
 a54183869dec	SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 a5448c184426	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELECT subject, relation, o
 a549292ad86c	SELECT c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS distance FROM loom.memory_chunks AS c WHER

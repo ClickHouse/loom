@@ -4,7 +4,8 @@ The saga writes `<step>: <Kind>`, `<step>: <CODE>: <message>`, a bare `<Kind>` o
 `<CODE>: <message>` outside a step, a residue failure with its counts, or
 NONCURRENT_UNEXPIRED_REASON when the only residue is noncurrent versions; recovery
 writes `max_attempts (N) exceeded`, then `; last: <reason>`; `loom reconcile` writes
-REPLAY_PENDING_REASON while it replays an erasure after a restore. A build from before the
+REPLAY_PENDING_REASON while it replays an erasure after a restore, and over the row of
+one it holds back for a legal hold. A build from before the
 error kind rule stored the driver's text after the kind, and that text can carry a
 statement or a server address, so a reason is cut to these shapes wherever it is read.
 
@@ -33,7 +34,10 @@ ABANDONED_REASON_PREFIX = "max_attempts ("
 # The failure_reason of a ClickHouse row `loom reconcile` writes before it replays a
 # completed erasure (`server.erasure.app.replay`): the recovery worker never resumes it,
 # since the reconcile owns it and a resumed saga's census would count the user's writes
-# made after the erasure. A completed run replaces it; one that failed leaves it.
+# made after the erasure. A completed run replaces it; one that failed leaves it. The
+# reconcile also writes it over the restored row of an erasure it holds back for a legal
+# hold its journal replay did not make again (`ledger.leave_to_reconcile`), which a run
+# after the hold is placed again replays or requeues.
 REPLAY_PENDING_REASON = "replay after a restore pending: run loom reconcile again"
 # The failure_reason of a namespace erasure whose only residue is the erased originals'
 # noncurrent versions in a versioned document bucket that no lifecycle rule expires: no

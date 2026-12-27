@@ -2689,10 +2689,12 @@ ends the run before any other write.
 leaves to the recovery worker: after a ClickHouse restore those are the erasures with no
 terminal state, or abandoned since the point, that were requested in the last 88 days, the
 last five for a session erasure (a day inside the days the recovery worker resumes), and an
-older one of either kind is printed for a new request, its ledger row left as it is, as is
-the row of one of an org whose legal hold the journal's replay did not make again, which
-the reconcile holds back and lists `re-issue`
-([backups](../operations/backup-and-recovery.md#restoring-one-store)).
+older one of either kind is printed for a new request, its ledger row left as it is. The
+row of an open one of an org whose legal hold the journal's replay did not make again,
+which the reconcile holds back and lists `re-issue`, is marked abandoned by that run, a
+session erasure's apart, so the fences that leave abandoned sagas out no longer read it; a
+run after the hold is placed again lists it as abandoned since the point, and its requeue
+clears the mark ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read

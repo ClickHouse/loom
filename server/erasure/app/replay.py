@@ -24,7 +24,8 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   pinned in the Postgres ledger row (`saga_steps.pin_person_hashes`), since the directory
   no longer ties those emails once `pg_personal.retire` ran. The erasure's ClickHouse row
   reads `failed` with REPLAY_PENDING_REASON while they run, a row the recovery worker
-  never resumes, and the saga's `completed` row and
+  never resumes (as the row of an erasure the reconcile holds back for a legal hold
+  reads, until the run after the hold is placed again), and the saga's `completed` row and
   `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore
   only the Postgres steps run, on the restored copy, which a restore leaves with nothing
   written after the point, and the `loom.erasure_ledger` row is completed once they ran;
@@ -74,7 +75,10 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   request (`left_to_the_operator`), and nothing is written for it. The ledger row of a
   requeued erasure reads open: `requeue` clears an abandonment of it after the
   checkpoint. The reconcile requeues no open erasure of an org whose legal hold its
-  journal replay did not make again, and writes nothing for it.
+  journal replay did not make again: unless it is a session erasure, it writes the
+  restored row, where that row would still run, as `failed` with REPLAY_PENDING_REASON
+  (`ledger.leave_to_reconcile`) and marks the ledger row abandoned, and the run after
+  the hold is placed again requeues it from that row.
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's

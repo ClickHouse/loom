@@ -9,7 +9,8 @@ from datetime import datetime
 from typing import Any, NamedTuple, cast
 
 from server.core import org_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -617,6 +618,33 @@ async def stamp_storage_clear(
             "before": before.replace(microsecond=0),
         },
     )
+
+
+async def leave_to_reconcile(ids: Sequence[str], *, ch: _CHClient | None = None) -> None:
+    """Write the row of each saga of `ids` that would still run (`WILL_RUN`) as waiting
+    for `loom reconcile`: `failed` with REPLAY_PENDING_REASON, which no read that resumes
+    or requeues returns. Every other column is the stored one: `trusted_row` trusts a row
+    by its checkpoint time and its actor, and a later replay skips the steps it names. The
+    row's version goes up by one, so the checkpoint a later replay or requeue writes,
+    which a later clock stamps, wins. A session saga's row is left as it is: its steps
+    delete no document and read no hold, and a delete of its session returns a saga that
+    waits. A decision statement, read with sequential consistency: it decides whether an
+    erasure runs, over a row written on any replica."""
+    ch = ch or _default_client()
+    for part in chunks(list(ids)):
+        with sequential_reads(), decision_reads():
+            await ch.execute(
+                "INSERT INTO loom.erasure_requests "
+                "SELECT * REPLACE ('failed' AS status, {pending:String} AS failure_reason, "
+                "version + 1 AS version) FROM ("
+                "SELECT * FROM loom.erasure_requests FINAL WHERE id IN {ids:Array(UUID)} "
+                "AND scope_type != 'session' AND " + LIVE_LEDGER + " AND " + WILL_RUN + ")",
+                params={
+                    "ids": part,
+                    "abandoned": ABANDONED_REASON_PREFIX,
+                    "pending": REPLAY_PENDING_REASON,
+                },
+            )
 
 
 async def completed_detail_with(

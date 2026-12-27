@@ -54,8 +54,10 @@ A legal hold this run does not make again is not in the restored store, and an e
 steps keep only the documents the holds they read name: every erasure of the hold's org
 that completed after the hold, by its receipt or the erasure ledger's entry, or that holds
 no completion time, one with no receipt or one the reconcile counts as still open, is
-listed for the operator instead of run or requeued. A hold covers documents alone, so a
-redaction or a clear runs.
+listed for the operator instead of run or requeued (`held`). An applied run writes the
+restored ledger row of each, a session erasure's apart, as waiting for a reconcile
+(`server/cli/restore.py`, `_leave_held_back`), and the run after the hold is placed again
+runs it. A hold covers documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
@@ -348,6 +350,9 @@ class JournalRun:
     # record counts them
     tallied: Counter[str] = field(default_factory=Counter)
     unplaced: list[Unplaced] = field(default_factory=list)  # the holds not made again
+    # The erasures this run held back, by org and id, each with its scope type and the
+    # time it completed, None for an open one.
+    held: dict[tuple[str, str], tuple[str, datetime | None]] = field(default_factory=dict)
     uncovered: bool = False  # a change after the earliest replay start may be in no record
     listed: list[str] = field(default_factory=list)  # the changes to make again by hand
 
@@ -559,6 +564,7 @@ class JournalRun:
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
+            held=self.held,
             receipts=receipts(self.records),
             tallied=self.tallied,
             # An apply's replay reads them from the store, which holds them by then.
@@ -584,20 +590,30 @@ class JournalRun:
         hold of the org placed by the time the run reads the entry), this run did not
         make again would delete what the hold keeps, and is listed for the operator
         instead, as is the journal's record of it, which the replay left to the ledger's
-        entry."""
+        entry. Each one held back is kept in `held`, for the row an applied run writes
+        of it."""
         kept: list[E] = []
         replayed = {out.record_id: out for out in self.report.restrictive}
         for entry in erasures:
-            at = as_aware_utc(entry.get("completed_at")) or datetime.now(UTC)
-            if why := held_back(self.unplaced, str(entry["org"]), at):
+            completed = as_aware_utc(entry.get("completed_at"))
+            if why := held_back(self.unplaced, str(entry["org"]), completed or datetime.now(UTC)):
                 print(f"  erasure {entry['id']} ({entry['scope_type']}): held back, {why}")
                 self.reissue(f"  erasure {entry['id']}: {why}")
+                held = (str(entry["scope_type"]), completed)
+                self.held[str(entry["org"]), str(entry["id"])] = held
                 record_id = governance_journal.erasure_record_id(str(entry["id"]))
                 if (out := replayed.get(record_id)) is not None:
                     out.status, out.detail = "re-issue", why[:500]
             else:
                 kept.append(entry)
         return kept
+
+    @property
+    def replay_owed(self) -> bool:
+        """Whether the run held back an erasure that completed: a later run replays it, and
+        its record of held documents reads which addresses ClickHouse lists, so no knowledge
+        document held for publication is published before it."""
+        return any(at is not None for _, at in self.held.values())
 
     @property
     def census_due(self) -> bool:
@@ -731,7 +747,7 @@ def held_back(unplaced: Iterable[Unplaced], org: str, completed: datetime | None
         return ""
     return (
         f"legal hold record {hold.record_id} of its org was not made again: place the hold "
-        "again, then make this erasure again"
+        "again, then run loom reconcile again"
     )
 
 
@@ -1086,6 +1102,7 @@ class _Run:
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()
     erased: list[dict[str, Any]] = field(default_factory=list)
     unplaced: list[Unplaced] = field(default_factory=list)
+    held: dict[tuple[str, str], tuple[str, datetime | None]] = field(default_factory=dict)
     receipts: Mapping[tuple[str, str], Opened] = field(default_factory=dict)
     tallied: Counter[str] = field(default_factory=Counter)
     types: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -1253,6 +1270,7 @@ class _Run:
         )
         completed = entry["completed_at"]
         if why := held_back(self.unplaced, record.org, completed):
+            self.held[record.org, erasure_id] = (str(entry["scope_type"]), completed)
             return "re-issue", why
         if erasure_id in self.to_request_again:
             return "skipped", "named by the reconcile for a new request"
