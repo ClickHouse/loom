@@ -22613,9 +22613,9 @@ in ClickHouse as before.
      mined decision while the fleet reads behind, on N-1 or on N, which then sends no
      set, leaves the decision's `decided_in` row naming the removed item: no later event
      of the settled key reaches it, no read resolves its end, and a namespace erasure
-     deletes it. Roll forward before a privacy removal must leave no row naming the
-     removed item. `tests/unit/test_decision_gates.py` checks the gate; the
-     mixed-version gate does not check this rule.
+     deletes it. To leave no row naming a removed item, roll forward before a privacy
+     removal. `tests/unit/test_decision_gates.py` checks the gate; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

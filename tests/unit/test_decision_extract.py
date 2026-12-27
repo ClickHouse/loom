@@ -1113,6 +1113,72 @@ async def test_a_decision_compared_again_is_compared_as_its_active_version_stand
     assert links.compared == [(_key(c), stored["outcome"], later)]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["flagged", "outcome_known", "revised"])
+async def test_a_decision_with_no_link_is_compared_again_as_the_run_leaves_it(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a decision of this document whose set was never sent is compared with
+    the link scopes before the run knows what it does to it. One the run flags is not
+    compared and sends no set, so its mark stays for a run that leaves it standing; one
+    whose outcome is known is compared as stored, said when its active version was, and
+    sends its set; one the run revises is compared in the words it writes, said when its
+    quotes were, not in those of the version it replaces."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    other = {"outcome": "spill into sorted runs, merged once at the end"}
+    if ends == "flagged":
+        world.record(_key(c), _same_fields(c) | {"reasoning": "We keep a hash set."}, pinned=True)
+    elif ends == "outcome_known":
+        known = other | {"realized_outcome": "no spill regressions", "success": True}
+        tags = ["decision", "decision:outcome-known", "decision:success"]
+        world.record(_key(c), _same_fields(c) | known, files=[], tags=tags)
+    else:
+        world.record(_key(c), _same_fields(c) | other | {"reasoning": "We keep a hash set."})
+    links = _LinkRun(monkeypatch)
+
+    report = await _run()
+
+    assert report.records[0].action == ends
+    compared = {
+        "flagged": [],
+        "outcome_known": [(_key(c), other["outcome"], SAID)],
+        "revised": [(_key(c), c["outcome"], None)],
+    }
+    assert links.compared == compared[ends]
+    assert links.sets == ([] if ends == "flagged" else [_key(c)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["restated", "version"])
+async def test_a_decision_this_document_is_one_source_of_is_compared_again(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a decision of several versions that this document is one source of, and
+    that runs no `decided_in` from it yet, sends its set uncompared, which clears its mark
+    for good: one it still states is compared as its active version stands, said then;
+    one it gives a new current version is compared in that version's words, said when
+    its quotes were."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.lineage_ready = True
+    active = _same_fields(c) | {"outcome": "spill at half the limit"}
+    world.record(_key(c), active)
+    world.edges = [_edge(world.rows[-1], record_ids=("v1",), stance="restates")]
+    _statements(monkeypatch, _key(c), {"v1": c["outcome"]})
+    if ends == "version":
+        world.gone_keys = {_key(c)}
+        _placed_change(monkeypatch, world, "version", "v2")
+    links = _LinkRun(monkeypatch)
+
+    report = await _run()
+
+    assert report.records[0].action == ends
+    said = {"restated": (active["outcome"], SAID), "version": (c["outcome"], None)}
+    assert links.compared == [(_key(c), *said[ends])]
+    assert links.sets == [_key(c)]
+
+
 _DEFERRALS = {
     "lost call": "",
     "unreadable reply": placing._UNREADABLE,

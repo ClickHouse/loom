@@ -8390,15 +8390,16 @@ owned by one, and `degraded` names `knowledge: finding_records_unread`.
 A mined decision is a node of kind `decision`, titled with the outcome of the version it
 names (at most 120 characters), linked from each document it was decided in
 (`decided_in`, `decided_from` from the decision), from each version to the one said
-before it (`supersedes`) and to a matching decision of a namespace whose default answer
-set and yours list each other (`restates` or `revises`). A decision mined before the
-server kept these links gains them when its document is mined again. It is shown only
-when you read its namespace whole, with a token not bounded to one user, and while the
-decision is served (not deleted or marked wrong); a version also needs that version kept.
-A decision marked `high` is shown with no title: read its words by id. A link to a
-decision you are not shown is left out before anything is counted, as any link you cannot
-read is. When the decisions cannot be read, the answer leaves out every link with a
-decision at an end and `degraded` names `knowledge: decisions_unread`
+before it (`supersedes`) and to a matching decision of another namespace when the default
+answer sets of the two namespaces list each other (`restates` or `revises`). A decision
+mined before the server kept these links gains them when a later mining of its document
+finds it still stated or revises it. It is shown only when you read its namespace whole,
+with a token not bounded to one user, and while the decision is served (not deleted or
+marked wrong); a version also needs that version kept. A decision marked `high` is shown
+with no title: read its words by id. A link to a decision you are not shown is left out
+before anything is counted, as any link you cannot read is. When the decisions cannot be
+read, the answer leaves out every link with a decision at an end and `degraded` names
+`knowledge: decisions_unread`
 ([lineage links](../architecture/decision-lineage.md#lineage-links)).
 
 A link is served only when you read the item that asserts it and the item at its other

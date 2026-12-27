@@ -1370,14 +1370,15 @@ the decision's next lineage event, which sends the whole set again.
 
 - **The extractor** sends, once every write and the retire step of its run are done, the
   set of each decision the run wrote, revised, restated, placed a version onto or dropped
-  a source or row of, and of each it found unchanged whose lineage keeps the document as
-  a source but that runs no `decided_in` from it yet (`decision_lineage_links.unlinked`:
-  one keyed read of the decisions' held versions and one links read per source, before
-  the run's writes): a decision mined before its links were kept, once its document is
-  mined again, or one whose scope link was not sent. A run that cannot read which
-  decisions those are sends the set of none it finds unchanged, as that would clear the
-  mark of one still to compare, and, when it has link scopes, is refused, so a mining of
-  the same revision reads them again. The sets go eight at a time.
+  a source or row of, and of each it left unchanged or with its outcome known whose
+  lineage keeps the document as a source but that runs no `decided_in` from it yet
+  (`decision_lineage_links.unlinked`: one keyed read of the decisions' held versions and
+  one links read per source, before the run's writes): a decision mined before its links
+  were kept, once its document is mined again, or one whose scope link was not sent. A
+  run that cannot read which decisions those are sends the set of none it leaves so, as
+  that would clear the mark of one still to compare, and, when it has link scopes, is
+  refused, so a mining of the same revision reads them again. The sets go eight at a
+  time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
   decision. When a privacy removal reached the decision (by the verdict's cause, an edge's
   own cause or its document's removal), the erase comes first: under the decision's
@@ -1414,14 +1415,19 @@ mining has no asker whose reach could bound it, so a namespace is a link scope o
 the admins of both namespaces chose each other: naming another namespace alone brings
 none of its decisions into a mining and writes no link into it. The link scopes are read
 once a run, before its writes. A candidate the extractor writes as a new decision, or one
-of the document's decisions that runs no `decided_in` from it yet, is compared, in one
-more placement call, with the extractor's namespace-scope decisions of those namespaces
-closest by meaning to it (at most five in all, a decision a person marked wrong left out;
-the namespaces searched four at a time): a candidate as it is written, said when its
-quotes were, and a decision compared again as its active version stands, said when that
-version was. On a `same` or `changes` verdict the candidate stays its own decision, with
-its own source alone, and the one of the two whose current version was said later (the
-candidate on a tie) owns a `restates` or `revises` link to the other
+of the document's decisions that runs no `decided_in` from it yet, whether the document
+is its only source or one of several, is compared, in one more placement call once the
+run knows what it does to it, with the extractor's namespace-scope decisions of those
+namespaces closest by meaning to it (at most five in all, a decision a person marked
+wrong left out; the namespaces searched four at a time): a candidate, or a decision the
+run revises or gives a new current version, as it is written, said when its quotes were;
+a decision the run leaves standing (unchanged, its outcome known, stated again or given
+an earlier version) as its active version stands, said when that version was. A decision
+the run flags as contradicted, defers, proposes a change to or leaves to a person is not
+compared and sends no set, so its mark stays for a mining that leaves it standing. On a
+`same` or `changes` verdict the candidate stays its own decision, with its own source
+alone, and the one of the two whose current version was said later (the candidate on a
+tie) owns a `restates` or `revises` link to the other
 (`decision_lineage_write.scope_match`). The search in the other namespace keeps none of
 the candidate's words in its trace, and the link is sent with the owner's whole set once
 the candidate is written. A comparison that could not be made (the link scopes unread, a

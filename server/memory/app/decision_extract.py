@@ -63,9 +63,10 @@ its outcome quote was said, else the item time; once versions are kept, so is an
 mined decision. Once every write and the retire step are done, each decision whose
 lineage the run changed sends its lineage link set (`decision_lineage_links.assert_set`),
 and a new decision that another scope's decision states too, or one of this document's
-whose set was never sent, is joined to it by `restates` or `revises`
-(`decision_lineage_write.scope_match`); a comparison that could not be made leaves the
-new decision unwritten, as a deferred placement does, and the other's set unsent.
+whose set was never sent and that the run leaves standing, is joined to it by `restates`
+or `revises` (`decision_lineage_write.scope_match`); a comparison that could not be made
+leaves the new decision unwritten, as a deferred placement does, and the other's set
+unsent.
 
 A merged pull request's description is the second kind of source
 (`server.memory.app.pr_decision_extract.extract_pr`, `loom decisions extract-pr`). Each
@@ -323,8 +324,10 @@ class ExtractReport:
     # a row reconcile tags says so in its record's note.
     linked: list[str] = field(default_factory=list)
     # The retire step's "<key>: refused: <code>" for a read or write the server refused,
-    # "<key>: failed: <error>" for one a provider error stopped. A candidate's is its
-    # `dropped` line, marked `refused`.
+    # "<key>: failed: <error>" for one a provider error stopped or a scope link not sent,
+    # and the run's own "lineage links: failed: <error>" when it could not read which of
+    # its decisions to compare with the link scopes. A candidate's is its `dropped` line,
+    # marked `refused`.
     refused: list[str] = field(default_factory=list)
     # "<key>: deleted since the run read it" or "<key>: rewritten since the run read it":
     # a read or a write that found its row gone or moved on, a race the next run settles.
@@ -837,10 +840,10 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
     this document states whose set was never sent, which run no `decided_in` from it yet
     (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`; None when unread). Decisions that cannot be read
-    leave `state.unlinked` unread: none the run finds unchanged sends its set, as that
-    would clear the mark of one still to compare, none is compared with the link scopes
-    again, and a run that has link scopes is refused, so a mining of the same revision
-    compares them."""
+    leave `state.unlinked` unread: none the run leaves standing as stored sends its set,
+    as that would clear the mark of one still to compare, none is compared with the link
+    scopes again, and a run that has link scopes is refused, so a mining of the same
+    revision compares them."""
     from server.memory.app import decision_lineage_links
 
     if not await decision_lineage_links.ready():
@@ -868,8 +871,13 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
 # The report actions after which a decision's lineage may hold another source, version
 # or row state than its links do.
 _LINKED_ACTIONS: Final = frozenset({"written", "revised", "restated", "version", "history"})
-# The actions that leave the candidate's own decision standing, whose scope link is sent.
-_STANDING: Final = frozenset({"written", "revised", "unchanged"})
+# The actions that leave the candidate's decision standing as its active version stands
+# (`_AS_STORED`) or in the words the run writes (`_AS_WRITTEN`): a decision is compared
+# with the link scopes, and its scope link sent, only after one of them. One the run
+# flags, defers, proposes a change to or leaves to a person is not.
+_AS_STORED: Final = frozenset({"unchanged", "outcome_known", "restated", "history"})
+_AS_WRITTEN: Final = frozenset({"written", "revised", "version"})
+_STANDING: Final = _AS_STORED | _AS_WRITTEN
 _SCOPES_UNREAD: Final = "its link scopes could not be read"
 _UNLINKED_UNREAD: Final = "the decisions with no link from this document could not be read"
 
@@ -885,16 +893,17 @@ def _unlinked(state: _Kept, memory_key: str) -> bool:
 
 def _linked_keys(report: ExtractReport, state: _Kept) -> set[str]:
     """The keys of the target namespace whose lineage the run changed: the decisions it
-    wrote, revised, restated or placed a version onto, or found unchanged with no set
-    holding this document's link sent yet (`_unlinked`: a decision mined before its links
-    were kept gains them), and those whose row or source the retire step dropped; less
-    those whose comparison with the link scopes was deferred (`state.undecided`), whose
-    sets keep the mark a mining of the same revision compares them by."""
+    wrote, revised, restated or placed a version onto, or left unchanged or with its
+    outcome known with no set holding this document's link sent yet (`_unlinked`: a
+    decision mined before its links were kept gains them), and those whose row or source
+    the retire step dropped; less those whose comparison with the link scopes was
+    deferred (`state.undecided`), whose sets keep the mark a mining of the same revision
+    compares them by."""
     keys = {
         r.memory_key
         for r in report.records
         if r.action in _LINKED_ACTIONS
-        or (r.action == "unchanged" and _unlinked(state, r.memory_key))
+        or (r.action in _AS_STORED and _unlinked(state, r.memory_key))
     }
     keys.update(report.retired, report.retired_sources)
     keys.update(line.split(" -> ", 1)[0] for line in report.replaced)
@@ -2022,8 +2031,9 @@ class _Kept:
     # key -> the people a conversation's quotes state of the candidate kept under it
     # (`_stated_people`)
     people: dict[str, People] = field(default_factory=dict)
-    # key -> the decision of another scope the candidate written under it states again or
-    # changes (`placing.scope_match`), joined by a link once the run's writes are done
+    # key -> the decision of another scope that the decision the run writes or leaves
+    # standing under it states again or changes (`placing.scope_match`), joined by a link
+    # once the run's writes are done
     scope_links: dict[str, placing.ScopeMatch] = field(default_factory=dict)
     # Keys of decisions found standing whose comparison with the link scopes was deferred
     # to a mining of the same revision: their sets are held back.
@@ -2753,23 +2763,19 @@ async def _reconcile(
             and not frozen
             and (not _same_row(row, inp) or await _people_changed(people, record))
         )
-        left = await _left_by_review(
-            rec,
-            row,
-            t,
-            state,
-            _in_stored_words(inp, record, row),
-            ours=ours,
-            frozen=bool(frozen),
-            dry_run=dry_run,
-        )
-        if left is not None:
-            return left
-        if ours and state.unlinked is not None and key in state.unlinked:
-            current = _in_stored_words(inp, record, row)
-            await _compare_again(org, t, source, rec, current, section, texts, state)
+        stored = _in_stored_words(inp, record, row)
+
+        async def compared(done: RecordReport) -> RecordReport:
+            # Once the run knows what it does to the decision: as `stored`, or as `inp`
+            # when the run writes it (`_compare_again`).
+            return await _compare_again(org, t, source, done, stored, inp, section, texts, state)
+
+        if left := await _left_by_review(
+            rec, row, t, state, stored, ours=ours, frozen=bool(frozen), dry_run=dry_run
+        ):
+            return await compared(left)
         if a_source:
-            return await _a_source(
+            done = await _a_source(
                 rec,
                 org,
                 t,
@@ -2785,21 +2791,25 @@ async def _reconcile(
                 dry_run=dry_run,
                 names=names,
             )
+            return await compared(done)
         if same and not stale_row:
-            return await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
+            return await compared(
+                await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
+            )
         if ours and still is None:
             again = await _unjudged(rec, row, record, inp, t, dry_run=dry_run, state=state)
             if again is None:
-                return rec
+                return await compared(rec)
             inp = again
         if frozen:
             return await _flag_frozen(rec, row, t, dry_run, frozen)
         if not ours:
             return _not_ours(rec, writer, row)
         if svc.has_outcome(record):
-            return await _outcome_known(rec, row, t, dry_run=dry_run, same=same)
+            return await compared(await _outcome_known(rec, row, t, dry_run=dry_run, same=same))
         rec.action = "revised"
         names = names or _kept_names(row, record, inp, cand, state.edges[key])
+        await compared(rec)
     if not dry_run:
         await _record_decision(inp, key, names, people)
     return rec
@@ -2908,23 +2918,32 @@ async def _compare_again(
     t: Target,
     source: ExtractSource,
     rec: RecordReport,
-    current: DecisionRecordInput,
+    stored: DecisionRecordInput,
+    written: DecisionRecordInput,
     section: str,
     texts: list[str],
     state: _Kept,
-) -> None:
+) -> RecordReport:
     """Compare this document's decision of `rec`, whose set holding its `decided_in` was
     never sent (mined before the links were kept, or its scope link was not sent), with
-    the link scopes again, as its active version `current` stands, said when
-    `state.unlinked` holds. A comparison that could not be made holds its set back
-    (`state.undecided`) and leaves the document for a mining of the same revision
-    (`rec.retry`)."""
+    the link scopes again once the run knows what it does to it: left standing as it
+    stands (`_AS_STORED`), as its active version `stored` reads, said when
+    `state.unlinked` holds; revised or given a new current version (`_AS_WRITTEN`), as
+    the run writes it (`written`), said when its quotes were. One the run flags, defers
+    or leaves to a person is not compared: its set is not sent either, so its mark stays
+    for a run that leaves it standing. A comparison that could not be made holds its set
+    back (`state.undecided`) and leaves the document for a mining of the same revision
+    (`rec.retry`). Answers `rec`."""
     key = rec.memory_key
     said = (state.unlinked or {}).get(key)
-    retry = await _match_scope(org, t, source, current, key, section, texts, state, said_at=said)
+    if said is None or rec.action not in _STANDING:
+        return rec
+    current, said_at = (stored, said) if rec.action in _AS_STORED else (written, None)
+    retry = await _match_scope(org, t, source, current, key, section, texts, state, said_at=said_at)
     if retry is not None:
         rec.retry = retry
         state.undecided.add(key)
+    return rec
 
 
 def _place_context(

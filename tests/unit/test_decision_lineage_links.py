@@ -677,10 +677,11 @@ def _report(*records: tuple[str, str]) -> de.ExtractReport:
 def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None:
     """Fails when a decision the run wrote, revised, restated, placed a version onto or
     dropped a row or source of sends no set, when one it found unchanged and linked
-    sends its set again on every mining, or when one found unchanged that no set holding
-    this document's link was sent for does not; or when one whose comparison with the
-    link scopes was deferred, or one found unchanged by a run that could not read which
-    are linked, sends a set that would clear its mark."""
+    sends its set again on every mining, or when one left unchanged or with its outcome
+    known that no set holding this document's link was sent for does not; or when one it
+    flags, one whose comparison with the link scopes was deferred, or one found unchanged
+    by a run that could not read which are linked, sends a set that would clear its
+    mark."""
     report = _report(
         *((f"k-{a}", a) for a in ("written", "revised", "restated", "version", "history")),
         ("k-proposal", "proposal"),
@@ -688,16 +689,20 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
         ("k-linked", "unchanged"),
         ("k-unlinked", "unchanged"),
         ("k-new-edge", "unchanged"),
+        ("k-known", "outcome_known"),
+        ("k-flagged", "flagged"),
     )
     report.retired, report.retired_sources = ["k-retired"], ["k-source"]
     report.replaced = ["k-old -> k-written"]
     state = de._Kept(max_per_section=3)
-    state.edges = {k: _edge("docs/standup.md") for k in ("k-linked", "k-unlinked")}
-    state.unlinked = {"k-unlinked": T0}
+    unlinked = ("k-unlinked", "k-known", "k-flagged")
+    state.edges = {k: _edge("docs/standup.md") for k in ("k-linked", *unlinked)}
+    state.unlinked = dict.fromkeys(unlinked, T0)
 
     changed = {"k-written", "k-revised", "k-restated", "k-version", "k-history"}
     dropped = {"k-retired", "k-source", "k-old"}
-    assert de._linked_keys(report, state) == changed | dropped | {"k-unlinked", "k-new-edge"}
+    sent = {"k-unlinked", "k-new-edge", "k-known"}
+    assert de._linked_keys(report, state) == changed | dropped | sent
     state.undecided = {"k-unlinked", "k-revised"}
     assert not {"k-unlinked", "k-revised"} & de._linked_keys(report, state)
     state.undecided, state.unlinked = set(), None
@@ -727,14 +732,14 @@ class _Sends:
 
 def _scoped_state() -> de._Kept:
     """A run that sends links, with a scope match for a candidate that owns its link, one
-    whose match in another scope owns it, and one the run placed onto a decision."""
+    whose match in another scope owns it, and one the run left as a proposed change."""
     state = de._Kept(max_per_section=3)
     state.links, state.unlinked = True, {}
     later = ScopeLink("restates", decision_address("team", "k-later"))
     state.scope_links = {
         "k-own": placing.ScopeMatch("team", "k-own", ScopeLink("restates", OTHER)),
         "k-later": placing.ScopeMatch("payments", "k-there", later),
-        "k-placed": placing.ScopeMatch("team", "k-placed", ScopeLink("revises", OTHER)),
+        "k-proposed": placing.ScopeMatch("team", "k-proposed", ScopeLink("revises", OTHER)),
     }
     return state
 
@@ -750,7 +755,7 @@ async def test_a_run_joins_each_standing_candidate_and_sends_every_set_once(
     report = _report(
         ("k-own", "written"),
         ("k-later", "written"),
-        ("k-placed", "restated"),
+        ("k-proposed", "proposal"),
         ("k-revised", "revised"),
     )
 
@@ -760,7 +765,7 @@ async def test_a_run_joins_each_standing_candidate_and_sends_every_set_once(
         ("payments", "k-there"),
         ("team", "k-own"),
     ]
-    assert sorted(sends.sets) == [("team", "k-later"), ("team", "k-placed"), ("team", "k-revised")]
+    assert sorted(sends.sets) == [("team", "k-later"), ("team", "k-revised")]
     assert report.refused == []
 
 
