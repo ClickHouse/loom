@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 from unittest.mock import Mock
 
 import pytest
+from loom.file_catalog import from_files
+from loom.file_intervals import interval_sites
 
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
+from tests.unit.test_sdk_file_validators import _SHA, _file
 
 _PATH = "lib/editions.py"
 _QUERY = "Which check in list_editions restricts support for Copper to versions 4.6 and 4.7?"
@@ -109,3 +113,203 @@ def test_an_architecture_code_keeps_its_digits_and_separators(code):
     abbreviated = "".join(c for c in code if c.isupper()).lower() + "32"
     _check(question=question, text=_SOURCE.replace("tin", target).replace("copper", abbreviated))
     _check((_PATH,), question=question, text=_SOURCE.replace("copper", target))
+
+
+_BAND = """\
+class Band:
+    def __init__(self, low=None, high=None, *, low_inclusive=True, high_inclusive=True):
+        self.low = low
+        self.high = high
+        self.low_inclusive = low_inclusive
+        self.high_inclusive = high_inclusive
+        self.label = "closed" if self.high_inclusive else "open"
+
+    def __call__(self, reading):
+        if self.low is not None and (
+            reading < self.low if self.low_inclusive else reading <= self.low
+        ):
+            raise ValueError(reading)
+        if self.high is not None and (
+            reading > self.high if self.high_inclusive else reading >= self.high
+        ):
+            note = self.label
+            raise ValueError(note)
+        return reading
+"""
+_BOUND = (
+    "Show me the comparison in Band that rules out a measurement "
+    "right on the upper boundary when high_inclusive is false."
+)
+_BOUNDS = "lib/limits.py"
+
+
+def _bound_catalog(text, rival, stale=""):
+    sources = {_BOUNDS: text, "lib/spare.py": rival or _BAND.replace("Band", "Spare")}
+    files = [_file(p, s) for p, s in sources.items()]
+    if stale:
+        row = next(d for d in files[0]["declarations"] if d["name"] == stale)
+        row["end_line"] -= 1
+    catalog = from_files(
+        "org",
+        "code-meter",
+        dict(files=files, total=2, truncated=False, as_of={"commit": _SHA, "status": "fresh"}),
+    )
+    assert catalog
+    return catalog, sources
+
+
+def _boundary(expected=(), *, query=_BOUND, text=_BAND, rival="", stale="", reads=None):
+    catalog, sources = _bound_catalog(text, rival, stale)
+    assert not catalog.shortlist(query, expected_commit=_SHA)
+    read = Mock(return_value=sources)
+    for client in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(read, expected_commit=_SHA),
+    ):
+        assert client
+        assert not client.shortlist(query, expected_commit="c" * 40)
+        assert client.shortlist(query, expected_commit=_SHA) == expected
+    if reads is not None:
+        assert bool(catalog.source_paths_for(query, expected_commit=_SHA)) == bool(reads)
+        assert read.call_count == reads
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _BOUND,
+        "With high_inclusive set to false, which comparison in Band rejects a value at the upper limit?",
+        "If low_inclusive is True, which guard in Band accepts a value at the lower limit?",
+        "Which check in Band rejects a reading at the lower bound if low_inclusive is False?",
+        "What comparison in Band allows a value equal to the upper limit with high_inclusive=True?",
+        "Please find the guard in Band that accepts a value on the lower boundary when low_inclusive is true.",
+    ],
+)
+def test_equality_at_either_end_depends_on_the_named_option(query):
+    _boundary((_BOUNDS,), query=query, reads=1)
+
+
+def test_an_exclusive_flag_reverses_the_two_arms_of_the_comparison():
+    text = (
+        _BAND.replace("Band", "LevelCheck")
+        .replace("high", "maximum")
+        .replace("maximum_inclusive", "maximum_exclusive")
+        .replace(
+            "reading > self.maximum if self.maximum_exclusive else reading >= self.maximum",
+            "reading >= self.maximum if self.maximum_exclusive else reading > self.maximum",
+        )
+    )
+    query = "Which condition in LevelCheck excludes a sample at the upper bound if maximum_exclusive is true?"
+    _boundary((_BOUNDS,), text=text, query=query, reads=1)
+    _boundary(text=text, query=query.replace("true", "false"), reads=0)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("rules out", "accepts"),
+        ("upper", "lower"),
+        ("rules out", "never rejects"),
+        ("a measurement", "nothing"),
+        ("a measurement", "a test"),
+        ("right on", "above"),
+        ("false.", "false and low_inclusive is true."),
+        ("Band", "Missing"),
+        ("high_inclusive", "other_inclusive"),
+        ("false.", "false. Where is it used?"),
+    ],
+)
+def test_inconsistent_bound_requests_do_not_read_the_checkout(old, new):
+    _boundary(query=_BOUND.replace(old, new), reads=0)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("self.high = high", "self.high = low"),
+        ("self.high_inclusive = high_inclusive", "self.high_inclusive = not high_inclusive"),
+        ("*, low_inclusive=True, high_inclusive=True", "*, low_inclusive=True"),
+        ("self.label =", "self.high_inclusive = False\n        self.label ="),
+        ("self.high is not None", "self.low is not None"),
+        ("if self.high_inclusive else reading", "if self.low_inclusive else reading"),
+        ("reading > self.high", "other > self.high"),
+        ("reading >= self.high", "other >= self.high"),
+        ("reading >= self.high", "reading >= self.low"),
+        ("reading >= self.high", "reading > self.high"),
+        ("reading > self.high", "reading >= self.high"),
+        ("reading >= self.high", "reading <= self.high"),
+        ("if self.high is not None", "reading = other\n        if self.high is not None"),
+        ("raise ValueError(note)", "return note"),
+        ("return reading", "return None"),
+        ("def __call__", "@decorate\n    def __call__"),
+        ("return reading", "return reading\n    __call__ = other"),
+        ("return reading", "return reading\nBand.__init__ = other"),
+        ("return reading", "return reading\nsetattr(Band, '__call__', other)"),
+        ("return reading", "return reading\n    def override(self): self.high = 0"),
+        ("return reading", "return reading\n    def __new__(cls): return object()"),
+        ("self.label =", "self.__class__ = other\n        self.label ="),
+        ("self.label =", "self.high_inclusive = (high_inclusive := False)\n        self.label ="),
+        ("note = self.label", "reading = 0"),
+    ],
+)
+def test_a_comparison_requires_unchanged_parameters_and_a_rejection(old, new):
+    assert old in _BAND
+    _boundary(text=_BAND.replace(old, new) + "\n# " + _BOUND + "\n")
+
+
+@pytest.mark.parametrize("stale", ["Band", "__init__", "__call__"])
+def test_the_class_and_both_methods_need_current_spans(stale):
+    _boundary(stale=stale)
+
+
+def test_ambiguous_owners_cannot_be_resolved_from_either_comparison():
+    _boundary(rival=_BAND, reads=0)
+    _boundary(
+        rival=_BAND.replace("Band", "Spare") + "    def high_inclusive(self): pass\n",
+        query=_BOUND.replace("Band", "WideBand"),
+        text=_BAND.replace("Band", "WideBand"),
+        reads=0,
+    )
+
+
+def test_validator_evidence_reuses_the_tree_and_skips_oversized_candidate_sets(monkeypatch):
+    catalog, sources = _bound_catalog(_BAND, "class Empty: pass\n")
+    crowded = "".join(_BAND.replace("Band", f"Band{i}") for i in range(33))
+    large, many = _bound_catalog(_BAND, crowded)
+    tree = ast.parse(_BAND)
+    monkeypatch.setattr(ast, "parse", lambda *_: pytest.fail("unexpected parse"))
+    assert set(interval_sites(catalog, sources, {_BOUNDS: tree}).values()) == {_BOUNDS}
+    assert not interval_sites(large, many, {})
+
+
+_PROPERTY = "property(lambda self: True, lambda self, flag: None)"
+_DERIVED = _BAND.replace("class Band:", "class Band(Base):")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _BAND + "Band.high_inclusive = " + _PROPERTY,
+        _BAND + "Band.high = " + _PROPERTY,
+        _BAND + "Band.__getattribute__ = other",
+        _BAND + "Band.__setattr__ = other",
+        "class Base:\n    high_inclusive = " + _PROPERTY + "\n" + _DERIVED,
+        "class Base:\n    def __getattribute__(self, key): return True\n" + _DERIVED,
+        "class Parent:\n    high = " + _PROPERTY + "\nclass Base(Parent): pass\n" + _DERIVED,
+        "class Base: pass\n" + _DERIVED + "Base.high_inclusive = " + _PROPERTY,
+        "from elsewhere import Base\n" + _DERIVED,
+        "from elsewhere import ABC\nclass Base(ABC): pass\n" + _DERIVED,
+    ],
+)
+def test_descriptors_and_custom_attribute_access_can_change_the_stored_bound(text):
+    _boundary(text=text, reads=1)
+
+
+def test_an_abstract_base_can_leave_the_bound_and_flag_unchanged():
+    text = """\
+from abc import ABC, abstractmethod
+class Base(ABC):
+    @abstractmethod
+    def __call__(self, reading): ...
+"""
+    _boundary((_BOUNDS,), text=text + _DERIVED, reads=1)

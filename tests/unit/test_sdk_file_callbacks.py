@@ -172,3 +172,111 @@ async def test_ordinary_function_cannot_use_a_snapshot_request_to_skip_the_owner
     assert not await _check(
         "export function flush(handlers) { if (handlers.activeHandlers && queue.enabled) return logRemovedCallback(handlers) }\n"
     )
+
+
+def _queued_reader(source, query, expected):
+    sources = {
+        _PATH: source,
+        "lib/types.ts": "export interface Queue {\n  readFrame(): number\n}\n",
+        "lib/notes.ts": "export const count = 0\n",
+    }
+
+    def decl(name, qualified, first, last, kind="function"):
+        return dict(
+            name=name,
+            qualified_name=qualified,
+            start_line=first,
+            end_line=last,
+            kind=kind,
+            tier="treesitter",
+        )
+
+    files = []
+    for path, code in sources.items():
+        length = len(code.splitlines())
+        row = dict(
+            path=path,
+            size_bytes=len(code.encode()),
+            indexed_commit=_REV,
+            loc=code.count("\n") + 1,
+            declarations=[],
+        )
+        if path == _PATH:
+            start = code.splitlines().index("  function readFrame(): number {") + 1
+            row["declarations"] = [decl("makeQueue", "lib.queue::makeQueue", 1, length)]
+            row["local_functions"] = dict(total=1, spans=[[0, "readFrame", start, start + 5]])
+        if path.endswith("types.ts"):
+            row["declarations"] = [
+                decl("Queue", "lib.types::Queue", 1, 3, "interface"),
+                decl("readFrame", "lib.types::Queue.readFrame", 2, 2),
+            ]
+        files.append(row)
+    listing = dict(
+        files=files, total=len(files), truncated=False, as_of=dict(status="fresh", commit=_REV)
+    )
+    catalog = from_files("org", "code-work", listing, include_links=True)
+    assert catalog
+    for view in (
+        catalog.with_sources(sources, expected_commit=_REV),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_REV),
+    ):
+        assert view
+        assert view.shortlist(query, expected_commit=_REV) == expected
+
+
+_ACTOR = (
+    "Point me to the guard in readFrame that lets a visitor read the stream buffer "
+    "but throws if a worker attempts the same direct read."
+)
+_GUARDED = (
+    _SOURCE.replace("handler", "visitor")
+    .replace(
+        "  function separate()",
+        """  let active = false
+  function readFrame(): number {
+    if (active) {
+      throw new Error("Cannot read the stream buffer in a worker")
+    }
+    return currentFrame
+  }
+  function separate()""",
+    )
+    .replace(
+        "    const frozen",
+        """    try {
+      active = true
+      runWorker()
+    } finally {
+      active = false
+    }
+    const frozen""",
+    )
+    .replace("return { register", "return { readFrame, register")
+)
+
+
+def test_the_invoked_callback_runs_after_clearing_the_guard():
+    _queued_reader(_GUARDED, _ACTOR, (_PATH,))
+    _queued_reader(_GUARDED.replace("runWorker()", "value = runWorker()"), _ACTOR, (_PATH,))
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("active = true", "other = true"),
+        ("runWorker()", "return runWorker()"),
+        ("runWorker()", "throw new Error()"),
+        ("runWorker()", "{ return runWorker() }"),
+        ("runWorker()", "runWorker(); return"),
+        ("runWorker()", "active = false"),
+        ("      active = false", "      other = false"),
+        ("      active = false", "      active = true"),
+        ("if (active)", "if (other)"),
+        ("visitor()", "later()"),
+        ("function flush()", "function flush(active)"),
+        ("const frozen", "active = true\n    const frozen"),
+    ],
+)
+def test_only_the_same_guard_reset_allows_the_callback(a, b):
+    assert a in _GUARDED
+    _queued_reader(_GUARDED.replace(a, b), _ACTOR, ())

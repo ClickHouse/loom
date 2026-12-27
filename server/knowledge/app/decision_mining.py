@@ -24,14 +24,19 @@ A document whose chunks are not searchable yet waits and is chosen again later; 
 machine-authored one is skipped; a chat document whose channel's members were not told
 that a model reads it waits for the notice. One whose decisions' label can be neither
 stored nor read yet waits with no try counted, and holds the source's later rows when the
-label is the one its namespace gives every document. The org's switch, a hold on the
-namespace's model calls and the namespace's share of its daily cost cap
-(`knowledge_source_sync_cap_share`) leave the rows waiting. A failed try is counted on
-the revision and given up after `failures.GIVE_UP_PASSES`; a document that ran out of a
-whole pass's read time is given up at once. A document with a failed try comes first at
-the next pass, waiting since or not, and its source first among its org's, so one that
-ran out of read time after a late start gets the most of that pass. Nothing runs before
-every live process runs `DECISION_MINING_MIGRATION`.
+label is the one its namespace gives every document. One that waits for every live build
+to keep the label is mined again only once each does, and a candidate's wait, which comes
+after the model calls, counts a try past `failures.GIVE_UP_PASSES` waits in a row for
+that label. Each decision is labelled from its document and the decisions its placement
+read (`decision_lineage_write.CandidateReads`), a derivation leg
+(`derivation_census.DERIVATION_LEGS`). The org's switch, a hold on the namespace's model
+calls and the namespace's share of its daily cost cap (`knowledge_source_sync_cap_share`)
+leave the rows waiting. A failed try is counted on the revision and given up after
+`failures.GIVE_UP_PASSES`; a document that ran out of a whole pass's read time is given
+up at once. A document with a failed try comes first at the next pass, waiting since or
+not, and its source first among its org's, so one that ran out of read time after a late
+start gets the most of that pass. Nothing runs before every live process runs
+`DECISION_MINING_MIGRATION`.
 
 Counts. Once it has mined, the process that scanned an org counts each of its mining
 sources' rows by state and keeps them in a state row of the source's namespace
@@ -80,6 +85,7 @@ from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.decision_mining import MiningRow
 from server.llm import customer
+from server.memory.app import decision_gates
 from server.observability import cost_accumulator, metrics
 from server.settings import settings
 from server.workers import leader, pass_context
@@ -922,6 +928,12 @@ async def _mine_row(
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, _HOLD_REASONS[hold]))
         return None
+    fleet_wait = (row.reason, row.revision) == (_ROLLOUT_WAIT, revision)
+    if fleet_wait and not await decision_gates.removals_ready():
+        # Its label would wait again: no model call before every live build keeps it.
+        result.waiting += 1
+        await _settle(org, row, _waited(row, revision, _ROLLOUT_WAIT))
+        return None
     if settings.llm_disabled():
         result.stop = "no_model"  # applied mid-pass: the rest waits with no try spent
         return _STOPPED
@@ -961,16 +973,6 @@ async def _record(
     if report.error and settings.llm_disabled():
         result.stop = "no_model"
         return _STOPPED
-    if report.label_wait:
-        # A wait, not a try: the label its decisions take can be neither stored nor read
-        # yet, or the document moved while it was read, so the run wrote nothing. One of
-        # the label its namespace gives every document holds the source's later rows too.
-        reason = f"label:{report.label_wait}"
-        if not report.label_wait_own:
-            return _Stop(reason)
-        result.waiting += 1
-        await _settle(org, row, _waited(row, revision, reason))
-        return None
     # A wait, not a try: what it wrote stays, and the row stays open.
     if report.write_stopped:
         if pass_context.stop_requested():
@@ -989,6 +991,8 @@ async def _record(
         result.given_up += 1
         gave_up = _at(row, revision, state="failed", reason="too_large_for_pass")
         await _settle(org, row, dataclasses.replace(gave_up, spent_usd=spent))
+    elif report.label_wait:
+        return await _label_waited(src, row, revision, report, spent, result)
     elif counts_as_try(report):
         log.warning(
             "%s: mining %s: %s",
@@ -1015,6 +1019,39 @@ async def _record(
 
 # Why a chat document waits for its channel's notice, by `slack.mining_hold`'s answer.
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
+# Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
+_ROLLOUT_WAIT = "label:rollout_incomplete"
+
+
+async def _label_waited(
+    src: KnowledgeSource,
+    row: MiningRow,
+    revision: str,
+    report: ExtractReport,
+    spent: float,
+    result: MiningPassResult,
+) -> _Stop | None:
+    """Settle a row whose run waits for a label that cannot be derived or kept yet
+    (`report.label_wait`): the document's own, or that of the decisions a candidate's
+    placement or link scopes' search found; what the run wrote stays. None to go on with
+    the source's next row, or a `_Stop` naming why its later rows wait with it: a document
+    with no label of its own waits with every document of its namespace. A wait counts no
+    try, but a candidate's comes after the run's model calls (`report.windows`), so past
+    `failures.GIVE_UP_PASSES` waits in a row for the same label at the revision it counts
+    one: a wait that does not clear stops paying for the document's reads every
+    `mining.wait_s`. A wait for another reason before it (its chunks, a notice, the fleet
+    mark) made no model call, so the count starts again."""
+    why = f"label:{report.label_wait}"
+    if not report.label_wait_own:
+        return _Stop(why)
+    counted = row if row.reason == why else dataclasses.replace(row, waits=0)
+    waited = _waited(counted, revision, why)
+    if report.windows and waited.waits > failures.GIVE_UP_PASSES:
+        await _failed(src, row, revision, why, spent, result)
+    else:
+        result.waiting += 1
+        await _settle(src.org, row, dataclasses.replace(waited, spent_usd=spent))
+    return None
 
 
 def counts_as_try(report: ExtractReport) -> bool:

@@ -789,9 +789,10 @@ flowchart LR
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
 fan-out would pay each round trip and fail when any failed. The response path keeps only
 what the caller's next read needs: the `memory` row, its `memory_embeddings` row, the
-same-key supersession and the audit receipt. A new key's `memory_embeddings` row follows the
-answer with its verdict ([a verdict reached after the
-answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+same-key supersession and the audit receipt. A write that answers before its verdict, a new
+key or under ClickHouse alone a key's next value, stores its `memory_embeddings` row after
+the answer, over a stub with no vector when it replaces a value
+([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
 namespace in the same process waits for the graph projection and for that verdict
 (`after_write.settle`). A derived table lags its source by seconds; the BM25 legs merge that

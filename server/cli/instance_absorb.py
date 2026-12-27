@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 import os
 import threading
 import uuid
@@ -177,10 +178,11 @@ async def alone(ch: Any = None) -> AsyncIterator[None]:
 
 def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
     """`work(stop)` as a worker runs a pass or an abandon: in a thread, holding
-    `ABSORB_LEASE` on this deployment's stores. However the wait ends, `stop` turns true and
-    the thread is waited for, so the lease is not let go while it still copies. A lease
-    store that does not answer refuses the run, and a lease lost ends it, each to be run
-    again, as a worker runs the transfer again."""
+    `ABSORB_LEASE` on this deployment's stores, then, once it ended, done or failed, still
+    holding it, `give_rows_back`. However the wait ends, `stop` turns true and the thread is
+    waited for, so the lease is not let go while it still copies. A lease store that does
+    not answer refuses the run, and a lease lost ends it, each to be run again, as a worker
+    runs the transfer again."""
     from server.cli._ch import run_control_connected, writes
     from server.core import leases
     from server.core.shielded import in_thread, stopped_at_exit
@@ -191,7 +193,12 @@ def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
             step = asyncio.ensure_future(in_thread(work, stop.is_set))
             async with stopped_at_exit(step, stop):
                 await asyncio.wait({step})
+            # A failed pass may have deleted an org's directory row too. A lost lease
+            # cancels the wait above, so this runs only while the lease is held.
+            try:
                 return step.result()
+            finally:
+                await give_rows_back(print)
 
     try:
         return run_control_connected(go, org_free=writes(why))
@@ -604,7 +611,8 @@ def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcom
     each): mark it abandoned, which every pass of it then refuses, delete its units, then
     what its passes copied here, as a pass deletes what it copied of an org the source let
     go (`_Landing._track_orgs`), then its record and mark and, last, its claim, which frees
-    its orgs' names here. Only the orgs its record names were copied: an org its claim
+    its orgs' names here; its callers then give the configured ones their directory row
+    back (`give_rows_back`). Only the orgs its record names were copied: an org its claim
     alone names was refused, or not yet checked, and rows of it here are another's.
     It reads this deployment's stores alone, so a source that is gone keeps no claim here.
     Refused once the absorb landed, and once its Postgres copy committed, from when its
@@ -1391,14 +1399,16 @@ class _Landing:
 
     def _track_orgs(self, done: Mapping[Any, Any], committed: bool, say: Say) -> None:
         """Claim the absorb's orgs (`ORGS_CLAIM`), check those new to its record again,
-        record them once checked (`ORGS_RECORD`), and delete what earlier passes copied of an
-        org the source no longer holds, which a pass of every org it holds left behind
-        otherwise: the org never landed here, so those rows, the objects they name in this
-        deployment's bucket and the state this deployment's workers derived from them are
-        the absorb's alone. The claim holds every org the record names, so it is written
-        before the record grows and after it shrinks. Once the Postgres copy committed, the
-        orgs are served here and any change of them refuses, an org taken on included,
-        before a unit copies a row of it."""
+        delete the directory row a start gave each here under the ClickHouse authority
+        (`consolidate_ch.drop_started`), record them (`ORGS_RECORD`), and delete what
+        earlier passes copied of an org the source no longer holds, which a pass of every
+        org it holds left behind otherwise: the org never landed here, so those rows, the
+        objects they name in this deployment's bucket and the state this deployment's
+        workers derived from them are the absorb's alone, and a configured one gets its
+        directory row back once the pass ends, done or failed (`give_rows_back`). The claim
+        holds every org the record names, so it is written before the record grows and after
+        it shrinks. Once the Postgres copy committed, the orgs are served here and any
+        change of them refuses, an org taken on included, before a unit copies its rows."""
         from server.cli import consolidate_ch as cc
         from server.core import object_store as objects
 
@@ -1421,6 +1431,13 @@ class _Landing:
                 else:
                     cc.forget_claim(dst, database, self.absorb_id)
                 raise
+            # A start writes the row under ClickHouse alone.
+            if self.side is None and (cleared := cc.drop_started(dst, database, new)):
+                say(
+                    f"  deleted the directory row a start gave {', '.join(cleared)} here: "
+                    "org.update and org.admin.add refuse them until the absorb lands them or "
+                    "lets them go"
+                )
             cc.record_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if not left:
             return
@@ -1748,6 +1765,30 @@ async def announce(orgs: list[str]) -> None:
             await pg_generations.notify(notices)
 
 
+async def give_rows_back(say: Say) -> None:
+    """Give each org this deployment's configuration names the directory row a start gives
+    it, where it has none and no absorb begun here brings it, by the server's start step
+    (`boot.configure_org_directory`), and say which. A pass or an abandon that applies runs
+    this under `ABSORB_LEASE` once it ended, done or failed, so no pass claims an org beside
+    it: a pass deletes that row of each org it claims (`consolidate_ch.drop_started`), and
+    the org is left with none once the absorb is abandoned, lets it go, or lands it from a
+    source that held no directory row of it."""
+    from server import boot
+    from server.core.errors import caller_text
+
+    try:
+        written = await boot.configure_org_directory()
+    except Exception as e:  # noqa: BLE001 — the pass or abandon is done; a start writes them
+        logging.getLogger(__name__).warning("configured orgs' directory rows not written: %s", e)
+        say(
+            "  the directory rows of configured orgs that have none were not written "
+            f"({caller_text(e)}): a server's next start or `loom org admin add` writes them"
+        )
+        return
+    if written:
+        say(f"  gave {', '.join(written)} the directory row a start gives a configured org")
+
+
 def _announce(orgs: list[str]) -> None:
     from server.cli._ch import run_connected
 
@@ -1963,10 +2004,12 @@ def _target_checks(
     dst: Any, database: str, sli: str | None, orgs: list[str], *, stuck: str = ""
 ) -> None:
     """Refuse orgs new to the absorb that this deployment's ClickHouse holds rows of, in
-    its database or in the SLI roll-up's beside it (`sli`): every pass, the first included,
-    deletes the orgs' rows in each unit it copies as its own copies. The refusal advises a
-    merge, or says `stuck`: a resumed pass under the Postgres authority, whose absorb still
-    brings the orgs, which a merge leaves held here (`_postgres_stuck`)."""
+    its database or in the SLI roll-up's beside it (`sli`), but the directory row a start
+    writes (`consolidate_ch.STARTED`), which the pass deletes once its claim names the org:
+    every pass, the first included, deletes the orgs' rows in each unit it copies as its own
+    copies. The refusal advises a merge, or says `stuck`: a resumed pass under the Postgres
+    authority, whose absorb still brings the orgs, which a merge leaves held here
+    (`_postgres_stuck`)."""
     from server.cli import consolidate_ch as cc
 
     if not orgs:
@@ -1985,7 +2028,7 @@ def _target_checks(
     rows = {
         (name if db == database else f"{db}.{name}"): by_org
         for db in filter(None, (database, sli))
-        for name, by_org in cc.held_rows(dst, db, orgs).items()
+        for name, by_org in cc.held_rows(dst, db, orgs, but_started=True).items()
     }
     if rows:
         named = sorted({org for by_org in rows.values() for org in by_org})
@@ -2202,11 +2245,12 @@ class _Fence:
         with auth on.
         An org left counts unless it is suspended there and held here, given by an earlier
         absorb: one suspended for another reason keeps its rows where they are served from,
-        and an active one in its directory with no namespace yet counts too; under the
-        Postgres authority the source has no directory, and every org it holds is absorbed.
-        A rerun after a crash between the target's record and this finishes it. A rerun
-        after the source was recorded `copied` judges the absorbed orgs as well, so one
-        reactivated there (once deleted here, one deployment serving each org) keeps it
+        and an active one in its directory with no namespace yet counts too, unless its row
+        is the one a start writes (`consolidate_ch.is_start_row`), which shows no use of it;
+        under the Postgres authority the source has no directory, and every org it holds is
+        absorbed. A rerun after a crash between the target's record and this finishes it. A
+        rerun after the source was recorded `copied` judges the absorbed orgs as well, so
+        one reactivated there (once deleted here, one deployment serving each org) keeps it
         serving, and fences it whole once no org is left, unless it was released since; a
         source this absorb fenced whole, or released since, stays as it is. Every deployment
         keys an absorb of a source alike. Another deployment's row under the key that reads
@@ -2246,7 +2290,9 @@ class _Fence:
         ):
             return
         states = _directory_states(src, database) if self.directory else {}
-        active = [o for o, row in states.items() if row["state"] == "active"]
+        active = [
+            o for o, row in states.items() if row["state"] == "active" and not cc.is_start_row(row)
+        ]
         judged = [
             o
             for o in dict.fromkeys([*self.held_there, *active])
