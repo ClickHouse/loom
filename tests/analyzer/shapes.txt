@@ -937,6 +937,7 @@
 21b0ebc0c776	SELECT toString(schema_id) AS schema_id, name, description, status, link_json FROM loom.memory_schemas FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND status =
 21b77464fb22	ALTER TABLE loom.session_term_freq DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 21bc489c9155	SELECT neighbor, if(min(side) = max(side), min(side), ?) AS role, sum(weight) AS co_occur FROM ( SELECT object AS neighbor, ? AS side, sum(co_occur) AS weight FROM loom.entity_triples WHERE org = {org
+21d9696f3706	SELECT agent, user_id, session_id, memory_key, ? AS leg_name, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.memory_ivf WHERE org = {org:String} AND namespace = {ns:String} AND em
 21d993db3cc0	SELECT hostName() AS replica, count() AS n FROM (WITH (SELECT any(CAST(embedding AS Array(Float32))) FROM loom.tracker_hnsw_staging WHERE org = {org:String} AND namespace = {ns:String} AND embedding_m
 21dbe65209d6	SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type, value, tags, version, agent, session_id, user_id, source_class, sensitivity, content_sha256, verified_by, verified_sha25
 21e0a44ba639	SELECT concat(?, c.session_id, ?, toString(c.chunk_index)) AS memory_key, c.namespace AS namespace, c.parent_memory_key AS parent_memory_key, c.label_set_id AS label_set_id, c.reach_removed AS reach_r
@@ -1738,7 +1739,6 @@
 3b2e37dce36a	SELECT count() AS n FROM loom.entity_summaries WHERE org = {org:String} AND user_id = {uid:String}
 3b47a7fec83f	SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cross_promote
 3b5892ff15f7	SELECT source_uri, groupUniqArray(doc_version) AS found FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND embedding_model = {em:String} A
-3b647427807d	SELECT agent, user_id, session_id, memory_key, toString(leg) AS leg_name, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.memory_ivf WHERE org = {org:String} AND namespace = {ns:St
 3b6db820d614	SELECT user_id AS name, count() AS n, count() OVER () AS total FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at IS NULL AND
 3b6fc61c9404	SELECT count() AS n, uniqExact(scope, item_key, version) AS keys, countIf((scope, item_key, version) NOT IN (SELECT ?, arrayStringConcat([hex(name)], ?), version FROM loom.categories FINAL WHERE org =
 3b78c8b2a04a	SELECT name, (renewed_at + toIntervalSecond(ttl_s)) < now64(?) AS stale FROM loom._migration_lock WHERE name IN {names:Array(String)} ORDER BY stale LIMIT ?

@@ -415,9 +415,7 @@ async def _indexed_keys(
     a move's renamed key left out, or None, its scan. The index holds the namespace's
     own servable rows and no label column, so a read under label removals the request
     does not hold, one beside a readable shadow and one of a type no unfiltered search
-    serves are scanned. A scan method asks nothing."""
-    if method not in memory_vector_leg.INDEXED_METHODS:
-        return None
+    serves are scanned; `peer_keys` answers None for a scan method."""
     if label.narrows or label_scope.read_names(label) != [params["ns"]]:
         return None
     if params["mt"] in excluded_from_unfiltered_search():

@@ -502,8 +502,10 @@ async def test_a_writes_conflict_read_on_an_indexed_scope_fits_its_cpu_budget(
 
     `LOOM_TEST_CONFLICT_ROWS` sets the scope's size; CI runs 2,000 rows. The CPU budget
     is asserted for a namespace-wide writer on `hnsw`, the method the budget at 250,000
-    rows is stated for: no statement of that read scans the scope, since the graph
-    read's cost follows its candidates. The other figures are printed:
+    rows is stated for: the graph read's cost follows its candidates, and no statement of
+    that read scans the scope but the read of the pinned rows past the candidates, which
+    reads the vectors of every granule that holds a pinned row and which this case's full
+    page leaves unsent. The other figures are printed:
     - On `ivf` the read ranks the codes of every value row of the probed clusters,
       which the scan threshold bounds. A copy below the threshold is read as one
       cluster and the check scans the scope, so this case sets the threshold to half

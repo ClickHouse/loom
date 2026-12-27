@@ -177,7 +177,7 @@ FACT_CANDIDATES: Final = _fact_candidates(_PROBED)
 # key's nearest row itself (`memory_vector_leg.peer_keys`). `leg` follows the probed
 # clusters in the sort key, so the read leaves the key rows' granules out.
 FACT_VALUES: Final = (
-    "SELECT agent, user_id, session_id, memory_key, toString(leg) AS leg_name, "
+    "SELECT agent, user_id, session_id, memory_key, 'value' AS leg_name, "
     "cosineDistance(embedding, {q:Array(Float32)}) AS distance "
     f"FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} AND set_id = 0"
     f"{_PROBED} AND leg = 'value' ORDER BY distance ASC LIMIT {{c:UInt32}}"

@@ -2090,12 +2090,21 @@ version's row until the build deletes it. The first
 `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` keys go to the check's first statement, which
 ranks their rows of `memory_embeddings` under `FINAL`, at full precision, so a key a
 dead version proposed is ranked by its live head or left out, and the keyed read of the
-memory rows receives at most as many ids. The keyed rank reads about one granule of
-`memory_embeddings` for each key. On `hnsw`, no statement of a namespace-wide write's
-read scans the scope: the graph read's cost follows its candidates, not the scope's
-rows. On `ivf`, the read ranks the codes of every value row of the probed clusters, at
-most the scan threshold's rows (`vector_method_threshold_memory`): fewer than the scan
-ranks, yet at the defaults 64 probes of about 10,000 rows each. A copy below the
+memory rows receives at most as many ids. The read weighs only the rows the index
+holds. A live memory the index does not hold yet takes no candidate place: one whose
+write could not read the org's index state, until a build's walk or audit copies its
+row, and one whose vector row still carries a status the index leaves out, until
+`loom reconcile-status` rewrites that row. Until then a near duplicate of such a memory
+is not merged, and a close pinned one refuses the write only when the read goes on to
+the pinned rows past the candidates. The keyed rank reads about one granule of
+`memory_embeddings` for each key. On `hnsw`, the graph read's cost follows its
+candidates, not the scope's rows, and no statement of a namespace-wide write's read
+scans the scope but the read of the pinned rows past the candidates: it reads the
+vectors of every granule that holds a pinned row, about a scan when the namespace's
+pinned rows spread over its granules. On `ivf`, the read ranks the codes of every value
+row of the probed clusters, at most the scan threshold's rows
+(`vector_method_threshold_memory`): fewer than the scan ranks, yet about 640,000 rows at
+the defaults (64 probes of about 10,000 rows). A copy below the
 threshold is read as one cluster, whose read would rank every value row of the scope's
 copy, so the check scans the scope instead. A write that names its user, or whose token reads
 one user or session, judges only its writer's rows, and its read is weighed as a
