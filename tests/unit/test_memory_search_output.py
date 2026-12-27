@@ -651,8 +651,8 @@ def decision_versions(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("size", [1, 2, 3])
-@pytest.mark.parametrize("path", ["direct", "weak", "chain", "oldest_first"])
+@pytest.mark.parametrize("size", [1, 2, 3, 4])
+@pytest.mark.parametrize("path", ["direct", "weak", "chain", "oldest_first", "split", "precision"])
 async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -667,11 +667,13 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         return []
 
     qualifies = path != "weak"
-    chain = path in ("chain", "oldest_first")
+    chain = path in ("chain", "oldest_first", "split", "precision")
     if chain:
         decision_versions["new"] = "first"
         world.heads["new"] = {"status": "superseded"}
-    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0 if qualifies else 0.6)
+    monkeypatch.setattr(
+        settings, "mcp_loom_search_precision_floor", 0.6 if path in ("weak", "precision") else -1.0
+    )
     monkeypatch.setattr(PageStore, "query_all", empty, raising=False)
     world.heads["old"] = {"status": "superseded"}
     first, new, old = world.hits_by_ns["ns"]
@@ -708,9 +710,29 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
             replace(oldest, rank_score=0.12, distance=0.88),
             replace(middle, rank_score=0.10, distance=0.90),
         ]
+    expected = ["first", "new", "old"]
+    if path in ("split", "precision"):
+        # The oldest result can earn the last slot before its successor.
+        current, previous, oldest = world.hits_by_ns["ns"]
+        decision_versions.update(middle="new", old="middle")
+        world.heads["middle"] = {"status": "superseded"}
+        world.hits_by_ns["ns"] = [
+            current,
+            replace(oldest, rank_score=0.20, distance=0.60 if path == "precision" else 0.80),
+            replace(
+                oldest,
+                memory_key="middle",
+                content_excerpt="The migration used a bridge.",
+                rank_score=0.15,
+                distance=0.85,
+                content_sha256="middle",
+            ),
+            replace(previous, rank_score=0.10, distance=0.90),
+        ]
+        expected = ["first", "new", "middle", "old"]
     page = ""
     found, shown = [], []
-    for _ in range(3):
+    for _ in range(len(expected)):
         plan = plan_of(
             SearchInput(
                 org="o",
@@ -731,12 +753,22 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         assert "_page_successors" not in out.model_dump()
         if page and "old" in _keys(out):
             assert bool(served.earlier) is qualifies
-        shown.extend(row["memory_key"] for row in payload["memory"]["results"])
+        rendered = [row["memory_key"] for row in payload["memory"]["results"]]
+        if path == "precision":
+            # Within a page an unflagged match can precede a flagged one.
+            assert sorted(rendered) == sorted(_keys(out))
+        shown.extend(rendered)
         if not out.next_page:
             break
         page = out.next_page
-    assert found == ["first", "new", "old"]
-    assert shown == (found if qualifies else ["first"])
+    if path == "precision" and size == 4:
+        assert sorted(found) == sorted(expected) and found[0] == "first"
+    else:
+        assert found == expected
+    if path == "precision":
+        assert shown[0] == "first" and sorted(shown) == sorted(expected)
+    else:
+        assert shown == (found if qualifies else ["first"])
 
 
 @pytest.mark.parametrize("first_size", [1, 2])
@@ -3189,6 +3221,40 @@ def _tier_reads_a(monkeypatch: pytest.MonkeyPatch, **writer: str) -> None:
         return [SimpleNamespace(memory_key="a", value="the whole of a", tags=[], **writer)]
 
     monkeypatch.setattr(store, "list_by_namespace", listed)
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("tier", ["recent_first", "anchor_first"])
+@pytest.mark.parametrize("paging", [True, False])
+async def test_a_held_tier_uses_the_addressed_namespace_for_the_key_limit(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tier: str, paging: bool
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", 1)
+    _hold(world, obsolete=(HERE,), spare=(HERE,), second=(HERE,), other=(HERE,), a=(HERE,))
+    obsolete, spare, second, other, a = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(h, status="active", content_excerpt="AccountSweep handles " + h.content_excerpt)
+        for h in (
+            obsolete,
+            spare,
+            replace(second, memory_key="a", identity=("a", "-", "s2"), session_id="s2"),
+            other,
+            replace(a, identity=("a", "-", "s1"), session_id="s1"),
+        )
+    ]
+    _tier_reads_a(monkeypatch, agent="a", user_id="-", session_id="s1")
+    world.heads["obsolete"] = {"version": 2, "content_sha256": "changed"}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query="AccountSweep",
+            top_k=2,
+            retrieval_budget="deep",
+            key_match_mode="always",
+            paging=paging,
+            **{tier: 1},
+        )
+    )
+    assert _keys(out) == ["a", "other"]
 
 
 async def test_a_tier_row_is_not_served_again_from_the_ranked_tail(

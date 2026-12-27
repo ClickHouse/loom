@@ -164,20 +164,12 @@ def page_expired_output() -> MemorySearchOutput:
     )
 
 
-def _history_tail(
-    input: MemorySearchInput, first_page: list[_MemorySearchHit], tail: list[_MemorySearchHit]
-) -> tuple[list[_MemorySearchHit], dict[str, list[int]]]:
-    """Keep a requested history behind its qualifying answers on later pages.
-    The parked scope rows already hold their keys and identities.
-    """
+def _history_answers(
+    input: MemorySearchInput, rows: Sequence[_MemorySearchHit], needed: set[tuple[str, str]]
+) -> set[int]:
     check = input._answer_candidate
-    if not input.include_superseded or check is None:
-        return tail, {}
-    if not any(h.superseded_by for h in tail):
-        return tail, {}
-    # A first-page decision can itself point to the answer that qualified it.
-    rows = (*first_page, *tail)
-    needed = {(h.namespace, h.superseded_by) for h in rows if h.superseded_by}
+    if check is None:
+        return set()
     answers: set[int] = set()
     for hit in rows:
         if not hit.superseded_by and (hit.namespace, hit.memory_key) not in needed:
@@ -187,6 +179,49 @@ def _history_tail(
         )
         if hit.governed or check(hit, 1.0 if hit.below_threshold else 0.0, named):
             answers.add(id(hit))
+    return answers
+
+
+def _defer_history(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
+    """The answer can have a higher floor than the memory search. A
+    predecessor that needs a later answer belongs on a later page too."""
+    input = ctx.input
+    if not (
+        input.include_superseded and input.paging and ctx.page_tail and input._answer_candidate
+    ):
+        return hits
+    needed = {(h.namespace, h.superseded_by) for h in hits if h.superseded_by}
+    if not needed:
+        return hits
+    answers = _history_answers(input, hits, needed)
+    kept = [h for h in hits if id(h) in answers]
+    kept.extend(replaced_facts(hits, kept))
+    staying = {id(h) for h in kept}
+    pending = [h for h in hits if h.superseded_by and id(h) not in staying]
+    if not pending:
+        return hits
+    deferred = replaced_facts(pending, [], ctx.page_tail)
+    if not deferred:
+        return hits
+    ctx.page_tail[:0] = deferred
+    moved = {id(h) for h in deferred}
+    return [h for h in hits if id(h) not in moved]
+
+
+def _history_tail(
+    input: MemorySearchInput, first_page: list[_MemorySearchHit], tail: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], dict[str, list[int]]]:
+    """Keep a requested history behind its qualifying answers on later pages.
+    The parked scope rows already hold their keys and identities.
+    """
+    if not input.include_superseded or input._answer_candidate is None:
+        return tail, {}
+    if not any(h.superseded_by for h in tail):
+        return tail, {}
+    # A first-page decision can itself point to the answer that qualified it.
+    rows = (*first_page, *tail)
+    needed = {(h.namespace, h.superseded_by) for h in rows if h.superseded_by}
+    answers = _history_answers(input, rows, needed)
     previous = [h for h in first_page if id(h) in answers]
     previous.extend(replaced_facts(first_page, previous))
     ordered = after_successors(tail, [h for h in tail if id(h) in answers], previous)
@@ -888,7 +923,8 @@ async def _select_served_hits(
         shown = {hit_row_key(h, input.namespace) for h in hits}
         ctx.page_tail = [h for h in ctx.page_tail if hit_row_key(h, input.namespace) not in shown]
     await flag_replaced(input, hits)
-    return hits, dropped, cut
+    page = _defer_history(ctx, hits)
+    return page, dropped or len(page) < len(hits), cut
 
 
 async def _shape_final_hits(

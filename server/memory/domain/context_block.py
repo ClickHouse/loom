@@ -413,20 +413,22 @@ def without_held_values(ranked: list[Any]) -> list[Any]:
     return [h for h in ranked if not is_replaced(h) or (hit_row(h), h.content_excerpt) not in held]
 
 
-def _key_group(hit: Any, settled_only: bool) -> tuple[str, str, bool, bool]:
+def _key_group(hit: Any, settled_only: bool, namespace: str = "") -> tuple[str, str, bool, bool]:
     return (
-        str(getattr(hit, "namespace", "") or ""),
+        hit_row_key(hit, namespace).namespace,
         str(getattr(hit, "memory_key", "") or ""),
         is_replaced(hit),
         settled_only and may_be_undecided(hit),
     )
 
 
-def _newest_rows(rows: list[Any], settled_only: bool) -> dict[tuple[str, str, bool, bool], Any]:
+def _newest_rows(
+    rows: list[Any], settled_only: bool, namespace: str = ""
+) -> dict[tuple[str, str, bool, bool], Any]:
     newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
     for hit in rows:
         date = hit_date_key(hit)
-        key = _key_group(hit, settled_only)
+        key = _key_group(hit, settled_only, namespace)
         if date and (key not in newest or date > newest[key][0]):
             newest[key] = (date, hit)
     return {key: hit for key, (_, hit) in newest.items()}
@@ -543,7 +545,7 @@ def next_rows(
     fixed = {id(hit) for hit in block}
     candidates = [hit for hit in ranked if id(hit) not in fixed and seen.isdisjoint(names(hit))]
     all_rows = [*block, *candidates]
-    newest = _newest_rows(all_rows, settled_only) if per_key_cap > 1 else {}
+    newest = _newest_rows(all_rows, settled_only, namespace) if per_key_cap > 1 else {}
     if speaker_quota:
         candidates = [h for h in apply_speaker_quota(all_rows, speaker_quota) if id(h) not in fixed]
     keys: Counter[tuple[str, str, bool, bool]] = Counter()
@@ -554,7 +556,7 @@ def next_rows(
         held = i < len(block)
         if not held and len(out) >= count:
             break
-        key = _key_group(hit, settled_only)
+        key = _key_group(hit, settled_only, namespace)
         if not held:
             if per_key_cap > 0 and keys[key] >= per_key_cap:
                 continue

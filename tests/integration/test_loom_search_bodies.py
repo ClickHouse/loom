@@ -321,7 +321,7 @@ async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
 
 @pytest.mark.parametrize("transport", ["http", "coding"])
 @pytest.mark.parametrize("bodies", ["none", "full"])
-@pytest.mark.parametrize("history_order", ["direct", "recent", "earliest"])
+@pytest.mark.parametrize("history_order", ["direct", "recent", "earliest", "split"])
 async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
     control_plane_url: str,
     mint_test_token: Callable[..., str],
@@ -355,9 +355,17 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
         # “account” can rank the oldest above its immediate successor.
         remote = ("An older database choice", "Brambledock")
         closer = ("Choose the account ledger", "Use the accounting store.")
-        oldest, middle = (closer, remote) if history_order == "earliest" else (remote, closer)
+        split = history_order == "split"
+        oldest, previous = (
+            (closer, remote) if history_order == "earliest" or split else (remote, closer)
+        )
         earliest = await record(*oldest)
-        old = await record(*middle, supersedes=[earliest]) if chain else earliest
+        prior = (
+            await record("Choose a ledger", "Use the store.", supersedes=[earliest])
+            if split
+            else earliest
+        )
+        old = await record(*previous, supersedes=[prior]) if chain else earliest
         new = await record(query, "Use AccountSweep to store ledger entries.", supersedes=[old])
 
     async with _client(control_plane_url, reader) as c:
@@ -372,15 +380,17 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
             return dict(answer["memory"])
 
         expected = [new, old, earliest] if chain else [new, old]
+        if split:
+            expected.insert(2, prior)
 
         async def history() -> dict[str, Any] | None:
-            result = await search({**args, "top_k": 3, "include_superseded": True})
+            result = await search({**args, "top_k": len(expected), "include_superseded": True})
             return result if len(result["results"]) == len(expected) else None
 
         together = await eventually(history, description="the current and superseded decisions")
         assert together["results"][0]["memory_key"] == new
         assert {h["memory_key"] for h in together["results"]} == set(expected)
-        if history_order != "earliest":
+        if history_order in ("direct", "recent"):
             assert [h["memory_key"] for h in together["results"]] == expected
         current = await search({**args, "top_k": 3})
         assert [h["memory_key"] for h in current["results"]] == [new]
@@ -395,10 +405,11 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
                 page = await search(follow)
                 hits.extend(page["results"])
             assert not page.get("cut")
-            assert len(hits) == len(expected) and hits[0]["memory_key"] == new
+            seen = [h["memory_key"] for h in hits]
+            assert len(hits) == len(expected) and seen[0] == new, (size, seen, expected)
             by_key = {h["memory_key"]: h for h in hits}
             assert by_key.keys() == set(expected)
-            if history_order != "earliest":
+            if history_order in ("direct", "recent"):
                 assert list(by_key) == expected
             for hit in hits:
                 assert bool(hit.get("content_excerpt")) == (bodies == "full")
