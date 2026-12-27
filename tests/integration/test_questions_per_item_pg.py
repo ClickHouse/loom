@@ -1,5 +1,5 @@
 """The question statements' line rule under the Postgres authority, on a database of the
-test's own (LOOM_PG_DSN; server/tasks/store/pg_tasks.py, migration 181_question_readers.sql):
+test's own (LOOM_PG_DSN; server/tasks/store/pg_tasks.py, migration 182_question_readers.sql):
 a kept question, which names its readers, is listed and counted by no caller its readers
 leave out; a labelled one is left out by a refused set or `every`; a namespace count binds
 the refused sets and answers one row per group; a run's count groups by the labelled

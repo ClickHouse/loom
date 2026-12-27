@@ -192,7 +192,7 @@ class TaskRow(TypedDict, total=False):
     # and the one identity that reads their text, '' for every reader its items admit.
     item_set_id: int
     kept_person: str
-    # A question's readers (migration 467): when set, the only identities served the row
+    # A question's readers (migration 468): when set, the only identities served the row
     # at all, the question's person and its poster (`per_item.identities`).
     readers: list[str]
     # A question's asking run and person, computed by ClickHouse from the brief: read

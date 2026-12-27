@@ -36,7 +36,7 @@ from tests.unit import test_task_claims_model, test_task_stamp_model
 MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/075_tasks.sql"
 QUESTIONS = MIGRATION.with_name("089_task_questions.sql")
 LINE = MIGRATION.with_name("179_task_per_item.sql")
-READERS = MIGRATION.with_name("181_question_readers.sql")
+READERS = MIGRATION.with_name("182_question_readers.sql")
 ORG = "acme"
 NOW = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
