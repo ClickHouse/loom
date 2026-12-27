@@ -58,10 +58,11 @@ one, after its kind and class, which hold none.
   of any other scope serves at once: no build checks it;
 - the memory scope `chunks` has no `method` row: it is configured with
   `classes.chunks_method` of the two memory scopes, from the source of the one that
-  names it (`private` on a tie). Its `hnsw` is the chunk graph's, built while either
-  scope's method row, or the namespace's it falls back to, says `hnsw`, and its `ivf`
-  the chunk copy's (`loom.memory_chunk_ivf`), built while neither says `hnsw` and one
-  says `ivf`; each is read by its own `build` row (`build/memory/chunks`), its `ivf`
+  names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
+  as its scan while the other's builds. Its `hnsw` is the chunk graph's, built while
+  either scope's method row, or the namespace's it falls back to, says `hnsw`, and its
+  `ivf` the chunk copy's (`loom.memory_chunk_ivf`), built while neither says `hnsw` and
+  one says `ivf`; each is read by its own `build` row (`build/memory/chunks`), its `ivf`
   by its own `generation` row too. Any other method is served as its table's scan
   (`scan_method`), which the chunk leg reads whatever the method.
 
@@ -489,15 +490,22 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     own `build` row says `ready`, or while that build keeps the graph it replaces
     serving; the clusters once that row is the `ivf` build's own and `ready` under the
     reset the chunk index reads (`state.SlotValues.clustered`), at the generation its
-    own `generation` row names; the scan of its table until then. An `hnsw` or `ivf`
-    that is each scope's class default builds nothing and reads as theirs
+    own `generation` row names; the scan of its table until then. A scope whose `hnsw`
+    or `ivf` is the class default builds nothing: while the other scope's asks for a
+    build it ranks as its scan, so the chunks scope serves what the chunk build builds,
+    and while neither asks for one the chunks scope reads as theirs
     (`default_not_built`). Any other method is served as that scan, which the chunk leg
     reads whatever the method: `method_not_served` names a configured method it does not
     read. An unread state serves the scan. `values` are the chunk index's state's, which
     reads its own `build` row's graph (`state.SlotValues.serving_graphs`)."""
-    private, shared = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
-    configured = chunks_method(private.configured, shared.configured)
-    picked = private if private.configured == configured else shared
+    scopes = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
+    private, shared = scopes
+    # The chunk build follows the scopes' rows alone (`domain.follows_method`): while one
+    # asks for a build, a scope whose `hnsw` or `ivf` asks for none ranks as its scan.
+    asking = any(m.configured in ("hnsw", "ivf") and _asked(m) for m in scopes)
+    ranked = [class_scan("memory") if asking and not _asked(m) else m.configured for m in scopes]
+    configured = chunks_method(*ranked)
+    picked = private if ranked[0] == configured else shared
     serving: Method = scan_method(_CHUNKS_TABLE)
     if configured == "codes_first" and serving == "exact":
         configured = "exact"
@@ -508,9 +516,7 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     generation = 0
     if values is None:
         reason = "state_unread"
-    elif configured in ("hnsw", "ivf") and not any(
-        m.configured == configured and _asked(m) for m in (private, shared)
-    ):
+    elif configured in ("hnsw", "ivf") and not asking:
         # Each scope's method is the class default, which no build reads: nor does the
         # chunk build, which follows their rows.
         phase, reason = picked.phase, picked.reason
@@ -982,8 +988,10 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     cls, scope = change.cls, change.scope
     method_slot = slot("method", cls, scope)
     # A memory scope's `ivf` queues the namespace's one copy build, whose row is the
-    # namespace-wide one (`build_scope`); any other set queues the scope's own row.
-    copy = spec.builds_scope(cls, scope) and change.method == vi.IVF
+    # namespace-wide one (`build_scope`); any other set queues the scope's own row, a
+    # clear to a class default `ivf` included: no build reads `default` as `ivf`, so the
+    # pass turns that row off and the other scope's copy build goes on.
+    copy = spec.builds_scope(cls, scope) and change.value == vi.IVF
     build_slot = slot("build", cls, "" if copy else scope)
     if change.builds:
         body: Mapping[str, Any] = {"method": change.method, "serving": change.current.serving}

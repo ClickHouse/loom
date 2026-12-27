@@ -22,14 +22,14 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 - 503 `rollout_incomplete` until every server reads the method slots, for a write, and
   for one that queues a graph or sets a memory scope until every server runs its
   index's migration (`IndexSpec.migration`): a memory graph holds key rows and is a
-  scope's, and a server below it reads no scope's own row. Memory's `ivf` waits for the
-  migration of its coded copies too (`vector_copy.MEMORY_COPY_MIGRATION`), which a
-  process below it does not write. A cleared override that queues the class default's
-  graph, or keeps the one an `hnsw` override asked for, and a set of another method over
-  the class default's graph, also wait for that graph's gate
-  (`vi.DEFAULT_GRAPH_MIGRATION`, `methods.Switch.default_graph_gated`): a server below
-  it reads a graph with no override as none, copies no index row into it and turns it
-  off.
+  scope's, and a server below it reads no scope's own row. That migration is at or above
+  the one from which every server writes memory's coded copies
+  (`vector_copy.MEMORY_COPY_MIGRATION`), so memory's `ivf` waits for no other. A cleared
+  override that queues the class default's graph, or keeps the one an `hnsw` override
+  asked for, and a set of another method over the class default's graph, also wait for
+  that graph's gate (`vi.DEFAULT_GRAPH_MIGRATION`, `methods.Switch.default_graph_gated`):
+  a server below it reads a graph with no override as none, copies no index row into it
+  and turns it off.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
@@ -167,7 +167,6 @@ from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
-from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
 from server.observability import degradations
 from server.operations.base import Role
@@ -1023,7 +1022,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     if not input.dry_run:
         # A set that queues a build waits for the index's migration too, as the build
         # does: a memory graph holds key rows, which a process below it does not write,
-        # and is a scope's, which a process below it builds as the namespace's. So does
+        # and is a scope's, which a process below it builds as the namespace's; it is at
+        # or above the migration of memory's coded copies, which `ivf` reads. So does
         # every set of a scope built apart: such a process builds and drops the
         # namespace's graph by the namespace-wide `method` row alone, and would keep
         # serving the graph of a scope set to a scan. One that leaves a graph with no
@@ -1033,10 +1033,6 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         needed = methods.METHOD_SLOTS_MIGRATION
         if change.asks_index or spec.builds_scope(cls, scope):
             needed = max(needed, spec.migration)
-            if cls == "memory" and change.value == vi.IVF:
-                # Memory's clusters are of its coded copies, which a process below their
-                # migration does not write.
-                needed = max(needed, MEMORY_COPY_MIGRATION)
         if change.default_graph_gated:
             needed = max(needed, vi.DEFAULT_GRAPH_MIGRATION)
         await machines.require_fleet(get_client(), needed)

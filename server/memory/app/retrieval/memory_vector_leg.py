@@ -164,9 +164,6 @@ _PLACEHOLDER: Final = re.compile(r"\{(\w+):")
 # A count's key: (org, namespace, scope, model, digest of its terms and the values they
 # name).
 _CountKey = tuple[str, str, str, str, str]
-# The memory scope the chunk index's slots and this process's caches name it by
-# (`IndexSpec.own_slots`): its counts and skips are apart from the memory scopes'.
-CHUNK_SCOPE: Final = CHUNKS_SCOPE
 # What this process's caches name a scope's coded copy by, apart from its graph's.
 IVF_SCOPE: Final = "ivf:"
 
@@ -643,7 +640,7 @@ async def _counted(
     values, and sent once at a time for them. None when it passed its time limit, which
     is kept as an answer is, so a scope too large to count costs one count a period.
     Raises `CountFailed` on any other failure, which is kept for no later search. The
-    scope is the request's, or `scope` (`CHUNK_SCOPE`)."""
+    scope is the request's, or `scope` (`CHUNKS_SCOPE`)."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
@@ -765,7 +762,7 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
     the namespace's memory scopes (`IndexSpec.follows`). An unreadable state serves the
     scan."""
     state = await methods.method_for(
-        q.org, q.namespace, "memory", CHUNK_SCOPE, spec=MEMORY_CHUNK_INDEX
+        q.org, q.namespace, "memory", CHUNKS_SCOPE, spec=MEMORY_CHUNK_INDEX
     )
     if budget.switched_off() or state.serving not in _INDEXED or _scans_chunks(q):
         return _CHUNK_SCAN
@@ -779,7 +776,7 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
         return _CHUNK_SCAN
     if verified.refusal(*unit, model=q.embedding_model, width=len(q.query_vec)):
         return _CHUNK_SCAN
-    if (q.org, q.namespace, CHUNK_SCOPE) in _skips:
+    if (q.org, q.namespace, CHUNKS_SCOPE) in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
     count = await _chunk_narrowed_count(
         q,
@@ -787,7 +784,7 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
         ch,
         rows=chunk_repo.index_rows_count,
         kept=chunk_repo.kept_count,
-        scope=CHUNK_SCOPE,
+        scope=CHUNKS_SCOPE,
         span="ch.query.memory_chunk_vector_counts",
     )
     if count is None:
@@ -891,7 +888,7 @@ async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
             log_value(q.org),
             error_summary(e),
         )
-        _skips.put((q.org, q.namespace, CHUNK_SCOPE), True)
+        _skips.put((q.org, q.namespace, CHUNKS_SCOPE), True)
         return _noted_scan(q, vi.SKIP_FAILED)
     chunks = tuple(
         (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), float(r["distance"]))
@@ -908,7 +905,7 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
     below the copies' migration is live the scan serves, noted `unverified`."""
     if not await instances.fleet_at_cached(MEMORY_COPY_MIGRATION):
         return _noted_scan(q, vi.SKIP_UNVERIFIED)
-    skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{CHUNK_SCOPE}")
+    skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{CHUNKS_SCOPE}")
     if skip_key in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
     count = await _chunk_narrowed_count(
@@ -917,13 +914,13 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
         ch,
         rows=copy_repo.chunk_rows,
         kept=copy_repo.chunk_kept,
-        scope=f"{IVF_SCOPE}{CHUNK_SCOPE}",
+        scope=f"{IVF_SCOPE}{CHUNKS_SCOPE}",
         span="ch.query.memory_chunk_ivf_counts",
     )
     if count is None:
         return _CHUNK_SCAN
     try:
-        cids, multiplier, _clamped = await _probes(MEMORY_CHUNK_INDEX, q, CHUNK_SCOPE)
+        cids, multiplier, _clamped = await _probes(MEMORY_CHUNK_INDEX, q, CHUNKS_SCOPE)
         rows = await _spanned(
             "ch.query.memory_chunk_ivf",
             copy_repo.candidates(

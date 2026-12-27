@@ -697,11 +697,12 @@ async def pass_flights(
     refused: list[str] | None,
 ) -> budget.Flights:
     """The builds in flight of the orgs that take work: those the build rows of every
-    index hold (`states`, the plane's, and `others`), and the `ivf` builds of a plane
-    whose scopes build apart, which its units' states do not hold
-    (`state.clustered_states`)."""
-    clustered = await index_state.clustered_states(plane.spec, states)
-    every = {**others, plane.spec: [*states, *clustered]}
+    index hold (`states`, the plane's, and `others`), and what the budget weighs beside
+    the plane's units (`state.budget_extras`): the whole builds of a process below the
+    scopes' migration while one is live, else the `ivf` builds of a plane whose scopes
+    build apart, which its units' states do not hold."""
+    extras = await index_state.budget_extras(plane.spec, states)
+    every = {**others, plane.spec: [*states, *extras]}
     return budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )

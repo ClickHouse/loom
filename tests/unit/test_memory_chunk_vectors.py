@@ -36,6 +36,7 @@ from server.core import label_scope
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.erasure.app import saga_steps
 from server.memory.app import vector_index_build
 from server.memory.app.retrieval import chunks
@@ -107,7 +108,7 @@ def test_the_chunk_scope_serving_hnsw_names_the_chunk_graph_table() -> None:
     values = index_state.SlotValues(
         {(NS, vi.METHOD): vi.HNSW, (NS, vi.BUILD): vi.READY, (NS, CHUNK_BUILD): vi.READY}
     )
-    chunk = methods.method_from(values, NS, "memory", leg.CHUNK_SCOPE)
+    chunk = methods.method_from(values, NS, "memory", CHUNKS_SCOPE)
     assert (chunk.serving, chunk.table) == (vi.HNSW, MEMORY_CHUNK_INDEX.index_table)
     assert methods.method_from(values, NS, "memory").table == MEMORY_INDEX.index_table
 

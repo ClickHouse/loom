@@ -3,10 +3,11 @@ which namespaces a pass takes, the hourly audit's walk, and the deletes of dead 
 
 A defect these fail on: a namespace set to `ivf` whose build never begins, because the
 `queued` row `knowledge.vector_search_set` writes names what serves now and reads as a
-move; an audit that walks the base table from its start each pass, so on a namespace
-larger than a pass it never ends, never deletes a dead row and is never stamped done; a
-dead-row delete issued again for keys an earlier unapplied delete named; and a fill
-whose dead-row delete is not applied before the training that follows it.
+move; a clear of a scope that queues the namespace-wide row over the other scope's
+ready build; an audit that walks the base table from its start each pass, so on a
+namespace larger than a pass it never ends, never deletes a dead row and is never
+stamped done; a dead-row delete issued again for keys an earlier unapplied delete named;
+and a fill whose dead-row delete is not applied before the training that follows it.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from server.core.vectors.index import state as index_state
 from server.memory.app import vector_ivf_build as ivf_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import vector_copy as store
+from server.settings import settings
 
 ORG, NS, MODEL = "acme", "team", "m"
 HOUR_MS = vi.AUDIT_SECONDS * 1000
@@ -96,6 +98,47 @@ async def test_a_namespace_set_to_ivf_takes_its_build_from_the_queued_row(
 
     assert await ivf_build.run_once(ivf_build.FACTS, after) == {"ivf.clustering": 1}
     assert turned == [(NS, ivf_build.FACTS)]
+
+
+async def test_a_cleared_scope_leaves_the_other_scopes_ready_ivf_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clear of a memory scope while the class default is `ivf` queues the scope's own
+    `build` row, which the pass turns off: no build reads the word `default` as `ivf`.
+    The namespace-wide row of the other scope's `ivf` build stays `ready`, so its
+    clusters keep serving and its copy build does not begin again."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", vi.IVF)
+    wide = (NS, vi.BUILD)
+    values = index_state.SlotValues(
+        {
+            (NS, methods.slot("method", "memory", "private")): vi.IVF,
+            (NS, methods.slot("method", "memory", "shared")): vi.HNSW,
+            wide: vi.READY,
+            (NS, methods.slot("build", "memory", "shared")): vi.READY,
+        },
+        clustered=[wide],
+    )
+    written: dict[str, str] = {}
+
+    async def fresh_slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return values
+
+    async def write_build(spec: Any, org: str, ns: str, value: str, **_: Any) -> None:
+        written[vi.BUILD] = value
+
+    async def write_slot(spec: Any, org: str, ns: str, slot: str, value: str, **_: Any) -> None:
+        written[slot] = value
+
+    monkeypatch.setattr(index_state, "fresh_slot_values", fresh_slot_values)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(index_state, "write_slot", write_slot)
+    assert methods.method_from(values, NS, "memory", "private").serving == vi.IVF
+    change = await methods.plan(ORG, NS, "memory", "shared", "ivf", clear=True, spec=MEMORY_INDEX)
+    assert await methods.switch(ORG, NS, change, spec=MEMORY_INDEX, actor="admin")
+    assert written == {
+        methods.slot("build", "memory", "shared"): vi.QUEUED,
+        methods.slot("method", "memory", "shared"): vi.DEFAULT,
+    }
 
 
 class _World:

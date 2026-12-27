@@ -13,7 +13,8 @@ failed for the index cache read as failed rather than held; an unreadable state 
 serves anything but the scan; a scope that ignores the namespace-wide row; a memory
 scope that reads the other scope's row, or a build row other than its own; a chunks
 scope that follows one memory scope alone, serves its graph before the chunk graph's
-own build is ready, or serves a method other than that graph or its table's scan; a
+own build is ready, serves a method other than that graph or its table's scan, or
+ranks a scope's class default that builds nothing above the other scope's build; a
 class default setting that admits a method the build cannot serve, or one read
 once and kept; and a migration constant that names no file.
 """
@@ -977,6 +978,53 @@ async def test_a_chunk_graph_kept_by_its_build_serves(rows: dict[tuple[str, str]
         "hnsw",
         "hnsw",
         "building",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("default", "private", "shared"),
+    [
+        ("hnsw", vi.IVF, ""),
+        ("hnsw", "", vi.IVF),
+        ("ivf", vi.HNSW, ""),
+        ("ivf", "exact", vi.HNSW),
+        ("hnsw", vi.HNSW, vi.IVF),
+        ("codes_first", vi.IVF, ""),
+    ],
+    ids=[
+        "default-hnsw-private-ivf",
+        "default-hnsw-shared-ivf",
+        "default-ivf-private-hnsw",
+        "default-ivf-exact-hnsw",
+        "hnsw-and-ivf",
+        "default-scan-private-ivf",
+    ],
+)
+def test_the_chunks_scope_serves_what_the_chunk_build_builds(
+    monkeypatch: pytest.MonkeyPatch, default: str, private: str, shared: str
+) -> None:
+    """The chunk build follows the memory scopes' rows alone (`domain.follows_method`),
+    so a scope whose `hnsw` or `ivf` is the class default, with no row, builds nothing
+    and the chunks scope ranks it as its scan: it is configured with what the chunk
+    build builds, from the source of the scope that names it, and serves that build once
+    it is ready."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", default)
+    rows = {
+        (NS, methods.slot("method", "memory", scope)): value
+        for scope, value in (("private", private), ("shared", shared))
+        if value
+    }
+    built = vi.follows_method([private, shared])
+    assert built in (vi.HNSW, vi.IVF)
+    chunk_build = (NS, methods.slot("build", "memory", "chunks"))
+    rows[chunk_build] = vi.READY
+    values = state.SlotValues(rows, clustered=[chunk_build] if built == vi.IVF else [])
+    found = methods.method_from(values, NS, "memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        built,
+        built,
+        "override",
         None,
     )
 

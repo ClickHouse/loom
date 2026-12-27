@@ -8,15 +8,15 @@ A defect these fail on: a scope that serves or copies by the namespace-wide `bui
 once no process that builds namespaces whole is live, or leaves that process's graph
 without a write's rows while one is, a scope with no row of its own that does not
 follow the namespace's, a reset of one scope that rebuilds the other or the chunk graph,
-a fill wait or a
-graph sum that misses a scope's build, a graph sum that reads the build's ages or the
-whole builds while none is live, a budget that leaves out that process's graphs and
-builds while one is live or counts them once none is, a build statement that reads or
-drops the other scope's partitions, a store for a scope no unit builds, a spec built
-per scope whose state is Postgres's, a pass that turns a unit off or sweeps while such
-a process is live, a namespace-wide `build` row kept once none is, a scope's slot named
-apart from the methods' name of it, and a purge request left unwritten for a namespace
-whose only `method` row is a scope's.
+a fill wait or a graph sum that misses a scope's build, a scope's drop that waits for
+the fills of the namespace's `ivf` build, a graph sum that reads the build's ages or the
+whole builds while none is live, a budget or a pass's builds in flight that leave out
+that process's graphs and builds while one is live or count them once none is, a build
+statement that reads or drops the other scope's partitions, a store for a scope no unit
+builds, a spec built per scope whose state is Postgres's, a pass that turns a unit off
+or sweeps while such a process is live, a namespace-wide `build` row kept once none is,
+a scope's slot named apart from the methods' name of it, and a purge request left
+unwritten for a namespace whose only `method` row is a scope's.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 
-from server.core import instances
+from server.core import instances, org_registry
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
@@ -273,6 +273,29 @@ def test_a_scopes_graph_and_fill_are_read_as_its_own(tmp_path: Path) -> None:
     # A whole-namespace build below the gate fills every scope's partitions.
     ch.put("n", vi.BUILD, vi.BUILDING, filling)
     assert 0 < wait(PRIVATE) <= vi.FILL_TIME_LIMIT_SECONDS - 10
+
+
+@needs_clickhouse
+def test_a_scopes_drop_waits_for_no_fill_of_the_namespaces_ivf_build(tmp_path: Path) -> None:
+    """The namespace-wide `build` row of the `ivf` build (`detail.method`) stamps a fill
+    start before every batch, whose rows are copy rows, never a scope's partitions: a
+    scope's drop or turn-off waits for none of them (`unit_fill_wait_sql`), while an
+    erasure's drop of the namespace, or its read of the org's whole index, does."""
+    ch = _Local(tmp_path)
+    ch.put("n", _slot(vi.METHOD, PRIVATE), vi.IVF)
+    ch.put("n", _slot(vi.METHOD, SHARED), vi.HNSW)
+    started = ch.run(_FILL_STARTED, ago=10)[0]["t"]
+
+    def wait(statement: str, **params: Any) -> float:
+        (row,) = ch.run(statement, org="o", **params)
+        return int(row["wait_ms"] or 0) / 1000
+
+    for value in (vi.QUEUED, vi.CLUSTERING):
+        ch.put("n", vi.BUILD, value, json.dumps({"method": vi.IVF, vi.FILL_STARTED_AT: started}))
+        for scope in (PRIVATE, SHARED):
+            assert wait(index_state.unit_fill_wait_sql(MEMORY_INDEX, scope), ns=["n"]) == 0.0
+        assert 0 < wait(S.fill_wait, ns=["n"]) <= vi.FILL_TIME_LIMIT_SECONDS - 10
+        assert 0 < wait(S.fill_wait_org) <= vi.FILL_TIME_LIMIT_SECONDS - 10
 
 
 async def test_a_scopes_drop_waits_for_its_own_fill_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -644,6 +667,36 @@ async def test_the_budget_counts_a_whole_namespace_build_while_it_may_be_live(
     else:
         assert units == [("n", PRIVATE, "")]
         assert asked == [S.build_states]
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["whole-live", "fleet-at-scopes"])
+async def test_a_pass_counts_a_whole_namespace_build_in_flight_while_it_may_be_live(
+    monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    """A pass's builds in flight (`build.pass_flights`) hold what the budget weighs beside
+    the memory index's units (`state.budget_extras`): while a process that builds
+    namespaces whole is live, its build in flight holds a slot, which an `ivf` build of
+    this one then waits for; once none is, the namespace's `ivf` build in flight holds
+    one."""
+    unit = vi.index_state({"org": "o", "namespace": "n", "scope": PRIVATE, "method": vi.IVF})
+    whole = vi.index_state({"org": "w", "namespace": "n", "method": vi.HNSW, "build": vi.BUILDING})
+    copy = vi.index_state({"org": "o", "namespace": "n", "method": vi.IVF, "build": vi.CLUSTERING})
+
+    async def whole_builds_live(spec: IndexSpec) -> bool:
+        return live
+
+    async def whole_build_states(spec: IndexSpec, **_: Any) -> list[vi.IndexState]:
+        return [whole]
+
+    async def copy_states(spec: IndexSpec, **_: Any) -> list[vi.IndexState]:
+        return [copy]
+
+    monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
+    monkeypatch.setattr(index_state, "whole_build_states", whole_build_states)
+    monkeypatch.setattr(index_state, "copy_states", copy_states)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    flights = await engine.pass_flights(memory_build.MEMORY, [unit], {}, [])
+    assert dict(flights.by_org) == ({"w": 1} if live else {"o": 1})
 
 
 def test_the_graph_sums_read_the_method_and_build_rows_alone() -> None:

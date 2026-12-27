@@ -2078,7 +2078,9 @@ build deletes it, and is never served: the fact statement ranks the key's live h
 read that fails names the scan `failed` for 30 seconds, and while a process below the
 copies' migration is live the scan serves, named `unverified`. The chunk leg reads the
 namespace's chunk copy in `memory_chunk_ivf` the same way when neither scope's method
-is `hnsw`, one's is `ivf`, and its chunk build is `ready`.
+row, its own or with none the namespace-wide one, says `hnsw`, one says `ivf`, and its
+chunk build is `ready`: the chunk build follows those rows, and a scope whose `hnsw` is
+the class default, with no row, builds nothing and leaves the chunk copy serving.
 
 ### Raw turns beside memories
 

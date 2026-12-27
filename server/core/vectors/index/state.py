@@ -831,12 +831,17 @@ async def read_pending_drops(
 def unit_fill_wait_sql(spec: IndexSpec, scope: str) -> str:
     """`StateSql.fill_wait` of one scope's build unit: the fill starts of its own `build`
     row and of the namespace's, under which a process that builds the namespace whole
-    fills the scope's partitions too; not another scope's, whose fills write none of its
-    partitions and stamp a fill start at every batch."""
-    slots = (spec.slot(BUILD), unit_slot(spec, BUILD, scope))
-    return fill_wait_sql(spec.state_table, slot=slots, limit_s=FILL_TIME_LIMIT_SECONDS).replace(
-        "<of>", " AND namespace IN {ns:Array(String)}"
-    )
+    fills the scope's partitions too; not another scope's, nor the namespace's while it
+    is the `ivf` build's (`detail.method`), whose fills write none of its partitions and
+    stamp a fill start at every batch. An erasure's drop waits for those too
+    (`StateSql.fill_wait`, `StateSql.fill_wait_org`)."""
+    whole = spec.slot(BUILD)
+    clusters = f"slot = '{whole}' AND JSONExtractString(detail, 'method') = '{IVF}'"
+    return fill_wait_sql(
+        spec.state_table,
+        slot=(whole, unit_slot(spec, BUILD, scope)),
+        limit_s=FILL_TIME_LIMIT_SECONDS,
+    ).replace("<of>", f" AND namespace IN {{ns:Array(String)}} AND NOT ({clusters})")
 
 
 async def read_fill_wait(
@@ -879,16 +884,24 @@ async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[
 
 
 async def budget_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the budget weighs of the spec's builds: `build_states`, and while a process
-    that builds the namespaces whole is live (`whole_builds_live`), that build of
-    each namespace, as a unit of scope '', so the graph it loads and its build in flight
-    count beside this build's units; once none is, the `ivf` builds of a spec with
-    scopes (`clustered_states`), whose slots in flight count too. Never a build's turns:
-    no unit of scope '' is one of a spec with scopes."""
+    """What the budget weighs of the spec's builds: `build_states` and `budget_extras`.
+    Never a build's turns: no unit of scope '' is one of a spec with scopes."""
     states = await build_states(spec, ch=ch)
+    return states + await budget_extras(spec, states, ch=ch)
+
+
+async def budget_extras(
+    spec: IndexSpec, units: Sequence[IndexState], *, ch: _CHClient | None = None
+) -> list[IndexState]:
+    """What the budget weighs of the spec's builds beside its units' states (`units`,
+    its `build_states`): while a process that builds the namespaces whole is live
+    (`whole_builds_live`), that build of each namespace, as a unit of scope '', so the
+    graph it loads and its build in flight count beside this build's units; once none
+    is, the `ivf` builds of a spec with scopes (`clustered_states`), whose slots in
+    flight count too."""
     if await whole_builds_live(spec):
-        return states + await whole_build_states(spec, ch=ch)
-    return states + await clustered_states(spec, states, ch=ch)
+        return await whole_build_states(spec, ch=ch)
+    return await clustered_states(spec, units, ch=ch)
 
 
 async def copy_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
