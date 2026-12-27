@@ -51,8 +51,9 @@ _TARGET = re.compile(rf"(?i:for|on) {_FIELD}$")
 _QUALIFIER = r"(?:inclusive|exclusive) (?:upper|lower) (?:[a-z]+ )?(?:bound|limit)"
 _SUBJECT = rf"(?:the )?(?:{_QUALIFIER} )?(?:annotation )?@\w+(?: annotation)?"
 _DESCRIPTION = rf"(?: for (?:an? |the )?{_QUALIFIER}|, (?:an? |the )?{_QUALIFIER},)"
+_NAMED = rf"{_SUBJECT}{_DESCRIPTION}?"
 _DECLARATION = re.compile(
-    rf"(?:where is {_SUBJECT}{_DESCRIPTION}? (?:declared|defined)"
+    rf"(?:where (?:is {_NAMED}|{_NAMED} is) (?:declared|defined)"
     rf"|(?:which|what) (?:java )?(?:file|class) (?:declares|defines) {_SUBJECT})"
     r"(?:(?:, | (?:for|as|with) )[\w ]+)?",
     re.I,
@@ -60,7 +61,11 @@ _DECLARATION = re.compile(
 
 
 def _asks_for_declaration(query: str) -> bool:
-    request = location_request(query)
+    parts = sentences(query)
+    if len(parts) != 1:
+        return False
+    action = re.sub(r"^(?:show|tell) me ", "", parts[0].action, flags=re.I)
+    request = location_request(action)
     return bool(request and not request.report and _DECLARATION.fullmatch(request.action))
 
 
