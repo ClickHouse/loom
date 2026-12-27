@@ -902,7 +902,7 @@ that names them. An export of a user or a namespace list that cannot tell what t
 is refused with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does
 not leave them out: `erasure.request` of a user reaches every namespace that holds the
 user's rows, repositories included, and a speaker erasure's own check admits a repository it
-names (`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads
+names (`org_view.org_wide_view` with `erasing`), since deleting a person's rows reads
 none of them and an erasure must be complete. The request's answer says what it found, and a
 speaker saga that names such a repository then stays hidden from the org admin in
 `erasure.status` and `erasure.list`, as every read of the repository does. Neither these
@@ -1289,16 +1289,30 @@ namespace list, and a namespace or a session only where the gate's admin check o
 namespace refused (`_admin_of_scope_namespace`): an org admin who holds the label of a
 namespace that is not restricted, a repository or a collection passes that check through
 its own reach, and the check, label step included, is recorded at admin. The view
-records a labelled name itself where it is restricted or where its label names a
-namespace with a default label of its own: the gate's viewer check of the name at a
-repeat asks the restricted gate and takes the same label step as the view. For any other
-labelled name it records each namespace the label names, so names that share a label
-record its namespaces once. A collection, which an org admin erases without reading it,
-records the namespaces its label names in either case, and a join, whose caller may hold
-no read of the namespace, records the caller's read of each namespace the label names. A
-repeat by a caller who stopped reading a recorded namespace has the call run, and its
-handler answers as for a name that does not exist. What this leaves:
+records a restricted name itself, labelled or not, a repository or a collection
+included, and a labelled name itself where its label names a namespace with a default
+label of its own: the gate's viewer check of the name at a repeat takes the same label
+step as the view, and for a restricted namespace asks the restricted gate as the view
+did. For any other labelled name it records each namespace the label names, so names
+that share a label record its namespaces once. A collection, which an org admin erases
+without reading it, records the namespaces its label names in either case, and a join,
+whose caller may hold no read of the namespace, records the caller's read of each
+namespace the label names. A repeat by a caller who stopped reading a recorded
+namespace has the call run, and its handler answers as for a name that does not exist.
+What this leaves:
 
+- The recorded check of a restricted collection asks the collection's grants
+  (`sharing.check`), not the restricted gate the view asked: a grant through a group,
+  `everyone` or `public`, or one on a collection above it, admits there, and a token
+  that is neither scoped nor delegated needs no claim that names the collection. A
+  caller who lost its direct grant there but holds one of those is served the repeat,
+  while the same call with no key is refused: for a namespace or session erasure, or a
+  speaker erasure of one name, only when that grant is below admin, since its admin
+  check asks the same grants, and for a namespace-list erasure or a speaker erasure of
+  several names at any role, since the restricted gate that decides those counts the
+  direct grant alone. A namespace,
+  session or namespace-list erasure refuses as for a name that does not exist, a speaker
+  erasure with 403 `AUTH_INSUFFICIENT`.
 - A recorded check of a label namespace also takes that namespace's own default label,
   which the label step leaves out. While the caller does not hold it, each repeat of a
   join runs the join as the same call with no key would: what it answers, and whether it
@@ -1313,13 +1327,27 @@ handler answers as for a name that does not exist. What this leaves:
   viewer on each namespace the token names that the gate admits. An erasure that would
   record more than 32 checks keeps no stored answer, so a keyed retry of it after a lost
   reply starts another erasure. Each namespace counts once among the token's names, the
-  labelled names recorded themselves and the namespaces the labels of the other labelled
+  names recorded themselves and the namespaces the labels of the other labelled
   names and of the collections name: beside the token's names, eleven collections whose
   labels name three namespaces each, none shared and none the token names, record 33.
 - A default label set or changed after the call is asked at the repeat only on a
   recorded namespace.
 - An org admin's speaker erasure, whose answer holds the saga's id, `in_progress` and the
-  time of the request, records nothing of the labels its view reads.
+  time of the request, records a viewer check of each restricted name and each collection
+  its view admitted (`org_view.note_view_admitted`), and nothing of the labels its view
+  reads. A restricted collection's recorded check asks its grants, with the gap the
+  first item names, and a collection that is not restricted asks the grants the view
+  read. An
+  erasure that cannot read the classification of a name its view admitted is refused 403
+  and marked the server's, as one whose view cannot be told is. A speaker scope names up
+  to 500 namespaces (`MAX_SPEAKER_NAMESPACES`): one whose view admitted more than 32
+  restricted names and collections keeps no stored answer, so a keyed retry of it after a
+  lost reply starts another speaker saga.
+- `knowledge.reports.update` records nothing of the view of a speaker saga's scope
+  (`speaker_authz.saga_view`), which decides whether it accepts a `speaker_erasure`
+  resolution: its answer holds the report's id, state and version, so a repeat by a
+  caller the view no longer admits is served those, and the update is not written
+  again.
 
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
