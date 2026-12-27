@@ -2217,6 +2217,28 @@ def test_different_words_stay_apart(old: str, new: str) -> None:
     assert not same_content_words(old, new)
 
 
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Room 3 is free.", "Room 3 Is Free."),
+        ("The report is due on 1 January.", "The report is due on 1 january."),
+        ("The limit is 12 attempts.", "The limit is 12 Attempts."),
+        ("The delay is 12 seconds.", "The delay is 12 Seconds."),
+        ("The rate is 12 attempts/day.", "The rate is 12 Attempts/Day."),
+        ("Change 12 is pending.", "Change 12 Is Pending."),
+    ],
+)
+async def test_capitalization_after_a_number_does_not_change_the_claim(
+    env: NS, first: str, second: str, reverse: bool, policy: str
+) -> None:
+    old, new = (second, first) if reverse else (first, second)
+    rows = [_row(_P1, "old_key", json.dumps(old), dist=0.01)]
+    result = await _check(json.dumps(new), resolved_policy=policy, candidate_rows=rows)
+    assert result.verdict == "merge" and [p.memory_id for p in result.peers] == [_P1]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("old", "new"), _NUMBER_ONLY)
 async def test_a_restatement_in_another_number_above_the_duplicate_gate_is_a_duplicate(

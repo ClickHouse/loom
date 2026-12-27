@@ -384,11 +384,23 @@ def _same_measure_or_state(claim: str, previous: str) -> bool:
     return amount is not None and _unit(amount["value"]) == _unit(previous)
 
 
+# A word following a number need not be a unit at all. Preserve case
+# only for symbols, including prefixes and binary storage units.
+_UNIT_SYMBOL = re.compile(
+    r"(?:[pnumµμcdhkMGTPEZY]|da|[KMGTPEZY]i)?(?:[sAgmLNKJWBbVFCSTHΩ]|Hz|Pa|Wh|bps|mol|rad)",
+    re.I,
+)
+_UNIT_WORD = re.compile(r"[^\W\d_]+")
+
+
 def _unit(value: str) -> str:
     if _TIME.search(value) and _VALUE_RE.fullmatch(value):
         return "clock"
     # Drop digits only from the amount. The rate can refer to a
     # specific count or identifier, such as “per 1000” or “per pool_2”.
+    value = _UNIT_WORD.sub(
+        lambda word: word[0] if _UNIT_SYMBOL.fullmatch(word[0]) else word[0].casefold(), value
+    )
     end = part.start() if (part := re.search(DENOMINATOR, value, re.I)) else len(value)
     # Preserve the case of symbols such as MB and Mb even if the
     # surrounding words differ only in capitalization.
@@ -833,6 +845,17 @@ def different_restored_values(a: str, b: str, *, old_key: str, new_key: str) -> 
 def opposing_decisions(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     """Opposite decisions on one named subject, with the rest of the claim unchanged."""
     a, b = _without_shared_target(a, b)
+    start = _shared_intro(a, b)
+    a, b = a[start:], b[start:]
+    # “5.0 ms” and “5 ms” can introduce opposite decisions. Keep a
+    # different measurement or a different day as part of the claim.
+    first, second = first_statement(a), first_statement(b)
+    if (
+        first != a
+        and second != b
+        and _compare_amounts(first, second, require_context=False) == "same_current_value"
+    ):
+        a, b = a[len(first) :].lstrip(), b[len(second) :].lstrip()
     left, right = _DECISION.match(a), _DECISION.match(b)
     if not left or not right or left["subject"] != right["subject"]:
         return False
@@ -1529,6 +1552,29 @@ def _compact_values(text: str) -> set[str]:
         for value in _VALUE_RE.finditer(text)
         if _ATTACHED_UNIT.search(value[0]) and not _TIME.search(value[0])
     }
+
+
+def shares_last_unit(left: str, right: str, a: str, b: str) -> bool:
+    """In “from 12 to 40 ms”, a bare 12 can take the unit of 40.
+    The two current claims must not name different units."""
+    if (left, right) == (a, b):
+        return False
+    for written, claim, peer in ((left, a, b), (right, b, a)):
+        if written == claim:
+            continue
+        current = _QUALIFIED_MEASURE.search(claim.rstrip(".!?"))
+        other = _QUALIFIED_MEASURE.search(peer.rstrip(".!?"))
+        if not current or not other or not _unit(current["value"]) or _unit(other["value"]):
+            continue
+        _, previous = _stated_values(written)
+        if any(
+            _MEASURED_VALUE.fullmatch(old)
+            and not _unit(old)
+            and _amount_number(old) == _amount_number(other["value"])
+            for old in previous
+        ):
+            return True
+    return False
 
 
 def different_unit_symbols(a: str, b: str) -> bool:

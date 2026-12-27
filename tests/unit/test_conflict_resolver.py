@@ -1401,6 +1401,26 @@ async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration
             True,
         ),
         (
+            "The timeout is 5.0ms on Monday.\nThe policy is on.",
+            "The timeout is 5ms on Monday.\nThe policy is off.",
+            True,
+        ),
+        (
+            "The timeout is 5.0 ms on Monday.\nThe policy is on.",
+            "The timeout is 5 ms on Monday.\nThe policy is off.",
+            True,
+        ),
+        (
+            "The timeout is 5.0 ms on Monday.\nThe policy is on.",
+            "The timeout is 5 ms on Friday.\nThe policy is off.",
+            False,
+        ),
+        (
+            "The timeout is 5.0 ms. The new policy is on.",
+            "The timeout is 5 ms. The old policy is off.",
+            False,
+        ),
+        (
             "The retry limit is 12 for billing. Check the guide.",
             "The retry limit is 40 for billing. Check the guide.",
             True,
@@ -1472,17 +1492,53 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
 
 
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("The transfer limit changed from 10 MB to 100 MB.", "The transfer limit is 100 GB."),
+        (
+            "The retry limit changed from 5 attempts/day to 12 attempts/day.",
+            "The retry limit is 12 attempts/hour.",
+        ),
+        ("The timeout was 10 ms, now 20 ms.", "The timeout is 20 seconds."),
+        ("The delay is 20ms, up from 10ms.", "The delay is 30s."),
+        ("The transfer limit changed from 10 to 100 MB.", "The transfer limit is 100 GB."),
+        (
+            "The limit changed from 10 to 12. The latency is 12 ms.",
+            "The limit is 12. The latency is 12 seconds.",
+        ),
+    ],
+)
+async def test_a_change_does_not_erase_different_current_units(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, first: str, second: str
+) -> None:
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
 @pytest.mark.parametrize("first,second", [("on", "off"), ("5 seconds", "7 seconds")])
 async def test_a_dispute_after_the_service_name_survives_a_restatement(
-    row_env: NS, reverse: bool, first: str, second: str
+    row_env: NS, reverse: bool, first: str, second: str, linked: bool
 ) -> None:
     prefix = ". This applies to billing.\nThe timer is "
     saved = "The retry limit is 40" + prefix + first + "."
     change = "The retry limit changed from 12 to 40" + prefix + second + "."
     _pair_values(row_env, *((change, saved) if reverse else (saved, change)))
-    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated" if linked else "contradiction", 1.0))
     await _resolve("manual_review")
-    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
 
 
 @pytest.mark.parametrize("reverse", [True, False])

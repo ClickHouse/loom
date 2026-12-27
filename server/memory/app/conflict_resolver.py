@@ -527,7 +527,6 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         different_qualified_readings,
         different_restored_values,
         different_targets,
-        different_unit_symbols,
         explicit_replacement,
         first_statement,
         multiple_targets,
@@ -535,6 +534,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         opposite_signs,
         reading_change,
         separate_facts_reason,
+        shares_last_unit,
         updates_value,
     )
 
@@ -559,7 +559,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     # A change such as “from 12 to 40ms” lends its last unit to both
     # amounts. Check explicit changes against the original wording.
     if (
-        reading == "different_values" and ((a, b) == (left, right) or different_unit_symbols(a, b))
+        reading == "different_values" and not shares_last_unit(left, right, a, b)
     ) or compares_mixed_units(left, right):
         # One amount can be a conversion or an error. Keep both records for review.
         if not linked and (action != cr.CLEAR or _can_flag_clear(row, head, confidence)):
