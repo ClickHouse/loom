@@ -1009,7 +1009,7 @@
             },
             "recording_file": {
               "default": 0,
-              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, for file 1 of a search hit, and for a history source.",
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 of a search hit or a history source.",
               "minimum": 0,
               "title": "Recording File",
               "type": "integer"
@@ -1684,7 +1684,7 @@
             },
             "said_at": {
               "default": "",
-              "description": "When the version's quote was said, ISO UTC; '' when unknown.",
+              "description": "When the version's quote was said, else when the version was, else when the decision was made, ISO UTC; '' when unknown.",
               "title": "Said At",
               "type": "string"
             },

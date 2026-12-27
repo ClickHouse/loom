@@ -5440,6 +5440,9 @@ def cases() -> list[Case]:
                     "rows": 1,
                     "total": 1,
                     "tag": "billing",
+                    # an array column, so `relation_verbs` reads it back and the drive
+                    # goes on to `relation_form_counts`
+                    "sample_ids": [],
                 }
             ],
         )

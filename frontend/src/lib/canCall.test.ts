@@ -166,6 +166,14 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.add", row({ my_role: "writer" }), null)).toBe(true);
   });
 
+  // Fails if a `my_role` that names no role an op asks for counts as a grant: the gate's
+  // `none`, list_mine's claim-only `jwt`, a word another build sends, a key every object holds.
+  it.each(["none", "jwt", "owner", "constructor"])("a my_role of %s is no grant", (word) => {
+    const stated = row({ my_role: word as RepoRow["my_role"] });
+    expect(canCallOn("knowledge.inspect", stated, null)).toBe(false);
+    expect(canCallOn("knowledge.inspect", stated, token(["VIEWER"], []))).toBe(false);
+  });
+
   it.each([
     "knowledge.source.add",
     "knowledge.source.check",

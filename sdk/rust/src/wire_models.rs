@@ -111555,6 +111555,8 @@ pub struct LineageOut {
     pub link: String,
     #[serde(default = "default_lineage_out_offset_ms")]
     pub offset_ms: Option<Integer>,
+    #[serde(default = "default_lineage_out_recording_file")]
+    pub recording_file: Integer,
     #[serde(default = "default_lineage_out_address")]
     pub address: String,
     #[serde(default = "default_lineage_out_stance")]
@@ -188611,6 +188613,9 @@ fn default_lineage_out_link() -> String {
 }
 fn default_lineage_out_offset_ms() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_lineage_out_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_lineage_out_address() -> String {
     serde_json::from_str("\"\"").expect("schema default")

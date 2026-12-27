@@ -638,10 +638,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     monkeypatch.setattr(engine, "get_client", lambda: client)
     monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
 
-    # The upgrade and the discovery that open each pass are tested in
-    # tests/unit/test_vector_index_upgrade.py and tests/unit/test_vector_index_discovery.py;
-    # here neither is due. Their fleet read takes the process's own client, which no test
-    # connects and whose schema guard reads the migrations ledger once a minute.
+    # Upgrade and discovery have their own test files. Their fleet read takes the unpatched
+    # process client, whose schema guard would record a ledger read on this fake once a minute.
     async def not_due() -> None:
         return None
 
