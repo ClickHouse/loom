@@ -2458,9 +2458,8 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
 _RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
 
 
-async def handle_run_list(input: RunListInput) -> RunListOutput:
-    """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
-
+def _run_list_filters(input: RunListInput) -> tuple[list[str], dict[str, Any]]:
+    """The `WHERE` terms and parameters of `input`'s own filters, all but `served_key`."""
     # The row of a request for the curator's opinions is in no listing and no count.
     where: list[str] = [runs_store.NOT_A_REQUEST]
     params: dict[str, Any] = {}
@@ -2492,6 +2491,12 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     if q:
         where.append(runs_store.RUN_TEXT_MATCH)
         params["q"] = q
+    return where, params
+
+
+async def handle_run_list(input: RunListInput) -> RunListOutput:
+    """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
+    where, params = _run_list_filters(input)
     ch = get_client()
     coverage = None
     if input.served_key:
