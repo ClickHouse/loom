@@ -914,7 +914,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # what people and their agents wrote as their own, not what an agent derived or
     # fetched; one that stores no class matches none, though its hits name `imported`.
     # Empty = every class.
-    source_classes: list[str] = Field(default_factory=list, max_length=8)
+    source_classes: list[str] = Field(default_factory=list, max_length=8, examples=[["asserted"]])
     # Only chunks of documents in these formats: an ingested file's `format` (`sql`,
     # `toml`, `markdown`, ...), or '' for every other document, a synced one included
     # whatever `knowledge.inspect` names it (`knowledge.get` returns null for those).
@@ -930,7 +930,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
-    rerank: RerankName = ""
+    rerank: RerankName = Field(default="", examples=["none"])
     # Rank this request by the exact scan of every namespace, whatever its method:
     # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False
@@ -1587,11 +1587,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`,
     # `since`, `history_coverage`) and what says which span the answer holds and how it
     # continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-    # `set_changed`, and with `fresh` `fresh` and `fresh_unavailable`), the answer's
-    # `audience`, and with `links` the graph and how it was read (`applied`,
-    # `ignored_args`, `namespaces_unread_count`): a read with `links` that names
-    # `source_uri` alone reads the graph alone, and any other names read the document. An
-    # unknown name is refused (reason `unknown_field`). Unset = every field.
+    # `set_changed`, and with `fresh` `fresh` and `fresh_unavailable`), the `label` key of
+    # a labelled document, the answer's `audience`, and with `links` the graph and how it
+    # was read (`applied`, `ignored_args`, `namespaces_unread_count`): a read with `links`
+    # that names `source_uri` alone reads the graph alone, and any other names read the
+    # document. An unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, and on an entity address run
     # the live operation its kind binds, answered in `fresh` or `fresh_unavailable` and
@@ -2106,7 +2106,8 @@ class DocumentAnswer(FetchEvidence):
     # unknown.
     evidence_class: str | None = None
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
-    # without, and the removals that lapsed. Absent for an unlabelled document.
+    # without, and the removals that lapsed. Absent for an unlabelled document. A
+    # projection keeps it whatever `fields` names (`read_projection.FETCH_ALWAYS`).
     label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None

@@ -366,9 +366,11 @@ async def record_kind(
     `edges` names by relation, then for a hypothesis its status (`status` is the one its
     writer states; None keeps the stated one). `status_tags` are the row's own status tags
     (an experiment's), which replace the head's. Nothing is written for a key the writer
-    holds a row of another type at. A row whose publication is pending (`set_kind_row`) gets
-    its record, edges and status all the same, and `RecordedKind.pending` for the op to
-    raise. The caller has checked the kinds gate (`require_kinds_open`)."""
+    holds a row of another type at. The record carries the removals of the writer's row
+    (`_row_removals`), as a decision's does, so a read that leaves the row out leaves the
+    record out too. A row whose publication is pending (`set_kind_row`) gets its record,
+    edges and status all the same, and `RecordedKind.pending` for the op to raise. The
+    caller has checked the kinds gate (`require_kinds_open`)."""
     from server.memory.app.records import write_record
 
     key = kind_key(spec, input)
@@ -459,6 +461,7 @@ async def record_kind(
             # follow, and the kind's reads serve the head.
             retire_unless_live=True,
             raise_pending=False,
+            removals=_row_removals(written, head),
         )
     # Retire the record if the writer's row was deleted before the record landed; under
     # Postgres the record write did (`retire_unless_live`).
@@ -530,6 +533,18 @@ async def record_kind(
         prior_fields=record._prior_fields,
         pending=pending,
     )
+
+
+def _row_removals(written: MemorySetOutput | None, head: MemoryRow | None) -> list[str]:
+    """The removals the writer's row at the key carries once `written` is in: those of the
+    row it stored, or those of the head a write that stored none (a restatement) left as it
+    was; none while the row's publication is pending, since the Postgres record write
+    reads that row itself."""
+    if written is None:
+        return []
+    if written._row:
+        return list(written._row.get("reach_removed") or ())
+    return list(head.reach_removed) if head is not None else []
 
 
 def _stated_now(status: str) -> dict[str, str]:

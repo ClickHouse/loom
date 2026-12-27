@@ -43,10 +43,11 @@ required evidence: a quarantined procedure loses `inspect_only` and no procedure
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
-no rule, and the reader asks the user before acting on it. A meeting, chat, email or issue
-decision no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
-nobody reviewed `check_flags_open`; a decision whose document was removed while a person
-kept it reads `source_removed` instead of a source recheck
+no rule, and the reader asks the user before acting on it. A decision mined from a source that
+no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
+maker no person confirmed `people_unconfirmed`, where the read reads the decision's record, and
+a decision with a check flag nobody reviewed `check_flags_open`; a decision whose document was
+removed while a person kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -1731,12 +1732,13 @@ hash of a `high` row). A removal's row names its caller, which no memory row sto
 
 ## Labels: `governance.declassify`
 
-A row written from reads of other namespaces is labelled with them and hidden from
-readers who do not read them ([labels](../../architecture/labels.md)). A read that serves
-a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
+A row written from reads of other namespaces is labelled with them and hidden from readers
+who do not read them ([labels](../../architecture/labels.md)). A read that serves a
+labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
 `knowledge.get`) answers its `label`: the label namespaces, whether the label holds a
 person's entry, and the removals that lapsed whose namespace the reader reads, each with
-why. A holder of a label namespace's declassify role removes it from the labels of
+why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
+name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
 answers for ([declassify](../../architecture/labels.md#declassify)).
 

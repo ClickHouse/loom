@@ -18,9 +18,11 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from loom_source_worker import issue_thread
 from loom_source_worker.loom_client import BATCH_TIMEOUT_S
 from loom_source_worker.readers.table_contract import content_revision, revision_with_access
 from loom_source_worker.sync import (
+    BATCH_THREADS,
     COMMIT_RESERVE_S,
     CONSECUTIVE_TRANSIENT_MAX,
     PUT_BATCH,
@@ -117,6 +119,22 @@ async def test_a_turn_sends_a_batch_a_page_under_keys_that_name_no_claim() -> No
     assert all(claim not in str(key) for key in server.keyed("put_batch"))
     assert all(key is None for key in server.keyed("commit") + server.keyed("stored"))
     assert _current(server, upstream) == ["a", "b", "c", "d"]
+
+
+async def test_a_batch_carries_at_most_its_bound_of_issue_threads() -> None:
+    """Fails when a batch carries more issue threads than the server takes in a call,
+    which it writes one by one, or one is left unsent."""
+    record = json.dumps({"title": "Export fails", "opened_at": "2026-03-01T09:00:00+00:00"})
+    many = BATCH_THREADS + 1
+    upstream = _Upstream({f"doc-{i:02d}": record for i in range(many)}, page_size=many)
+    upstream.mime_type = issue_thread.MEDIA_TYPE
+    server = _held(_batching(), upstream)
+    server.features = [PUT_BATCH, issue_thread.FEATURE]
+
+    report = await _turn(server, upstream)
+
+    assert [len(batch) for batch in _batches(server)] == [BATCH_THREADS, 1]
+    assert report.counts == {**_NO_COUNTS, "listed": many, "uploaded": many}
 
 
 @pytest.mark.parametrize("bound", [4, 40])
@@ -623,6 +641,21 @@ async def test_a_list_due_at_no_revision_spends_no_upload_in_either_lane() -> No
 
     assert by_put.counts == {**_NO_COUNTS, "listed": 5, "unchanged": 5}
     assert by_batch.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 5}
+    assert by_batch.listing == by_put.listing == "complete"
+    assert batch_server.uploaded() == put_server.uploaded() == list("abcde")
+
+
+async def test_a_changed_text_at_no_revision_whose_list_is_due_spends_no_upload() -> None:
+    """A mirrored turn that may send two uploads, of five documents whose copies hold no
+    revision, older text and a list due. With no revision the worker cannot tell a list
+    sent again from a changed text, so it takes each upload for its list and both lanes
+    store all five. Fails when either lane counts them against the bound: their lists
+    would be read again only turns later, past what readers trust."""
+    (by_put, put_server, _), (by_batch, batch_server, _) = await _both_lanes(
+        _at_no_revision(changed=True, checked_at=""), SyncLimits(documents_per_turn=2)
+    )
+
+    assert by_batch.counts == by_put.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 5}
     assert by_batch.listing == by_put.listing == "complete"
     assert batch_server.uploaded() == put_server.uploaded() == list("abcde")
 

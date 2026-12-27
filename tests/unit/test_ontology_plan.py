@@ -91,6 +91,18 @@ def test_create_only_adds_and_keeps_every_held_term():
     assert (got["a"].action, got["b"].action) == ("kept", "add")
 
 
+def test_create_only_keeps_a_term_the_scope_inherits_from_the_org():
+    """Fails when create_only adds a row over an org term the scope inherits, which would
+    make the scope's own copy and cut it off from later org changes."""
+    inherited = frozenset({("entity_type", "service")})
+    file = [term("service", description="mine"), term("team")]
+    got = rows([], file, mode="create_only", inherited=inherited)
+    assert (got["service"].action, got["team"].action) == ("kept", "add")
+    assert not got["service"].writes
+    # without create_only the file's term is written, as before
+    assert rows([], file, inherited=inherited)["service"].action == "add"
+
+
 def test_prune_retires_a_term_the_file_dropped():
     got = rows([term("a"), term("b")], [term("a")], prune=True)
     assert got["b"].action == "retire" and got["b"].pruned

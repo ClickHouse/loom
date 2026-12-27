@@ -834,12 +834,16 @@ field: a read that names a consumer, by its token's `consumer` claim or a `consu
 field in an arm, may credit recall to the memory rows it serves, and a read that names
 none credits none. A server setting, such as a fusion weight, changes between runs
 rather than within one: sweep once before the change and once after, then gate the two
-saved reports, paired by question, with no server:
+saved reports, paired by question, with no server. Start the second sweep once
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and a second more have passed since
+`loom settings set`, as for [`retrieval_gate.py`](#document-search): until its next
+re-read a replica answers under the previous value.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
   --token "$TOK" --out /tmp/sweep_before.json
 loom settings set <setting> <value>
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
   --token "$TOK" --out /tmp/sweep_after.json
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
@@ -849,8 +853,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
 Each report records `questions_sha256`, the digest of every question's query, gold keys
 and kind in dataset order, with the `--top-k`, `--op` and `--namespace-scope` it read.
 `--compare-runs` exits 2 when the two digests differ, when the reports read another
-`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them; the path
-the dataset was read from is not compared.
+`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them or a
+baseline row lacks its `ranks`; the path the dataset was read from is not compared. A
+report records no setting value, so nothing refuses a pair the change never reached: two
+sweeps under one value give deltas of 0, which pass a negative `--min-lb`.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
@@ -1794,6 +1800,21 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
+shell command that restarts one replica and exits 0 once it answers again, with
+`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
+`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
+the 10 minutes after it in the `restart` row. A command still running after those 10
+minutes is stopped, with every process it started, and withholds the row. A restart
+whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
+operator's: the harness only runs it.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
+    --tokens tokens.json --spend-cap-usd 150 \
+    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+```
+
 ### Documents scale ladder
 
 `bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at
@@ -1829,7 +1850,9 @@ anything, which the code index's 14-hour pass deadline makes it do, and ends the
 leg with an error when the org_delete job's record names such a wait (a worker that had not
 run a pass before the loads is not seen until then). It also refuses a ClickHouse that
 publishes no CPU quota (`CGroupMaxCPU`), since a time is fit only over rungs on one service
-size. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
+size, and one whose database has not applied migration 441 (`chunk_vectors_in_copy.sql`),
+since the load stores each chunk as a server that applied it does, its vector in its copy
+row alone: run each hosted rung against a server whose build applied it. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.

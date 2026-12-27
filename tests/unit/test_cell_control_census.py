@@ -237,6 +237,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
+    # A content shard's merge figure, set again on each table of the shard's own database
+    # whose figure differs from the member's pool; a cell holds no content shard table.
+    "server/core/schema/content_migrate.py": {
+        ("set_figure", "ALTER TABLE", "{quote_identifier(name)}"): 1
+    },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
     # `loom instance absorb` pass's); a cell refuses both commands.
@@ -498,9 +503,10 @@ GENERIC_SQL_EXCLUSIONS = {
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
     # items' links under its asserter prefixes, of the aliases they own and of the facets
     # they hold (`LINK_TABLE`, loom.item_links; `ALIAS_TABLE`, loom.address_aliases;
-    # `FACET_TABLE`, loom.document_facets).
+    # `FACET_TABLE`, loom.document_facets). A document relabelled in place writes its
+    # derivation record again under its head's new label columns (`relabel_record`).
     "server/knowledge/store/item_links.py": {
-        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
+        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 3,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
         ("", "INSERT INTO", "{FACET_TABLE}"): 1,

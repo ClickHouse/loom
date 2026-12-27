@@ -65,12 +65,18 @@ function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number>
   return applied;
 }
 
+/** Whether a create-only plan keeps the listed term: the namespace stores a row of it, or
+ *  it is an org term the namespace inherits, which the list serves only while the org holds
+ *  it (a seed relation the org sets is still written). */
+const keeps = (e: OntologyEntry) => e.sha256 !== "absent" || e.origin === "org";
+
 /** "engineering@2 is available: 3 new terms" for each starter whose latest version is newer
- *  than the one the listed terms record and adds terms the namespace stores no row of: what
- *  its create-only plan adds, a `follow: seed` entry over a listed seed relation included. */
+ *  than the one the listed terms record and adds terms the namespace neither stores a row of
+ *  nor inherits from its org: what its create-only plan adds, a `follow: seed` entry over a
+ *  listed seed relation included. */
 export function newerLines(starters: readonly OntologyStarter[], entries: readonly OntologyEntry[]): string[] {
   const applied = appliedVersions(entries);
-  const held = new Set(entries.filter((e) => e.sha256 !== "absent").map(termKey));
+  const held = new Set(entries.filter(keeps).map(termKey));
   return starters.flatMap((s) => {
     if (s.version !== s.latest || (applied.get(s.name) ?? s.latest) >= s.latest) return [];
     const n = s.terms.filter((t) => !held.has(termKey(t))).length;
@@ -99,16 +105,17 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
- * locked, so it never holds Add back, and "1 refused: show it" applies the Refused chip and
- * focuses the first refused row; Add applies the ticked terms (`only`) with the plan's
- * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
- * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
- * pending term changes nothing until it is accepted, and the table and Add are hidden until
- * that plan answers. A pick and Add as leave the focus on their radio, and only the answer
- * to the latest plan is shown. A plan refused as busy goes once more after the server's
- * wait. Above the picker, a starter whose newer version adds terms the namespace does not
- * store says so, from the listed terms' sources, with no call. A viewer previews: Add is
- * unavailable with the apply op's role reason.
+ * locked, so it never holds Add back, and "1 refused: show it" ("{n} refused: show them")
+ * applies the Refused chip and focuses the first refused row; Add applies the ticked terms
+ * (`only`) with the plan's `expect`, and a term the apply refuses comes back in the table
+ * as refused, unticked and locked, for the next Add to leave out. "Add as" Accepted or
+ * Pending plans again, since a pending term changes nothing until it is accepted, and the
+ * table and Add are hidden until that plan answers. A pick and Add as leave the focus on
+ * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
+ * once more after the server's wait. Above the picker, a starter whose newer version adds
+ * terms the namespace neither stores nor inherits from its org says so, from the listed
+ * terms' sources, with no call.
+ * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,

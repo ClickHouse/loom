@@ -17,7 +17,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import label_scope, mode_steps, pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.domain.scopes import Unfinished
 from server.memory.store import next_version, pg_records, records_copy
@@ -138,11 +138,12 @@ _RECONCILE_KEYS = 1000  # not a setting: an operator command's page
 async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> tuple[int, int]:
     """`loom reconcile`, after the erasures ran again, over each key a head or a projection
     row was written for at or after `after`: a head the projection holds no active row of
-    is sent again, and an active record no head holds is closed (`records_copy.republish`
-    checks both again under the keys' record locks). Nothing is deleted. Under `apply` the
-    copy steps run first when a restore undid them; a dry run of such a restore counts
-    nothing. Returns the heads sent and the records closed (to send and to close, in a
-    dry run)."""
+    is sent again, one it holds at the head's version with other label columns than its
+    writer's row carries is sent again at that version with that label, and an active
+    record no head holds is closed (`records_copy.republish` checks each again under the
+    keys' record locks). Nothing is deleted. Under `apply` the copy steps run first when a
+    restore undid them; a dry run of such a restore counts nothing. Returns the heads sent
+    and the records closed (to send and to close, in a dry run)."""
     if apply:
         for name, make in STEPS.items():
             await mode_steps.run_once(name, make(ch, Unfinished()))
@@ -161,11 +162,13 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
             part = pairs[start : start + _RECONCILE_KEYS]
             heads = await records_copy.heads_of_keys(org, namespace, part)
             active, newest = await records_copy.projection_of_keys(org, namespace, part, ch=ch)
-            stale, closing = _repairs(heads, active, newest)
+            stale, closing, relabelled = _repairs(heads, active, newest)
             if not apply:
-                sent, closed = sent + len(stale), closed + len(closing)
-            elif stale or closing:
-                raised, shut = await records_copy.republish(org, namespace, stale, closing)
+                sent, closed = sent + len(stale) + len(relabelled), closed + len(closing)
+            elif stale or closing or relabelled:
+                raised, shut = await records_copy.republish(
+                    org, namespace, stale, closing, relabelled
+                )
                 sent, closed = sent + raised, closed + shut
     return sent, closed
 
@@ -174,16 +177,29 @@ def _repairs(
     heads: dict[tuple[str, ...], pg_records.Prior],
     active: list[dict[str, Any]],
     newest: dict[str, int],
-) -> tuple[list[tuple[pg_records.Prior, int]], list[tuple[dict[str, Any], str | None]]]:
+) -> tuple[
+    list[tuple[pg_records.Prior, int]],
+    list[tuple[dict[str, Any], str | None]],
+    list[pg_records.Prior],
+]:
     """The heads the projection holds no active row of, each with the newest version it
-    holds of that record, and the closed versions of its active rows no head holds, each
-    with the record id of the head it would have (`pg_records.head_key`; None for none),
-    which the repair checks again under the key's lock."""
-    shown = {str(r["record_id"]) for r in active}
+    holds of that record; the closed versions of its active rows no head holds, each with
+    the record id of the head it would have (`pg_records.head_key`; None for none); and
+    the heads it holds an active row of at their version whose label columns differ from
+    their writer's row's (`Prior.label`): a version published before this build, or
+    before that row took a removal. The repair checks each again under the key's lock."""
+    shown = {str(r["record_id"]): r for r in active}
     stale = [
         (head, newest.get(head.record["record_id"], 0))
         for head in heads.values()
         if head.record["record_id"] not in shown
+    ]
+    relabelled = [
+        head
+        for head in heads.values()
+        if (row := shown.get(head.record["record_id"])) is not None
+        and int(row["version"]) == head.record["version"]
+        and label_scope.carried(row) != label_scope.carried(head.label or {})
     ]
     now = naive_utc_now_seconds()
     closing: list[tuple[dict[str, Any], str | None]] = []
@@ -202,4 +218,4 @@ def _repairs(
             now=now,
         )
         closing.append((shut, head.record["record_id"]))
-    return stale, closing
+    return stale, closing, relabelled

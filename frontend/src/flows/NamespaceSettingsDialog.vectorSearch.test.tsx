@@ -5,11 +5,15 @@
  *  and Cancel sends nothing. A method the server refuses is a disabled entry with its
  *  sentence under the control. Under the state of a ready graph, one line says what it is
  *  built of, when it was built and last verified, its parts and its dead rows; under that
- *  of a scope read through clusters, one line says what its clusters hold. */
+ *  of a scope read through clusters, one line says what its clusters hold. A documents
+ *  scope set to the graph index chooses what answers while its graph cannot serve: the
+ *  choice sends its own dry run with that fallback's cost, and its Confirm sends the
+ *  fallback alone. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
+import { fallbackCostLine, figure } from "./NamespaceVectorSearchControl";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
@@ -18,6 +22,8 @@ import type {
   NamespaceInfo,
   VectorClassStatus,
   VectorDryRun,
+  VectorFallbackCost,
+  VectorGraphFallback,
   VectorIvfStatus,
   VectorScopeStatus,
   VectorSearchMethod,
@@ -31,6 +37,7 @@ const CONTROL = "Vector search method";
 const COMPRESSED = "Compressed scan";
 const GRAPH = "Graph index (HNSW)";
 const CLUSTERS = "Clusters (IVF)";
+const FALLBACK = "When the graph cannot serve";
 
 const info: NamespaceInfo = {
   namespace: "docs",
@@ -166,12 +173,26 @@ function dryRun(method: VectorSearchMethod): VectorDryRun {
   };
 }
 
+/** What a dry run that names a fallback answers of its cost. */
+const COST: VectorFallbackCost = {
+  share: 0.12,
+  searches_per_second: 0.5,
+  cpu_seconds_per_search: 0.25,
+  cpu_seconds_per_second: 0.015,
+  source: "measured",
+};
+const COST_LINE =
+  "When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25 CPU seconds each, " +
+  "0.015 CPU seconds a second (measured).";
+
 // The dialog runs on the real clients over a fake `fetch`, so a test reads the body the
 // server would receive. `status` is what the status op answers: null answers as a server
 // without the op; a set answers what the server would hold after it, and a dry run the
-// documents class alone with its figures. `ignored` is what the server did not apply.
+// documents class alone with its figures. `ignored` is what the server did not apply, and
+// `cost` what a dry run that names a fallback answers of its cost.
 let status: VectorSearchStatus | null;
 let ignored: string[] = [];
+let cost: VectorFallbackCost | null = COST;
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const respond = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
   if (path === "/v1/namespace.get") return respond({ found: true, ...info });
@@ -184,16 +205,27 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path === "/v1/insights.sql_access")
     return respond({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (path !== "/v1/knowledge.vector_search_set") throw new Error(`unexpected call: ${path}`);
-  const { method, dry_run } = JSON.parse(init.body) as { method: VectorSearchMethod; dry_run: boolean };
+  const { method, fallback, dry_run } = JSON.parse(init.body) as {
+    method?: VectorSearchMethod;
+    fallback?: VectorGraphFallback;
+    dry_run: boolean;
+  };
   const held = status as VectorSearchStatus;
+  const before = held.classes[0].scopes[0];
   if (dry_run) {
+    // A fallback alone is weighed as the configured method, with the fallback's cost.
+    const weighed = dryRun(method ?? before.configured);
     return respond({
       ...held,
       classes: [held.classes[0]],
-      dry_run: dryRun(method),
+      dry_run: fallback ? { ...weighed, fallback_cost: cost } : weighed,
       changed: false,
       ignored_args: ignored,
     });
+  }
+  if (method === undefined) {
+    status = answer({ ...before, fallback });
+    return respond({ ...status, dry_run: null, changed: true });
   }
   const after: VectorScopeStatus =
     method === "hnsw" ? { ...BUILDING, progress: 0 } : { ...SCAN, configured: method, serving: method };
@@ -265,6 +297,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetNamespaceRoleCache();
   ignored = [];
+  cost = COST;
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -578,6 +611,92 @@ describe("NamespaceSettingsDialog document vector search", () => {
     await open(answer(null));
     expect(sent("knowledge.vector_search_status")).toHaveLength(1);
     expect(screen.queryByRole("group", { name: "Document vector search" })).toBeNull();
+  });
+
+  // Fails when a documents scope offers no fallback, when the fallback's cost is not on
+  // screen before Confirm, or when Confirm sends a method beside it, which would queue a
+  // failed build again.
+  it("a fallback pick weighs its cost and Confirm sends the fallback alone", async () => {
+    await open(answer({ ...READY, fallback: "copy" }));
+    expect(screen.getByLabelText(FALLBACK)).toHaveTextContent("Coded copy");
+    await userEvent.click(screen.getByLabelText(FALLBACK));
+    const listed = (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+    await userEvent.click(await within(listed).findByText("Exact scan", undefined, WAIT));
+    await settle();
+    expect(sent("knowledge.vector_search_set")).toEqual([
+      { org: "dev", namespace: "docs", fallback: "exact", dry_run: true },
+    ]);
+    const dry = dryBlock() as HTMLElement;
+    expect(dry).toHaveTextContent(
+      "Dry run: nothing changed. When the graph cannot serve, the whole namespace would read the exact scan:",
+    );
+    expect(
+      within(dry)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([COST_LINE]);
+    expect(screen.getByLabelText(CONTROL)).toHaveTextContent(GRAPH);
+    await userEvent.click(button("Confirm") as HTMLElement);
+    await settle();
+    expect(sent("knowledge.vector_search_set")).toEqual([
+      { org: "dev", namespace: "docs", fallback: "exact", dry_run: true },
+      { org: "dev", namespace: "docs", fallback: "exact", dry_run: false },
+    ]);
+    expect(dryBlock()).toBeNull();
+    expect(screen.getByLabelText(FALLBACK)).toHaveTextContent("Exact scan");
+    expect(screen.getByLabelText(CONTROL)).toHaveTextContent(GRAPH);
+    // A scope whose status holds no fallback, as an older server answers, offers none.
+    cleanup();
+    await open(answer(SCAN));
+    expect(screen.queryByLabelText(FALLBACK)).toBeNull();
+  });
+
+  // Fails when a fallback pick whose cost the server could not read shows the configured
+  // method's build figures, as if the pick built something, or no cost line at all.
+  it("a fallback pick whose cost could not be read says so and nothing else", async () => {
+    cost = null;
+    await open(answer({ ...READY, fallback: "copy" }));
+    await userEvent.click(screen.getByLabelText(FALLBACK));
+    const listed = (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+    await userEvent.click(await within(listed).findByText("Exact scan", undefined, WAIT));
+    await settle();
+    expect(
+      within(dryBlock() as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["When the graph cannot serve, the exact scan: its cost could not be read."]);
+  });
+
+  // Fails when a figure the command line prints whole, or without an exponent, reads
+  // otherwise here.
+  it("prints the cost figures as the command line does", () => {
+    const wide = {
+      ...COST,
+      searches_per_second: 2212.6,
+      cpu_seconds_per_search: 0.000123456,
+      cpu_seconds_per_second: 1e-7,
+    };
+    expect(fallbackCostLine("copy", wide)).toBe(
+      "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, " +
+        "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured).",
+    );
+    expect([0, 0.5, 12.34, 999.4, 999.6, 1000, 1234567.8].map(figure)).toEqual([
+      "0",
+      "0.5",
+      "12.3",
+      "999",
+      "1,000",
+      "1,000",
+      "1,234,568",
+    ]);
+  });
+
+  // Fails when a scope set to a method that reads no graph offers the choice: its
+  // fallback answers nothing until the method is the graph index.
+  it("offers the fallback only to a scope set to the graph index", async () => {
+    await open(answer({ ...SCAN, fallback: "copy" }));
+    expect(screen.getByLabelText(CONTROL)).toHaveTextContent(COMPRESSED);
+    expect(screen.queryByLabelText(FALLBACK)).toBeNull();
   });
 
   it("passes the accessibility checks with a dry run waiting for Confirm", async () => {

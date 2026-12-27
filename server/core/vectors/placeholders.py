@@ -99,6 +99,16 @@ PAD_WHEN_CODED: frozenset[str] = frozenset({"loom.chunks"})
 EMPTY_VECTOR_SQL: Final = "CAST([] AS Array(BFloat16))"
 
 
+def no_vector_sql(coded_width: int | None) -> str:
+    """What a statement writes for a vector a row stores elsewhere: `EMPTY_VECTOR_SQL` in a
+    plain column (`coded_width` None), and in a coded one, which refuses it, the zeros of
+    the column's width, the placeholder an insert pads an empty vector to there
+    (`pad_rows`)."""
+    if coded_width is None:
+        return EMPTY_VECTOR_SQL
+    return f"CAST(arrayWithConstant({int(coded_width)}, toBFloat16(0)) AS Array(BFloat16))"
+
+
 def placeholder_width(table: str, column: str) -> int:
     """The width of a placeholder in `table.column`. A placeholder is never scored: it
     takes the width its coded column was created at, so a write without a vector is never

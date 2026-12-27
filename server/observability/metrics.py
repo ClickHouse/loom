@@ -149,6 +149,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_issue_events_folded: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
 _decision_lineage: Any = None
@@ -994,8 +995,9 @@ def record_facet_query(kind: str, ms: float) -> None:
 
 def _init_revalidation_instruments(meter: Any) -> None:
     """The instruments of the revalidation pass at the end of a source's sync turn and of
-    the change requests a sync writes, which that pass reads again while they are open."""
-    global _revalidation, _change_requests_written
+    the change requests a sync writes, which that pass reads again while they are open,
+    and of the field changes the issues a sync writes leave out."""
+    global _revalidation, _change_requests_written, _issue_events_folded
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
@@ -1005,6 +1007,12 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _change_requests_written = meter.create_counter(
         name="loom.knowledge.change_requests_written",
         description="Change request documents a source's sync wrote",
+        unit="1",
+    )
+    _issue_events_folded = meter.create_counter(
+        name="loom.knowledge.issue_events_folded_total",
+        description="Field changes the issue documents a source's sync wrote left out past "
+        "knowledge_issue_events_max",
         unit="1",
     )
 
@@ -2281,8 +2289,11 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
 # included, answered as a missing namespace (server/auth/bot_flags.py).
 # `delegation_inactive`: a delegation token while delegation is off or its bot or person is
-# no longer active (server/auth/consent.py);
+# no longer active (server/auth/consent.py); `delegation_required`: one whose consent was
+# revoked (server/auth/jwt.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
+# `audience_not_permitted`: a public client's content read for another person
+# (server/auth/reach.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -2295,12 +2306,14 @@ AUTH_REFUSAL_REASONS = (
     "grants_only",
     "grants_only_read",
     "delegation_inactive",
+    "delegation_required",
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
     "audience_bound",
     "audience_unsupported",
     "audience_required",
+    "audience_not_permitted",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -4150,6 +4163,17 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_issue_events_folded(count: int) -> None:
+    """Add the field changes an issue document a source's sync wrote left out past its
+    event bound. No attribute. Never raises."""
+    try:
+        if _issue_events_folded is not None and count > 0:
+            _issue_events_folded.add(count)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -23,6 +23,13 @@
  * retires nothing. On a source assigned `mirrored`, a copy whose access list is older than
  * half the source's `permission_lag_bound_s` is sent again with the document's list.
  *
+ * A document may instead be an issue thread (`shape: "issue_thread"`): its `thread` is one
+ * record of the issue, its comments and its field changes, which the server composes as a
+ * native tracker's issue, a turn per comment and per change (the record's format:
+ * docs/guides/document-worker-as-a-service.md#shapes). A server that composes none, whose
+ * claim answer does not list `issue_thread_put`, is sent nothing of it, and it counts
+ * `refused.withheld_n1`.
+ *
  * A turn lasts `turn_ends_in_s` seconds, the server's
  * `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
  * large set with incremental sessions, then run one full session that names the unchanged
@@ -43,9 +50,14 @@ export const PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29
 export const PUSH_READER = "push";
 /** The word a claim answer's `server_features` lists when the server serves the contract. */
 export const PUSH_CONTRACT = "push_contract";
+/** The word it lists when the server composes an issue thread's record, and the record's media type. */
+export const ISSUE_THREAD_PUT = "issue_thread_put";
+export const ISSUE_THREAD_MEDIA_TYPE = "application/vnd.loom.issue-thread+json";
 /** Entries, and characters of payload, one `put_batch` carries at most. */
 export const BATCH_ENTRIES = 500;
 export const BATCH_PAYLOAD_CHARS = 8_000_000;
+/** Issue threads one `put_batch` carries at most: the server writes each alone. */
+export const BATCH_THREADS = 20;
 /** Ids one `stored` call asks about at most. */
 export const STORED_PAGE = 500;
 /** `absent` observations one commit carries: the server's default retirements per pass. */
@@ -66,8 +78,9 @@ const TAG_CHARS = 64;
 // Codes of a put_batch entry that refused that entry alone: the entries after it are sent
 // again whole.
 const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
-// Entry statuses the commit's counts name; any other refusal counts `failed`.
-const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
+// Entry statuses the commit's counts name, and a document kept from a server that stores
+// none of its kind; any other refusal counts `failed`.
+const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing", "withheld_n1"]);
 const NO_WEB_CRYPTO = "a push session needs Web Crypto (globalThis.crypto.subtle)";
 
 /** Who may read a document, as the owner's system lists it when `checked_at` says. */
@@ -83,13 +96,17 @@ export interface AccessList {
  * One document of the owner's set. `revision` changes whenever the text, the access list
  * or any other field changes: a document stored at its revision is not sent again.
  * `access` is required on a source assigned `mirrored`; `labels` or `derivedFromRun` on a
- * source assigned `derived`.
+ * source assigned `derived`. `text` is required, unless the document is an issue thread
+ * (`shape: "issue_thread"`) whose record is `thread`; a thread's title of "" is the issue's
+ * number and title.
  */
 export interface PushDocument {
   id: string;
   title: string;
-  text: string;
+  text?: string;
   revision: string;
+  shape?: "issue_thread";
+  thread?: Record<string, unknown>;
   link?: string;
   mimeType?: "text/plain" | "text/markdown";
   modifiedAt?: string;
@@ -242,6 +259,8 @@ export class PushSession {
   // Seconds after which a stored copy's access list is sent again: half the bound the
   // server trusts a list for, on a mirrored source; 0 elsewhere.
   private refreshAfterS = 0;
+  // Whether the server composes an issue thread's record.
+  private threads = false;
   private claim = "";
   private keyPrefix = "";
   private turnEndsInS = 0;
@@ -250,6 +269,7 @@ export class PushSession {
   private batches = 0;
   private buffer: Entry[] = [];
   private bufferChars = 0;
+  private bufferThreads = 0;
   private readonly named = new Set<string>();
   // Ids keep() named whose stored access list is due: each may still be put once.
   private readonly staleKept = new Set<string>();
@@ -386,6 +406,8 @@ export class PushSession {
     const turn = (answer.source ?? {}) as Json;
     this.turn = [String(turn.namespace ?? ""), String(turn.name ?? "")];
     this.turnFull = Boolean(turn.full);
+    const features = Array.isArray(answer.server_features) ? answer.server_features : [];
+    this.threads = features.includes(ISSUE_THREAD_PUT);
     if (turn.access === "mirrored") this.refreshAfterS = Math.floor(Number(turn.permission_lag_bound_s ?? 0) / 2);
   }
 
@@ -408,12 +430,14 @@ export class PushSession {
 
   /**
    * Send `doc` with this session; the session sends documents in batches. Throws for a
-   * document without an id, title, text or revision, with an unknown media type or with
-   * tags past their bounds. One with a valid id is named first and counted
+   * document without an id, title, text or revision, with an unknown media type or shape,
+   * or with tags past their bounds. One with a valid id is named first and counted
    * `refused.validation_failed`, so a full session keeps its copy, as it keeps that of a
    * document the server refuses. A field the server refuses that put() does not check,
    * such as an author past its length, counts the same once the server answers, and the
-   * session goes on.
+   * session goes on: a thread's record the server's format refuses counts
+   * `refused.invalid_format`. An issue thread sent to a server that composes none counts
+   * `refused.withheld_n1` and is sent nothing.
    */
   async put(doc: PushDocument): Promise<void> {
     this.requireOpen();
@@ -426,13 +450,19 @@ export class PushSession {
       this.named.add(id);
       this.count("listed");
     }
+    let sent: [string, string];
     try {
-      checkDocument(doc);
+      sent = checkDocument(doc);
     } catch (e) {
       this.refuse("validation_failed");
       throw e;
     }
-    const entry = await toEntry(doc);
+    const thread = sent[1] === ISSUE_THREAD_MEDIA_TYPE;
+    if (thread && !this.threads) {
+      this.refuse("withheld_n1");
+      return;
+    }
+    const entry = await toEntry(doc, ...sent);
     const chars = entry.payload.length;
     if (chars > BATCH_PAYLOAD_CHARS) {
       // The server would refuse the whole call: the document alone is refused.
@@ -442,7 +472,8 @@ export class PushSession {
     if (this.buffer.length && this.bufferChars + chars > BATCH_PAYLOAD_CHARS) await this.flush();
     this.buffer.push(entry);
     this.bufferChars += chars;
-    if (this.buffer.length >= BATCH_ENTRIES) await this.flush();
+    if (thread) this.bufferThreads += 1;
+    if (this.buffer.length >= BATCH_ENTRIES || this.bufferThreads >= BATCH_THREADS) await this.flush();
   }
 
   /**
@@ -663,6 +694,7 @@ export class PushSession {
     const entries = this.buffer;
     this.buffer = [];
     this.bufferChars = 0;
+    this.bufferThreads = 0;
     if (!entries.length) return;
     const fresh = await this.unstored(entries);
     const queue: Entry[][] = fresh.length ? [fresh] : [];
@@ -772,29 +804,56 @@ function documentId(doc: PushDocument): string {
 }
 
 /**
- * Throws for a document with a valid id but no title, text or revision, with an unknown
- * media type or more than 32 tags of 64 characters.
+ * The text a document with a valid id sends and its media type, as `documentText` writes
+ * them. Throws for one without a title or revision, without text or an issue thread's
+ * record, with an unknown media type or shape, or with more than 32 tags of 64 characters.
  */
-function checkDocument(doc: PushDocument): void {
-  const missing = (["title", "text", "revision"] as const).filter((f) => typeof doc[f] !== "string");
+function checkDocument(doc: PushDocument): [string, string] {
+  const missing = (["title", "revision"] as const).filter((f) => typeof doc[f] !== "string");
   if (missing.length) {
-    throw invalid(`a push document names title, text and revision as text: ${missing.join(", ")}`);
+    throw invalid(`a push document names its title and revision as text: ${missing.join(", ")}`);
   }
-  const mimeType = doc.mimeType ?? "text/plain";
-  if (mimeType !== "text/plain" && mimeType !== "text/markdown") {
-    throw invalid("mimeType is text/plain or text/markdown");
+  if (doc.shape === undefined) {
+    if (typeof doc.text !== "string") throw invalid("a push document names its text, or an issue thread's record");
+    const mimeType = doc.mimeType ?? "text/plain";
+    if (mimeType !== "text/plain" && mimeType !== "text/markdown") {
+      throw invalid("mimeType is text/plain or text/markdown");
+    }
+  } else if (doc.shape !== "issue_thread" || doc.text !== undefined || doc.mimeType !== undefined) {
+    throw invalid("shape is issue_thread, with a thread record and no text or mimeType");
+  } else if (typeof doc.thread !== "object" || doc.thread === null || Array.isArray(doc.thread)) {
+    throw invalid("an issue thread names its record as an object: thread");
   }
   const tags = doc.tags ?? [];
   if (tags.length > TAGS || tags.some((t) => !t || [...t].length > TAG_CHARS)) {
     throw invalid(`tags: at most ${TAGS}, each 1-${TAG_CHARS} characters`);
   }
+  return documentText(doc);
 }
 
-/** The put_batch entry of `doc`, which `checkDocument` passed. */
-async function toEntry(doc: PushDocument): Promise<Entry> {
-  const raw = new TextEncoder().encode(doc.text);
+/**
+ * The text `doc` sends and its media type: an issue thread's record as JSON with its keys
+ * sorted, so a thread that did not change is sent with the same SHA-256. Throws for a
+ * record that holds a number JSON cannot spell or a bigint.
+ */
+function documentText(doc: PushDocument): [string, string] {
+  if (doc.shape === undefined) return [doc.text ?? "", doc.mimeType ?? "text/plain"];
+  const sorted = (_key: string, value: unknown): unknown => {
+    if (typeof value === "bigint" || (typeof value === "number" && !Number.isFinite(value))) {
+      throw invalid("thread: a record of JSON values");
+    }
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value;
+  };
+  return [JSON.stringify(doc.thread, sorted), ISSUE_THREAD_MEDIA_TYPE];
+}
+
+/** The put_batch entry of `doc`, whose `text` and `mimeType` `checkDocument` answered. */
+async function toEntry(doc: PushDocument, text: string, mimeType: string): Promise<Entry> {
+  const raw = new TextEncoder().encode(text);
   const digest = await sha256(raw);
-  let payload = doc.text;
+  let payload = text;
   let encoding = "identity";
   if (raw.length > GZIP_ABOVE_BYTES) {
     payload = await gzipBase64(raw);
@@ -806,7 +865,7 @@ async function toEntry(doc: PushDocument): Promise<Entry> {
     revision: doc.revision,
     text_sha256: digest,
     title,
-    mime_type: doc.mimeType ?? "text/plain",
+    mime_type: mimeType,
     tags: [...(doc.tags ?? [])],
     payload,
     payload_encoding: encoding,

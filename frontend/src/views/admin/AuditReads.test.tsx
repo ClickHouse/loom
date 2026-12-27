@@ -259,6 +259,29 @@ describe("what the tab sends", () => {
     expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["ns1", "ops"]);
   });
 
+  // An org admin's own reach covers no repository, and no restricted namespace the token
+  // holds no direct grant on: the server refuses a query that picks either.
+  it("offers an org admin's own token the namespaces it administers, not a repository it only reads", async () => {
+    const own: WhoAmI = { ...person(["org_admin"]), reads_org: true };
+    const rows: MyNamespaceEntry[] = [
+      row("team", "viewer"),
+      { ...row("code-shop", "viewer"), kind: "code" },
+      { ...row("code-kept", "admin"), kind: "code" },
+      { ...row("sealed", "jwt"), token_role: null },
+    ];
+    useStore.setState({ whoami: own, myNamespaces: Object.assign(rows, { token_roles_read: true }) });
+    reads.mockImplementation(serve([receipt(1)]));
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    await userEvent.click(screen.getByLabelText(words.NAMESPACE_FILTER));
+    const offered = await waitFor(() => {
+      const items = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
+      expect(items).toContain("team");
+      return items;
+    });
+    expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["code-kept", "team"]);
+  });
+
   it("holds Apply while a kind is picked with no key, since the API filters by an item", async () => {
     reads.mockImplementation(serve([receipt(1)]));
     showTab();

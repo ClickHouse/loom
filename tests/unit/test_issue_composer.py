@@ -1,20 +1,34 @@
-"""One issue composer for every tracker: five head lines, clean Markdown outside code, and
-a citable turn for the body and for each comment."""
+"""One issue composer for every tracker: five head lines, clean Markdown outside code, a
+citable turn for the body and for each comment, and one for each field change under a
+History line after them."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+from server.erasure.domain import speaker_match
 from server.knowledge.app import discussion_hits
-from server.knowledge.domain.discussion import CitedSpan, Participant, discussion_kind
+from server.knowledge.domain.discussion import (
+    DOCUMENT_MAX_BYTES,
+    CitedSpan,
+    Participant,
+    discussion_kind,
+)
 from server.knowledge.domain.kinds.issues import (
+    EVENT_FIELDS,
+    EVENTS_MAX,
     IgnoreLists,
     IssueComment,
+    IssueEvent,
     IssueRecord,
     clean_markdown,
     compose_issue,
+    default_event_fields,
 )
+from server.settings import Settings
 
 OPENED = datetime(2025, 3, 4, 9, 30, tzinfo=UTC)
 HEAD = (
@@ -34,6 +48,21 @@ def _comment(n: int, body: str, author: str = "ben", **fields) -> IssueComment:
         hidden=False,
     )
     return IssueComment(**(values | fields))
+
+
+def _event(n: int, field: str, from_value: str, to_value: str, actor: str = "cy", **fields):
+    values = dict(
+        field=field,
+        from_value=from_value,
+        to_value=to_value,
+        actor=actor,
+        actor_id=f"id-{actor}",
+        actor_non_human=actor.endswith("[bot]"),
+        at=OPENED + timedelta(hours=n),
+        url=f"https://example.com/acme/widgets/issues/12#event-{n}",
+        event_id=f"e{n:05d}",
+    )
+    return IssueEvent(**(values | fields))
 
 
 def _record(body: str = "It crashes.", comments: tuple[IssueComment, ...] = (), **fields):
@@ -177,6 +206,20 @@ def test_each_comment_is_a_turn_oldest_first_and_cites_its_own_link():
     )
 
 
+def test_an_unnamed_author_keeps_the_first_participant_so_a_commenter_never_authors():
+    """Fails when an issue whose author the record names by nothing, with an empty body,
+    makes its first commenter participant 0, which the person erasure reads as the issue's
+    author."""
+    record = _record(body="", comments=(_comment(1, "first"),), author="", author_id="")
+    composed = _compose(record)
+    assert composed.participants == (Participant("", "", ""), Participant("ben", "", "id-ben"))
+    [turn] = composed.turns
+    assert turn.speaker_ref == 1
+    turn_map = composed.turn_map(topic="Crash on start", item_time=OPENED)
+    assert turn_map.speaker_keys() == ("name:ben",)
+    assert speaker_match.role_of(turn_map, [turn.turn_id]) == "commented"
+
+
 def test_hidden_empty_and_ignored_comments_are_left_out_and_counted():
     comments = (
         _comment(1, "spam that was hidden", hidden=True),
@@ -273,3 +316,175 @@ def test_a_hit_in_a_comment_cites_that_comments_turn():
     # An issue thread's store ids are the tracker's: never a Slack id key.
     assert not any(key.startswith("slack_id:") for key in turn_map.speaker_keys())
     assert replace(turn_map, item_type="slack_thread").speaker_keys() != turn_map.speaker_keys()
+
+
+def test_field_changes_are_history_turns_after_the_comments_oldest_first():
+    events = (
+        _event(3, "status", "closed", "open"),
+        _event(1, "status", "open", "closed"),
+        _event(4, "status", "open", "closed", actor="ci[bot]"),
+        _event(2, "status", "closed", "open", actor="Ana Ruiz", actor_id="id-ana"),
+    )
+    composed = _compose(_record(comments=(_comment(1, "first"),), events=events))
+    assert composed.text == (
+        HEAD + "\n\nIt crashes.\n\n"
+        "ben commented at 2025-03-04T09:31:00Z:\nfirst\n\n"
+        "History\n\n"
+        "cy changed status at 2025-03-04T10:30:00Z: open → closed\n\n"
+        "Ana Ruiz changed status at 2025-03-04T11:30:00Z: closed → open\n\n"
+        "cy changed status at 2025-03-04T12:30:00Z: closed → open\n\n"
+        "ci[bot] changed status at 2025-03-04T13:30:00Z: open → closed"
+    )
+    turns = composed.turns
+    assert [t.turn_kind for t in turns] == ["", "", "event", "event", "event", "event"]
+    # The History line is no turn: each change is one, cited by its own link.
+    first = turns[2]
+    assert composed.text[first.char_start : first.char_end] == (
+        "cy changed status at 2025-03-04T10:30:00Z: open → closed"
+    )
+    assert [t.said_at for t in turns[2:]] == [OPENED + timedelta(hours=n) for n in range(1, 5)]
+    assert [t.permalink for t in turns[2:]] == [
+        f"https://example.com/acme/widgets/issues/12#event-{n}" for n in range(1, 5)
+    ]
+    assert [t.author_kind for t in turns[2:]] == ["person", "person", "person", "bot"]
+    # Actors are participants, the issue's author keeping one key for its turns.
+    assert composed.participants == (
+        Participant("Ana Ruiz", "", "id-ana"),
+        Participant("ben", "", "id-ben"),
+        Participant("cy", "", "id-cy"),
+        Participant("ci[bot]", "", "id-ci[bot]", non_human=True),
+    )
+    assert [t.speaker_ref for t in turns] == [0, 1, 2, 0, 2, 3]
+    assert composed.events_folded == 0
+
+
+def test_an_issue_without_changes_has_no_history_line():
+    composed = _compose(_record(comments=(_comment(1, "first"),)))
+    assert "History" not in composed.text
+    assert all(t.turn_kind == "" for t in composed.turns)
+
+
+def test_past_the_event_bound_the_first_and_the_latest_stay_and_one_line_counts_the_rest():
+    events = tuple(_event(n, "assignee", f"p{n - 1}", f"p{n}") for n in range(1, 601))
+    composed = _compose(_record(events=events), events_max=500)
+    assert composed.events_folded == 100
+    event_turns = [t for t in composed.turns if t.turn_kind == "event"]
+    assert len(event_turns) == 500
+    kept = [composed.text[t.char_start : t.char_end].rsplit(" ", 1)[-1] for t in event_turns]
+    assert kept == ["p1", *(f"p{n}" for n in range(102, 601))]
+    # The fold line follows the first change, dated by the changes on each side of the gap.
+    history = composed.text.split("History\n\n", 1)[1].split("\n\n")
+    assert history[1] == "100 changes between 2025-03-04 and 2025-03-08 are not included."
+    # A history read past what it holds: its total counts what was never read.
+    held = _compose(_record(events=events[:500], events_total=1000), events_max=500)
+    assert held.events_folded == 500
+    assert "500 changes between" in held.text
+    one = _compose(_record(events=events[:2], events_total=3), events_max=500)
+    assert "\n\n1 change between 2025-03-04 and 2025-03-04 is not included.\n\n" in one.text
+
+
+def test_a_history_past_its_read_bound_says_more_than():
+    events = tuple(_event(n, "status", "open", "closed") for n in range(1, 4))
+    composed = _compose(_record(events=events, events_total=3, events_more=True))
+    assert composed.events_folded == 0
+    assert "\n\nChanges between 2025-03-04 and 2025-03-04 are not included.\n\n" in composed.text
+    folded = _compose(_record(events=events, events_total=10, events_more=True))
+    assert folded.events_folded == 7
+    assert "More than 7 changes between" in folded.text
+    alone = _compose(_record(events=events[:1], events_total=5, events_more=True))
+    assert alone.text.endswith(
+        "open → closed\n\nMore than 4 changes after 2025-03-04 are not included."
+    )
+
+
+def test_the_size_cap_drops_comments_before_changes():
+    comments = tuple(_comment(n, f"reply {n} " + "x" * 90) for n in range(1, 11))
+    events = tuple(_event(n, "status", "open", "closed") for n in range(1, 4))
+    whole = _compose(_record(comments=comments, events=events))
+    bound = len(whole.text.encode()) - 150
+    composed = _compose(_record(comments=comments, events=events), max_bytes=bound)
+    assert len(composed.text.encode()) <= bound
+    assert composed.cut_comments == 2
+    assert sum(t.turn_kind == "event" for t in composed.turns) == 3
+    assert composed.text.endswith("cy changed status at 2025-03-04T12:30:00Z: open → closed")
+
+
+def test_changes_that_alone_pass_the_size_bound_fold_their_middle_into_the_count():
+    big = "v" * 999 + "é"  # 1,001 bytes each side, under the value cut
+    events = tuple(_event(n, "title", big, big) for n in range(1, 5001))
+    comments = (_comment(1, "first"),)
+    composed = _compose(_record(comments=comments, events=events), events_max=5000)
+    assert len(composed.text.encode()) <= DOCUMENT_MAX_BYTES
+    kept = [t for t in composed.turns if t.turn_kind == "event"]
+    assert composed.events_folded == 5000 - len(kept) > 0
+    # The first change, then the count, then the latest that fit.
+    history = composed.text.split("History\n\n", 1)[1].split("\n\n")
+    assert history[0].startswith("cy changed title at 2025-03-04T10:30:00Z: ")
+    assert history[1] == (
+        f"{composed.events_folded} changes between 2025-03-04 and "
+        f"{events[-len(kept) + 1].at:%Y-%m-%d} are not included."
+    )
+    assert composed.text.endswith(f"{big} → {big}")
+    # A bound too small for the first change keeps no History, and counts every change.
+    tight = _compose(_record(events=events[:3]), max_bytes=len(HEAD) + 20)
+    assert "History" not in tight.text and tight.events_folded == 3
+
+
+def test_a_change_keeps_its_values_byte_for_byte_up_to_its_cut():
+    title = "Crash <!-- not a comment here --> on ![start](u) — Zoë"
+    long = "y" * 1200
+    events = (
+        _event(1, "title", "", title),
+        _event(2, "title", title, long),
+    )
+    composed = _compose(_record(events=events))
+    assert f"cy changed title at 2025-03-04T10:30:00Z: (none) → {title}" in composed.text
+    assert composed.text.endswith(f"{title} → {'y' * 1000}…")
+    # A change by an ignored commenter carries no words of theirs: it stays.
+    ignored = _compose(_record(events=events[:1]), IgnoreLists(comment_authors=frozenset({"cy"})))
+    assert sum(t.turn_kind == "event" for t in ignored.turns) == 1
+
+
+def test_the_composers_default_event_bound_is_the_settings_default():
+    """A caller that passes no bound, one composing an issue without changes, reads the
+    composer's own: it must not drift from `knowledge_issue_events_max`."""
+    assert EVENTS_MAX == Settings.model_fields["knowledge_issue_events_max"].default
+
+
+def test_the_dashboards_copy_of_the_fields_matches_the_server():
+    path = Path(__file__).parents[1] / "fixtures" / "event_fields.json"
+    copy = json.loads(path.read_text())
+    assert copy["fields"] == {kind: list(fields) for kind, fields in EVENT_FIELDS.items()}
+    assert copy["defaults"] == {kind: list(default_event_fields(kind)) for kind in EVENT_FIELDS}
+
+
+def test_a_hit_in_a_change_cites_that_change_as_an_event_turn():
+    events = (_event(1, "status", "open", "closed"),)
+    composed = _compose(_record(comments=(_comment(1, "first"),), events=events))
+    turn_map = composed.turn_map(topic="Crash on start", item_time=OPENED + timedelta(hours=2))
+
+    def _hit(phrase: str):
+        lo = composed.text.index(phrase)
+        span = CitedSpan(
+            namespace="team",
+            source_uri="github://acme/widgets/issues/12",
+            revision=1,
+            doc_start=lo,
+            doc_end=lo + len(phrase),
+            narrow=None,
+            base=0,
+            limit=None,
+            kind=discussion_kind({"source_item_type": "issue_thread"}),
+            title="Crash on start",
+            source_link=None,
+            item_time=None,
+            link_source=None,
+        )
+        return discussion_hits.hit_discussion(turn_map, span, all_turns=False, link_on=True)
+
+    (turn,) = _hit("open → closed").turns
+    assert (turn.turn_id, turn.speaker, turn.turn_kind) == (3, "cy", "event")
+    assert turn.said_at == OPENED + timedelta(hours=1)
+    assert turn.permalink == "https://example.com/acme/widgets/issues/12#event-1"
+    (comment,) = _hit("first").turns
+    assert comment.turn_kind == "message"

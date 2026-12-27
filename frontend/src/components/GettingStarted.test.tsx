@@ -33,7 +33,6 @@ vi.mock("../api", async (importOriginal) => {
       total: rows.entries.length,
       today: 0,
     })),
-    countMemories: vi.fn(async () => rows.entries.length),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listGrants: vi.fn(async () => ({ rows: [] })),

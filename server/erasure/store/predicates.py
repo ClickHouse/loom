@@ -688,7 +688,7 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 FEEDBACK_PERSON = (
     "(has({spellings:Array(String)}, lowerUTF8(user_id))"
     f" OR {names_user('labeler')} OR {names_user('actor')}"
-    f" OR has({_USER_AUDIENCES}, lowerUTF8(audience)))"
+    f" OR {EVENT_AUDIENCE_USER})"
 )
 # What a census counts of them: the rows stamped up to the second the erasure was recorded
 # in, as for `RECEIPT_READER_UP_TO`; `ts` holds milliseconds, so it is cut to its second.

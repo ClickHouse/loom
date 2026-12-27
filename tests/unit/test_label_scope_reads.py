@@ -72,6 +72,11 @@ _WITHHOLD = (
     "a withhold's decision of the addresses a read leaves out: a row it reads past the "
     "reader's condition only leaves more out"
 )
+_KEPT_KEYS = (
+    "the keys a list picks one version of where a person reads their kept version and the "
+    "shared one: it serves no row, and a row it reads past the reader's condition only "
+    "leaves out a second version that condition admits"
+)
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
@@ -325,6 +330,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:live_writer_record",
             "server.memory.store.records:supersede_active_record",
             "server.memory.store.records:tombstone_kind_records",
+            "server.memory.store.records_copy:heads_of_keys",
             "server.memory.store.redaction:_key_history",
             "server.memory.store.redaction:profile_keys_built_from",
             "server.memory.store.refusals:_delete_old_vector",
@@ -466,6 +472,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
+            "server.memory.store.reads:_rows_sql",
             "server.memory.store.review_queue:_other_ctes",
             "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.review_queue:queue_keys_sql",
@@ -982,16 +989,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
-        "a Postgres record write's read, under the key's record lock, of the head it replaces "
-        "with its writer's label fields: it folds onto the head only when `admits` passes "
-        "(`records._served_head`), restates over another writer's labelled head "
-        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
-        "label"
-    ),
-    "server.memory.store.records:key_heads": (
-        "a finding's keyed head read: its record write decides on every row, and the links "
-        "read and the confirmation read none of a namespace whose rows the request's label "
-        "scope may leave out (`LabelScope.leaves_out`)"
+        "a Postgres record write's reads, under the key's record lock, of the head it replaces "
+        "with its writer's label fields and of its own writer's row at the key: it folds onto "
+        "the head only when `admits` passes (`records._served_head`), restates over another "
+        "writer's labelled head (`records._foreign_label`), quotes it in no conflict row when "
+        "either row carries a label, and publishes the head's closed version with the head's "
+        "label and the record with its own writer's"
     ),
     **dict.fromkeys(
         (
@@ -1077,6 +1080,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _WITHHOLD,
     ),
+    "server.memory.store.reads:_kept_keys": _KEPT_KEYS,
     **dict.fromkeys(
         (
             "server.knowledge.store.document_purge:purge_revisions",
@@ -1182,6 +1186,12 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
+    "server.memory.store.records:scoped_record_rows": (
+        "with `for_write` alone: a finding's record write decides on the namespace's own "
+        "record whatever its writer may read, so a hidden one still moves the link and "
+        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "and the confirmation take the request's scope"
+    ),
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"

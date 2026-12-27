@@ -2805,8 +2805,8 @@ async def handle_namespace_list_ontology(
 async def list_ontology(
     input: NamespaceListOntologyInput,
 ) -> tuple[NamespaceListOntologyOutput, list[dict[str, Any]]]:
-    """The list's answer and the scope's own rows it read, which `org.list_ontology`
-    keys its reach cache by."""
+    """The list's answer and the scope's own rows it read, from which `org.list_ontology`
+    picks the listed terms the org layer holds a row of."""
     org, ns = input.org, input.namespace
     read, files = await asyncio.gather(
         store.read_entries(org, ns, kind=input.kind, status=input.status, with_org=ns != ORG_LAYER),
