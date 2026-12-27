@@ -303,10 +303,12 @@ _WEEKDAY = (
 _ORDINAL = r"\d{1,2}(?:st|nd|rd|th)"
 # Time on a previous reading is local to it. Match whole words so a number
 # in a name such as billing-2025 or api.v2 cannot make it a date.
+_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
+_TIME_OF_DAY = rf"(?:{_CLOCK}|\d{{1,2}}\s*[ap]m)"
 _NUMERIC_PERIOD = (
     rf"(?:{_ORDINAL}|(?:19|20)\d{{2}}(?:[./-]\d{{1,2}}){{0,2}}|"
     r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4}|"
-    r"\d{1,2}(?::\d\d(?:\s*[ap]m)?|\s*[ap]m)|"
+    rf"{_TIME_OF_DAY}|"
     r"(?:\d+(?:\.\d+)?\s*(?:ms|s|secs?|m|mins?|h|hrs?|d|w|wks?|yrs?)){1,4})"
 )
 _PERIOD_END = rf"(?:{_MONTH}|{_WEEKDAY}|{_NUMERIC_PERIOD})"
@@ -324,7 +326,9 @@ _ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
 # A following count belongs to the next statement. Only a month
 # abbreviation can take a full stop before its day.
 _DAY_NUMBER = rf"(?:the\s+)?(?:{_ORDINAL}|\d{{1,2}})"
-_DATE_MONTH = rf"(?:{_MONTH}|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.)"
+_SHORT_MONTH = r"(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)"
+_DATE_MONTH = rf"(?:{_MONTH}|{_SHORT_MONTH}\.)"
+_MONTH_STOP = re.compile(rf"\b({_SHORT_MONTH})\.(?=\s+{_DAY_NUMBER}\b)", re.I)
 _WRITTEN_DAY = (
     rf"(?:{_DATE_MONTH}\s+{_DAY_NUMBER}|{_DAY_NUMBER}\s+(?:of\s+)?{_MONTH})"
     r"(?:,?\s+\d{4})?"
@@ -335,6 +339,7 @@ _SERVICE_DAY = re.compile(
     rf"|{_WEEKDAY}|{_MONTH}(?:\s+\d{{4}})?|\d{{4}})\b",
     re.I,
 )
+_SERVICE_TIME = re.compile(rf"\s+at\s+{_TIME_OF_DAY}\b", re.I)
 _CHANGE_PREFIX = (
     r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
     r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
@@ -372,7 +377,6 @@ _MEASURED_VALUE = re.compile(_RATE, re.I)
 _SERVICE_VALUE = re.compile(rf"(?:{_RATE}|{_STATE.pattern})", re.I)
 _CURRENT_VALUE = re.compile(_OLD_VALUE, re.I)
 _VALUE_END = re.compile(r"(?:\s+again)?[.!?]*\s*\Z", re.I)
-_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
 _HISTORY_LINK = (
     r"(?:,\s*(?:(?:up|down)\s+from"
     r"|(?P<attribute>previously|formerly|(?:who\s+)?took\s+over\s+from))|(?P<alternative>(?<!\s)\s+instead\s+of)"
@@ -1524,8 +1528,27 @@ def several_changes(left: str, right: str) -> bool:
     return _separate_readings(*current_claims(left, right))
 
 
+def _claim_and_rest(text: str) -> tuple[str, str]:
+    """An explicit service in the next sentence belongs to this claim."""
+    end = len(first_statement(text))
+    if applies := _APPLIES.match(text, end):
+        end = applies.end()
+    return text[:end], text[end:].strip()
+
+
 def _separate_readings(left: str, right: str) -> bool:
     """A shared reading does not account for a second, independent claim."""
+    if _SENTENCE_GAP.search(left) and _SENTENCE_GAP.search(right):
+        # The period in “on Mar. 12” does not introduce another statement.
+        x, y = _after_intro(
+            _MONTH_STOP.sub(r"\1", left), _MONTH_STOP.sub(r"\1", right), for_review=True
+        )
+        first, rest = _claim_and_rest(x)
+        other, more = _claim_and_rest(y)
+        # Distinct services can explain the first pair of measurements
+        # without settling a disagreement in the following sentences.
+        if rest and more and rest != more and different_targets(first, other):
+            return True
     a, b = _joined_readings(left), _joined_readings(right)
     if a is None or b is None:
         return True
@@ -1738,10 +1761,11 @@ def _after_intro(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
     a, b = _after_intro(a, b, for_review=True)
-    # The day belongs to the claim. A different spelling of it cannot
-    # establish that the services differ.
+    # Dates and times qualify the reading. A different spelling of the
+    # same moment cannot establish that the services differ.
     if _FOR_WORD.search(a) or _FOR_WORD.search(b):
-        a, b = _SERVICE_DAY.sub("", a), _SERVICE_DAY.sub("", b)
+        a = _SERVICE_TIME.sub("", _SERVICE_DAY.sub("", a))
+        b = _SERVICE_TIME.sub("", _SERVICE_DAY.sub("", b))
     left, old = _split_target(a)
     right, new = _split_target(b)
     # A change from MB to Mb can need review on the same service.
