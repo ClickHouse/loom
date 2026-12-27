@@ -341,7 +341,7 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
     assert capsys.readouterr().out.splitlines() == LAYOUT
 
 
-def test_the_copy_line_prints_a_filled_copy_by_its_state_and_a_filling_one_by_its_figures() -> None:
+def test_the_copy_line_prints_a_backfilling_copy_by_its_figures_and_another_by_its_state() -> None:
     # This server answers `ready`, with the copy's times; an older one, during a rolling
     # upgrade, the other states. A copy in any state but `backfilling` prints its state alone.
     ready = {

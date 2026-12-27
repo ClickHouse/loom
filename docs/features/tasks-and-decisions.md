@@ -1164,8 +1164,10 @@ decision (when `fields` is unset or names it), and each `decision.review_queue` 
 carries it, as search hits, `memory.stack` entries and `memory.for_file` rows do. Every
 read decides it with the decision's trust fields. Its `reasons` gain four values, listed
 after the rule's own reason; `people_unconfirmed` is decided where the read reads the
-decision's record, which it does to serve the people fields or the review actions, so a
-`memory.get` whose `fields` name `use_guidance` and none of those leaves it out:
+decision's record, which it does to serve the people fields or a field of the review
+(`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
+`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
+name `use_guidance` and none of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
