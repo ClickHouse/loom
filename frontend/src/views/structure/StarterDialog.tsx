@@ -15,6 +15,7 @@ import {
   starterOf,
 } from "../../api/structure";
 import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
@@ -94,9 +95,9 @@ const addsOwnTerm = (r: PlanRow) =>
 
 /** The sentence the status line takes after an apply of a starter: under Pending, how many
  *  of the terms written wait for an accept. */
-function addedWords(answer: OntologyApplied, starter: string, status: Status, namespace: string): string {
+function addedWords(answer: OntologyApplied, starter: string, status: Status, where: string): string {
   const { written } = answer.applied;
-  if (written === 0) return docsText("ui.structure.starter.nothing", { namespace, starter });
+  if (written === 0) return docsText("ui.structure.starter.nothing", { namespace: where, starter });
   const pending = status === "pending" ? answer.rows.filter(addsOwnTerm).length : 0;
   if (pending === 0) return docsCount("ui.structure.starter.added", written, { starter });
   if (pending === written) return docsCount("ui.structure.starter.added_pending", written, { starter });
@@ -117,9 +118,10 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
- * terms' sources, with no call. At the org scope Add first confirms with where the plan
- * reaches. While an apply runs, Cancel and Escape wait for its answer, so the page always
- * says it. A viewer previews: Add is unavailable with the apply op's role reason.
+ * terms' sources, with no call. At the org scope Add, busy meanwhile, plans the ticked
+ * terms and first confirms with where they reach. While an apply runs, Cancel and Close are
+ * disabled and Escape waits for its answer, so the page always says it. A viewer previews:
+ * Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -136,8 +138,7 @@ export function StarterDialog({
   onApplied: (said: string) => void;
   onClose: () => void;
 }) {
-  // How a sentence names the scope: "org acme" at the org scope.
-  const namespace = scopeWords(scope);
+  const where = scopeWords(scope);
   const [starters, setStarters] = useState<OntologyStarter[] | null>(null);
   const [listError, setListError] = useState<unknown>(null);
   const [picked, setPicked] = useState<OntologyStarter | null>(null);
@@ -198,13 +199,13 @@ export function StarterDialog({
       setStatus(
         reviewable(answer)
           ? planSummary(answer)
-          : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
+          : docsText("ui.structure.starter.nothing", { namespace: where, starter: label(starter) }),
       );
     } catch (err) {
       if (!mounted.current || asked !== latestPlan.current) return;
       const s = fileBusySeconds(err);
       if (s !== null && !retried) {
-        setStatus(docsText("ui.structure.starter.busy_retrying", { namespace, s: fmtInt(s) }));
+        setStatus(docsText("ui.structure.starter.busy_retrying", { namespace: where, s: fmtInt(s) }));
         await wait(s * 1000);
         // A pick or Add as during the wait asked for a newer plan, which replaces this one.
         if (mounted.current && asked === latestPlan.current) await replan(starter, as, focus, true);
@@ -220,17 +221,20 @@ export function StarterDialog({
     const only = ticked(plan, off)
       .rows.filter((r) => r.action === "add")
       .map(({ kind, name }) => ({ kind, name }));
+    const request = { starter: label(picked), status: addAs, only };
     const planned = latestPlan.current;
-    // An org apply writes in every namespace that follows the org: nothing is sent before the
-    // admin saw where the plan reaches. Cancel returns the focus to Add.
-    if (isOrgScope(scope) && !(await confirmApplyReach("starter", sending, plan.reach))) return;
-    if (!mounted.current) return;
     setBusy(true);
     setApplyError(null);
     try {
-      const answer = await applyRetried(scope, { starter: label(picked), status: addAs, only }, plan.expect);
+      // An org apply writes in every namespace that follows the org: nothing is sent before
+      // the admin saw where the ticked terms reach. Cancel returns the focus to Add, which
+      // stays focusable while busy.
+      const ok = !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request));
       if (!mounted.current) return;
-      onApplied(addedWords(answer, label(picked), addAs, namespace));
+      if (!ok) return setBusy(false);
+      const answer = await applyRetried(scope, request, plan.expect);
+      if (!mounted.current) return;
+      onApplied(addedWords(answer, label(picked), addAs, where));
       onClose();
     } catch (err) {
       if (!mounted.current) return;
@@ -269,8 +273,8 @@ export function StarterDialog({
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
     const s = fileBusySeconds(err);
-    if (s !== null) return docsText("ui.structure.starter.busy", { namespace, s: fmtInt(s) });
-    if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace });
+    if (s !== null) return docsText("ui.structure.starter.busy", { namespace: where, s: fmtInt(s) });
+    if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace: where });
     return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
   };
   const unsupported = <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />;
@@ -279,6 +283,7 @@ export function StarterDialog({
     <Modal
       open
       onOpenChange={(v) => !v && !busy && onClose()}
+      closeDisabled={busy}
       title={docsText("ui.structure.starter.title")}
       className="w-full max-w-[960px]"
     >
@@ -365,7 +370,7 @@ export function StarterDialog({
             role="status"
             state="warning"
             text={docsText("ui.structure.review.types_warning", {
-              namespace,
+              namespace: where,
               n: fmtInt(after),
               offered: fmtInt(plan.offered_per_input ?? 0),
             })}
@@ -400,28 +405,14 @@ export function StarterDialog({
             {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
-        <Button
-          type="secondary"
-          htmlType="button"
-          aria-disabled={busy || undefined}
-          onClick={() => {
-            if (!busy) onClose();
-          }}
-        >
+        <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
-            <Button
-              type="primary"
-              htmlType="button"
-              loading={busy}
-              onClick={() => {
-                if (!busy) void apply();
-              }}
-            >
+            <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void apply()}>
               {docsCount("ui.structure.starter.apply", sending)}
-            </Button>
+            </BusyButton>
           </Unavailable>
         )}
       </ModalFooter>

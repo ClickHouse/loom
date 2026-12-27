@@ -374,7 +374,7 @@ export function planSummary(plan: OntologyPlan): string {
 /** What an apply changed, for the status line. */
 export function appliedWords(
   answer: { rows: PlanRow[]; applied: { written: number; skipped: TermRef[] } },
-  namespace: string,
+  where: string,
 ): string {
   const { written, skipped } = answer.applied;
   if (skipped.length > 0)
@@ -383,7 +383,7 @@ export function appliedWords(
       skipped: fmtInt(skipped.length),
       names: skipped.map((t) => t.name).join(", "),
     });
-  if (written === 0) return docsText("ui.structure.review.nothing", { namespace });
+  if (written === 0) return docsText("ui.structure.review.nothing", { namespace: where });
   // Only an accepted term reaches extraction and agents.
   const live = answer.rows.filter(
     (r) =>

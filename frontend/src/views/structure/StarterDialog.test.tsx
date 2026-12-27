@@ -12,9 +12,10 @@
  * version that adds terms and counting a seed relation the namespace stores no row of but
  * not an org term it inherits, the list's loading, failure and absent states, a plan or an
  * apply a server without starters refused, a viewer's preview, and the status line's
- * sentence, which under Pending counts a seed relation as accepted. Cancel and Escape wait
- * for a running Add, and at the org scope the reach stands above the table, Add confirms
- * with it first, and every sentence names the scope as "org acme".
+ * sentence, which under Pending counts a seed relation as accepted. Cancel and Close are
+ * disabled and Escape waits through a running Add, and at the org scope the reach stands
+ * above the table, Add confirms with the reach of the ticked terms first, and every
+ * sentence names the scope as "org acme".
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -350,7 +351,7 @@ describe("StarterDialog", () => {
     expect(expected).toEqual(customer.expect);
   });
 
-  it.each(["Customer", "Cancel"])("keeps focus on %s when the previous Add fails late", async (target) => {
+  it.each(["Customer", "Add service"])("keeps focus on %s when the previous Add fails late", async (target) => {
     vi.mocked(listStarters).mockResolvedValue([ENGINEERING, CUSTOMER]);
     vi.mocked(planOntology).mockResolvedValueOnce(plan([row("service", "add")]));
     if (target === "Customer") {
@@ -364,7 +365,7 @@ describe("StarterDialog", () => {
     const next =
       target === "Customer"
         ? screen.getByRole("radio", { name: /^Customer/ })
-        : screen.getByRole("button", { name: "Cancel" });
+        : screen.getByRole("checkbox", { name: "Add service" });
     if (target === "Customer") {
       await userEvent.click(next);
       await screen.findByRole("checkbox", { name: "Add account" });
@@ -596,8 +597,9 @@ describe("StarterDialog", () => {
     expect(within(screen.getByRole("dialog")).getByText(/Needs admin on billing/)).toBeInTheDocument();
   });
 
-  // Fails when Cancel or Escape closes the dialog while Add runs, so its answer never
-  // reaches the page's status line and list, or when a namespace's Add asks for a reach.
+  // Fails when Cancel, Close or Escape closes the dialog while Add runs, so its answer never
+  // reaches the page's status line and list, when Cancel or Close looks pressable then, or
+  // when a namespace's Add asks for a reach.
   it.each([
     ["billing", scope],
     ["the org", ORG],
@@ -613,9 +615,8 @@ describe("StarterDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
     await waitFor(() => expect(applyOntology).toHaveBeenCalled());
     expect(confirm).toHaveBeenCalledTimes(at === ORG ? 1 : 0);
-    const cancel = screen.getByRole("button", { name: "Cancel" });
-    expect(cancel).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(cancel);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
     await userEvent.keyboard("{Escape}");
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Add starter vocabulary" })).toBeInTheDocument();
@@ -627,9 +628,11 @@ describe("StarterDialog", () => {
   });
 
   describe("at the org scope", () => {
-    // Fails when an org Add writes before the admin saw where it reaches, when Cancel there
-    // writes or leaves the focus off Add, or when the confirm counts the unticked terms.
-    it("shows the reach above the table and confirms the ticked terms with it before the apply", async () => {
+    // Fails when an org Add writes before the admin saw where it reaches, when the confirm
+    // takes the reach of the whole plan, which counts an unticked term, when Add is not busy
+    // while that reach is read, when Cancel there writes or leaves the focus off Add, or when
+    // the apply sends another plan's `expect` than the table's.
+    it("shows the reach above the table and confirms with the reach of the ticked terms before the apply", async () => {
       vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
       const planned = plan(
         [
@@ -638,7 +641,13 @@ describe("StarterDialog", () => {
         ],
         { reach: REACH },
       );
-      vi.mocked(planOntology).mockResolvedValue(planned);
+      const ticked = plan([row("service", "add"), row("team", "untouched")], {
+        reach: { ...REACH, namespaces: 13, lines: ["Extraction offers it in 13 namespaces."] },
+      });
+      let reached: (p: OntologyPlan) => void = () => {};
+      vi.mocked(planOntology).mockImplementation((_at, r) =>
+        r.only ? new Promise((resolve) => (reached = resolve)) : Promise.resolve(planned),
+      );
       vi.mocked(applyOntology).mockResolvedValue({ ...planned, applied: { written: 1, skipped: [] } });
       const { onApplied } = show(null, [], ORG);
       await pick(/^Engineering/);
@@ -648,19 +657,49 @@ describe("StarterDialog", () => {
       await userEvent.click(screen.getByRole("checkbox", { name: "Add team" }));
       const add = screen.getByRole("button", { name: "Add 1 term" });
       await userEvent.click(add);
-      const confirm = await screen.findByRole("dialog", { name: "Add 1 term for 14 namespaces?" });
-      expect(confirm).toHaveAccessibleDescription(/Copied in payments\.\s+Extraction offers it in 13 namespaces\./);
+      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(planOntology).mock.calls[1]).toEqual([
+        ORG,
+        { starter: "engineering@1", status: "accepted", only: [{ kind: "entity_type", name: "service" }] },
+      ]);
+      expect(add).toHaveAttribute("aria-busy", "true");
+      expect(add).toHaveFocus();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      await act(async () => reached(ticked));
+      const confirm = await screen.findByRole("dialog", { name: "Add 1 term for 13 namespaces?" });
+      expect(confirm).toHaveAccessibleDescription("Extraction offers it in 13 namespaces.");
       await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(add).toHaveFocus());
+      expect(add).not.toHaveAttribute("aria-busy");
       expect(applyOntology).not.toHaveBeenCalled();
       await userEvent.click(add);
-      const again = await screen.findByRole("dialog", { name: "Add 1 term for 14 namespaces?" });
+      await act(async () => reached(ticked));
+      const again = await screen.findByRole("dialog", { name: "Add 1 term for 13 namespaces?" });
       await userEvent.click(within(again).getByRole("button", { name: "Add 1 term" }));
       await waitFor(() => expect(onApplied).toHaveBeenCalled());
       const [at, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
       expect(at).toEqual(ORG);
       expect(sent.only).toEqual([{ kind: "entity_type", name: "service" }]);
       expect(expected).toEqual(planned.expect);
+    });
+
+    // Fails when an org Add writes, or asks, after the plan of its reach failed.
+    it("writes nothing and says why when the reach of an org Add cannot be read", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology)
+        .mockResolvedValueOnce(plan([row("service", "add")], { reach: REACH }))
+        .mockRejectedValueOnce(BUSY);
+      const confirm = vi.spyOn(ConfirmDialog, "confirmAction");
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      const add = screen.getByRole("button", { name: "Add 1 term" });
+      await userEvent.click(add);
+      expect(
+        await screen.findByText("Too many vocabulary checks in org acme right now; try again in 3 s"),
+      ).toBeInTheDocument();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(applyOntology).not.toHaveBeenCalled();
+      expect(add).not.toHaveAttribute("aria-busy");
     });
 
     // Fails when a sentence names the org scope by its reserved namespace.

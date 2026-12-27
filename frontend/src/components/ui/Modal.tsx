@@ -35,6 +35,9 @@ export interface ModalProps {
   /** "dialog" starts on the dialog itself — for a read-only view whose first focusable is
    *  deep in the content. Default: the first field or action. */
   initialFocus?: "first" | "dialog";
+  /** The close button is disabled, for a dialog that must stay open until its write
+   *  answers; its `onOpenChange` ignores Escape and the overlay itself. */
+  closeDisabled?: boolean;
   onOpenAutoFocus?: ContentProps["onOpenAutoFocus"];
   onCloseAutoFocus?: ContentProps["onCloseAutoFocus"];
   onEscapeKeyDown?: ContentProps["onEscapeKeyDown"];
@@ -110,6 +113,7 @@ export function Modal({
   className = "",
   layer = "dialog",
   initialFocus = "first",
+  closeDisabled = false,
   onCloseAutoFocus,
   onPointerDownOutside,
   ...handlers
@@ -168,6 +172,7 @@ export function Modal({
           aria-label="Close"
           className="dialog-close absolute top-[var(--click-dialog-space-y)] right-[var(--click-dialog-space-x)]"
           data-modal-close=""
+          disabled={closeDisabled}
         >
           <Icon name="cross" size="lg" aria-hidden="true" />
         </RadixDialog.Close>

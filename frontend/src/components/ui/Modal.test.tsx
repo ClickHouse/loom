@@ -78,6 +78,19 @@ describe("Modal", () => {
     await waitFor(() => expect(add).toHaveFocus());
   });
 
+  // Fails when a dialog waiting on its write offers a close button that looks pressable and
+  // does nothing.
+  it("disables its close button with closeDisabled", async () => {
+    const onOpenChange = vi.fn();
+    const { rerender } = render(<Modal open onOpenChange={onOpenChange} title="Apply" closeDisabled />);
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toBeDisabled();
+    await userEvent.click(close);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    rerender(<Modal open onOpenChange={onOpenChange} title="Apply" />);
+    expect(close).toBeEnabled();
+  });
+
   // styles.css pads the title clear of the close button by Click UI's test id; a Click UI
   // release that drops the id would let a long title run under the button.
   it("draws its title on the element styles.css pads", () => {

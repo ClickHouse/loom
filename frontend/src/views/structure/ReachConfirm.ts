@@ -1,4 +1,4 @@
-import type { Reach } from "../../api/structure";
+import { type PlanRequest, planOntology, type Reach } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 
@@ -33,14 +33,18 @@ export function confirmBulkReach(starter: string, n: number, reach: Reach | null
   });
 }
 
-/** The confirm the primary of an org-scope Apply file or Add starter vocabulary opens, from
- *  the reach of the org plan the review shows: "Apply 6 changes for 14 namespaces?", its
- *  confirm named as that primary. Answers whether to apply the `n` changes. */
-export function confirmApplyReach(
+/** The confirm the primary of an org-scope Apply file or Add starter vocabulary opens:
+ *  "Apply 6 changes for 14 namespaces?", its confirm named as that primary. The reach is
+ *  that of `org.plan_ontology` on the `request` the primary sends, not of the plan the
+ *  review shows, which also counts unticked terms and terms kept as Loom's. Answers whether
+ *  to apply the `n` changes; a failed plan throws, and nothing is asked. */
+export async function confirmApplyReach(
   what: "file" | "starter",
   n: number,
-  reach: Reach | null | undefined,
+  scope: { org: string; namespace: string },
+  request: PlanRequest,
 ): Promise<boolean> {
+  const { reach } = await planOntology(scope, request);
   const [title, label] =
     what === "file"
       ? (["ui.structure.review.reach_title", "ui.structure.review.apply"] as const)
