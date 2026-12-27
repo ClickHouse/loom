@@ -155,7 +155,9 @@ class _LedgerHidden:
 # be sent under another name (`server.observability.event_args.read_args`). Written
 # `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
 # is, and read by identity from the field's metadata, so the mark changes neither
-# validation nor the schema.
+# validation nor the schema. The lists of a namespace's or collection's settings that name
+# namespaces or people carry the mark too, and the op's audit row keeps each list of
+# namespaces as how many it names, as it keeps each list of people.
 LEDGER_HIDDEN = _LedgerHidden()
 
 

@@ -53,7 +53,7 @@ from server.memory.domain.decision_categories import (
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
+from server.operations.base import LEDGER_HIDDEN, LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
@@ -88,6 +88,7 @@ ArchivedOnField = Annotated[
 ]
 PreferredNamespacesField = Annotated[
     list[Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]] | None,
+    LEDGER_HIDDEN,
     Field(
         max_length=PREFERRED_MAX,
         description="The namespaces that replace this one, at most 8; [] clears them and "
@@ -125,6 +126,7 @@ DownRankFactorField = Annotated[
 # a field left out keeps the stored value.
 AnswerDefaultsField = Annotated[
     NamedNamespaces | None,
+    LEDGER_HIDDEN,
     Field(
         description="Namespaces an answer here also reads when its request names none, at "
         "most assistant_max_namespaces with this one; [] reads this one only and null keeps "

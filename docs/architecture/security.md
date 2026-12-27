@@ -4990,7 +4990,10 @@ SHA-256 over the canonical JSON of timestamp, event type, org, namespace, actor,
 and request id. Every memory write leaves a hash-only row; ops that declare `audit=True`
 leave one per successful call. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
-the audit log outlives the source, the repository and every erasure.
+the audit log outlives the source, the repository and every erasure. `audit.list` answers
+a row's `row_hash` only beside the subject it covers: a row whose answered subject leaves
+a name, a count or an error's text out answers `row_hash` as `''`
+([the row](../features/observability/audit.md#the-row)).
 
 The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into
@@ -5840,9 +5843,13 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
   `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
-  `grants.create`, and the `alias_id` of `person.alias_confirm`. The op's audit row holds an address or a text of such a field
-  only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
-  clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
+  `grants.create`, the `alias_id` of `person.alias_confirm`, and the lists of
+  `namespace.register` and `collection.settings_set` that name namespaces or people
+  (`default_label`, `preferred_namespaces`, `assistant_default_namespaces`,
+  `attribution_opt_out_add`, `attribution_opt_out_remove`). The op's audit row holds an
+  address or a text of such a field only as a hash keyed by the root secret (a principal
+  requester, `user:<id>`, it names in clear, as it names its actor), and such a list as
+  the number of entries it names. An alias's id is an unkeyed hash of the org, the person
   and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
   hold that address only keyed, so the ledger leaves the id out as it does the address,
   and the proof's audit row holds nothing of either. The ledger row has other readers and

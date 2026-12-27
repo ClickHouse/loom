@@ -279,7 +279,11 @@ the caller reads, in stored order, and `default_label_hidden` beside it counts t
 (`label_settings_audit.scoped_label_subject`, with one viewer check for each name of an
 answer). The preview hash covers every name of the label, so a row that leaves a name out
 carries it as its length alone, `{"chars": 64}`, the form an op's audit row keeps a field
-named for a SHA-256 in. A caller who reads every name gets the row as stored.
+named for a SHA-256 in, and `audit.list` answers the row's `row_hash`, which covers the
+stored subject, as `''`. A caller who reads every name gets the row as stored, with its
+hash. The call's own audit row (`namespace.register`, `collection.settings_set`) keeps
+`default_label` as how many namespaces it names, and its ledger row and that row's digest
+are built without it ([ledger arguments](security.md#secrets)).
 
 ### Reading a labelled namespace
 
