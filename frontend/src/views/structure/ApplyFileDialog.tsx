@@ -6,7 +6,6 @@ import {
   type OntologyPlan,
   type PlanAction,
   type PlanRequest,
-  type PlanRow,
   planOntology,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -30,6 +29,7 @@ import {
   chosen,
   planSummary,
   reviewable,
+  showRows,
   typesAfter,
   withRefusedRows,
   writes,
@@ -253,16 +253,6 @@ export function ApplyFileDialog({
   const fault = documentFault(planError);
   const faulty = fault?.inBase ? base : file;
   const busyFor = fileBusySeconds(applyError);
-  const showRows = (action: PlanAction, rows: PlanRow[]) => {
-    setFilter(action);
-    requestAnimationFrame(() =>
-      document
-        .querySelector<HTMLElement>(
-          `[data-row="${termKey(rows[0])}"] [role="radio"], [data-row="${termKey(rows[0])}"] td`,
-        )
-        ?.focus(),
-    );
-  };
 
   return (
     <Modal
@@ -435,12 +425,12 @@ export function ApplyFileDialog({
       </div>
       <ModalFooter>
         {conflicts.length > 0 && (
-          <Button type="secondary" htmlType="button" onClick={() => showRows("conflict", conflicts)}>
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "conflict", conflicts)}>
             {docsCount("ui.structure.review.conflicts_open", conflicts.length)}
           </Button>
         )}
         {refused.length > 0 && (
-          <Button type="secondary" htmlType="button" onClick={() => showRows("refused", refused)}>
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "refused", refused)}>
             {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}

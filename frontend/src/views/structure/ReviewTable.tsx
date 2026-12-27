@@ -130,6 +130,16 @@ export function typesAfter(plan: OntologyPlan, choices: Choices): number | null 
 export const addsType = (plan: OntologyPlan, choices: Choices) =>
   plan.rows.some((r) => writes(r, choices) && r.type_delta === 1);
 
+/** What a footer's "show it" button does: the chip of `action`, then, once the filtered
+ *  table is drawn, the focus on the first of `rows`: its conflict choice, else the row. */
+export function showRows(onFilter: (next: PlanAction) => void, action: PlanAction, rows: readonly PlanRow[]) {
+  onFilter(action);
+  requestAnimationFrame(() => {
+    const row = document.querySelector<HTMLElement>(`[data-row="${termKey(rows[0])}"]`);
+    (row?.querySelector<HTMLElement>('[role="radio"]') ?? row)?.focus();
+  });
+}
+
 function shown(value: unknown): string {
   if (value === null || value === undefined || value === "") return docsText("ui.structure.review.none");
   if (Array.isArray(value)) return value.length ? value.join(", ") : docsText("ui.structure.review.none");
@@ -241,6 +251,8 @@ export function ReviewTable({
           return {
             id: key,
             ...marks,
+            // A refused row holds no control that takes focus, so the row takes it (`showRows`).
+            tabIndex: r.action === "refused" ? -1 : undefined,
             items: [
               {
                 label:

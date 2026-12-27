@@ -23,7 +23,8 @@ edits. WHY is '' when the run has a base, else `none` (no commit recorded), `mis
 recorded commit is not in this history) or, for a plan, `stale` (the recorded commit comes
 after the merge commit's default branch). The comment words `none` with an applied version
 in DIR/applied.json as one that records no commit, and a base as ignored when Loom answers
-that the file was exported from another namespace.
+that the file was exported from another namespace, with what to change when Loom refuses
+that file's prune.
 
 Every value from the file or from Loom is shown in a code span cut at 80 characters, and
 every sentence with each ASCII punctuation character backslash-escaped, so nothing in the
@@ -110,12 +111,20 @@ NO_BASE = {
     "scope": "Loom ignores base {commit}: the file was exported from another namespace, so "
     "every term is compared with Loom as it is",
 }
-# No entry for `scope`: the job sent --prune, and Loom refuses each term it would retire.
+# No entry for `scope`: the job sent --prune, and Loom refuses each term it would retire
+# (SCOPE_PRUNE says what to change).
 PRUNE_SKIPPED = {
     "none": "Prune skipped: no earlier applied version.",
     "uncommitted": "Prune skipped: the applied version records no commit.",
     "missing": "Prune skipped: the recorded commit is not in this repository's history.",
 }
+# The server's refusal says to send retarget, which the job never sends: with no base it
+# would retire every term only Loom holds, one an admin added included.
+SCOPE_PRUNE = (
+    "Loom refuses to prune a file whose `scope` names another namespace, and this workflow "
+    "sends no retarget, which would retire every term the file does not list. Set `scope` "
+    "in {path} to org {org}, namespace {namespace}, or set ONTOLOGY_PRUNE to false."
+)
 UNNAMED = (
     "No `Loom-Ontology:` line can name {name}, which holds a double quote or a character "
     "that does not print: change the file's value or Loom's so the two match."
@@ -515,7 +524,8 @@ def report(
     ignored: Sequence[str] = (),
 ) -> Report:
     """The rows of a plan or an apply, under its headline, then the resolution lines it
-    ignored, so a line pasted in the wrong form is not mistaken for one Loom read."""
+    ignored, so a line pasted in the wrong form is not mistaken for one Loom read, and what
+    to change when Loom refused the prune for the file's `scope`."""
     if why == "none" and applied:  # an apply sent --source with no --commit
         why = "uncommitted"
     elif not why and answer.get("scope_mismatch"):  # Loom planned the file with no base
@@ -538,7 +548,18 @@ def report(
     tail = [text(said) for said in ignored]
     if why in PRUNE_SKIPPED and os.environ.get("ONTOLOGY_PRUNE") == "true":
         tail.append(PRUNE_SKIPPED[why])
+    if any(scope_refused(r) for r in answer["rows"]):
+        path = code(os.environ.get("ONTOLOGY_PATH", ""))
+        org, namespace = code(answer.get("org") or ""), namespace_name(answer)
+        tail.append(SCOPE_PRUNE.format(path=path, org=org, namespace=namespace))
     return Report(head, listed, totals(answer["rows"]), tail)
+
+
+def scope_refused(row: Mapping[str, Any]) -> bool:
+    """Whether Loom refused the row's prune for the file's `scope`: no edit of the term in
+    the file fixes it."""
+    refusal = row.get("refusal") or {}
+    return row.get("action") == "refused" and refusal.get("reason") == "scope_mismatch"
 
 
 def ansi_c(terms: Sequence[str]) -> str:
@@ -564,7 +585,7 @@ def apply_tail(answer: Mapping[str, Any]) -> list[str]:
             "conflict.",
         ]
     tail += [UNNAMED.format(name=code(r.get("name"))) for r, ref in conflicts if ref is None]
-    if any(r.get("action") == "refused" for r in rows):
+    if any(r.get("action") == "refused" and not scope_refused(r) for r in rows):
         path = code(os.environ.get("ONTOLOGY_PATH", ""))
         tail.append(f"Fix each refused term in {path} and push again.")
     return tail

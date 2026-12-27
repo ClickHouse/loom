@@ -1,7 +1,8 @@
 /**
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
- * stays available, the ticks sent as `only` with Add as, a pick and a re-plan on Add as
+ * stays available, "1 refused: show it" applying its chip and focusing the refused row, the
+ * ticks sent as `only` with Add as, a pick and a re-plan on Add as
  * that leave the focus on their radio and a Retry that moves it to the summary, no Add
  * while the plan of a new Add as has not answered, only the latest plan's answer shown,
  * the first-types line and the types warning following the ticks, a term the apply
@@ -185,6 +186,21 @@ describe("StarterDialog", () => {
     expect(onApplied).toHaveBeenCalledWith(
       "Added 2 terms from engineering@1. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
     );
+  });
+
+  // Fails when "1 refused: show it" leaves the table unfiltered or the focus on the button,
+  // where a keyboard or screen reader user hears nothing change.
+  it("applies the Refused chip and focuses the first refused row from the footer", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add"), REFUSED]));
+    const { view } = show();
+    await pick(/^Engineering/);
+    await userEvent.click(screen.getByRole("button", { name: "1 refused: show it" }));
+    expect(screen.getByRole("button", { name: /^Refused,/ })).toHaveAttribute("aria-pressed", "true");
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/incident"]);
+    await waitFor(() => expect(rows[0]).toHaveFocus());
+    expect(await axeViolations(view.container)).toEqual([]);
   });
 
   it("plans again when Add as changes and says so after a pending apply", async () => {

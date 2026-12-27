@@ -2,7 +2,8 @@
  * Settings → Structure → More → Apply file: the file planned as uploaded, the review
  * table's rows and chips, a conflict's cause line, a conflict's choice and a change's Keep
  * Loom's sent with Apply,
- * the primary held back by conflicts and refused rows, Skip refused, the first-types and
+ * the primary held back by conflicts and refused rows, each "show it" button focusing the
+ * first row it shows, Skip refused, the first-types and
  * types warnings leaving refused rows out, a document fault shown at its line in the file
  * or the earlier version that holds it, a busy plan
  * tried once more, a lease-busy apply sent once more, Prune cleared by Create only, a term
@@ -148,6 +149,21 @@ describe("ApplyFileDialog", () => {
     expect(sent.onRefusal).toBe("stop");
     expect(expect_).toEqual(p.expect);
     expect(onApplied).toHaveBeenCalledWith("Applied 2 changes.");
+  });
+
+  // Fails when a footer's "show it" leaves the focus on the button: the conflict's choice,
+  // or the refused row, which holds no control, takes it.
+  it("moves the focus from each show-it button to the first row it shows", async () => {
+    vi.mocked(planOntology).mockResolvedValue(plan([CONFLICT, REFUSED, CHANGE]));
+    show();
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "1 conflict to resolve: show it" }));
+    const group = screen.getByRole("radiogroup", { name: "deal: description" });
+    await waitFor(() => expect(within(group).getByRole("radio", { name: "Keep Loom's" })).toHaveFocus());
+    await userEvent.click(screen.getByRole("button", { name: "1 refused: show it" }));
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/incident"]);
+    await waitFor(() => expect(rows[0]).toHaveFocus());
   });
 
   it("names a conflict's fields and, for a term with no author, someone as who changed it", async () => {
