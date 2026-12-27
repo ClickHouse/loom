@@ -1318,7 +1318,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   since the point of a ClickHouse restore, which the recovery worker runs or the
   operator requests again, as above. A governance journal the reconcile replays (after
   a Postgres restore, one held in a bucket) makes again the `erasure.request` record of
-  one requested since its replay start
+  one requested since its replay start, or lists it `re-issue` when it has no receipt
+  and was requested before those days
   ([replaying the governance journal](#replaying-the-governance-journal)), but for one
   the reconcile itself requeues or prints for a new request, whose record it skips.
   After a Postgres restore the reconcile lists each one abandoned since the point, and
@@ -1931,10 +1932,13 @@ revocations are in force first, each in journal order:
   repositories' mirrors are rebuilt from their heads after;
 - `erasure.request` runs the erasure again in the restored store, under the requester,
   times and mirror mark of its `erasure.receipt`, the record the saga writes once every
-  step ran. An erasure with no receipt did not complete: the run leaves it to the
-  recovery worker, which runs its saga again once the workers start, under the requester
-  and urgency its `erasure.request` names, but for one the reconcile prints for a new
-  request after a ClickHouse restore, whose record it skips. Without the Postgres
+  step ran. An erasure with no receipt did not complete. When its request record was
+  committed in the 88 days before the run started, the five days for a session erasure,
+  the run leaves it to the recovery worker, which runs its saga again once the workers
+  start, under the requester and urgency its `erasure.request` names: those days are a day
+  inside the 89 and six the recovery worker resumes, so its first pass after the run still
+  reads the request. The run lists an older one `re-issue`, and skips the record of one
+  the reconcile prints for a new request after a ClickHouse restore. Without the Postgres
   authority a speaker erasure finds the decisions that quote the person again from the
   preview record its saga erases by, since the restore took back the items its saga
   recorded, and its residue census follows, as does every erasure's, counted as the
@@ -1966,6 +1970,9 @@ The run lists for the operator (`re-issue`):
   erasure keeps the documents a hold names only through the holds it reads. Place the hold
   again, then make each of those erasures again. A hold covers documents alone, so a
   redaction or a clear runs;
+- an erasure with no receipt whose request record was committed 88 days or more before the
+  run started, five for a session erasure: a day after the run the recovery worker resumes
+  no request that old. Request the erasure again, with the same scope;
 - a row a record names by its key alone, which it cannot create again: a hold placed, a
   token or subject revocation, an exclusion rule added. Their records carry the key, not
   the row's columns;

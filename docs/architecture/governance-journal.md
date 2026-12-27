@@ -758,20 +758,23 @@ before the clear's recorded time, to the microsecond, and weighing each lock at 
 second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
 again under the requester, times and mirror mark of its `erasure.receipt`; one with no
 receipt did not complete, and is left to the recovery worker, which runs its saga again
-under the requester and urgency its request record names, but for one the reconcile of a
-ClickHouse restore prints for a new request, whose record is skipped. Without the Postgres
-authority, a speaker erasure run again finds its decisions again (`discover`): the restore
-took back the items its saga recorded, which no other store holds. It finds them from the
-preview record its saga erases by, so one whose preview record the restore took back too is
-listed for re-issue. The evidence records change nothing and are never selected; the report
-counts each kind the run read. Under the Postgres authority after a ClickHouse restore, a
-removal whose ClickHouse rows are all projections the reconcile writes again from their
-Postgres heads (memory rows with their search documents and vectors: a blacklist sweep) is
-carried by that republication. A document's chunks live in ClickHouse alone, so no
-document removal is. Every other removal (a memory or version delete, which retires a
-procedure's run ledger too, a document deletion or move, which takes its datasets, a held
-value's or an opted-out person's purge, a source removal or retirement) retires what was
-derived from its rows through its own path, has no replay here, and is listed.
+under the requester and urgency its request record names, when that record was committed in
+the 88 days before the run started, the five days for a session erasure (a day inside the
+days the recovery worker resumes), and is listed for re-issue when it is older; the record
+of one the reconcile of a ClickHouse restore prints for a new request is skipped. Without
+the Postgres authority, a speaker erasure run again finds its decisions again (`discover`):
+the restore took back the items its saga recorded, which no other store holds. It finds
+them from the preview record its saga erases by, so one whose preview record the restore
+took back too is listed for re-issue. The evidence records change nothing and are never
+selected; the report counts each kind the run read. Under the Postgres authority after a
+ClickHouse restore, a removal whose ClickHouse rows are all projections the reconcile
+writes again from their Postgres heads (memory rows with their search documents and
+vectors: a blacklist sweep) is carried by that republication. A document's chunks live in
+ClickHouse alone, so no document removal is. Every other removal (a memory or version
+delete, which retires a procedure's run ledger too, a document deletion or move, which
+takes its datasets, a held value's or an opted-out person's purge, a source removal or
+retirement) retires what was derived from its rows through its own path, has no replay
+here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
@@ -842,16 +845,16 @@ journal's coverage starts there: a record lost in the window is one more of the 
 N-1 never writes. The journal's Postgres tables are new and N-1 never reads them.
 
 N-1 writes no evidence record: an erasure it completes has no receipt, so a reconcile
-after a restore leaves it to the recovery worker, and a pack it exports has no record.
-N-1's erasure request record names no requester or urgency, so an erasure it requested
-that the recovery worker resumes from the journal names the reconcile as its requester and
-runs at normal urgency. A
-restore N-1 reconciles leaves no `restore.reconciled` record, so `verify-chain` reports a
-window sealed again after it as `journal_rewrite`. N-1's audit verifier writes its
-progress row without `journalled_through` and `journalled_record`, so N's next checkpoint
-leg walks from the oldest checkpoint again, handing each record under the id it had. N
-keeps an erasure's scope whole up to the request's bound where N-1 named a scope over 4 KB
-by its digest; either build's reconcile reads both forms.
+after a restore reads it as one that did not complete, and a pack it exports has no
+record. N-1's erasure request record names no requester or urgency, so an erasure it
+requested that the recovery worker resumes from the journal names the reconcile as its
+requester and runs at normal urgency. A restore N-1 reconciles leaves no
+`restore.reconciled` record, so `verify-chain` reports a window sealed again after it as
+`journal_rewrite`. N-1's audit verifier writes its progress row without
+`journalled_through` and `journalled_record`, so N's next checkpoint leg walks from the
+oldest checkpoint again, handing each record under the id it had. N keeps an erasure's
+scope whole up to the request's bound where N-1 named a scope over 4 KB by its digest;
+either build's reconcile reads both forms.
 
 The drainer seals `requester`, which an erasure's request and receipt and a source rule's
 governed-write record carry, by the sealed fields of its own build. The journal store
