@@ -23,10 +23,10 @@ bounded windows (`serve_page`), and names the refs after them as the rest of its
 handle that is unknown, expired, of another version or another op, or parked for another
 principal gets one expired answer, so none tells whether a page exists.
 
-A page reads no namespace the answer it continues left unread. A list holds that answer's
-coverage leg of each parked section it did not search whole (`legs`), such as a memory
-leg past a namespace limit or a tier stop, and every page of the list restates it
-(`page_coverage`), so a page is no more complete than the answer it continues.
+A page reads nothing the answer it continues left unread. A list holds each coverage leg
+that answer did not search whole (`legs`), such as a memory leg past a namespace limit or
+a tier stop, whichever section the hits it parks are of, and every page of the list
+restates it (`page_coverage`), so a page is no more complete than the answer it continues.
 
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
 the org it was read in. Each render of a document hit or a tracker record notes its
@@ -88,6 +88,7 @@ from server.core.read_envelope import (
     coverage_withhold,
     current_budget,
     finish_coverage,
+    selected_legs,
 )
 from server.core.request_work import mirror_marked
 from server.identity.app.request_scope import request_scope
@@ -593,8 +594,8 @@ async def park(
     `next`, saying so in `degraded` (`reply_budget.CUT_NEXT_DROPPED`). A page continues in
     its own list at the first item the cut left out, or the first ref it did not read.
     If a decision was skipped, a reference records which positions cannot explain
-    a later predecessor. The list holds the answer's coverage leg of each parked section
-    it did not search whole (`_unsearched_legs`), which a page of the list restates."""
+    a later predecessor. The list holds each coverage leg the answer did not search
+    whole (`_unsearched_legs`), which a page of the list restates."""
     if any(getattr(input, name, None) for name in _AT_ANOTHER_TIME):
         return None
     page: tuple[str, list[int], int | None] | None = getattr(result, "_parked_page", None)
@@ -633,7 +634,7 @@ async def park(
         "kept": kept,
         "refs": refs,
     }
-    if legs := _unsearched_legs(result, refs):
+    if legs := _unsearched_legs(result):
         blob["legs"] = legs
     checked: TypeCheck | None = getattr(result, "_memory_type_check", None)
     if checked is not None and any(ref.get("section") == "memory" for ref in refs):
@@ -716,31 +717,30 @@ def _dropped_refs(
     ]
 
 
-def _unsearched_legs(result: Any, refs: Sequence[ParkedRef]) -> dict[str, dict[str, Any]]:
-    """By section, the coverage leg of `result`, the answer cut, for each section with a
-    hit among `refs` that it did not search whole, cut to what a page of the list restates
-    (`_RESTATED`): for a leg partly searched past a namespace limit or a tier stop, its
-    reason and the namespaces it names. None of an answer that carries no coverage
-    block."""
+def _unsearched_legs(result: Any) -> dict[str, dict[str, Any]]:
+    """By name, each coverage leg of `result`, the answer cut, that keeps it from complete
+    (`selected_legs`, not `searched`), whichever section the hits the cut left out are
+    of, cut to what a page of the list restates (`_RESTATED`): for a leg partly searched
+    past a namespace limit or a tier stop, its reason and the namespaces it names. None
+    of an answer that carries no coverage block."""
     coverage = getattr(result, "coverage", None)
     if not isinstance(coverage, Coverage):
         return {}
-    parked = {ref.get("section") for ref in refs}
     return {
         leg.leg: leg.model_dump(mode="json", include=set(_RESTATED))
-        for leg in coverage.legs
-        if leg.leg in parked and leg.state != "searched"
+        for leg in selected_legs(coverage.legs)
+        if leg.state != "searched"
     }
 
 
 def _restated_legs(blob: Mapping[str, Any]) -> dict[str, LegCoverage]:
-    """The legs the list `blob` holds (`_unsearched_legs`), by section, each read by the
-    fields a page restates (`_RESTATED`) alone: a field another build parks beside them
-    is ignored. None for a list parked without any."""
+    """The legs the list `blob` holds (`_unsearched_legs`), by name in the order of the
+    answer cut, each read by the fields a page restates (`_RESTATED`) alone: a field
+    another build parks beside them is ignored. None for a list parked without any."""
     held: Mapping[str, Mapping[str, Any]] = blob.get("legs") or {}
     return {
-        section: LegCoverage(leg=section, **{k: v for k, v in leg.items() if k in _RESTATED})
-        for section, leg in held.items()
+        name: LegCoverage(leg=name, **{k: v for k, v in leg.items() if k in _RESTATED})
+        for name, leg in held.items()
     }
 
 
@@ -752,8 +752,8 @@ async def _store(auth: AuthInfo | None, input: BaseModel, blob: dict[str, Any]) 
     documents searched, whose refs a page reads as that leg searched them (`repo`, "" for
     none), the items the answer kept within its budget (`kept`), which size a page's
     first window (`_first_window`), beside the memory rows of a typed search the check
-    of its own pass (`type_check`), which a page answers again, and the leg of each
-    parked section the answer did not search whole (`legs`), which a page restates."""
+    of its own pass (`type_check`), which a page answers again, and each leg the
+    answer did not search whole (`legs`), which a page restates."""
     content = json.dumps(
         {
             **blob,
@@ -781,8 +781,8 @@ def _recent_blob(
 ) -> dict[str, Any]:
     """One version 4 blob: `refs`, the hits a reply budget cut from a page of the listing
     `note` continues (empty when nothing was cut), the items the page kept, the
-    listing's cursor, digest and listed time, and `legs`, the leg of each section of
-    `refs` the answer cut did not search whole (`_unsearched_legs`), when it has any."""
+    listing's cursor, digest and listed time, and `legs`, each leg the answer cut did
+    not search whole (`_unsearched_legs`), when it has any."""
     blob = {
         "v": PAGE_VERSION_RECENT,
         "op": "search.query",
@@ -845,7 +845,7 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
             refs = _dropped_refs(op, input, result, kept, len(dropped))
             if refs is None or (not refs and note.cursor is None):
                 return None
-            blob = _recent_blob(note, refs, kept, _unsearched_legs(result, refs))
+            blob = _recent_blob(note, refs, kept, _unsearched_legs(result))
             return _listing_next(input, await _store(auth, input, blob), note)
 
         return park_dropped
@@ -988,9 +988,8 @@ class PageAnswer:
     of the first ref it did not read (None when it read the list to its end), the leg of
     each section whose read raised (`_unread_leg`), whose refs are not counted failed,
     the options its sections served otherwise than sent, the `type_check` its memory
-    section answers (`parked_type_check`, None for a list parked without one), and the
-    leg of each section the answer the list continues did not search whole
-    (`_restated_legs`)."""
+    section answers (`parked_type_check`, None for a list parked without one), and
+    each leg the answer the list continues did not search whole (`_restated_legs`)."""
 
     blob_key: str
     served: dict[str, list[tuple[int, Any]]]
@@ -1365,11 +1364,12 @@ def _match(ref: ParkedRef) -> Any:
 def page_coverage(answer: PageAnswer, *, view: Any) -> Coverage:
     """The coverage of a page: one leg per section it read refs of, searched, or as its
     read ended when it raised (`PageAnswer.unread`), and the refs that failed as
-    `changed_since_page`. A section the answer the list continues did not search whole
-    keeps that answer's leg (`PageAnswer.unsearched`) on every page of the list, with the
-    page's own hit count, unless the page's read of it raised: a page reads no namespace
-    that answer left unread, so it is no more complete. Under an audience the summary
-    names no leg read partly for it, as the search's does not."""
+    `changed_since_page`. Every leg the answer the list continues did not search whole
+    (`PageAnswer.unsearched`) is listed the same on every page of the list, with the
+    page's own hit count, none for what the page reads no ref of, unless the page's read
+    of that section raised: a page reads nothing that answer left unread, so it is no
+    more complete. Under an audience the summary names no leg read partly for it, as the
+    search's does not."""
     cov = Coverage(complete=True, summary="")
     for section in PARKABLE:
         hits = len(answer.served.get(section, ()))
@@ -1378,6 +1378,9 @@ def page_coverage(answer: PageAnswer, *, view: Any) -> Coverage:
             leg = LegCoverage(leg=section, state="searched")
         if leg is not None:
             coverage_add_leg(cov, leg.model_copy(update={"hits": hits}))
+    for name, leg in answer.unsearched.items():
+        if name not in PARKABLE:
+            coverage_add_leg(cov, leg.model_copy(update={"hits": 0}))
     coverage_withhold(cov, "changed_since_page", answer.failed)
     empty = not any(answer.served.values())
     return finish_coverage(cov, empty=empty, view=view, narrowed=reach.narrowed())
@@ -1721,10 +1724,11 @@ def _listing_coverage(
     read alone (`counted`), when they left something out, and the run's `links_expand`
     leg (`expanded`) when it expanded its hits. A run that served keeps its
     leg when the read of the knowledge refs raised, `partial` for the refs it left
-    unread. A section the page reads from its refs alone keeps the leg of the answer
-    they were cut from when that answer did not search it whole
-    (`PageAnswer.unsearched`). When the page answers counts, `facet_counts_scope` says
-    they cover the filters."""
+    unread. What the page does not read again keeps the leg of the answer the list
+    was cut from, when that answer did not search it whole (`PageAnswer.unsearched`):
+    a section it reads from its refs alone or reads no ref of, the facet counts of a
+    page that reads none, and any other leg the run past the cursor does not answer.
+    When the page answers counts, `facet_counts_scope` says they cover the filters."""
     cov = Coverage(complete=True, summary="") if fresh is None else fresh.model_copy(deep=True)
     knowledge = next((leg for leg in cov.legs if leg.leg == "knowledge"), None)
     counting = next((leg for leg in cov.legs if leg.leg == "facet_counts"), counted.leg)
@@ -1749,6 +1753,12 @@ def _listing_coverage(
         coverage_add_leg(cov, counting)
     if expanded is not None:
         coverage_add_leg(cov, expanded)
+    # Counts the page answers with no leg cover the whole filter set.
+    counted_whole = {"facet_counts"} if counted.counts is not None else set()
+    listed = {leg.leg for leg in cov.legs} | counted_whole
+    for name, held in answer.unsearched.items():
+        if name not in listed:
+            coverage_add_leg(cov, held.model_copy(update={"hits": 0}))
     coverage_withhold(cov, "changed_since_page", answer.failed)
     empty = not any(leg.hits for leg in cov.legs)
     out = finish_coverage(cov, empty=empty, view=view, narrowed=reach.narrowed())

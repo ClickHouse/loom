@@ -449,9 +449,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
 - `cut.next`: the reply was cut to its [reply budget](../reference/read-envelope.md#reply-budget). The hits it left out
   are parked, a memory hit as a `memory.search` page parks it and any other by its address, and the page reads them
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
-  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`. A page reads no
-  namespace the first answer left unread: the leg of a section that answer searched partly, past a namespace limit or
-  a tier stop, is listed the same on every page, with the namespaces it names, and no such page is `complete`
+  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`. A page reads
+  nothing the first answer left unread: every leg that answer did not search whole, such as a memory leg searched partly
+  past a namespace limit or a tier stop, is listed the same on every page, with the namespaces it names, whichever
+  section the page's hits are of, and no such page is `complete`
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
