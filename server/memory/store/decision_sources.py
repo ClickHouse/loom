@@ -1,5 +1,7 @@
 """Every statement on `loom.decision_sources`, the lineage edges of the extractor's
-decisions (docs/architecture/decision-lineage.md).
+decisions (docs/architecture/decision-lineage.md), but one: the semi-join a decision
+filter adds to a memory read's statement (`server/memory/domain/decision_filters.py`,
+`origin_sql`), whose condition on the edges `keys_of_origin` here shares.
 
 No writer rewrites a stored edge from its own copy: `set_edge_state` and `rewrite_edges`
 land only while the edge's head is still at the version its caller read, at that version
@@ -28,11 +30,13 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_filters import edge_rows_sql
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
+    EXTRACTOR_ROWS_SQL,
     PR_ADDRESS_PATTERN,
     LineageEdge,
     MemoryKey,
@@ -98,10 +102,9 @@ _KEYS: Final = f"{{keys:Array({_KEY_TYPE})}}"
 # request's label condition in a read that serves rows (`label_scope.fill`): the whole
 # condition on `loom.memory` after FINAL, the names alone on the edges, which hold no
 # label column.
-_EXTRACTOR_ROWS: Final = "agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'"
-_PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_EXTRACTOR_ROWS}"
-_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*label*/ AND {_EXTRACTOR_ROWS}"
-_EDGE_PREFIX: Final = f"org = {{org:String}} AND /*key*/ AND {_EXTRACTOR_ROWS}"
+_PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {EXTRACTOR_ROWS_SQL}"
+_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*label*/ AND {EXTRACTOR_ROWS_SQL}"
+_EDGE_PREFIX: Final = f"org = {{org:String}} AND /*key*/ AND {EXTRACTOR_ROWS_SQL}"
 NIL_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # not a setting: a read of a document's edges that answers more is a defect, not a page.
 _DOCUMENT_EDGES_MAX: Final = 100_000
@@ -885,21 +888,31 @@ def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
 
 
 async def drop_edges(
-    org: str, edges: Sequence[LineageEdge], *, wait: bool = False, ch: _CHClient | None = None
+    org: str,
+    edges: Sequence[LineageEdge],
+    *,
+    wait: bool = False,
+    removed: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
-    """Delete the given `live` edges (others are left), each at the version read and every
-    older one, by its full sort key and no state: an older `kept` version cannot surface
-    under FINAL, and a version written since the read (an erasure stamp) stays. A live
-    edge read with its erasure stamp is left too: the stamp is the mark the cascade
-    purges the key's versions by. Callers pass own edges: an earlier edge is the record
-    of its incarnation. Without `wait` the delete applies after the call returns, and a
-    read until then still finds the edges; with it the call returns once it applied, for
-    a caller whose next reader decides on the edges that remain. Answers the live,
-    unstamped edges it asked to delete, whether or not a row was still there."""
+    """Delete edges of `edges`, each at the version read and every older one, by its full
+    sort key and no state: an older `kept` version cannot surface under FINAL, and a
+    version written since the read (an erasure stamp) stays. Only the `live` edges go,
+    and not one read with its erasure stamp: the stamp is the mark the cascade purges the
+    key's versions by. With `removed` (the cascade applying a removal's plan, which names
+    each edge to go) every edge given that is not `deleted` goes, in any state and
+    stamped or not. Callers pass own edges: an earlier edge is the record of its
+    incarnation. Without `wait` the delete applies after the call returns, and a read
+    until then still finds the edges; with it the call returns once it applied, for a
+    caller whose next reader decides on the edges that remain. Answers the edges it asked
+    to delete, whether or not a row was still there."""
     _read_copies(edges)
-    live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
+    if removed:
+        dropped = [e for e in edges if e.state != "deleted"]
+    else:
+        dropped = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
     with governance_journal.not_journalled("store.derived"):
-        for part in ch_params.chunks_multi(live, widths=_drop_widths):
+        for part in ch_params.chunks_multi(dropped, widths=_drop_widths):
             await (ch or _default_client()).execute(
                 f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = {2 if wait else 0}",
                 {
@@ -908,7 +921,7 @@ async def drop_edges(
                     "vers": [e.version for e in part],
                 },
             )
-    return live
+    return dropped
 
 
 def _is_uuid(text: str) -> bool:
@@ -954,6 +967,27 @@ async def kept_edges(
     sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(sql, params)
     return [_decode(org, r) for r in rows]
+
+
+async def keys_of_origin(
+    org: str, namespace: str, keys: Collection[str], origin: str, *, ch: _CHClient | None = None
+) -> set[str]:
+    """The keys among `keys`, the extractor's decisions in `namespace`, with a source of
+    `origin` (any origin for '' or `recorded`), a live or kept edge that names no proposal:
+    those a decision filter by that origin keeps, and by `recorded` leaves out
+    (`decision_filters.edge_rows_sql`)."""
+    if not keys:
+        return set()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(set(keys))}
+    edges = edge_rows_sql(origin, params, where="namespace = {ns:String}")
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT DISTINCT memory_key FROM loom.decision_sources FINAL
+        WHERE {edges} AND memory_key IN {{keys:Array(String)}}""",
+        params,
+        "keys",
+    )
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def edge_namespaces(

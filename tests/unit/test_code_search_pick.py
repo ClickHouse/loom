@@ -205,11 +205,31 @@ def test_source_pick_leaves_reports_and_separate_targets_to_the_model(suffix: st
     assert "source_picks" not in result.retrieval_work
 
 
+def test_source_pick_keeps_the_model_before_sorting_by_fan_in() -> None:
+    model = _picks(1, confidence="medium")
+    result = _search(
+        model,
+        _LOCATE,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        allow_source_pick=True,
+        sort_by="fan_in",
+    )
+    assert len(model.calls) == 1
+    assert "source_picks" not in result.retrieval_work
+    # The model's confidence belongs to its first pick, displaced by the sort.
+    assert _page(result)[0] == "a1"
+    assert not result.pick_confidence
+
+
 def test_source_pick_keeps_the_model_on_uncertain_or_constrained_requests() -> None:
     for q, kw in [
         (_LOCATE, {"report": ISSUE}),
         (_LOCATE, {"path_prefix": "src/"}),
         (_LOCATE, {"focus_paths": ["src/a.py"]}),
+        (_LOCATE, {"extra_terms": ["client"]}),
+        (_LOCATE, {"kind_prior": "functions_first"}),
+        (_LOCATE, {"connectivity": "support"}),
         (_LOCATE.replace("with a retry", "with\na retry"), {}),
         (_LOCATE.replace("send", "use"), {}),
         (_LOCATE.replace("send", "validate"), {}),

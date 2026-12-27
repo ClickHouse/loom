@@ -140,6 +140,7 @@ CACHE_NAMES = frozenset(
         "code.held_rebuilds",
         "code.history_chunks",
         "code.index_definitions",
+        "code.java_methods",
         "code.lag",
         "code.lag_between",
         "code.ledger_passes",

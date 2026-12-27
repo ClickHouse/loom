@@ -339,6 +339,22 @@ async def test_the_thresholds_are_read_on_each_pass(
     ]
 
 
+def test_the_worker_runs_only_under_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off, the supervisor starts no pass, so no shape is proposed."""
+    from server.workers import registry
+
+    [row] = [w for w in registry._WORKERS if w.name == promotion.WORKER]
+    assert (row.module, row.enabled, row.interval) == (
+        "server.live.workers.promotion",
+        "live_promotion_enabled",
+        3600,
+    )
+    monkeypatch.setattr(settings, "live_promotion_enabled", False)
+    assert promotion.WORKER not in registry.enabled_worker_names()
+    monkeypatch.setattr(settings, "live_promotion_enabled", True)
+    assert promotion.WORKER in registry.enabled_worker_names()
+
+
 class _Recording:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows

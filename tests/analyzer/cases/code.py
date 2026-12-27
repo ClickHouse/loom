@@ -198,6 +198,9 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
     await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, ordered=False
+    )
+    await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
     )
     # The example read: test call sites, a module's own test files first
@@ -468,6 +471,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.scip_covered_paths(ORG, NS, ["src/a.py"])
     # Code.verify_citations file rows + chunk spans per cited path
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
+    await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"], with_declarations=True)
     await repo.chunk_spans_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.paths_by_suffix(ORG, NS, ["Parsers/ASTSetQuery.cpp", "configs/keeper.xml"])
     await repo.types_for_paths(ORG, NS, ["src/a.py"])

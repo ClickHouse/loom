@@ -282,7 +282,7 @@
       "screen-terms",
       "set",
       "--file",
-      "tests/unit/fixtures/screen_terms.txt",
+      "tests/unit/fixtures/guardrails/screen_terms.txt",
       "--json"
     ],
     "answers": {

@@ -615,7 +615,7 @@ async def test_a_privacy_keep_whose_erase_is_not_sent_is_left_unacted_for_the_ne
     sent (the lease busy, the write failed): the link row naming the removed item would
     stay, with no pass selecting the key again."""
     acted = _acts(monkeypatch, lineage)
-    monkeypatch.setattr(dc, "verdict_of", lambda *_: Verdict("keep", "retention"))
+    monkeypatch.setattr(dc, "verdict_of", lambda *_: (Verdict("keep", "retention"), ""))
     batch = _batch(lineage.edges, gone=frozenset({"docs/standup.md"}), cause="retention")
     row = dc.Candidate(memory_key=KEY, memory_id=M_ROW, edges=(), fresh=False)
 
@@ -649,7 +649,7 @@ async def test_a_retire_sends_its_set_after_the_act_with_no_erase(
     acted = _acts(monkeypatch, lineage)
     other = "decision:" + "e" * 32
     lineage.heads[("team", other)] = _row(memory_key=other, memory_id="m-other")
-    monkeypatch.setattr(dc, "verdict_of", lambda *_: Verdict("retire", "deleted"))
+    monkeypatch.setattr(dc, "verdict_of", lambda *_: (Verdict("retire", "deleted"), ""))
     batch = _batch(lineage.edges, gone=frozenset({"docs/standup.md"}), cause="deleted")
     rows = [dc.Candidate(memory_key=KEY, memory_id=M_ROW, edges=(), fresh=False)]
     res = dc.SweepResult()
