@@ -25,7 +25,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `turn_key` | `str \| None` | `None` | A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default. |
 | `history_budget_chars` | `int \| None` | `None` | Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. |
 | `effort` | `Literal['', 'low', 'medium', 'high']` | `''` | How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. |
-| `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. |
+| `namespaces` | `list[str] \| None` | `None` | Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace only. |
 | `live` | `bool \| None` | `None` | Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither. |
 | `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
 | `citation_retry` | `bool` | `True` | Give the answer one turn to fix a citation or name that fails its check; true by default. |

@@ -306,6 +306,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "revoked_tokens": ("gap", "platform"),
     "run_checks": ("builder", "test_run_checks_store.py"),
     "run_state": ("builder", "test_run_state_store.py"),
+    "scoped_advice": ("builder", "test_repository_column_sets_match_schema.py"),
     "service_accounts": ("gap", "platform"),
     "session_briefs": ("builder", "test_session_brief.py"),
     "session_brief_marks": ("builder", "test_repository_column_sets_match_schema.py"),

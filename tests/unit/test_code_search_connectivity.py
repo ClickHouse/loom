@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from itertools import pairwise
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -10,13 +12,13 @@ import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.code.api.models_search import CodeSearchInput
-from server.code.app import search_cursor, search_memo
+from server.code.app import risk, search_cursor, search_memo
 from server.code.app.search import connectivity as graph
-from server.code.app.search import handler
+from server.code.app.search import handler, search
 from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
-from server.code.domain.connectivity import connections, support
+from server.code.domain.connectivity import connections, support, unique_interior
 from server.code.domain.deadline import Budget
 from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_UNFINISHED_KEY
@@ -28,6 +30,8 @@ from tests.unit.test_ch_client_hygiene import _NET, _client, _FakeAsync
 _HEAD = "b" * 40
 _QUERY = "how does handler reach writer"
 _ORDER = ["handler", "noise", "writer"]
+_CHAIN = ["handler", "validate", "convert", "serialize", "writer"]
+_ROUTE = ["handler", "writer", "convert", "validate", "serialize"]
 
 
 def _row(name: str, path: str = "") -> dict[str, Any]:
@@ -147,6 +151,372 @@ async def _run(
         method=method,
         path_prefix=prefix,
     )
+
+
+def _route_repo(names=_ORDER):
+    repo = _Repo()
+    repo.sites = [_site(u, v, "scip") for u, v in pairwise(_CHAIN)]
+    rows = [_row(s) for s in names]
+    repo.code_corpus_stats = AsyncMock(return_value=({}, 100, 50.0))
+    repo.lexical_search_chunks = AsyncMock(
+        return_value=[dict(row, lex_score=10.0 - i) for i, row in enumerate(rows)]
+    )
+    repo.vector_search_chunks = AsyncMock(
+        return_value=[dict(row, distance=0.1 + 0.01 * i) for i, row in enumerate(rows)]
+    )
+    repo.symbols_fuzzy = AsyncMock(return_value=[])
+    repo.symbols_named = AsyncMock(return_value=[])
+    repo.definition_chunks = AsyncMock(wraps=repo.definition_chunks)
+    repo.pr_corpus_stats = AsyncMock(return_value=([], 0))
+    repo.unit_signals = AsyncMock(return_value={})
+    return repo
+
+
+async def _page(repo, *, query=_QUERY, method="support", bodies="none", **options):
+    return await search(
+        repo,
+        "org",
+        "ns",
+        query=query,
+        bodies=bodies,
+        embedder=SimpleNamespace(model="model", embed=AsyncMock(return_value=[1.0, 0.0])),
+        embedding_model="model",
+        legs="hybrid",
+        llm_legs="none",
+        rerank_endpoint="none",
+        connectivity=method,
+        deadline_ms=0,
+        **options,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+@pytest.mark.parametrize("annotate", [False, True])
+async def test_page_completes_one_directed_route_in_the_existing_batches(
+    method, annotate, monkeypatch
+) -> None:
+    repo = _route_repo()
+    prefetch = risk.RiskPrefetch(repo, "org", "ns", top_k=5) if annotate else None
+    reads = AsyncMock(return_value={})
+    facts = AsyncMock(side_effect=lambda _repo, _org, _ns, paths: risk._PathFacts(paths=set(paths)))
+    monkeypatch.setattr("server.code.app.unit_risk.read_rows", reads)
+    monkeypatch.setattr(risk, "_read_path_facts", facts)
+    monkeypatch.setattr(risk, "_annotate_from", AsyncMock(return_value=0))
+    result = await _page(repo, method=method, risk_prefetch=prefetch)
+    if prefetch:
+        await prefetch.annotate(result.units, reserve_tokens=1000)
+    assert not result.partial and result.retrieval_work["connectivity_edges"] == 4
+    assert [u.symbol for u in result.units] == _ROUTE
+    assert [u.symbol for u in result.pool[5:]] == ["noise"]
+    assert all(u.via == "connectivity" and u.fan_in == 11 for u in result.units[2:])
+    assert reads.await_count == facts.await_count == int(annotate)
+    assert len(repo.calls) == 4
+    repo.definition_chunks.assert_awaited_once()
+    assert len(repo.stats_calls) == 2 and sorted(repo.stats_calls[-1]) == sorted(_CHAIN[1:-1])
+
+
+@pytest.mark.parametrize("steps", [2, 3, 4])
+def test_unique_route_has_one_predecessor_at_every_step(steps):
+    chain = _CHAIN[: steps + 1]
+    start, end = chain[0], chain[-1]
+    edges = dict.fromkeys(pairwise(chain), "scip")
+    edges[chain[1], start] = "treesitter"
+    graph = connections([end, start], edges, limit=32)
+    assert unique_interior(graph, edges, start, end) == tuple(chain[1:-1])
+    assert not unique_interior(graph, edges, end, start)
+    graph.partial = True
+    assert not unique_interior(graph, edges, start, end)
+    edges[start, "other"] = edges["other", chain[2]] = "scip"
+    graph = connections([start, end], edges, limit=32)
+    assert not unique_interior(graph, edges, start, end)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"query": "how does writer reach handler"},
+        {"query": "how does handler reach writer and who calls it"},
+        {"query": "handler writer"},
+        {"query": "how does Handler reach writer"},
+        {"exclude_unit_ids": ["chunk-convert"]},
+        {"exclude_unit_ids": ["chunk-handler"]},
+        {"exclude_unit_ids": ["chunk-validate"]},
+        {"exclude_unit_ids": ["chunk-serialize"]},
+        {"exclude_unit_ids": ["chunk-writer"]},
+    ],
+)
+async def test_page_keeps_the_blend_without_a_clear_direction_or_for_an_exclusion(options):
+    repo = _route_repo()
+    page = await _page(repo, **options)
+    assert not {"validate", "serialize"}.intersection(u.symbol for u in page.pool)
+    assert page.retrieval_work["connectivity_candidates"] == 1
+    assert len(repo.calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_direction_comes_from_the_query_and_budgets_only_cut_the_page():
+    query = "Trace the call path from handler to writer."
+    names = list(reversed(_ORDER))
+    page = await _page(_route_repo(names), query=query)
+    assert [u.symbol for u in page.units] == ["writer", "handler", *_ROUTE[2:]]
+    for budget in (1, 100, page.tokens_returned - 1, page.tokens_returned):
+        cut = await _page(_route_repo(names), query=query, bodies="auto", token_budget=budget)
+        assert [u.symbol for u in cut.pool] == [u.symbol for u in page.pool]
+        assert [u.symbol for u in cut.units] == [u.symbol for u in page.units[: len(cut.units)]]
+        assert cut.tokens_returned <= budget
+        assert (len(cut.units) == len(page.units)) == (budget == page.tokens_returned)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "size,next_size,budget", [(3, 5, 2000), (5, 3, 2000), (5, 5, 170), (3, 3, 2000), (4, 2, 2000)]
+)
+async def test_research_preserves_the_same_order_across_page_sizes(size, next_size, budget):
+    first = await _page(_route_repo(), top_k=size, token_budget=2000)
+    page = await _page(_route_repo(), top_k=size + next_size, token_budget=budget, page_offset=size)
+    assert [u.symbol for u in first.units + page.units] == [*_ROUTE, "noise"]
+    assert [u.symbol for u in first.pool] == [u.symbol for u in page.pool] == [*_ROUTE, "noise"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excluded", ["unrelated", "chunk-noise"])
+async def test_research_keeps_the_route_when_only_unrelated_units_are_excluded(excluded):
+    first = await _page(_route_repo(), top_k=3)
+    repo = _route_repo()
+    page = await _page(repo, top_k=6, page_offset=3, exclude_unit_ids=[excluded])
+    expected = [u.symbol for u in first.pool if u.unit_id != excluded]
+    assert [u.symbol for u in first.units + page.units] == expected
+    assert [u.symbol for u in page.pool] == expected
+    assert len(repo.calls) == 4
+    repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("hop", [0, 1, 3])
+@pytest.mark.parametrize("route,other", [("treesitter", "scip"), ("scip", "treesitter")])
+async def test_route_defers_on_conflicting_tiers_at_the_same_call_site(hop, reverse, route, other):
+    repo = _route_repo()
+    repo.sites[hop].update(tier=route, confidence=0.9)
+    repo.sites.append(_site(_CHAIN[hop], "Group::" + _CHAIN[hop + 1], other))
+    if reverse:
+        repo.sites.reverse()
+    page = await _page(repo)
+    assert [u.symbol for u in page.pool] == ["handler", "writer", "convert", "noise"]
+    assert len(repo.calls) == 4
+    repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "compiler,watermark,complete",
+    [
+        (True, "", False),
+        (False, "scip_commit_py", False),
+        (False, "scip_commit_go", True),
+        (False, "", True),
+    ],
+)
+async def test_inbound_only_hop_needs_compiler_agreement_in_a_mixed_graph(
+    compiler, watermark, complete
+):
+    repo = _route_repo()
+    if not compiler:
+        for edge in repo.sites:
+            edge["tier"] = "treesitter"
+    repo.sites[2].update(tier="treesitter", confidence=0.9)
+    if not complete:
+        # The incoming lookup of serialize cannot see this competing target.
+        repo.sites.append(_site("convert", "Group::serialize", "scip"))
+    if watermark:
+        repo.state_with_clock = AsyncMock(return_value=_state_read(**{watermark: {"value": _HEAD}}))
+    page = await _page(repo)
+    expected = _ROUTE if complete else ["handler", "writer", "convert", "noise"]
+    assert [u.symbol for u in page.units] == expected
+    assert len(repo.calls) == 4 and all("convert" not in ids for ids in repo.calls)
+    repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["handler", "serialize"])
+async def test_recursive_compiler_call_also_requires_outgoing_coverage(owner):
+    repo = _route_repo()
+    for site in repo.sites:
+        site.update(tier="treesitter", confidence=0.9)
+    repo.sites += [_site("convert", "Group::serialize", "scip"), _site(owner, owner, "scip")]
+    page = await _page(repo)
+    assert [u.symbol for u in page.units] == ["handler", "writer", "convert", "noise"]
+    assert page.retrieval_work["connectivity_edges"] == 4
+    assert len(repo.calls) == 4 and all("convert" not in ids for ids in repo.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hop", [0, 1, 3])
+async def test_outbound_coverage_keeps_an_uncontested_parser_hop(hop):
+    repo = _route_repo()
+    repo.sites[hop].update(tier="treesitter", confidence=0.9)
+    assert [u.symbol for u in (await _page(repo)).units] == _ROUTE
+    assert len(repo.calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line", [3, 4])
+async def test_recursive_target_can_contradict_a_hop_without_adding_a_link(line):
+    repo = _route_repo()
+    chain = ["handler", "First::visit", "Second::visit", "serialize", "writer"]
+    repo.sites = [_site(u, v, "scip") for u, v in pairwise(chain)]
+    repo.sites[1].update(tier="treesitter", confidence=0.9)
+    repo.sites.append(dict(_site(chain[1], chain[1], "scip"), line=line))
+    page = await _page(repo)
+    expected = ["handler", "writer", chain[2]]
+    expected += ["noise"] if line == 3 else [chain[1], "serialize"]
+    assert [u.symbol for u in page.units] == expected
+    assert page.retrieval_work["connectivity_edges"] == 4
+    assert len(repo.calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [_site("handler", "validate")],
+        [_site("handler", "load"), _site("handler", "Group::load", "scip")],
+        [dict(_site("handler", "Group::validate"), line=4)],
+        [_site("serialize", "Group::validate")],
+    ],
+)
+async def test_route_accepts_agreeing_tiers_and_unrelated_calls(extra):
+    repo = _route_repo()
+    repo.sites.extend(extra)
+    assert [u.symbol for u in (await _page(repo)).units] == _ROUTE
+
+
+@pytest.mark.asyncio
+async def test_page_does_not_break_ties_or_fill_a_sampled_route():
+    repo = _route_repo()
+    repo.sites += [_site("handler", "alternate"), _site("alternate", "convert")]
+    assert [u.symbol for u in (await _page(repo)).units] == [
+        "handler",
+        "writer",
+        "convert",
+        "noise",
+    ]
+    repo = _route_repo()
+    repo.sites += [_site("validate", f"other{i}") for i in range(32)]
+    page = await _page(repo)
+    assert page.retrieval_work["connectivity_sampled"]
+    assert not {"validate", "serialize"}.intersection(u.symbol for u in page.pool)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("line,confidence", [(2, 0.6), (7, 1.0)])
+async def test_a_rejected_site_does_not_hide_a_verified_call_pair(first, line, confidence):
+    repo = _route_repo()
+    duplicate = dict(_site("handler", "validate"), line=line, confidence=confidence)
+    repo.sites.insert(0 if first else len(repo.sites), duplicate)
+    page = await _page(repo)
+    assert [u.symbol for u in page.units] == _ROUTE
+    assert page.retrieval_work["connectivity_edges"] == 4
+    assert len(repo.calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ineligible", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_filtering_an_alternative_cannot_make_the_route_unique(ineligible, reverse):
+    repo = _route_repo()
+    if reverse:
+        repo.sites += [_site("alternate", "writer"), _site("convert", "alternate")]
+    else:
+        repo.sites += [_site("handler", "alternate"), _site("alternate", "convert")]
+    if ineligible:
+        repo.rows["alternate"] = _row("alternate", "tests/alternate.py")
+    else:
+        repo.sites[-1]["from_qualified_name"] = "wrong_owner"
+    page = await _page(repo)
+    assert [u.symbol for u in page.units] == ["handler", "writer", "convert", "noise"]
+
+
+@pytest.mark.asyncio
+async def test_an_excluded_test_caller_is_outside_the_requested_direction():
+    repo = _route_repo()
+    repo.sites.append(_site("check", "handler"))
+    repo.rows["check"] = _row("check", "tests/check.py")
+    assert [u.symbol for u in (await _page(repo)).units] == _ROUTE
+
+
+@pytest.mark.asyncio
+async def test_route_never_opens_an_extra_definition_or_stats_read():
+    repo = _route_repo([*_ORDER, "convert"])
+    result = await _page(repo)
+    assert len(repo.stats_calls) == 1
+    repo.definition_chunks.assert_not_awaited()
+    assert "serialize" not in [u.symbol for u in result.pool]
+
+    repo = _route_repo()
+    repo.definition_chunks.return_value = [_row("validate"), _row("serialize")]
+    result = await _page(repo)
+    assert len(repo.stats_calls) == 1
+    assert len(result.pool) == len(_ORDER)
+
+    repo = _route_repo()
+    repo.rows["validate"] = dict(_row("validate"), start_line=2)
+    repo.function_chunk_starts = AsyncMock(return_value={})
+    result = await _page(repo)
+    repo.function_chunk_starts.assert_not_awaited()
+    assert [u.symbol for u in result.units] == ["handler", "writer", "convert", "noise"]
+
+
+@pytest.mark.asyncio
+async def test_page_needs_all_verified_definitions_and_unique_endpoint_spellings():
+    repo = _route_repo()
+    repo.definition_chunks.return_value = [
+        _row("convert"),
+        _row("validate"),
+        dict(_row("serialize"), symbol_ids=["other"]),
+    ]
+    assert [u.symbol for u in (await _page(repo)).units] == [
+        "handler",
+        "writer",
+        "convert",
+        "noise",
+    ]
+    repo = _route_repo([*_ORDER, "Another::writer"])
+    prefetch = Mock()
+    assert "serialize" not in [u.symbol for u in (await _page(repo, risk_prefetch=prefetch)).pool]
+    prefetch.start.assert_called_once()
+    assert "convert" not in [u.symbol for u in prefetch.start.call_args.args[0]]
+    repo = _route_repo()
+    repo.sites.append(_site("Another::writer", "handler"))
+    assert "serialize" not in [u.symbol for u in (await _page(repo)).pool]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_no_route_override_when_the_ordinary_blend_already_has_the_helpers(method):
+    repo = _route_repo()
+    repo.sites = [
+        _site("handler", "check"),
+        _site("check", "commit"),
+        _site("commit", "writer"),
+        _site("handler", "logger", "scip"),
+        _site("writer", "logger", "scip"),
+    ]
+    explicit = await _page(repo, method=method)
+    plain = await _page(repo, method=method, query="handler writer")
+    assert [u.symbol for u in explicit.pool] == [u.symbol for u in plain.pool]
+    assert explicit.units[2].symbol == ("check" if method == "support" else "logger")
+
+
+@pytest.mark.asyncio
+async def test_connectivity_off_keeps_the_original_page():
+    repo = _route_repo()
+    assert {u.symbol for u in (await _page(repo, method="off")).pool} == set(_ORDER)
+    assert not repo.calls
+    repo.definition_chunks.assert_not_awaited()
 
 
 @pytest.mark.asyncio

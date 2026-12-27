@@ -1322,12 +1322,19 @@ class SymbolsMixin(CodeRepoBase):
         return await self._rows_by_ids(org, ns, symbol_ids, spans=False, collapse=collapse)
 
     async def symbols_by_keys(
-        self, org: str, ns: str, keys: Sequence[tuple[str, str]]
+        self,
+        org: str,
+        ns: str,
+        keys: Sequence[tuple[str, str]],
+        *,
+        independent: Collection[tuple[str, str]] = (),
     ) -> list[dict[str, Any]]:
         """The live rows of both tiers of `keys` ((qualified_name, symbol_id)) with the
         key, name, kind, signature and span, collapsed as `symbols_by_ids` collapses
         them. The key is the table's sort key under the tier, so the primary index serves
-        the read and no side-table read finds the keys first."""
+        the read and no side-table read finds the keys first. Collapse each independent
+        key by itself. A new compiler method could otherwise absorb a parser
+        field with the same name on the same line."""
         rows: list[dict[str, Any]] = []
         for batch in _batched(list(dict.fromkeys(keys)), 500):
             key_match, key_params = _reconcile_key_match(batch)
@@ -1342,7 +1349,13 @@ class SymbolsMixin(CodeRepoBase):
                 """,
                 {"org": org, "ns": ns, **key_params},
             )
-        return _prefer_scip(rows)
+        if not independent:
+            return _prefer_scip(rows)
+        apart: dict[tuple[str, str], list[dict[str, Any]]] = {k: [] for k in independent}
+        main: list[dict[str, Any]] = []
+        for row in rows:
+            apart.get((row["qualified_name"], row["symbol_id"]), main).append(row)
+        return _prefer_scip(main) + [r for group in apart.values() for r in _prefer_scip(group)]
 
     async def symbol_spans_by_ids(
         self,

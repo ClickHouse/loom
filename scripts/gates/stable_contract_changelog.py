@@ -13,10 +13,10 @@ dependencies installed.
 
 With `--check-base-requests` it also validates each request of
 `sdk/testdata/stable_op_vectors.json` at the merge base, one per field of each pinned op,
-beside the identity the file names, with the input models of the build checked out, which
-must be the head (the workflow checks out the head, not the merge commit): while an op
-keeps its contract, a request an SDK a release behind sends is still taken. That check
-imports the build, so it needs the project installed.
+beside that op's identity (the identity keys its input takes), with the input models of the
+build checked out, which must be the head (the workflow checks out the head, not the merge
+commit): while an op keeps its contract, a request an SDK a release behind sends is still
+taken. That check imports the build, so it needs the project installed.
 
     PR_BODY="$(gh pr view --json body -q .body)" \\
         python scripts/gates/stable_contract_changelog.py --base origin/main --head HEAD

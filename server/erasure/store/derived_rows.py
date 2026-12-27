@@ -623,8 +623,8 @@ _BELOW = """
 _REVISION_NUMBERS_BELOW = "SELECT DISTINCT source_uri, revision" + _BELOW
 # Each named document's revisions below its bound, by address and then oldest first, a
 # page at a time from `after`. The page's revisions are picked from their numbers first,
-# so a statement reads the titles and texts of its own page alone, not of every revision
-# left past `after`.
+# so a statement aggregates the titles and texts of its own page alone, not of every
+# revision left past `after`.
 _REVISIONS_BELOW = (
     "SELECT source_uri, revision, argMax(title, version) AS title,"
     " argMax(content, version) AS content"

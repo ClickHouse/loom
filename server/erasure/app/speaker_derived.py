@@ -107,11 +107,12 @@ LINE: Final = "line"
 # The state of a recorded row the request's per-item check hides, in no figure but its
 # mirror line's: one value of `state`, not the mark above, though it reads the same.
 HIDDEN_PER_ITEM: Final = "per_item"
-# The state of a recorded row built only from the person's copies behind a mirror line
-# whose preview judged it on the copies' words and recorded no basis in a listed item, so
-# no per-item check ran for it: a record a build before PERSON_PER_ITEM_MIGRATION wrote
-# may hold one, which a confirmation judges as any row built from copies. This build's
-# preview judges a copy as a listed item and records no row in this state.
+# The state of a recorded row its preview judged on the words of the person's copies
+# behind a mirror line, built only from those copies and with no basis recorded in a
+# listed item, so no per-item check ran for it: a record a build before
+# PERSON_PER_ITEM_MIGRATION wrote may hold one, which a confirmation judges as any row
+# built from copies. This build's preview judges a copy as a listed item and records no
+# row in this state.
 MIRRORED: Final = "mirrored"
 # The key a recorded row's value sets true when its basis rests on the person's copies
 # behind a mirror line (`_Found.from_copies`), whatever its state: a confirmation that
@@ -1477,12 +1478,6 @@ class DerivedFields:
         )
 
 
-def _per_item_line(keys: Iterable[str]) -> str | None:
-    """The mirror line a wait row's `decision_keys` name for a per-item document ('' for
-    none), or None for any other document."""
-    return next((k.removeprefix(PER_ITEM_KEY) for k in keys if k.startswith(PER_ITEM_KEY)), None)
-
-
 async def status_fields(
     org: str, counts: Mapping[str, Mapping[str, int]], *, named: bool = False
 ) -> dict[str, DerivedFields]:
@@ -1509,8 +1504,8 @@ async def status_fields(
         for g in groups:
             eid, ns, n = str(g["erasure_id"]), str(g["namespace"]), int(g["n"])
             erased = bool(g["done"]) and not g["kept"]
-            if (line := _per_item_line([str(g["per_item"])])) is not None:
-                if line and erased:
+            if per_item := str(g["per_item"]):  # a per-item document counts on its line alone
+                if (line := per_item.removeprefix(PER_ITEM_KEY)) and erased:
                     lines[eid][line] += n
                 continue
             if readable is None or ns not in readable:
