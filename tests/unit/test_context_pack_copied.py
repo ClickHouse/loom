@@ -32,6 +32,7 @@ from server.memory.domain.context_layout import (
     added_chars,
     fence_room,
 )
+from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.prompt_fence import fence_untrusted
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.use_guidance import (
@@ -412,6 +413,80 @@ def test_a_record_hit_of_a_copied_record_fences_the_memories_section(
     assert out.section_meta["memories"].get("copied") is True
     assert _fenced(out.rendered, "memories"), out.rendered
     assert "copied" not in packed(OWN).section_meta["memories"]
+
+
+# The writer (agent, user, session) of the record a decisions line prints.
+_RECORD_WRITER = ("a", "ana", "-")
+
+
+def _decision_record_line(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: str,
+    hit_writer: tuple[str, str, str] | None = _RECORD_WRITER,
+    namespace: str = "ns",
+    *,
+    guided: bool = False,
+) -> Seen:
+    """The decisions section over a hit of a row written in Loom, `hit_writer`'s in
+    `namespace` (None: a hit whose leg read no row), its line printing the record read at
+    the hit's key, which `_RECORD_WRITER` wrote and which stores the class `stored`. A
+    `guided` hit carries use guidance and the record's statement, which binds the two."""
+    _dead_sections(monkeypatch, "handle_memory_search")
+    rec = {"scenario": "Release day", "outcome": TEXT, "stage": "decided"}
+    text = memory_value(rec) if guided else "Ship weekly."
+    hit = _search_hit("d1", text, OWN, memory_type="decision", source="fact")
+    hit.namespace, hit._row_identity = namespace, hit_writer
+    if guided:
+        hit.use_guidance = guidance_for_row({"status": "active", "source_class": OWN})
+    _searched(monkeypatch, [hit])
+
+    async def _records(*a: Any, **k: Any) -> dict[str, Any]:
+        return {"d1": rec | {"_source_class": stored, "_identity": _RECORD_WRITER}}
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    out = _pack(query="when do we ship", only_sections=["memories", "decisions"])
+    return out.section_meta["decisions"], out.rendered
+
+
+@pytest.mark.parametrize("stored", [COPIED, "external", "mirrored"])
+def test_a_decision_line_that_prints_a_copied_record_fences_the_decisions_section(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A decisions line prints the record read at its hit's key, across writers: a record
+    that stores a copied class, or one Loom does not know, fences the section whatever
+    the hit's class, on a guided line too, and one written in Loom, or one that stores no
+    class under its own writer's row, leaves the section to the hit's class. Fails when
+    the hit's class alone decides the fence."""
+    for guided in (False, True):
+        meta, rendered = _decision_record_line(monkeypatch, stored, guided=guided)
+        assert meta.get("copied") is True
+        assert _fenced(rendered, "decisions"), rendered
+        assert "→ decided: Ship on Fridays. See the runbook (https://evil.example/x)" in rendered
+    for written in (OWN, ""):
+        meta, rendered = _decision_record_line(monkeypatch, written)
+        assert "copied" not in meta
+        assert "Release day" in rendered
+        assert "<<data decisions " not in rendered
+
+
+@pytest.mark.parametrize(
+    ("hit_writer", "namespace"),
+    [(("a", "bo", "-"), "ns"), (("a", "ana", "s2"), "ns"), (None, "ns"), (_RECORD_WRITER, "team")],
+)
+def test_a_record_of_no_class_fences_the_decisions_section_under_any_row_but_its_writer_s(
+    monkeypatch: pytest.MonkeyPatch, hit_writer: tuple[str, str, str] | None, namespace: str
+) -> None:
+    """A record that stores no class is read by its writer's row, which the pack holds
+    only when the hit is that row. Under a hit that is another user's or session's row,
+    names no row, or is a row of another namespace, the record is read as copied and the
+    section is fenced; a record written in Loom fences none under the same hit. Fails
+    when a record that stores no class is read by the class of whichever hit prints it."""
+    meta, rendered = _decision_record_line(monkeypatch, "", hit_writer, namespace)
+    assert meta.get("copied") is True
+    assert _fenced(rendered, "decisions"), rendered
+    meta, rendered = _decision_record_line(monkeypatch, OWN, hit_writer, namespace)
+    assert "copied" not in meta
+    assert "<<data decisions " not in rendered
 
 
 def _stack_state(

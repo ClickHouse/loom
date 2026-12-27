@@ -1903,7 +1903,7 @@ async def _pack_decisions_from_hits(
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
     names_leads = [replaced_names.lead(h) for h in decision_hits]
-    copied = False  # a line prints copied text (`_prints_copied`)
+    copied = False  # a line prints copied text (`_prints_copied`, `_record_copied`)
     for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
@@ -1955,7 +1955,7 @@ async def _pack_decisions_from_hits(
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
-        copied = copied or _prints_copied(h, checks)
+        copied = copied or _prints_copied(h, checks) or _record_copied(rec, h, input.namespace)
         lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
@@ -2059,6 +2059,24 @@ def _record_tail(rec: dict[str, Any]) -> str:
         verdict = " (succeeded)" if succ is True else " (failed)" if succ is False else ""
         tail += f"; realized: {realized}{verdict}"
     return tail
+
+
+def _record_copied(rec: dict[str, Any], hit: Any, namespace: str) -> bool:
+    """Whether the record a decisions line prints is read as copied from outside Loom.
+    The record is read by key across writers in the pack's `namespace` (`_pack_records`),
+    so it may be another writer's than the hit's row, of a stricter class than the hit
+    names. One that stores a class is read by it: a copied class, or one Loom does not
+    know (`provenance.copied_of`). One that stores none is read by its writer's row
+    (`decision._read_class`), which the pack holds only as the hit: where the hit is that
+    row, of the record's agent, user and session in `namespace`, the hit's class answers,
+    and under any other hit the record is read as copied. False with no record."""
+    if not rec:
+        return False
+    if stored := str(rec.get("_source_class") or ""):
+        return bool(copied_of(stored))
+    home = getattr(hit, "namespace", "") or namespace
+    writer = tuple(rec.get("_identity") or ())
+    return not (names_row(hit) and home == namespace and hit_row_key(hit)[1:4] == writer)
 
 
 def _copied(item: Any) -> bool:

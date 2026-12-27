@@ -22807,6 +22807,31 @@ in ClickHouse as before.
      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
      check this rule.
 
+935. **A decision is read by the class its own record stores as well as by its writer's
+     row** (no migration, nothing stored). On N a decision row (`decision.precedents`, the
+     precedents of `question.ask`, `memory.chain`'s seed decision, `run.get` and the runs
+     of `code.why`, `code.catch_up` and `code.review_brief`), a row of
+     `decision.review_queue` and a question's `answer` name the copied class of the
+     writer's live row at the key and, where the record their text is read from stores a
+     class, of that record too. So a version a copy wrote names its copied class on N
+     after a write in Loom replaced its writer's row, and N fences its text over MCP; N-1
+     names the row's class alone, `""` for such a version, and serves that text as
+     written. For a question such a version settled, the `next` of N's `question.ask` says
+     its `answer.label` is read as data, where N-1's says to act on it. N reads a record
+     that stores no class by its writer's row alone, as N-1 does, and one with no writer's
+     row as rule 931 says. N's `context.pack` fences its decisions section in `rendered`,
+     and marks it `copied` in `section_meta`, when a line prints a record, read at its
+     hit's key, that stores a copied class or one N does not know, or that stores none on
+     a line that is not for its writer's own row; N-1 fences that section by its hits'
+     classes and its check lines alone. Each process fences its own answers, so while both
+     builds serve, the same call reads that text fenced from N and as written from N-1.
+     Over HTTP both serve a decision row's, a queue row's and an answer's text as stored,
+     with the class N names and N-1 does not. N reads the `source_class` its record
+     statements already select and writes nothing N-1 does not, so nothing stored differs
+     and a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_review_queue_rows.py` and `tests/unit/test_context_pack_copied.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

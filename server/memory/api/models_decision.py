@@ -245,9 +245,10 @@ class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
-    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row, or with no row its record, stores no class Loom knows, whose text MCP
-    # fences as data; '' otherwise, and on a row read for `decision.pr_block`
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows, whose record
+    # stores one Loom does not know or, with no row, stores none, whose text MCP fences
+    # as data; '' otherwise, and on a row read for `decision.pr_block`
     # (`decisions_at_keys`), which is not served.
     source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another

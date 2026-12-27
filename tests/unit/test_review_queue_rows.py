@@ -358,6 +358,48 @@ async def test_a_decision_whose_row_names_no_class_is_served_as_copied(
         assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
 
 
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("mirrored", "imported"),
+        ("asserted", ""),
+        ("", ""),
+    ],
+)
+async def test_a_queued_decision_is_read_by_its_record_s_class_as_well_as_its_row_s(
+    queue: _Queue, stored: str, named: str
+) -> None:
+    """A queued decision's outcome and scenario are its writer's record's text, so its row
+    names the copied class that record stores as well as its live row's: a record a copy
+    wrote, or one of a class Loom does not know, is fenced under a row written in Loom,
+    and a record that stores no class is read by the row alone. Fails when a copied
+    record under a row written in Loom names no class."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": "asserted"})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+            source_class=stored,
+        )
+    )
+    (served,) = (await _list()).rows
+    assert served.source_class == named
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field, text in (("outcome", "ship Friday"), ("scenario", "export")):
+        got = fenced["rows"][0][field]
+        assert got.startswith(f"<<data {field} {nonce}>>") if named else got == text, field
+
+
 async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:
     row = queue.add(1, caller_item=True)
     queue.writer = True

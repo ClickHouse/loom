@@ -47,6 +47,7 @@ from server.memory.api.models_decision import (
     QueueRow,
 )
 from server.memory.api.models_trust import Origin, QuoteOut
+from server.memory.app.decision import _read_class
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
@@ -83,7 +84,6 @@ from server.memory.domain.lineage import (
     Quote,
     parse_citation,
 )
-from server.memory.domain.provenance import copied_of
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import (
     HASHED_ACTIONS,
@@ -129,13 +129,15 @@ def _writer(head: MemoryRow) -> _Writer:
 
 
 class _Parts(NamedTuple):
-    """A decision record's statement parts, its people fields and its id."""
+    """A decision record's statement parts, its people fields, its id and the class it
+    stores; '' for a record that stores none, and with no record."""
 
     outcome: str
     category: str
     scenario: str
     people: People = People()
     record_id: str = ""
+    source_class: str = ""
 
 
 @dataclass(slots=True)
@@ -469,8 +471,8 @@ def _fold(head: MemoryRow, read: decision_reviews.RecordsRead) -> _Kept | None:
 
 
 async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dict[_Writer, _Parts]:
-    """The outcome, category, scenario, people fields and id of the active decision record
-    of every writer under `keys`."""
+    """The outcome, category, scenario, people fields, id and stored class of the active
+    decision record of every writer under `keys`."""
     if not keys:
         return {}
     found = await active_decision_records(org, namespace, sorted(set(keys)))
@@ -483,6 +485,7 @@ async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dic
             str(rec.get("scenario") or ""),
             read_people(rec, writer_agent=r.identity[0]),
             r.record_id,
+            r.source_class,
         )
     return out
 
@@ -639,7 +642,8 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         memory_id=mid,
         namespace=head.namespace,
         memory_key=head.memory_key,
-        source_class=copied_of(head.source_class),
+        # The row's class and, where the record its text is read from stores one, that too.
+        source_class=_read_class(parts.source_class, head),
         sensitivity=head.sensitivity or "",
         content_sha256="" if high else r.facts.current_sha256,
         version=int(head.version or 0),

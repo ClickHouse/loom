@@ -573,6 +573,9 @@ def _mined_world(
                 "outcome": "ClickHouse",
                 "stage": "decided",
                 "made_at": _RECORDED_AT,
+                # The mined row's own record, with the writer and class its read returns.
+                "_identity": _MINED._row_identity,
+                "_source_class": "derived",
             }
         }
 
