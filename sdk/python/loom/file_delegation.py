@@ -126,14 +126,12 @@ def _delivered(event: str, name: str) -> str:
     return received[2] if received and received[1] == name else ""
 
 
-def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
-    """Bind the input to the named recipient and the failure to its receiver."""
+def _reported_receiver(report: str, name: str, topic: str) -> str | None:
+    """A delivery can omit the receiver. A failure must identify it."""
     if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]) or _DELIVERY.fullmatch(report):
-        return (
-            direct[1] == topic
-            and direct[2] == name
-            and (not direct[3] or direct[3].lower() == owner)
-        )
+        if direct[1] != topic or direct[2] != name:
+            return None
+        return (direct[3] or "").lower()
     if start := re.match(r"(?:when|if) ", report, re.I):
         event, _, result = report[start.end() :].partition(", ")
     elif ", so " in report:
@@ -141,10 +139,12 @@ def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
     else:
         parts = re.split(r" (?:when|if) ", report, flags=re.I)
         if len(parts) != 2:
-            return False
+            return None
         result, event = parts
     failure = _FAILURE.fullmatch(result)
-    return bool(failure and failure[1].lower() == owner and _delivered(event, name) == topic)
+    if not failure or _delivered(event, name) != topic:
+        return None
+    return failure[1].lower()
 
 
 def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
@@ -287,10 +287,13 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         return None
     report, receiver, subject, topic, action, operation = request
     if report or receiver:
+        if report:
+            reported = _reported_receiver(report, name, topic)
+            if reported is None:
+                return None
+            receiver = reported
         owner = caller.qualified.split("::")[-2].lower()
         if receiver and (len(caller.qualified.split("::")) != 3 or receiver != owner):
-            return None
-        if report and not _reported_input(report, name, owner, topic):
             return None
         if subject != name and (not subject.islower() or _root(subject) == _root(topic)):
             return None
@@ -301,7 +304,7 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
             action,
             operation,
             True,
-            bool(receiver or re.search(rf"\b{_STATE}\b", report, re.I)),
+            bool(receiver),
         )
     if subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
         # Both names are checked against the selected source headers.

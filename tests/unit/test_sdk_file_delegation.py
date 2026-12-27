@@ -743,3 +743,36 @@ func (a *Archive) CheckRegex(values ...string) error {{
     local = catalog.with_sources(sources, expected_commit=_SHA)
     q = "My archive fails when I send a bad pattern to CheckRegex. Where does it delegate pattern validation? Which helper propagates the decode error?"
     assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+
+
+_FAILURE_INPUT = "I pass a malformed manifest to AddBundle, so my archive fails. "
+_FAILURE_ROUTE = "Where is manifest validation handed off by AddBundle?"
+
+
+@pytest.mark.parametrize("failure", ["the error when decoding fails", "the decoding error"])
+@pytest.mark.parametrize("unreachable", [False, True])
+def test_a_reported_failure_must_come_from_the_reachable_receiver_assignment(failure, unreachable):
+    request = _FAILURE_INPUT + "Which function propagates " + failure + "? " + _FAILURE_ROUTE
+    caller, helper = _CALLER, _HELPER
+    if unreachable:
+        helper = helper.replace("    files, err :=", "    return nil, nil\n    files, err :=")
+    else:
+        caller = caller.replace("a.err", "other.err")
+    assert (caller, helper) != (_CALLER, _HELPER)
+    catalog, sources = _catalog(caller, helper)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert view and not view.shortlist(request, expected_commit=_SHA)
+
+
+def test_a_reported_failure_reaches_the_receiver_through_a_verified_conversion():
+    q = (
+        _FAILURE_INPUT
+        + "Which function propagates the error when decoding fails? "
+        + _FAILURE_ROUTE
+    )
+    catalog, sources = _catalog()
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
