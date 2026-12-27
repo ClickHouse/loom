@@ -970,11 +970,11 @@ primary key of the last row it moved past, so no page reads a row an earlier pag
 page past the cursor reads a range of the primary key's index. A table's first page is
 bounded only above, and Postgres estimates a bound on a row of columns from its first column
 alone: when the org's rows share one namespace and are a large share of their partition, the
-first page's re-wrap and its count of held rows each read the partition whole each time the
-page runs (once a table pass, again after each wait for its held rows), and so does each
-such wait. No row under `g` joins those behind the cursor after the claim, whose lock every
-statement that makes such a key takes shared. The list holds the source keys and the speaker
-key; a table of keys under another key, such as a legal hold's, needs no re-wrap.
+first page's re-wrap and its count of held rows each read the whole partition. The page runs
+once a table pass and again after every wait for its held rows, and that wait reads the
+partition too. No row under `g` joins those behind the cursor after the claim, whose lock
+every statement that makes such a key takes shared. The list holds the source keys and the
+speaker key; a table of keys under another key, such as a legal hold's, needs no re-wrap.
 `tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table, or a table
 a statement makes keys in under the org's newest wrap, that the list leaves out. A sealed
 row under a deleted source key stays readable to whoever holds the Postgres base backups and
