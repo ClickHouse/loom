@@ -23,7 +23,9 @@ call unlisted operations by name through `loom_op`.
 2. Use a viewer token scoped to the team namespace for the reading session.
    Give the reader one plain MCP entry at [`/mcp?toolset=recall`](../reference/mcp.md#the-recall-toolset).
    Verify that `tools/list` returns just `loom_memory_get` and `loom_search`.
-   A separate plugin entry or startup hook can still add its own context.
+   Keep the writer connection out of the reader session. A separate plugin
+   entry or startup hook can still add its own context. For a case-only search,
+   omit `X-Loom-Code-Scope` so repository decisions do not join the results.
 3. For the same case, call `loom_memory_get` once with the key and namespace.
    Pass the writer's `agent` when known. For a note scoped to a user or session,
    include the writer's `agent`, `user_id` and `session_id` in the handoff and
@@ -46,11 +48,20 @@ For example, a handoff can say “Replica recovery stopped on a full disk.
 The recovery log in case 42 records the failed allocation. Check free space
 and the latest allocation error before investigating network latency.”
 
-If the host already knows the case key, it can call `loom_memory_get` with the
-reader's permissions before starting the agent. Include a short, clearly marked
-lead only on a matching team hit. Keep the original prompt on a miss or private
-result and record errors separately. This saves a model turn when the agent
-would otherwise call the tool first. Count the host's lookup time in the investigation.
+### Look up a known case before starting the agent
+
+The `recall` URL selects tools. The host decides when to look up a key.
+If the host already knows the case key, it can call `loom_memory_get` once
+with the reader's permissions before starting the agent. For a team finding
+in the reader's default namespace, the arguments can be as short as
+`{"memory_key":"support/case/42/finding"}`.
+
+Pass a short, clearly marked lead only on a matching team hit. Keep the
+original prompt on a miss or private result and record errors separately.
+Remove any instruction to look up the key again. If the agent needs only
+the case files after this read, start it without an MCP connection or recall
+hooks. When the agent would otherwise look up the case, this saves a model
+turn even on a miss. Count the host's lookup time in the investigation.
 
 When evaluating a handoff, score applicable findings, misleading leads and
 misses separately. Compare repeated checks, model requests, elapsed time and
