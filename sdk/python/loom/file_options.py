@@ -23,6 +23,7 @@ _OMIT = (
     and or not no without never except exclude excluding before after other calls caller callers
     tests methods implementations first last files docs instead neither only separate examples
     why define defined documentation definitions references declared handlers
+    ignore skip replace disable remove disabled skips ignores discard
 """.split()
     )
 )
@@ -62,6 +63,7 @@ def _request(query: str) -> _Route | None:
     if report and (
         not re.fullmatch(r"[a-zA-Z0-9_ ,]+[?.] ", report)
         or ("?" in report and not report.lower().startswith("how does " + name.lower() + " "))
+        or (name in report and "?" not in report)
     ):
         return None
     if name not in report and not trace.startswith(name + " "):
@@ -283,6 +285,7 @@ def _copies(
         dest.isidentifier()
         and _child(steps[0], "right") == param[1]
         and _text(steps[-1]) == "return " + dest
+        and _stays_live(steps[1:-1])
         and not _escapes(steps[1:-1], dest, set(_fields(decls[owner])) - {field})
         and not re.search(r"\breturn\b", "\n".join(map(_text, steps[1:-1])))
     )
@@ -388,7 +391,9 @@ def _constructor(decls: dict[str, _Decl], fn: _Decl, field: str) -> _Option | No
     if not lit or _child(lit, "type") != result[1]:
         return None
     carried = _keyed(lit)
-    if any(re.search(r"\breturn\b(?!\s+nil\s*,)", _text(n)) for n in steps[:-1]):
+    if not _stays_live(steps[:-1]) or any(
+        re.search(r"\breturn\b(?!\s+nil\s*,(?!\s*nil\b))", _text(n)) for n in steps[:-1]
+    ):
         return None
     found = []
     for i, param in enumerate(params):
@@ -419,11 +424,95 @@ def _constructor(decls: dict[str, _Decl], fn: _Decl, field: str) -> _Option | No
 
 
 def _stays_live(steps: list[Node]) -> bool:
-    return not any(
-        n.type in ("return_statement", "for_statement", "goto_statement")
-        or re.search(r"\b(?:if\s+(?:true|false)|panic\s*\()", _text(n))
-        for n in steps
+    """Reject straight-line exits. Allow range iteration and bounded counter loops."""
+    for n in steps:
+        if n.type in (
+            "return_statement",
+            "goto_statement",
+            "block",
+            "labeled_statement",
+            "expression_switch_statement",
+            "select_statement",
+        ):
+            return False
+        if n.type == "for_statement" and not _finite_loop(n):
+            return False
+        if n.type == "expression_statement" and any(
+            _child(expr, "function") == "panic" for expr in _items(n)
+        ):
+            return False
+        if re.search(r"\b(?:if\s+[!(\s]*(?:true|false)\b|goto\b|for\s*\{)", _text(n)):
+            return False
+        if n.type == "if_statement":
+            if re.fullmatch(r"(\w+(?:\.\w+)*)\s*(?:==|!=)\s*\1", _child(n, "condition")):
+                return False
+            if other := n.child_by_field_name("alternative"):
+                if re.search(r"\b(?:return|panic)\b", _child(n, "consequence")) and re.search(
+                    r"\b(?:return|panic)\b", _text(other)
+                ):
+                    return False
+    return True
+
+
+def _finite_loop(node: Node) -> bool:
+    items = _items(node)
+    if len(items) != 2:
+        return False
+    clause = items[0]
+    return clause.type == "range_clause" or bool(
+        clause.type == "for_clause"
+        and re.fullmatch(r"(\w+) := 0; \1 < len\(\w+\); \1(?:\+\+| \+= [1-9]\d*)", _text(clause))
     )
+
+
+def _preserves(steps: list[Node], recv: str, out: str, err: str, slot: str) -> bool:
+    """Before the final append, allow validation and direct storage in the receiver."""
+    pending = steps.copy()
+    while pending:
+        n = pending.pop()
+        if n.type == "if_statement":
+            condition = _child(n, "condition")
+            if init := n.child_by_field_name("initializer"):
+                body = _body(n, "consequence")
+                if (
+                    condition != f"{err} != nil"
+                    or n.child_by_field_name("alternative")
+                    or len(body) != 1
+                    or _text(body[0]) != f"return {err}"
+                    or not re.fullmatch(
+                        rf"{err} = \w+\({out}\.(?!{slot}\b)\w+(?:, (?!{out}\b)\w+(?:\.\w+)*)*\)",
+                        _text(init),
+                    )
+                ):
+                    return False
+                continue
+            if not re.fullmatch(
+                rf"(?!{out}\b|{err}\b|nil\b)\w+(?:\.\w+)* (?:==|!=) (?!{out}\b|{err}\b)\w+",
+                condition,
+            ):
+                return False
+            pending.extend(_body(n, "consequence"))
+            if other := n.child_by_field_name("alternative"):
+                pending.append(other)
+        elif n.type in ("block", "statement_list"):
+            pending.extend(_items(n))
+        elif n.type == "for_statement" and _finite_loop(n):
+            clause = _items(n)[0]
+            if clause.type != "range_clause" or not re.fullmatch(
+                rf"_, (?!{out}\b|{err}\b|{recv}\b)\w+ := range {recv}(?:\.\w+)+", _text(clause)
+            ):
+                return False
+            pending.extend(_body(n))
+        elif n.type == "assignment_statement":
+            target = _child(n, "left")
+            if not re.fullmatch(rf"{recv}(?:\.\w+)+", target) or _text(n) not in (
+                f"{target} = {out}",
+                f"{target} = append({target}, {out})",
+            ):
+                return False
+        else:
+            return False
+    return True
 
 
 def _forwards(
@@ -473,11 +562,7 @@ def _forwards(
             or not _stores(decls, after[-2], bridge, recv, out)
         ):
             return False
-        prefix = "\n".join(map(_text, after[1:-2]))
-        return not re.search(
-            rf"\b(?:return\s+nil\b|{out}\s*(?:\.\s*{target.slot}\b|:?=[^=])|\w+\(\s*&?{out}\s*[,)]|panic\s*\()",
-            prefix,
-        )
+        return _preserves(after[1:-2], recv, out, err, target.slot)
     return False
 
 

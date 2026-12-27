@@ -442,3 +442,109 @@ def test_filtered_tests_cannot_supply_a_competing_implementation():
     assert cat.with_sources(src, expected_commit=_COMMIT) is None
     local = cat.with_sources({p: src[p] for p in cat.source_paths}, expected_commit=_COMMIT)
     assert local and local.shortlist(_TRACE, expected_commit=_COMMIT) == _PATHS
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "saved := reader; saved.options = readerOptions{}",
+        "reader, err = &Reader{},nil",
+        "return err",
+        "if err == nil {return err}",
+        "if nil == err {return err}",
+        "reader.reset()",
+        "drop:=reader.reset; drop()",
+        "reader.options=readerOptions{}",
+        "reader=other",
+        "for {}",
+        'panic("stop")',
+        "if true { return err }",
+        "if j.flag { return nil }",
+        "if err = change(reader); err != nil {return err}",
+        "if err = mutate(&reader.options); err != nil {return err}",
+        "if err = reader.reset(); err != nil {return err}",
+        "if err = check(reader.tag); err != nil {return nil}",
+        "if j.flag {j.cache=reader; j.cache.options=readerOptions{}}",
+    ],
+)
+def test_keeping_a_different_or_mutated_reader_cannot_link(step):
+    _pick(_ASK, middle=_PASS.replace("j.readers = append", step + "; j.readers = append"))
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "return nil,nil",
+        'panic("stop")',
+        "for {}",
+        "for true {}",
+        "if true {return nil,err}",
+        "goto end; end:",
+        "if tag != tag {return nil,err} else {return nil,nil}",
+    ],
+)
+def test_the_constructor_must_reach_its_success_result(step):
+    _pick(last=_END.replace("opts.flag = false", step))
+
+
+@pytest.mark.parametrize(
+    "step", ['panic("stop")', "for {}", "for true {}", "if true {return next}", "goto end; end:"]
+)
+def test_the_copy_must_reach_the_result(step):
+    _pick(first=_START.replace("next.flag = false", step))
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Ignore UseEscapedName on an escaped name. ",
+        "Skip UseEscapedName for an escaped name. ",
+        "Do not apply UseEscapedName for an escaped name. ",
+        "Replace UseEscapedName for an escaped name. ",
+        "How does UseEscapedName disable the escaped name? ",
+    ],
+)
+def test_an_excluded_setting_cannot_anchor_the_trace(description):
+    _pick(description + _ASK.split("? ")[1])
+
+
+def test_checking_a_sibling_and_finite_iteration_keep_the_route():
+    _pick(
+        first=_START.replace("next.flag = false", "for _, f := range flags {next.flag = f}"),
+        middle=_PASS.replace(
+            "j.readers = append",
+            "if err = unique(reader.tag); err != nil {return err}; j.readers = append",
+        ),
+        last=_END.replace(
+            "opts.flag = false",
+            "for i := 0; i < len(tag); i++ { if tag[i] == ' ' {return nil, err} }",
+        ),
+        expected=_PATHS,
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "if err = check(reader.tag, reader); err != nil {return err}",
+        "if err = check(reader.tag, reader.reset); err != nil {return err}",
+        "for _, x := range j.consume(reader) { j.entry=reader }",
+        "for _, x := range j.reset() { j.entry=reader }",
+        "for _, j := range j.items { j.entry=reader }",
+    ],
+)
+def test_validation_cannot_take_the_whole_object_or_redirect_storage(step):
+    _pick(middle=_PASS.replace("j.readers = append", step + "; j.readers = append"))
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        'panic /* note */ ("stop")',
+        "if tag == tag {return nil,err}",
+        "if !false {return nil,err}",
+        'if tag == "" {return nil,err} else {return nil, err}',
+    ],
+)
+def test_early_exits_with_trivia_and_multiple_arms_still_stop_construction(step):
+    _pick(last=_END.replace("opts.flag = false", step))
