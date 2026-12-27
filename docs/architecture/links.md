@@ -1595,15 +1595,17 @@ record resolves in the row's namespace, which then counts as the namespace of an
 asserting the link the reader may read.
 
 A finding's links come only from the version of its record the namespace itself holds.
-A record write asserts the agent's link only while the version it stored is that
-version and the writer's label scope admits it (`findings.record_written`), and the link
-row copies that version's removals with `label_set_id = 0`. A version stored under another
-name, such as the derived shadow, links nothing and leaves the namespace's own version's
-link as it was. A confirmation reads the same version, before the finding's lease and
-again under it, answers a hidden or missing one with the one 404 body of a missing
-finding, and copies its removals onto the person's link. A link row whose payload did not
-change keeps the removals of the version that last changed it, so the record read above
-decides: a link is served only while its record resolves for the reader.
+A record write asserts the agent's link only while the version it stored is that version
+(`findings.record_written`), and the link row copies that version's removals with
+`label_set_id = 0`. The write decides on that version whatever its writer's label scope
+admits, as every write decides on the rows it replaces: a version hidden from its writer
+still moves the agent's link and retracts the stale confirmations, which a reader who
+holds its entries would otherwise resolve against it. A confirmation reads the same
+version under the person's label scope, before the finding's lease and again under it,
+answers a hidden or missing one with the one 404 body of a missing finding, and copies its
+removals onto the person's link. A link row whose payload did not change keeps the
+removals of the version that last changed it, so the record read above decides: a link is
+served only while its record resolves for the reader.
 
 A decision's address, and a version's, resolves the same way to the extractor's mined
 decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of

@@ -167,13 +167,14 @@ class RecordHead(NamedTuple):
 
 
 async def target_records(
-    org: str, refs: Collection[tuple[str, str, str]]
+    org: str, refs: Collection[tuple[str, str, str]], *, for_write: bool = False
 ) -> dict[tuple[str, str, str], RecordHead]:
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
     with none is absent, and so is one whose record the scope hides or that only the
-    namespace's derived shadow holds."""
+    namespace's derived shadow holds; `for_write` reads the namespaces' own records
+    whatever the request may see."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -187,7 +188,7 @@ async def target_records(
             str(r.get("source_class") or ""),
             tuple(str(e) for e in r.get("reach_removed") or ()),
         )
-        for r in await record_store.scoped_record_rows(org, refs)
+        for r in await record_store.scoped_record_rows(org, refs, for_write=for_write)
     }
 
 

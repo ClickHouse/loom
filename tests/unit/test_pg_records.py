@@ -383,13 +383,11 @@ async def test_a_finding_s_record_read_answers_each_storable_keys_head_its_reade
     column by column, sorted and once each, leaving out a key Postgres cannot store, keeps
     the newest version of each key (DISTINCT ON the key, `version DESC`) with its writer's
     memory row label (`_WRITER_LABEL`), and serves a head only when the request's label
-    scope admits it by that label, as the record write judges the head it folds onto. The
-    rows come back as record heads, each with the class it stores ('' for a head an older
-    build wrote) and its writer row's removal entries. The fake answers the statement as
+    scope admits it by that label, as the record write judges the head it folds onto; a
+    finding's record write (`for_write`) keeps every head and loads no scope. The rows come
+    back as record heads, each with the class it stores ('' for a head an older build
+    wrote) and its writer row's removal entries. The fake answers the statement as
     Postgres would over `stored`, `labels` holding each writer row's label fields."""
-    from server.core import label_scope
-    from server.core.label_scope import LabelScope
-
     other = "00000000-0000-0000-0000-0000000000a3"
     hidden = "00000000-0000-0000-0000-0000000000a4"
     lapsed, held = "ops#1:everyone", "hr#2:everyone"
@@ -468,6 +466,16 @@ async def test_a_finding_s_record_read_answers_each_storable_keys_head_its_reade
     }
     assert await records.target_records("acme", [("team", "vendor", "k\x00")]) == {}
     assert len(reads) == 1
+
+    loaded = len(scopes)
+    written = await records.target_records("acme", keys, for_write=True)
+
+    assert len(reads) == 2 and len(scopes) == loaded
+    assert {k[2]: h.reach_removed for k, h in written.items()} == {
+        "vendor:acme": (held,),
+        "vendor:globex": (),
+        "vendor:initech": (lapsed,),
+    }
 
 
 async def test_a_record_read_by_id_names_the_class_its_postgres_head_stores(

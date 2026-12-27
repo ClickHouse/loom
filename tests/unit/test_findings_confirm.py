@@ -10,10 +10,12 @@ an agent, MCP and a token bounded below the namespace are refused."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -21,6 +23,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.domain import relations
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS, honours_read_scope
@@ -214,6 +217,27 @@ def test_every_missing_finding_answers_one_404(world: World, case: str) -> None:
     }
     assert len(world.links.calls) == calls
     assert len(world.taken) == taken, "a finding not there for the caller takes no lease"
+
+
+def test_a_namespace_the_label_scope_may_narrow_confirms_a_record_it_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace that holds some row the person's label scope leaves out
+    refuses every finding of it: the record is judged by its own entries, and one that
+    carries none of those the scope leaves out is confirmed."""
+    owner = stored(world)
+
+    async def narrowed(org: str, targets: Iterable[str] | None) -> LabelScope:
+        named = tuple(sorted(targets or ()))
+        return LabelScope(targets=named, unheld={ns: ("team#1:everyone",) for ns in named})
+
+    monkeypatch.setattr(label_scope, "scope", narrowed)
+
+    assert confirm(owner).written is True
+    assert world.live(owner) == [
+        ("agent:process:bot", "suspected_cause", ISSUE_2, "inferred", "lead"),
+        ("person:human:ana@example.com", "suspected_cause", ISSUE_2, "decided", "strong"),
+    ]
 
 
 def test_a_record_hidden_under_the_lease_answers_the_same_404(world: World) -> None:

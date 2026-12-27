@@ -1,13 +1,12 @@
 """A record of a schema that declares a link, through `memory.record.write`: every check
 of the link refuses before the record is written; a stored record asserts the agent's
-lead link under the finding's lease while it is the version of the key its namespace holds
-and the writer's label scope admits, reading the record and the owner's links there with
-sequential consistency as decision statements, and the link carries the record's removal
-entries; a version stored under another name or hidden from the writer links nothing; a
-revised record moves its link and retracts the confirmations of the old one, or of
-another user's record; and a failure after the record is stored, a link the store
-refuses included, says so. A record of a schema without a link answers as before and
-reads nothing more."""
+lead link under the finding's lease while it is the version of the key its namespace
+holds, whatever the writer's label scope admits, reading the record and the owner's links
+there with sequential consistency as decision statements, and the link carries the
+record's removal entries; a version stored under another name links nothing; a revised
+record moves its link and retracts the confirmations of the old one, or of another user's
+record; and a failure after the record is stored, a link the store refuses included, says
+so. A record of a schema without a link answers as before and reads nothing more."""
 
 from __future__ import annotations
 
@@ -432,11 +431,29 @@ def test_a_namespace_holding_no_version_links_nothing(world: World) -> None:
     assert world.links.calls == []
 
 
-def test_a_record_hidden_from_its_writer_links_nothing(world: World) -> None:
-    """The writer's label scope leaves the record out (it carries a removal the writer does
-    not hold): it is not linked, as a record that is gone."""
+def test_a_record_hidden_from_its_writer_still_retracts_another_user_s_confirmation(
+    world: World,
+) -> None:
+    """Fails when the record write decides under its writer's label scope: a record that
+    carries a removal the writer no longer holds would leave the earlier record's link and
+    another user's confirmation live, which a reader who holds the entry resolves against
+    the new record. The write decides on the record whatever its writer may read, and the
+    link carries the record's removal entries."""
+    first = write(record(key="k1"))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2)
+    removals = ("ops#1:everyone",)
     world.on_take.append(lambda: world.hidden.update(r["record_id"] for r in world.active(KEY)))
+    by_cy = record(key="k1").model_copy(update={"user_id": "cy@example.com"})
 
-    out = write(record(key="k1"))
+    out = asyncio.run(records.write_record(by_cy, removals=removals))
 
-    assert out.finding is None and world.links.calls == []
+    assert out.finding is not None
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+    rows = world.links.newest_links().values()
+    assert sorted((r["asserter"], r["user_id"], bool(r["removed"])) for r in rows) == [
+        ("agent:process:bot", "cy@example.com", False),
+        ("person:ana@example.com", "bo@example.com", True),
+    ]
+    (lead,) = (r for r in rows if not r["removed"])
+    assert lead["reach_removed"] == list(removals)

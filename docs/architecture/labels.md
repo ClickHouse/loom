@@ -787,7 +787,9 @@ The other labelled tables follow the same placement:
   as one whose row is gone. A record write reads that row whatever its label
   (`held_writer_heads`). A finding's record read takes the condition over the namespaces'
   own rows alone, never their shadows': a finding links only from the version its
-  namespace holds.
+  namespace holds. The record write's own read of that version takes the plain filter
+  (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
+  the finding's link and retracts the stale confirmations.
 - A Postgres record head holds no label column. Its record is a typed copy of its
   writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
   `writer_records`, `heads_of_pairs`, `scoped_heads`, and `heads_by_ids` for a record
@@ -1453,11 +1455,11 @@ carry its head's label:
   facet values again, and a board listing writes again a member link whose owner's label
   columns changed. A finding's links, which a typed record owns, copy the removals of the
   record version the namespace itself holds with `label_set_id = 0`, the agent's link and
-  a person's confirmation alike; a version stored under another name links nothing
-  ([links](links.md#resolution-and-visibility)). A link target check (`link_target_checks`) carries the removals of its
-  one link row with `label_set_id = 0`, and in `holder_removed` those of the rows that
-  hold its target, which decide per reader whether the link resolves and never hide the
-  row ([links](links.md#target-checks)). These eight tables are the `carries_removals`
+  a person's confirmation alike ([links](links.md#resolution-and-visibility)). A link
+  target check (`link_target_checks`) carries the removals of its one link row with
+  `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
+  which decide per reader whether the link resolves and never hide the row
+  ([links](links.md#target-checks)). These eight tables are the `carries_removals`
   tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the

@@ -985,13 +985,15 @@ async def head(
     return None if row is None else _times(row)
 
 
-async def scoped_heads(org: str, refs: Collection[tuple[str, str, str]]) -> list[dict[str, Any]]:
-    """The head of each (namespace, schema_name, memory_key) of `refs` that the request's
-    label scope admits, judged as a record write judges the head it folds onto: by its
-    writer's memory row at the key (`_WRITER_LABEL`), since a head holds no label column.
-    Each comes with its record id, writer, JSON, the class it stores (`source_class`, ''
-    for a head an older build wrote) and that row's removal entries (`reach_removed`). A
-    key with none, or one Postgres cannot store, is absent."""
+async def scoped_heads(
+    org: str, refs: Collection[tuple[str, str, str]], label: label_scope.LabelScope
+) -> list[dict[str, Any]]:
+    """The head of each (namespace, schema_name, memory_key) of `refs` that `label` admits,
+    judged as a record write judges the head it folds onto: by its writer's memory row at
+    the key (`_WRITER_LABEL`), since a head holds no label column. Each comes with its
+    record id, writer, JSON, the class it stores (`source_class`, '' for a head an older
+    build wrote) and that row's removal entries (`reach_removed`). A key with none, or one
+    Postgres cannot store, is absent."""
     wanted = sorted({k for k in refs if not pg.unstorable(list(k))})
     if not wanted or not _storable(org):
         return []
@@ -1005,9 +1007,8 @@ async def scoped_heads(org: str, refs: Collection[tuple[str, str, str]]) -> list
         org,
         *([k[i] for k in wanted] for i in range(3)),
     )
-    scope = await label_scope.scope(org, {k[0] for k in wanted})
     heads = ({**dict(r), **_writer_label(r)} for r in rows)
-    return [h for h in heads if label_scope.admits(h, scope)]
+    return [h for h in heads if label_scope.admits(h, label)]
 
 
 async def writer_records(

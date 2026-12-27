@@ -1,10 +1,11 @@
 """The record read a finding takes (`records.scoped_record_rows`'s statement) on
 clickhouse-local, against `loom.memory_records` as schema.sql has it: the newest active,
 untombstoned record of each (namespace, schema, key) asked for, in the org asked for, that
-the namespace itself holds and the request's label scope admits, and no other; and the
-primary key narrows the read by all four key columns. With it, the class that read and the
-record write's fold read (`_ACTIVE_RECORDS_OF_KEY`) return: the one the record stores, ''
-for a record an older build wrote, which the reads serve as copied."""
+the namespace itself holds and the request's label scope admits, or whatever the request
+may see for a finding's record write, and no other; and the primary key narrows the read
+by all four key columns. With it, the class that read and the record write's fold read
+(`_ACTIVE_RECORDS_OF_KEY`) return: the one the record stores, '' for a record an older
+build wrote, which the reads serve as copied."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch as ch_module
 from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
@@ -151,8 +153,8 @@ def test_a_shadow_version_is_left_out_beside_the_target_s_own(
     ]
 
 
-def test_only_the_pairs_asked_for_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The read takes each key of each namespace asked for: a key another namespace was
+def test_only_the_triples_asked_for_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read binds each (namespace, schema, key) asked for: a key another namespace was
     asked for is not answered for this one."""
     asked = _scoped(monkeypatch)
     rows_in = [_row("acme", "eng", "k1", 1), _row("acme", "ops", "k1", 2)]
@@ -166,26 +168,43 @@ def test_only_the_pairs_asked_for_are_kept(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_every_value_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """The org, the keys and the label condition's names and entries are parameters of the
-    statement, never text in it."""
+    statement, never text in it, and the read runs under its step tag after the caller's."""
     _scoped(monkeypatch, LabelScope(targets=("eng",), unheld={"eng": (LAPSED,)}))
-    sent: list[tuple[str, dict[str, Any]]] = []
+    sent: list[tuple[str, dict[str, Any], str]] = []
 
     class Recording:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
-            sent.append((sql, params))
+            sent.append((sql, params, ch_module.current_query_tag()))
             return []
 
-    asyncio.run(records_store.scoped_record_rows("acme", REFS, ch=Recording()))  # type: ignore[arg-type]
+    with ch_module.query_tag("knowledge.links.confirm"):
+        asyncio.run(records_store.scoped_record_rows("acme", REFS, ch=Recording()))  # type: ignore[arg-type]
 
-    ((sql, params),) = sent
-    assert params["org"] == "acme" and params["keys"] == [
-        ("finding", "k1"),
-        ("finding", "k2"),
-        ("finding", "k3"),
-    ]
+    ((sql, params, tag),) = sent
+    assert params["org"] == "acme" and params["keys"] == REFS
     bound = {str(e) for v in params.values() for e in (v if isinstance(v, list) else [v])}
     assert {"eng", LAPSED} <= bound
     assert "'eng'" not in sql and LAPSED not in sql and "acme" not in sql
+    assert tag == "knowledge.links.confirm knowledge.links.records"
+
+
+def test_a_write_reads_the_namespace_s_own_record_whatever_the_request_may_see(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a finding's record write reads under its writer's label scope, or reads
+    a shadow's row: it decides on the namespace's own record whatever its entries, and
+    loads no scope."""
+    asked = _scoped(monkeypatch, LabelScope(targets=("eng",), unheld={"eng": (LAPSED,)}))
+    rows_in = [_row("acme", "eng", "k1", 1, removed=(LAPSED,)), _row("acme", SHADOW, "k2", 2)]
+    ch = LocalCH(ddl("memory_records"), _insert(*rows_in))
+    refs = [("eng", "finding", "k1"), ("eng", "finding", "k2")]
+
+    rows = asyncio.run(records_store.scoped_record_rows("acme", refs, for_write=True, ch=ch))  # type: ignore[arg-type]
+
+    assert asked == []
+    assert [(r["namespace"], r["memory_key"], r["reach_removed"]) for r in rows] == [
+        ("eng", "k1", [LAPSED])
+    ]
 
 
 def test_no_key_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,7 +238,10 @@ def test_the_primary_key_narrows_the_read_by_every_key_column() -> None:
         "concat('k', toString(number)), generateUUIDv4(), 'bot', 'bo', 's1', '{}', 'active', "
         "number, now(), NULL, '', 0, [] FROM numbers(100000)"
     )
-    params: dict[str, Any] = {"org": "acme", "keys": [("finding", "k1"), ("finding", "k2")]}
+    params: dict[str, Any] = {
+        "org": "acme",
+        "keys": [("eng", "finding", "k1"), ("eng", "finding", "k2")],
+    }
     sql = label_scope.fill(_SCOPED_RECORD_ROWS, LabelScope(targets=("eng",)), params)
 
     rows = run([ddl("memory_records"), insert], f"EXPLAIN indexes = 1 {sql}", params)

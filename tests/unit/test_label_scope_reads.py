@@ -1185,6 +1185,12 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
+    "server.memory.store.records:scoped_record_rows": (
+        "with `for_write` alone: a finding's record write decides on the namespace's own "
+        "record whatever its writer may read, so a hidden one still moves the link and "
+        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "and the confirmation take the request's scope"
+    ),
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"

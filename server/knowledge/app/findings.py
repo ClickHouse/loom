@@ -11,10 +11,11 @@ confirmation never outlives the rewrite that moved its link or gave the key anot
 user's record. A links read resolves a finding to its record (`resolve_records`), titled
 with the record's own text.
 
-Every record read here is the namespace's own active version under the request's label
-scope (`memory_records.target_records`), so a record the scope hides reads as missing to
-the links read and the confirmation alike, and a version stored under another name links
-nothing. Each link carries the removal entries of the version it was asserted from.
+Every record read here is the namespace's own active version of the key
+(`memory_records.target_records`). The links read and the confirmation read it under the
+request's label scope, so a record the scope hides reads as missing to both; a record
+write decides on it whatever its writer may read. Each link carries the removal entries
+of the version it was asserted from.
 """
 
 from __future__ import annotations
@@ -263,30 +264,34 @@ async def _owner_lease(org: str, owner: str, *, busy: str) -> AsyncIterator[None
         yield
 
 
-async def _head(org: str, ref: FindingRef) -> RecordHead | None:
-    """The finding's record as the request reads it: the namespace's own active version
-    of the key, when the request's label scope admits it."""
-    return (await memory_records.target_records(org, [ref.key])).get(ref.key)
+async def _head(org: str, ref: FindingRef, *, for_write: bool = False) -> RecordHead | None:
+    """The finding's record: the namespace's own active version of the key, when the
+    request's label scope admits it, or whatever the request may see with `for_write`."""
+    heads = await memory_records.target_records(org, [ref.key], for_write=for_write)
+    return heads.get(ref.key)
 
 
 async def record_written(f: Finding, *, record_id: str) -> FindingLink | None:
     """Assert the finding of the record `record_id` just stored, under its lease, while
-    that record is the version of the key the namespace itself holds and the writer's
-    label scope admits: the link as the class of agent assertions, carrying the record's
-    removal entries, then the retraction of each person's confirmation of another link or
-    of another user's record. The link asserted; None, asserting nothing, when that
-    version is another (a later write of the key, which links it under its own writer)
-    or none (an erasure or a status change since the store, or a record stored under
-    another name or hidden from the writer). 503 `finding_unlinked` when the link store
-    refuses the link (a relation retired since `prepare`, the item's cap), and 503
-    `finding_busy` while the other writer holds the lease; raises as `assert_links` does."""
+    that record is the version of the key the namespace itself holds, whatever the
+    writer's label scope admits: the link as the class of agent assertions, carrying the
+    record's removal entries, then the retraction of each person's confirmation of another
+    link or of another user's record. The link asserted; None, asserting nothing, when
+    that version is another (a later write of the key, which links it under its own
+    writer) or none (an erasure or a status change since the store). 503
+    `finding_unlinked` when the link store refuses the link (a relation retired since
+    `prepare`, the item's cap), and 503 `finding_busy` while the other writer holds the
+    lease; raises as `assert_links` does."""
     org = f.item.org
     with query_tag("findings.assert"):
         async with _owner_lease(org, f.item.owner_uri, busy="finding_busy_stored"):
             # This call or the lease's last holder wrote the head and the links, maybe on a
             # replica a plain read does not reach, and what the read finds is asserted.
             with own_write_reads(), decision_reads():
-                head = await _head(org, f.ref)
+                # A write decides on the record whatever its writer may read: one hidden
+                # from the writer still replaces the earlier record's link and retracts the
+                # stale confirmations, which a reader who holds its entries would be served.
+                head = await _head(org, f.ref, for_write=True)
                 if head is None or head.record_id != record_id:
                     return None
                 # The link carries the record's removal entries: a reader the record is
@@ -419,8 +424,8 @@ async def handle_knowledge_links_confirm(
         link = loads_link(str(schema.get("link_json") or ""))
         if link is None:
             raise _refused(_not_a_finding(), "")
-        # A record hidden from the caller answers before the lease, so a write of it in
-        # progress is no answer of its own.
+        # Answer a hidden record before taking the lease: a busy lease's 503 would tell the
+        # caller a write of it is running.
         with own_write_reads(), decision_reads():
             if await _head(org, ref) is None:
                 raise _missing()

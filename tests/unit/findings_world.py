@@ -4,11 +4,11 @@ the in-memory link store of test_item_links_write.
 
 `install` patches them in. A record read answers the newest active record the fake's
 inserts hold in the key's own namespace, unless the request's label scope hides it (its id
-is in `hidden`), and each record read and live links read records whether it ran with
-sequential consistency and as a decision statement. `answer_heads` replaces what a record
-read answers (a replica that has not received a write). The lease is free unless its name
-is in `busy`; `on_take` runs as a waiting holder takes it, as the other writer finishing
-first.
+is in `hidden`) and the read is not a write's, and each record read and live links read
+records whether it ran with sequential consistency and as a decision statement.
+`answer_heads` replaces what a record read answers (a replica that has not received a
+write). The lease is free unless its name is in `busy`; `on_take` runs as a waiting holder
+takes it, as the other writer finishing first.
 """
 
 from __future__ import annotations
@@ -130,9 +130,10 @@ class World:
             and r["record_id"] not in self.superseded
         ]
 
-    def head(self, key: tuple[str, str, str]) -> RecordHead | None:
-        """The key's newest active record in its own namespace that the request may read."""
-        rows = [r for r in self.active(key) if r["record_id"] not in self.hidden]
+    def head(self, key: tuple[str, str, str], *, for_write: bool = False) -> RecordHead | None:
+        """The key's newest active record in its own namespace that the request may read,
+        or whatever it may read with `for_write`."""
+        rows = [r for r in self.active(key) if for_write or r["record_id"] not in self.hidden]
         if not rows:
             return None
         r = rows[-1]
@@ -218,12 +219,12 @@ class World:
         self.superseded |= {r["record_id"] for r in self.active((namespace, schema, key))}
 
     async def _target_records(
-        self, org: str, refs: Collection[tuple[str, str, str]]
+        self, org: str, refs: Collection[tuple[str, str, str]], *, for_write: bool = False
     ) -> dict[tuple[str, str, str], RecordHead]:
         self.reads.append(Read("heads", ch.sequential_reads_active(), ch.decision_reads_var.get()))
         if self.answer_heads is not None:
             return self.answer_heads(refs)
-        return {k: h for k in refs if (h := self.head(k)) is not None}
+        return {k: h for k in refs if (h := self.head(k, for_write=for_write)) is not None}
 
     async def _relations(self, org: str, namespace: str) -> relations.RelationIndex:
         return IX

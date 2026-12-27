@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.core import label_scope, naming, pg
-from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -677,16 +677,16 @@ async def active_record(
     return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
 
 
-# The newest active record of each (schema_name, memory_key) of `keys` in each namespace of
-# the request's label condition (`/*label*/`, after FINAL), on the sort key after `org`.
-# `AS rid`: the alias would shadow the column.
+# The newest active record of each (namespace, schema_name, memory_key) of `keys` that the
+# label condition admits (`/*label*/`, after FINAL), on the sort key after `org`. `AS rid`:
+# the alias would shadow the column.
 _SCOPED_RECORD_ROWS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
        identity_agent, user_id, session_id, record_json, source_class, reach_removed
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND /*label*/
-  AND (schema_name, memory_key) IN {keys:Array(Tuple(String, String))}
+  AND (namespace, schema_name, memory_key) IN {keys:Array(Tuple(String, String, String))}
   AND status = 'active'
   AND tombstoned_at IS NULL
 ORDER BY namespace, schema_name, memory_key, version DESC
@@ -694,30 +694,39 @@ LIMIT 1 BY namespace, schema_name, memory_key"""
 
 
 async def scoped_record_rows(
-    org: str, refs: Collection[tuple[str, str, str]], *, ch: _CHClient | None = None
+    org: str,
+    refs: Collection[tuple[str, str, str]],
+    *,
+    for_write: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits: its key, record
     id (`rid`), writer, JSON, the class it stores (`source_class`, '' for a record an older
     build wrote) and its removal entries (`reach_removed`). A key whose record carries an
     entry the request does not hold, or that only the namespace's derived shadow holds, is
-    absent, as one with no active record. Under Postgres the namespaces' heads, judged as
-    the record write judges the head it folds onto (`pg_records.scoped_heads`). The keys go
-    in parts of `ch_params.chunks`, each one keyed read of the namespaces asked for."""
-    wanted = set(refs)
-    if pg.enabled():
-        return await pg_records.scoped_heads(org, wanted)
+    absent, as one with no active record; `for_write` reads the namespaces' own records
+    whatever the request may see. Under Postgres the namespaces' heads, judged as the
+    record write judges the head it folds onto (`pg_records.scoped_heads`). The keys go in
+    parts of `ch_params.chunks`, each one keyed read."""
+    wanted = sorted(set(refs))
     if not wanted:
         return []
+    targets = {t for t, _, _ in wanted}
+    if for_write:
+        label = label_scope.every_row(*targets)
+    else:
+        label = label_scope.without_shadows(await label_scope.scope(org, targets))
+    if pg.enabled():
+        return await pg_records.scoped_heads(org, wanted, label)
     ch = ch or _default_client()
-    scope = label_scope.without_shadows(await label_scope.scope(org, {t for t, _, _ in wanted}))
     rows: list[dict[str, Any]] = []
-    for part in chunks(sorted({(s, k) for _, s, k in wanted})):
-        params: dict[str, Any] = {"org": org, "keys": part}
-        sql = label_scope.fill(_SCOPED_RECORD_ROWS, scope, params)
-        rows += await ch.query_all(sql, params=params)
-    # The read takes every key in every namespace asked for: only the asked pairs are kept.
-    return [r for r in rows if (r["namespace"], r["schema_name"], r["memory_key"]) in wanted]
+    with query_step_tag("knowledge.links.records"):
+        for part in chunks(wanted):
+            params: dict[str, Any] = {"org": org, "keys": part}
+            sql = label_scope.fill(_SCOPED_RECORD_ROWS, label, params)
+            rows += await ch.query_all(sql, params=params)
+    return rows
 
 
 # The key's newest active record under each of a target and its derived shadow, whatever
