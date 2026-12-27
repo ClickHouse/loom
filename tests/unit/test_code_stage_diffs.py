@@ -342,6 +342,23 @@ class _ChunkRepo(_Repo):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tags", [["b", "a"], []])
+async def test_a_retag_supersedes_a_faster_writer(
+    monkeypatch: pytest.MonkeyPatch, tags: list[str]
+) -> None:
+    from server.code.store.index import rows
+
+    live = _chunk_row("same", [0.25, 0.5]) | {"version": 500, "symbol_ids": ["a", "b"]}
+    repo = _ChunkRepo({"code_chunks": [live]})
+    spans = [("same", 3, 6, "function", [1, 2], tags)]
+    diff = diff_chunks([live], spans, _NEW)
+    monkeypatch.setattr(rows, "version_now", lambda: 499)
+    updated, gone = await rewritten_chunks(repo, *FILE, MODEL, diff)
+    assert not gone and not diff.new
+    assert updated == [live | {"version": 501, "symbol_ids": tags, "indexed_commit": _NEW}]
+
+
+@pytest.mark.asyncio
 async def test_rewritten_chunks_mirror_the_full_row() -> None:
     moved, gone = _chunk_row("moved", [0.25, 0.5]), _chunk_row("gone", [1.0, 0.0])
     repo = _ChunkRepo({"code_chunks": [moved, gone]})

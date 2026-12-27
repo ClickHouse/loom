@@ -306,10 +306,10 @@ async def _apply_chunks(
     embedder: Any,
 ) -> None:
     """The path's chunks against its live rows under the served label: a chunk whose
-    span, kind, doc rows and commit agree is kept, one that moved is this deployment's
-    own row with the shipped span, kind, doc rows and commit (its vector, description
-    and context text stay), one the path lacks is embedded here and written from the
-    record, and a live one the snapshot lacks is tombstoned."""
+    span, kind, doc rows, symbol tags and commit agree is kept. A metadata change
+    keeps this deployment's vector, description and context text. A missing chunk
+    is embedded here and written from the record. A live chunk absent from the
+    snapshot is tombstoned."""
     org, ns, path, chunks = cfg.org, cfg.namespace, record.path, record.chunks
     existing = await reads.live_chunk_index_for_path(org, ns, path, model)
     spans = [

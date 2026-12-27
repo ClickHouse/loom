@@ -542,6 +542,8 @@ skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 A change to a declaration can give the same body a different symbol id.
 Ingest and snapshot import compare the ordered symbol tags of matching chunks.
 A tag change writes a new version of the row with the same body and vector.
+Comparison and repair use the table that holds the served model's chunks.
+A mirrored row advances the stored version even if the writer's clock lags.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including

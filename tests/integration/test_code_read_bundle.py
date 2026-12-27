@@ -55,14 +55,20 @@ def _files(dirs: int, per_dir: int, functions: int) -> tuple[list[dict], list[di
 
 
 @asynccontextmanager
-async def _repo() -> AsyncIterator[CodeRepo]:
+async def _client() -> AsyncIterator[CHClient]:
     client = CHClient()
     with query_tag("integration.code_read_bundle"):
         try:
             await client.connect()
-            yield CodeRepo(client)
+            yield client
         finally:
             await client.disconnect()
+
+
+@asynccontextmanager
+async def _repo() -> AsyncIterator[CodeRepo]:
+    async with _client() as client:
+        yield CodeRepo(client)
 
 
 async def _seed(org: str, namespace: str, files: list[dict], symbols: list[dict]) -> None:
@@ -456,12 +462,40 @@ async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() 
 
 
 async def test_a_chunk_keeps_its_vector_when_symbol_ownership_changes() -> None:
+    await _check_retag("test")
+
+
+async def test_a_mapped_table_keeps_its_vector_when_symbol_ownership_changes(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration._resources import vector_copy_settings
+
+    async with _client() as client:
+        table = f"loom.code_chunks_owner_{uuid.uuid4().hex}"
+        await client.execute(
+            f"CREATE TABLE {table} AS loom.code_chunks", settings=vector_copy_settings(ch_client)
+        )
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(settings, "code_vector_tables", json.dumps({"mapped": table}))
+                code_tables.reset()
+                await _check_retag("mapped")
+        finally:
+            code_tables.reset()
+            await client.execute(f"DROP TABLE {table} SYNC")
+
+
+async def _check_retag(model: str) -> None:
     import uuid
 
     from server.code.app.index.ingest_chunks import diff_chunks, rewritten_chunks
     from server.settings import settings
 
-    org, ns, path, model = unique_org("chunk-owner"), "code-owner", "src/value.py", "test"
+    org, ns, path = unique_org("chunk-owner"), "code-owner", "src/value.py"
     cid = str(uuid.uuid4())
     row = build_row(
         "code_chunks",
