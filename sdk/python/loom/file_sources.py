@@ -11,7 +11,7 @@ from hashlib import sha256
 from itertools import pairwise
 from math import log
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -210,6 +210,50 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
             else:
                 parts.append(words)
     return parts, modifiers
+
+
+class _SourceQuery(NamedTuple):
+    parts: list[tuple[bytes, ...]]
+    modifiers: set[bytes]
+    terms: list[bytes]
+    anchor: str
+    prose: str
+
+
+def _source_query(query: str) -> _SourceQuery | None:
+    """Check the single-file question before reading any source."""
+    if len(query) > 256 or not query.isprintable() or not _question(query):
+        return None
+    parts, modifiers = _parts(query)
+    terms = sorted({term for part in parts for term in part})
+    anchors = set(_ordered_anchors(query))
+    # Exempt only the grammatical occurrence. A later "when I is set" still counts.
+    prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+    anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
+    if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        return None
+    anchor = next(iter(anchors), "")
+    if anchor and len(set(terms).difference(_terms(anchor))) < 2:
+        return None
+    return _SourceQuery(parts, modifiers, terms, anchor, prose)
+
+
+def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
+    stages = _stages(query)
+    if not stages:
+        return None
+    left, right = (set(_terms(stage)) for stage in stages)
+    # Each file must support two terms and add something to the other stage.
+    if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
+        return None
+    return left, right
+
+
+def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
+    # A live pair can use source even when a single-file hint cannot.
+    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+        return True
+    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -499,9 +543,11 @@ class SourceCatalog:
         support = score(best.doc)
         return all(support > _LEAD * score(r.doc) for r in rivals)
 
-    def _corroborated(self, pair: tuple[_Document, _Document], stages: tuple[str, str]) -> bool:
+    def _corroborated(
+        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]]
+    ) -> bool:
         """Both operations need support. An unrelated edge cannot establish a handoff."""
-        left, right = (set(_terms(stage)) for stage in stages)
+        left, right = stages
 
         def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
             hits = part & doc.positions.keys()
@@ -537,7 +583,11 @@ class SourceCatalog:
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
         catalog = self.catalog
-        if org != catalog.org or namespace != catalog.namespace or not (stages := _stages(query)):
+        if (
+            org != catalog.org
+            or namespace != catalog.namespace
+            or not (stages := _stage_terms(query))
+        ):
             return ()
         files = _checked_files(namespace, preview)
         if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
@@ -583,17 +633,12 @@ class SourceCatalog:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or len(query) > 256 or not query.isprintable() or not _question(query):
+        if paths:
             return paths
-        parts, modifiers = _parts(query)
-        terms = sorted({term for part in parts for term in part})
-        anchors = set(_ordered_anchors(query))
-        # Exempt only the grammatical occurrence. A later "when I is set" still counts.
-        prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
-        anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
-        if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        request = _source_query(query)
+        if request is None:
             return ()
-        anchor = next(iter(anchors), "")
+        parts, modifiers, terms, anchor, prose = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}

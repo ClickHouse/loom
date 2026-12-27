@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.assistant.app.charts import Charting, ChartLimits
-from server.assistant.domain.receipts import bare, find_receipt, query_receipts
+from server.assistant.domain.receipts import QueryReceipt, bare, find_receipt, query_receipts
 from server.live.domain.receipts import result_digest
 
 HEX = hashlib.sha256(b"SELECT day, count() FROM tickets GROUP BY day").hexdigest()
@@ -262,15 +262,20 @@ def test_a_reference_names_one_receipt_by_its_digest_or_a_unique_prefix() -> Non
     (sql,) = query_receipts("insights.query", {}, _insights())
     live_call = _call("c1", [["T-1", "open", 3]])
     (live,) = query_receipts("live.query", {}, {"calls": [live_call]})
-    held = [sql, live]
+    held = _held(sql, live)
     for ref in (SQL_DIGEST, HEX, HEX[:12], HEX[:12].upper()):
         assert find_receipt(held, ref) is sql, ref
     assert find_receipt(held, live.digest) is live
     assert find_receipt(held, live.digest[:16]) is live
     assert find_receipt(held, HEX[:11]) is None
-    assert find_receipt([sql], hashlib.sha256(b"another").hexdigest()) is None
+    assert find_receipt(_held(sql), hashlib.sha256(b"another").hexdigest()) is None
     twin = query_receipts("insights.query", {}, _insights(sql_digest=HEX[:12] + "0" * 52))[0]
-    assert find_receipt([sql, twin], HEX[:12]) is None
+    assert find_receipt(_held(sql, twin), HEX[:12]) is None
+
+
+def _held(*found: QueryReceipt) -> dict[str, QueryReceipt]:
+    """`found` keyed by bare digest, as an answer's charting holds them."""
+    return {bare(r.digest): r for r in found}
 
 
 def test_the_same_statement_received_twice_keeps_the_later_rows() -> None:
@@ -278,6 +283,6 @@ def test_the_same_statement_received_twice_keeps_the_later_rows() -> None:
     charting.add(query_receipts("insights.query", {}, _insights()))
     later = _insights(rows=[[30, "2026-01-01", "eu"]])
     charting.add(query_receipts("insights.query", {}, later))
-    assert len(charting.held()) == 1
-    resolved = find_receipt(charting.held(), HEX[:12])
+    assert len(charting.receipts) == 1
+    resolved = find_receipt(charting.receipts, HEX[:12])
     assert resolved is not None and resolved.rows == ((30, "2026-01-01", "eu"),)

@@ -377,7 +377,8 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 `mcp_outcome.py`) runs these phases in order:
 
 1. **Resolve the tool** (`_resolve_tool`). An unknown or hidden tool is an `isError`
-   result; a hidden one says what to use instead.
+   result; a hidden one says what to use instead. `loom_activate` is answered here with
+   the primer; a read its primer makes that fails is a JSON-RPC error.
 2. **Session protection** (`_session_content_refusal`). A call that carries session
    content, by its op or by a field it fills, passes
    [the session rule](document-sources.md#the-session-rule) before the caller is bound:
@@ -387,13 +388,15 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    its caller's own org has that org judged before the caller's defaults, which live in
    it, are read ([the org registry](cells.md#the-org-registry)). `WRONG_CELL`,
    `ORG_SUSPENDED`, `ORG_NOT_FOUND`, a new org name past its limit and the refusal of the
-   subject the token acts for are `isError` results; a check the cell cannot make is an
-   HTTP 503.
+   subject the token acts for are `isError` results; a check the cell cannot make is a
+   JSON-RPC error.
 4. **Bind the caller** (`_bind_caller_identity`). Mint the request id, set the query tag,
    and fill omitted namespace and agent from the token and the caller's saved default.
    Explicit arguments win. `code.*` ops default to the deployment's code namespace. The
    reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`. `WRONG_CELL`, an org refusal,
-   a validation error or a refused subject met here is an `isError` result.
+   a validation error or a refused subject met here is an `isError` result; a failed read
+   of the caller's defaults, or of the cell or namespaces of another org a `loom_search`
+   names, is a JSON-RPC error.
 5. **Private note** (`_address_private`). A `memory.set` or `memory.pin` with
    `private: true` is addressed to the person's own namespace
    ([private notes](security.md#private-notes)): `PRIVATE_UNAVAILABLE` is an `isError`
@@ -420,22 +423,34 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 8. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
    takes `_idempotency_key` (or `idempotency_key`) in its arguments, popped before
    validation; the replay gate ignores the key on any other op.
-9. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
-   failure is an `isError` result with the field errors, the likely intended field for
-   each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which
-   a credential argument's string, array or object reads `…`
+9. **Arguments** (`_named_input`, `_validated_input`). A code op's `<repository>@<branch>`
+   namespace is resolved first: `UNKNOWN_BRANCH`, and `AUTH_INSUFFICIENT` when the read
+   check could not run, are `isError` results; a read the check needs that does not answer
+   is a JSON-RPC error. Then the misspelled-argument refusal, then validation. A failure
+   is an `isError` result with the field errors, the likely intended field for each
+   unknown key, the op's arguments and an example call (`arg_feedback.py`), in which a
+   credential argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
 10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
     else the token's claim
     ([reading for an audience](sharing.md#reading-for-an-audience)). A refusal is an
-    `isError` result. Under an audience that narrows the call, a `loom_search` that names
-    no namespace is addressed to one both the caller and the audience read
-    (`_address_for_audience`), or refused when there is none.
-11. **Authorize** (`_authorize_call`), the shared gate.
+    `isError` result, the 503 of a bot row that cannot be read a JSON-RPC error. Under an
+    audience that narrows the call, a `loom_search` that names no namespace is addressed
+    to one both the caller and the audience read (`_address_for_audience`), or refused
+    when there is none; a read that fails during this addressing is a JSON-RPC error.
+11. **Authorize** (`_authorize_call`), the shared gate. `namespace: "@me"` names nothing
+    over MCP, which serves no end user ([personal collection](sharing.md#the-model)): a
+    call that reaches the gate with it is refused `AUTH_INSUFFICIENT`, an `isError`
+    result. A token whose claims and grants do not reach the name is answered before
+    these phases, as for any namespace it cannot read
+    ([access](../reference/mcp.md#errors)). A grants or cell read that fails, at the gate
+    or at that earlier check (`mcp_auth._screen_tool_call`), is a JSON-RPC error.
 12. **Org slot** (`_hold_tenant_slot`). A call whose token names no org takes its org's
     in-flight slot once authorized; the slot of a token's own org is held from the early
     rate charge, before these phases (`mcp._charged_call`). `RATE_LIMITED` when the org's
-    share is all in use is an `isError` result.
+    share is all in use, and `SERVER_BUSY` when a pool's
+    [tenant reserve](failure-and-recovery.md#tenant-reserve) refuses the org what the call
+    holds, are `isError` results.
 13. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, the
     bot's daily cost, what an admitted call leaves, read scope, history policy. On the
     namespace tier's 429 with a short hint the transport waits once and re-checks (at most
@@ -451,7 +466,10 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 `PINNED_CONFLICT`, `BLACKLISTED`, `RESOURCE_NOT_FOUND`, a task-state code, `RATE_LIMITED`)
 comes back as `isError: true` with the structured body (`mcp_refusals.py`), so the client
 sees the guidance. A 401 and a 5xx (`OVERLOADED`, `BACKEND_TIMEOUT`, `SCHEMA_PENDING`) stay
-JSON-RPC errors with HTTP's body and retry hint.
+JSON-RPC errors with HTTP's body and retry hint. So does the 5xx of a check the phases
+above name, which runs before the handler (`gate_unavailable`): the error names the op
+that did not run, and the HTTP request still answers a JSON-RPC frame, so a batch keeps
+its other answers.
 
 The walkthroughs of one write (`memory.set`) and one read (`memory.search`) are in
 [memory architecture](memory-architecture.md).

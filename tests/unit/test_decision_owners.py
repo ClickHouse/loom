@@ -1,0 +1,594 @@
+"""Open decisions whose owner left: the statement that counts a set of owners' open
+decisions, the directory read that names the people who left, the worklist kind that
+lists them and the gauge its alert reads."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import scim
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.memory.app import decision_cascade
+from server.memory.app import decision_owners as app
+from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
+from server.memory.domain.person_identity import PersonIdentity
+from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, Caller
+from server.memory.store import decision_owners as store
+from server.memory.store.records import DecisionRecord
+from server.observability import metrics_gauges
+from server.settings import settings
+from server.workers import pass_context
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, LocalCH, ddl
+
+NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
+ANN = ("person:ann-1", "person:ann-2")
+BO = ("person:bo",)
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+BOT = ("bot", "-", "-")
+
+
+def _owner(key: str) -> str:
+    return f"{OWNER_TAG}{key}"
+
+
+def _id(key: str, agent: str = "bot") -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{agent}/{key}"))
+
+
+def _row(
+    key: str,
+    tags: list[str],
+    *,
+    said: str | None = "2026-01-03 00:00:00",
+    status: str = "active",
+    memory_type: str = "decision",
+    namespace: str = "n",
+    org: str = "o",
+    agent: str = "bot",
+    user: str = "-",
+    session: str = "-",
+    version: int = 1,
+    tombstoned: bool = False,
+    expires: str | None = None,
+    valid_to: str | None = None,
+    label_set: int = 0,
+) -> str:
+    def at(value: str | None) -> str:
+        return "NULL" if value is None else f"toDateTime('{value}')"
+
+    return (
+        f"('{org}', '{namespace}', '{agent}', '{user}', '{session}', '{key}', '{_id(key, agent)}',"
+        f" '{memory_type}', 'v', {version}, '{status}', {tags!r}, {at(said)}, {at(valid_to)},"
+        f" toDateTime('2026-01-05 00:00:00'), {at(expires)},"
+        f" {at('2026-01-04 00:00:00' if tombstoned else None)}, {label_set})"
+    )
+
+
+def _insert(rows: list[str]) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, version, status, tags, valid_at, valid_to,"
+        " created_at, expires_at, tombstoned_at, label_set_id) VALUES " + ", ".join(rows)
+    )
+
+
+ROWS = [
+    _row("open-1", [_owner(ANN[0])]),
+    # Both of one person's keys on one decision: the person counts it once.
+    _row(
+        "open-2",
+        [_owner(ANN[0]), _owner(ANN[1])],
+        said="2026-01-01 00:00:00",
+        user="u-1",
+        session="s-1",
+    ),
+    # No said time: the write time is the decision's.
+    _row("open-bo", [_owner(BO[0])], said=None),
+    _row("superseded", [_owner(ANN[0])], status="superseded"),
+    _row("rejected", [_owner(ANN[0])], status="rejected"),
+    _row("deleted", [_owner(ANN[0])], tombstoned=True),
+    _row("known", [_owner(ANN[0]), OUTCOME_KNOWN_TAG]),
+    _row("expired", [_owner(ANN[0])], expires="2026-01-10 00:00:00"),
+    # A writer closed its stated validity: every read leaves it out.
+    _row("closed", [_owner(ANN[0])], valid_to="2026-01-10 00:00:00"),
+    _row("a-fact", [_owner(ANN[0])], memory_type="fact"),
+    # The newest version names another owner: the one it replaced is not counted.
+    _row("reassigned", [_owner(ANN[0])], version=1),
+    _row("reassigned", [_owner("person:cy")], version=2),
+    # Another writer records the same key with another owner: its row is its own, and the
+    # row it restates still names Ann.
+    _row("restated", [_owner(ANN[0])], said="2026-01-02 00:00:00"),
+    _row("restated", [_owner("person:cy")], agent="recorder", said="2026-01-02 00:00:00"),
+    _row("elsewhere", [_owner(ANN[1])], namespace="m", said="2026-01-02 00:00:00"),
+    # A row of the namespace's derived shadow, which a request reading its label set counts
+    # in the namespace, and its own row for the same writer and key there.
+    _row("derived", [_owner(ANN[0])], namespace="n~derived", label_set=7),
+    _row("open-1", [_owner(ANN[0])], namespace="n~derived", label_set=7),
+    _row("other-org", [_owner(ANN[0])], org="p"),
+    _row("someone-else", [_owner("person:cy")]),
+]
+OWNERS = {**{_owner(k): 1 for k in ANN}, _owner(BO[0]): 2}
+
+
+@needs_clickhouse
+async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision that is no longer open counts (replaced, rejected, deleted,
+    with a known outcome, expired, past its stated validity, not a decision, or owned by a
+    tag its newest version dropped), when a person holding two keys counts one decision twice, when a same-key
+    row of another writer clears the row it restates, when the oldest decision is not
+    named by its key, id and whole writer, when another namespace counts in the
+    namespace's read, when the rows of its derived shadow the request reads are not
+    counted in the person's one entry for the namespace, or when the org's read does not
+    count each namespace apart or counts an internal namespace or another org."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = LocalCH(ddl("memory"), _insert(ROWS))
+    counted = await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
+    assert [tuple(c) for c in counted] == [
+        ("n", 1, 5, "2026-01-01 00:00:00", "open-2", _id("open-2"), ("bot", "u-1", "s-1")),
+        ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT),
+    ]
+    whole = await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
+    assert [(c.namespace, c.person, c.open) for c in whole] == [
+        ("n", 1, 3),
+        ("m", 1, 1),
+        ("n", 2, 1),
+    ]
+
+
+@needs_clickhouse
+async def test_more_owner_tags_than_one_form_field_holds_are_counted_in_one_statement(
+    tmp_path: Path,
+) -> None:
+    """Fails when the owner tags of many people who left are bound in one parameter past
+    what ClickHouse takes in a form field, or the read is cut into several statements."""
+    people = [f"person:{n:04d}-{'k' * 64}" for n in range(1, 2001)]
+    owners = {_owner(k): n for n, k in enumerate(people, 1)}
+    ch = FieldBoundCH(tmp_path, ddl("memory"))
+    await ch.execute(
+        _insert(
+            [
+                _row("first", [_owner(people[0])], said="2026-01-01 00:00:00"),
+                _row("last", [_owner(people[-1]), _owner(people[0])]),
+                _row("nobody", [_owner("person:cy")]),
+            ]
+        )
+    )
+    counted = await store.count_by_owner("o", "n", owners, ch=ch)  # type: ignore[arg-type]
+    assert [(c.person, c.open, c.oldest_key) for c in counted] == [
+        (1, 2, "first"),
+        (2000, 1, "last"),
+    ]
+    assert ch.statements == 1
+
+
+async def test_no_owner_reads_nothing() -> None:
+    class _Refused:
+        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            raise AssertionError("no statement for no owner")
+
+    assert await store.count_by_owner("o", "n", {}, ch=_Refused()) == []  # type: ignore[arg-type]
+
+
+class _Directory:
+    """The deactivated users SCIM answers and the person keys each email resolves to."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.users: list[tuple[str, datetime]] = []
+        self.keys: dict[str, tuple[str, ...]] = {}
+        self.reads: list[tuple[str, int]] = []  # each read's SCIM scope and bound
+        self.resolved: list[tuple[str, str]] = []  # each (org, email) resolved
+        self.chunks: list[int] = []  # the emails each key statement resolved
+        self.error: Exception | None = None
+        self.unresolvable = ""  # an email whose key statement fails
+        monkeypatch.setattr(app.scim, "inactive", self.inactive)
+        monkeypatch.setattr(app.person_identity, "identify_principals", self.identify_principals)
+
+    async def inactive(self, org: str, limit: int) -> list[tuple[str, datetime]]:
+        self.reads.append((org, limit))
+        await asyncio.sleep(0)  # a caller that asks meanwhile joins this read
+        if self.error is not None:
+            raise self.error
+        return self.users[:limit]
+
+    async def identify_principals(
+        self, org: str, subjects: Any, *, include_inactive: bool = False
+    ) -> dict[str, PersonIdentity]:
+        assert include_inactive, "a person who left is keyed by a deactivated account too"
+        if self.unresolvable in subjects:
+            raise RuntimeError("directory down")
+        self.chunks.append(len(subjects))
+        self.resolved += [(org, s) for s in subjects]
+        await asyncio.sleep(0)
+        return {s: PersonIdentity(self.keys.get(s, ())) for s in subjects}
+
+
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
+    return _Directory(monkeypatch)
+
+
+async def test_the_people_who_left_are_those_with_person_keys_read_once(
+    directory: _Directory,
+) -> None:
+    """Fails when a deactivated account with no person key is kept, when one person's
+    keys are numbered as two people, or when a second read within the refresh, or one
+    asked while the first runs, asks the directory again."""
+    left = NOW - timedelta(days=20)
+    directory.users = [
+        ("ann@example.com", left),
+        ("gone@example.com", left),
+        ("bo@example.com", NOW),
+    ]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    found, beside = await asyncio.gather(app.inactive_keys("o"), app.inactive_keys("o"))
+    assert found == app.InactiveOwners(
+        (app.Inactive(ANN, left), app.Inactive(BO, NOW)), False, OWNERS
+    )
+    assert beside is found
+    assert await app.inactive_keys("o") is found
+    # Under ClickHouse alone, SCIM keeps the cell's users only.
+    assert directory.reads == [("", app.INACTIVE_MAX + 1)]
+
+
+async def test_the_orgs_of_one_scim_scope_share_its_read_and_a_refresh_resolves_new_people(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when two orgs that read the same SCIM users each read them, when one org's
+    keys answer another's, when a refresh resolves again the keys of a person resolved
+    within KEYS_KEPT_S, or when under Postgres an org reads another org's users."""
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    await asyncio.gather(app.inactive_keys("o"), app.inactive_keys("p"))
+    assert directory.reads == [("", app.INACTIVE_MAX + 1)]
+    assert sorted(directory.resolved) == [("o", "ann@example.com"), ("p", "ann@example.com")]
+    # The directory read and the org's people last the refresh; the keys, longer.
+    app._departed.clear()
+    app._inactive.clear()
+    directory.users.insert(0, ("bo@example.com", NOW))
+    assert [p.keys for p in (await app.inactive_keys("o")).people] == [BO, ANN]
+    assert directory.resolved[2:] == [("o", "bo@example.com")]
+    app._departed.clear()
+    app._inactive.clear()
+    monkeypatch.setattr(app.revocation.pg, "enabled", lambda: True)
+    await asyncio.gather(app.inactive_keys("o"), app.inactive_keys("p"))
+    assert sorted(directory.reads[2:]) == [("o", app.INACTIVE_MAX + 1), ("p", app.INACTIVE_MAX + 1)]
+
+
+async def test_the_keys_are_resolved_a_chunk_to_a_statement_each_kept_once_read(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when the keys are not resolved RESOLVE_CHUNK people to a statement, or when a
+    chunk that fails throws away the keys of the chunks resolved before it."""
+    monkeypatch.setattr(app, "RESOLVE_CHUNK", 2)
+    directory.users = [(f"p{n}@example.com", NOW) for n in range(5)]
+    directory.keys = {f"p{n}@example.com": (f"person:p{n}",) for n in range(5)}
+    directory.unresolvable = "p4@example.com"
+    with pytest.raises(RuntimeError):
+        await app.inactive_keys("o")
+    assert directory.chunks == [2, 2]
+    directory.unresolvable = ""
+    found = await app.inactive_keys("o")
+    assert [p.keys for p in found.people] == [(f"person:p{n}",) for n in range(5)]
+    # The two chunks read before the failure are kept: only the last is read again.
+    assert directory.chunks == [2, 2, 1]
+
+
+async def test_a_read_that_outlasts_the_refresh_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when the refresh is counted from the end of the read, not its start."""
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN}
+    ttl = float(settings.runtime_overrides_refresh_seconds)
+    # The read started longer ago than the refresh, by the module's own clock alone.
+    started = SimpleNamespace(monotonic=lambda: time.monotonic() - ttl - 1)
+    monkeypatch.setattr(app, "time", started)
+    await app.inactive_keys("o")
+    await app.inactive_keys("o")
+    assert len(directory.reads) == 2
+
+
+async def test_past_one_reads_bound_the_people_are_capped(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    monkeypatch.setattr(app, "INACTIVE_MAX", 1)
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    found = await app.inactive_keys("o")
+    assert (found.people, found.capped) == ((app.Inactive(ANN, NOW),), True)
+
+
+async def test_a_directory_read_that_fails_raises_and_is_never_kept(directory: _Directory) -> None:
+    """Fails when a failed read answers that nobody left, or is kept so the next read
+    within the refresh does not ask again."""
+    directory.error = RuntimeError("directory down")
+    with pytest.raises(RuntimeError):
+        await app.inactive_keys("o")
+    directory.error = None
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN}
+    assert (await app.inactive_keys("o")).people == (app.Inactive(ANN, NOW),)
+    assert len(directory.reads) == 2
+
+
+def _record(key: str, owner: str | None, writer: tuple[str, str, str] = BOT) -> DecisionRecord:
+    record: dict[str, Any] = {"decision": "Ship the import tool"}
+    if owner is not None:
+        record |= {
+            "owner": owner,
+            "owner_ref": json.dumps({"group": "", "keys": list(ANN), "name": owner}),
+        }
+    return DecisionRecord(key, json.dumps(record), NOW, False, "r-1", writer)
+
+
+async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_quotes(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when the entries are not one per person, oldest first, with the count, the
+    oldest decision's said time, key, writer and id, when a person whose decision quotes
+    no owner has no label, or when the total is cut to the limit."""
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    asked: list[tuple[str, str | None, dict[str, int]]] = []
+    said = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        asked.append((org, namespace, dict(owners)))
+        return [
+            store.OwnerCount("n", 1, 3, said, "decision:ship", "m-1", BOT),
+            store.OwnerCount(
+                "n", 2, 1, said + timedelta(days=1), "decision:hire", "m-2", ("rec", "-", "-")
+            ),
+        ]
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        assert (org, namespace) == ("o", "n")
+        kept = [
+            _record("decision:ship", "Ann Lee"),
+            _record("decision:hire", None, ("rec", "-", "-")),
+        ]
+        return [r for r in kept if r.memory_key in keys]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    total, capped, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert (total, capped) == (2, False)
+    assert asked == [("o", "n", OWNERS)]
+    assert [
+        (e.kind, e.label, e.open_count, e.waiting_since, e.state, e.target_key, e.agent, e.ref)
+        for e in entries
+    ] == [
+        (
+            DECISION_OWNER_INACTIVE,
+            "Ann Lee",
+            3,
+            said.replace(tzinfo=None),
+            "open",
+            "decision:ship",
+            "bot",
+            "m-1",
+        ),
+        (
+            DECISION_OWNER_INACTIVE,
+            app.UNNAMED,
+            1,
+            datetime(2026, 1, 2),
+            "open",
+            "decision:hire",
+            "rec",
+            "m-2",
+        ),
+    ]
+    total, _, entries = await app.owners_inactive("o", "n", 1, Caller("writer", "ann"))
+    assert (total, [e.label for e in entries]) == (2, ["Ann Lee"])
+
+
+async def test_each_label_is_the_owner_the_oldest_decisions_own_writer_quotes(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when an entry's label is read from another writer's record of the oldest
+    decision's key, which may name another owner, or when two people whose oldest decisions
+    share a key are given one label."""
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    recorder = ("recorder", "u-1", "s-1")
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        return [
+            store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT),
+            store.OwnerCount("n", 2, 1, NOW, "decision:ship", "m-2", recorder),
+        ]
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        assert keys == ["decision:ship"]
+        return [
+            _record("decision:ship", "Cy Park", ("recorder", "-", "-")),
+            _record("decision:ship", "Bo Chen", recorder),
+            _record("decision:ship", "Ann Lee"),
+        ]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    _, _, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert [(e.label, e.agent, e.ref) for e in entries] == [
+        ("Ann Lee", "bot", "m-1"),
+        ("Bo Chen", "recorder", "m-2"),
+    ]
+
+
+def _directory_orgs(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:
+    """The namespace directory holds `orgs`."""
+
+    async def listed() -> list[str]:
+        return list(orgs)
+
+    monkeypatch.setattr(app.store, "directory_orgs", listed)
+
+
+async def test_the_gauge_reads_the_directory_orgs_a_pass_may_take(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org the registry refuses (suspended or being deleted) is counted."""
+    _directory_orgs(monkeypatch, "o", "p", "q")
+    assert await app.gauge_orgs(["p"]) == ["o", "q"]
+
+
+@needs_clickhouse
+async def test_the_directory_orgs_are_each_org_once_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(store.pg, "enabled", lambda: False)
+    rows = ", ".join(
+        f"('{org}', '{ns}', 'ann')" for org, ns in [("p", "a"), ("o", "a"), ("o", "b")]
+    )
+    ch = LocalCH(
+        ddl("namespaces"),
+        f"INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES {rows}",
+    )
+    assert await store.directory_orgs(ch=ch) == ["o", "p"]  # type: ignore[arg-type]
+
+
+async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_days(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a person who left within the alert days counts or has their tags bound,
+    when the read is not org-wide, when the namespaces are not counted apart, when the
+    gauge sums the orgs wrong, or when its log line does not name where the decisions
+    wait, the most first, within its bound."""
+    days = settings.memory_decision_owner_inactive_alert_days
+    directory.users = [
+        ("ann@example.com", NOW - timedelta(days=days)),
+        ("bo@example.com", NOW - timedelta(days=days - 1)),
+    ]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    asked: list[tuple[str | None, dict[str, int]]] = []
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        asked.append((namespace, dict(owners)))
+        return [
+            store.OwnerCount("n", 1, 3, NOW, "a", "m-1", BOT),
+            store.OwnerCount("m", 1, 2, NOW, "b", "m-2", BOT),
+        ]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    assert await app.aged_open("o", NOW) == ({"n": 3, "m": 2}, False)
+    assert asked == [(None, {_owner(k): 1 for k in ANN})]
+    published: list[int] = []
+    _directory_orgs(monkeypatch, "o", "p")
+    monkeypatch.setattr(decision_cascade, "utc_now", lambda: NOW)
+    monkeypatch.setattr(decision_cascade, "OWNERS_LOGGED", 3)
+    monkeypatch.setattr(metrics_gauges, "set_decision_owners_inactive", published.append)
+    with caplog.at_level(logging.INFO, logger=decision_cascade.log.name):
+        await decision_cascade._owners_gauge([], {}, math.inf)
+    assert published == [10]
+    assert caplog.messages[-1].endswith(": o/n 3, p/n 3, o/m 2 and 1 more")
+
+
+async def test_nobody_who_left_long_enough_reads_no_decision(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN}
+
+    async def counted(*_: Any) -> list[store.OwnerCount]:
+        raise AssertionError("no decision read when nobody left long enough")
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    assert await app.aged_open("o", NOW) == ({}, False)
+
+
+async def test_a_gauge_read_that_fails_is_noted_and_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a directory read that failed publishes a count, is not noted, or fails
+    the pass."""
+    directory.error = RuntimeError("directory down")
+    published: list[int] = []
+    _directory_orgs(monkeypatch, "o")
+    monkeypatch.setattr(metrics_gauges, "set_decision_owners_inactive", published.append)
+    with pass_context.ensure_pass(decision_cascade.WORKER) as ctx:
+        await decision_cascade._owners_gauge([], {}, math.inf)
+    assert ([f[0] for f in ctx.failures], published, ctx.public_counts) == (
+        ["owners_inactive"],
+        [],
+        {},
+    )
+
+
+async def test_a_capped_directory_counts_a_floor_that_is_published_and_no_failure(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a directory read that left people out (those who left longest ago), a
+    state that lasts, publishes nothing, is noted as a failed leg, or is not counted on
+    the pass, or when the floor leaves out the decisions of the people it read."""
+    monkeypatch.setattr(app, "INACTIVE_MAX", 1)
+    directory.users = [
+        ("ann@example.com", NOW - timedelta(days=30)),
+        ("bo@example.com", NOW - timedelta(days=99)),
+    ]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        assert owners == {_owner(k): 1 for k in ANN}
+        return [store.OwnerCount("n", 1, 2, NOW, "a", "m-1", BOT)]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    assert await app.aged_open("o", NOW) == ({"n": 2}, True)
+    published: list[int] = []
+    _directory_orgs(monkeypatch, "o")
+    monkeypatch.setattr(metrics_gauges, "set_decision_owners_inactive", published.append)
+    with pass_context.ensure_pass(decision_cascade.WORKER) as ctx:
+        await decision_cascade._owners_gauge([], {}, math.inf)
+    assert (ctx.failures, published, ctx.public_counts) == (
+        [],
+        [2],
+        {"owners_capped_orgs": 1, "owners_unread_orgs": 0},
+    )
+
+
+@needs_clickhouse
+async def test_the_clickhouse_directory_read_keeps_deactivated_users_with_an_email(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the read keeps an active user, one with no email or one reactivated
+    since, leaves out a deleted one, or orders the most recently changed anywhere but
+    first."""
+    kept = KeptCH(tmp_path, ddl("scim_users"))
+    changed = datetime(2026, 5, 1, 9, tzinfo=UTC)
+    for uid, email, active, deleted, hours, version in (
+        ("ann", "ann@example.com", 0, 0, 1, 1),
+        ("eve", "eve@example.com", 0, 1, 2, 1),
+        ("bo", "bo@example.com", 1, 0, 3, 1),
+        ("cy", "", 0, 0, 4, 1),
+        ("dee", "dee@example.com", 0, 0, 5, 1),
+        ("dee", "dee@example.com", 1, 0, 6, 2),
+    ):
+        at = (changed + timedelta(hours=hours)).replace(tzinfo=None)
+        row = {"id": uid, "email": email, "active": active, "deleted": deleted}
+        await kept.insert("loom.scim_users", [{**row, "updated_at": at, "version": version}])
+    monkeypatch.setattr(scim.pg, "enabled", lambda: False)
+    monkeypatch.setattr(scim, "get_client", lambda: kept)
+    assert await scim.inactive("o", 7) == [
+        ("eve@example.com", changed + timedelta(hours=2)),
+        ("ann@example.com", changed + timedelta(hours=1)),
+    ]
+    assert await scim.inactive("o", 1) == [("eve@example.com", changed + timedelta(hours=2))]

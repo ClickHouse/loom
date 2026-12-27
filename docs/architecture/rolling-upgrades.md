@@ -22752,7 +22752,20 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_untrusted_fence.py` check
      N's side; the mixed-version gate does not check this rule.
 
-932. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+932. **`namespace.worklist` lists the open decisions whose owner left, and takes up to 64
+     kinds** (no migration). N lists the kind `decision_owner_inactive` after
+     `discussion_decision`, to a writer, with each entry's count in `open_count`, the field
+     an `entity_suggestion` entry already sends. N-1 names the kind in `unknown_kinds` when
+     asked for it, which a client reads as nothing counted. N takes a `kinds` list of up to
+     64 names, where N-1 refuses one of more than 20 with 422 for the whole call: a client
+     that names more than 20 kinds, such as a count read of every Review queue kind past
+     20, ships only in a release after this one, once no replica runs N-1. The gauge
+     `loom.decision.owners_inactive` and `memory_decision_owner_inactive_alert_days` store
+     nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
+     `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+933. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
@@ -22801,7 +22814,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.
-933. **A redaction finds a promoted copy by the value ClickHouse serves too**
+934. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
      its null members and empty objects, with a whole float as an integer and a dotted key
      nested, and `memory.promote` copies the served value. N

@@ -24,7 +24,7 @@ from server.memory.app import decision_review
 from server.memory.domain.lineage import LineageEdge, citation_prefix
 from server.memory.store import decision_reviews, decision_sources
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, supervisor
 from server.workers.status import PUBLIC_COUNTS
 
 AGENT = "loom-decisions"
@@ -98,6 +98,13 @@ class _World:
         self.deadline = 100.0
         self.reviewed_orgs: list[str] | Exception = []
         self.review_legs: list[str] = []
+        self.directory = ["o", "p"]  # the orgs of the namespace directory
+        self.gauged: list[str] = []  # the orgs the owners gauge read, in order
+        self.gauge_cost = 0.0  # the clock time each org's read takes
+        self.owners: list[int] = []  # each owners gauge published
+        self.capped: set[str] = set()  # the orgs whose owners count is a floor
+        self.waiting = {"n1": 2}  # each org's aged open decisions by namespace
+        self.stored_first: list[bool] = []  # whether the cursor was stored before each read
         self.leg_answers: dict[str, Any] = {}
         self.leg_cost = 0.0
 
@@ -192,6 +199,16 @@ class _World:
             self.clock.mono += self.leg_cost
             return got
 
+        async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
+            ctx = pass_context.current()
+            self.stored_first.append(ctx is not None and "namespaces" in ctx.public_counts)
+            self.gauged.append(org)
+            self.clock.mono += self.gauge_cost
+            return dict(self.waiting), org in self.capped
+
+        async def directory_orgs() -> list[str]:
+            return list(self.directory)
+
         for name, fake in (
             ("edge_namespaces", edge_namespaces),
             ("document_fingerprints", document_fingerprints),
@@ -212,6 +229,9 @@ class _World:
         monkeypatch.setattr(decision_reviews, "reviewed_orgs", reviewed_orgs)
         monkeypatch.setattr(decision_review, "review_records_leg", review_records_leg)
         monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: refused is not None)
+        monkeypatch.setattr(dc.decision_owners, "aged_open", aged_open)
+        monkeypatch.setattr(dc.decision_owners.store, "directory_orgs", directory_orgs)
+        monkeypatch.setattr(dc.metrics_gauges, "set_decision_owners_inactive", self.owners.append)
         monkeypatch.setattr(dc, "time", self.clock)
         monkeypatch.setattr(dc, "_SEEN", OrderedDict())
         monkeypatch.setattr(dc, "_DISCOVERED", set())
@@ -485,7 +505,12 @@ async def test_a_pass_runs_inside_its_record_and_declares_public_counts(
     out, ctx = await world.run()
     assert recorded == ["decision_cascade"]
     assert out == {"backfilled": 1, "namespaces": 1}
-    assert ctx.public_counts == {"backfilled": 1, "namespaces": 1}
+    assert ctx.public_counts == {
+        "backfilled": 1,
+        "namespaces": 1,
+        "owners_capped_orgs": 0,
+        "owners_unread_orgs": 0,
+    }
     world.refused = None
     out, ctx = await world.run()
     assert out == {"idle": "cell_gate"} and ctx.idle
@@ -516,6 +541,103 @@ async def test_the_namespaces_are_taken_round_robin_from_the_cursor(
     monkeypatch.setattr(dc, "sweep_namespace", fast)
     _out, ctx = await world.run(cursor)
     assert swept[3:] == ["a", "b", "c"] and "after" not in json.loads(ctx.cursor)
+
+
+async def test_each_pass_publishes_the_owners_gauge_over_every_org_of_the_directory(
+    world: _World,
+) -> None:
+    """Fails when a pass leaves the gauge of decisions whose owner left unpublished, counts
+    an org twice, leaves out an org that holds no mined decision, whose decisions all came
+    through decision.record, or reads it before the pass's counts are stored."""
+    world.discovered = [("o", "n1"), ("o", "n2"), ("p", "n1")]
+    world.directory = ["o", "p", "q"]
+    _out, ctx = await world.run()
+    assert (world.gauged, world.owners) == (["o", "p", "q"], [6])
+    assert world.stored_first == [True, True, True]
+    assert ctx.public_counts["owners_capped_orgs"] == 0
+
+
+async def test_a_directory_read_that_fails_is_noted_and_publishes_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unread directory of orgs publishes a count or fails the pass."""
+
+    async def down() -> list[str]:
+        raise RuntimeError("directory down")
+
+    monkeypatch.setattr(dc.decision_owners.store, "directory_orgs", down)
+    world.discovered = [("o", "n1")]
+    out, ctx = await world.run()
+    assert (world.gauged, world.owners) == ([], [])
+    assert [f[0] for f in ctx.failures] == ["owners_inactive"]
+    assert out["namespaces"] == 1
+
+
+async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org whose directory holds more people who left than one read takes,
+    a state that lasts, counts as a failed leg, so the worker's failure streak grows at
+    every pass, or when its floor is not published and counted on the pass."""
+    world.discovered = [("o", "n1"), ("p", "n1")]
+    world.capped = {"p"}
+    _out, ctx = await world.run()
+    assert (world.owners, ctx.failures, ctx.public_counts["owners_capped_orgs"]) == ([4], [], 1)
+    for name in ("_publish_partial", "_publish_streak", "_finish_pass"):
+        monkeypatch.setattr(supervisor, name, lambda *args, **kwargs: None)
+    spec = SimpleNamespace(name=dc.WORKER, needs_llm=False)
+    streak = supervisor._after_pass(
+        spec, None, ctx, supervisor.LoopState(), started=world.clock.mono, streak=2
+    )
+    assert streak == 0
+
+
+async def test_a_pass_out_of_time_publishes_its_floor_and_the_next_reads_on_from_it(
+    world: _World,
+) -> None:
+    """Fails when the gauge reads an org past its share of the pass's deadline, drops the
+    count of the orgs it read, leaves the orgs it did not read uncounted on the pass, or
+    starts the next pass at the first org again, so the later orgs are never read."""
+    world.discovered = [("o", "n1"), ("p", "n1")]
+    world.gauge_cost = dc.OWNERS_STOP_SHARE * world.deadline + 1
+    _out, ctx = await world.run()
+    assert (world.gauged, world.owners, ctx.public_counts["owners_unread_orgs"]) == (["o"], [2], 1)
+    assert json.loads(ctx.cursor)["owners_after"] == "o"
+    world.clock.mono = 0.0
+    _out, ctx = await world.run(ctx.cursor)
+    assert (world.gauged, world.owners) == (["o", "p"], [2, 2])
+    world.clock.mono, world.gauge_cost = 0.0, 0.0
+    _out, ctx = await world.run(ctx.cursor)
+    assert (world.gauged[2:], world.owners[2:]) == (["o", "p"], [4])
+    assert "owners_after" not in json.loads(ctx.cursor)
+    assert ctx.public_counts["owners_unread_orgs"] == 0
+
+
+async def test_a_pass_out_of_time_that_read_none_waiting_publishes_nothing(
+    world: _World,
+) -> None:
+    """Fails when a pass that ran out of time before every org was read publishes 0, which
+    says that the orgs it did not read hold no decision whose owner left."""
+    world.discovered = [("o", "n1"), ("p", "n1")]
+    world.waiting = {}
+    world.gauge_cost = dc.OWNERS_STOP_SHARE * world.deadline + 1
+    _out, ctx = await world.run()
+    assert (world.gauged, world.owners, ctx.public_counts["owners_unread_orgs"]) == (["o"], [], 1)
+
+
+async def test_a_pass_whose_ring_was_cut_still_publishes_the_owners_gauge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gauge stops where the ring stops, so a pass that is behind never
+    publishes it."""
+    world.edge_namespaces = [("o", "a"), ("p", "b")]
+
+    async def slow(org: str, ns: str, doc_nss: Any, counts: Any, refused: Any, **kw: Any) -> None:
+        world.clock.mono += (dc.STOP_SHARE + dc.OWNERS_STOP_SHARE) / 2 * world.deadline
+
+    monkeypatch.setattr(dc, "sweep_namespace", slow)
+    _out, ctx = await world.run()
+    assert ctx.behind and (world.gauged, world.owners) == (["o", "p"], [4])
 
 
 async def test_a_failed_discovery_keeps_the_namespaces_found_before(world: _World) -> None:
