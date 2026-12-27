@@ -179,8 +179,9 @@ class _Lane:
             *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
         ]
         self.home = ""  # where the copies live, once `enter` took it
-        # The source's room there before any entry is decided, which a document type's
-        # copy must fit before it is extracted (`turns.CopyRoom.fits`).
+        # The source's room there before any entry is decided: a document type is
+        # extracted once its address admits it and this room does (`turns.CopyRoom.fits`),
+        # or may once the keep-out read retires a copy (`may_free_room`).
         self.room = turns.CopyRoom.of(turn, self.home)
         # Whether the keep-out read may leave the source more room (`may_free_room`), read
         # once a home.
@@ -236,17 +237,17 @@ class _Lane:
         call's addresses: the keep-out read may retire that copy before `_decided` counts
         the source's room, so a new copy past the cap now may fit then. One read of those
         entries (`suppression.erased_whole`); an unreadable one answers True, and the
-        keep-out read after the plan ends the turn on it."""
+        keep-out read after the plan, if any entry is planned, ends the turn on it."""
         if self._may_free is None:
             src = self.turn.src
-            held = [
+            addresses = [
                 assigned_uri(src.source_id, e.document_id)
                 for e, uri in zip(self.entries, self.uris, strict=True)
                 if uri in self.held
             ]
             try:
-                self._may_free = bool(held) and bool(
-                    (await suppression.erased_whole(src.org, src.namespace, held)).entries
+                self._may_free = bool(addresses) and bool(
+                    (await suppression.erased_whole(src.org, src.namespace, addresses)).entries
                 )
             except suppression.SuppressionUnreadable:
                 self._may_free = True
@@ -401,13 +402,13 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     before anything of it is read, and _Split once its text, inflated or extracted,
     takes the call past its text bound. A text is inflated before the fields are checked,
     as a put inflates it, so one past the live bound is `too_large` whatever its fields.
-    A document type is extracted only where its copy fits (`CopyRoom.fits`): another
-    writer's document at the address ends the batch (SOURCE_ADDRESS_TAKEN), and a new
-    copy of a source already at its cap is `over_cap`, as a put of the original answers
-    both before its extraction, unless the keep-out read may retire a copy of the call
-    and leave it room (`_Lane.may_free_room`). The first list a mirrored source with no
-    mirror accepts makes the mirror, as a put of it does, and the call's copies live
-    there."""
+    A document type is extracted once its address admits it and the source's copy cap
+    does (`CopyRoom.fits`), or may once the keep-out read retires a copy of the call
+    (`_Lane.may_free_room`): another writer's document at the address ends the batch
+    (SOURCE_ADDRESS_TAKEN), and a new copy of a source at its cap is `over_cap` unless
+    the keep-out read may retire a copy of the call, as a put of the original answers
+    both before its extraction. The first list a mirrored source with no mirror accepts
+    makes the mirror, as a put of it does, and the call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)

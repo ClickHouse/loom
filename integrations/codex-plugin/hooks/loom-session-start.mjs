@@ -136,6 +136,7 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownSectionsLine,
   ownsMcpEntry,
   primerBundleBudget,
   primerHolds,
@@ -608,6 +609,7 @@ async function main() {
       askedLine,
       runLine,
       sessionLine,
+      ownSectionsLine(result, { ownEntry: Boolean(endpoint) }),
       offerWords,
     ],
     // Without a namespace.get answer, the flusher's last append verdict. A
