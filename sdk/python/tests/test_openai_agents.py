@@ -959,8 +959,8 @@ def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace_and_use
 
 
 def test_pop_and_clear_read_the_items_as_the_setting_says(tmp_path: Path) -> None:
-    """The reads behind pop_item and clear_session send the client's setting as well: at
-    False they reach no kept item, which the server leaves out of what they list."""
+    """The reads behind pop_item and clear_session send the client's setting as well, and
+    each deletes only an item its read served."""
     sent: list[tuple[str, str | None, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:

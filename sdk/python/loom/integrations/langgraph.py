@@ -423,10 +423,10 @@ class LoomStore(BaseStore):
     ``search_top_k_cap`` — the most rows one ranked search asks the server for.
 
     Every read (``get``, ``search``, ``list_namespaces``) is a read the client makes on its
-    own (``Agent.automatic_read``): it serves the items this token kept or labelled as the
-    client's ``automatic_per_item`` says (``loom.per_item``). A ``put`` kept in another
-    namespace or under a user, where the store does not read it back, warns with
-    ``loom.LoomKeptWriteWarning``.
+    own (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
+    (``loom.per_item``): an item that carries per-item content, one Loom kept or labelled,
+    comes back only at ``True``. A ``put`` kept in another namespace or under a user, where
+    the store does not read it back, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     supports_ttl = True
@@ -523,9 +523,14 @@ class LoomStore(BaseStore):
         tags = [tag] if tag else None
         want = int(op.offset) + int(op.limit)
         if op.query:
-            # Rank the rows bulk_get reads: the bound agent's, in this namespace.
+            # Rank the rows bulk_get reads, the bound agent's in this namespace, by key and
+            # score alone: bulk_get reads their values.
             body = recall_body(
-                op.query, top_k=min(want * 2, self._cap), tags=tags, namespace_scope="this"
+                op.query,
+                top_k=min(want * 2, self._cap),
+                bodies="none",
+                tags=tags,
+                namespace_scope="this",
             )
             res = await self._agent.automatic_read(
                 "memory.search", body, agent_id=self._agent.agent

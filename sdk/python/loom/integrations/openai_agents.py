@@ -140,12 +140,12 @@ class LoomSession:
     automatic work; explicit pop/clear keep observing without capture suppression.
 
     Every read of the items is a read the client makes on its own
-    (``Agent.automatic_read``): it serves the items this token kept or labelled as the
-    client's ``automatic_per_item`` says (``loom.per_item``). So do the reads behind
-    ``pop_item`` and ``clear_session``: with ``automatic_per_item=False`` they neither pop
-    nor clear a kept item, which comes back once the setting serves it. An addition kept in
-    another namespace or under another user, where the session does not read it back,
-    warns with ``loom.LoomKeptWriteWarning``.
+    (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
+    (``loom.per_item``): an item that carries per-item content, one Loom kept or
+    labelled, comes back only at ``True``. So do the reads behind ``pop_item`` and
+    ``clear_session``, which at ``"own"`` and ``False`` neither pop nor clear such an item.
+    An addition kept in another namespace or under another user, where the session does
+    not read it back, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(

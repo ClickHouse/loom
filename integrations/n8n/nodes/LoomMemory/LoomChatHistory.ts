@@ -21,8 +21,8 @@ export type PerItem = boolean | "own";
 
 /**
  * How the history reads its own turns back and reports a turn it does not read back. Every
- * read takes `perItem`, the listing behind `clear()` included, so at `false` a kept turn is
- * not cleared.
+ * read takes `perItem`, the listing behind `clear()` included, so `clear()` deletes only the
+ * turns the setting reads back.
  */
 export interface HistoryReads {
   /** Sends the reads, each marked as one the client makes on its own (`X-Loom-Read: automatic`). */

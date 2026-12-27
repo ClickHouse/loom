@@ -19,10 +19,10 @@ replayed by `history()` / `resume()`) and, in batches of `flush_every`, to
 keeping. `resume()` is `context.pack` for this scope plus the transcript
 tail. The blocking twin is `SyncAgent.session(...)`.
 
-`resume()` and `history()` read the pack and the transcript as the client's
-`automatic_per_item` says (`loom.per_item`), so they hold the rows and turns this token
-kept or labelled. A flush kept outside the namespace, or under another user than the
-session names, where `resume()` does not read it back, warns with
+`resume()` and `history()` send the client's `automatic_per_item` with the pack and the
+transcript reads (`loom.per_item`): a row or turn that carries per-item content, one Loom
+kept or labelled, comes back only at `True`. A flush kept outside the namespace, or under
+another user than the session names, where `resume()` does not read it back, warns with
 `loom.LoomKeptWriteWarning`.
 """
 
@@ -198,8 +198,9 @@ class Session:
 
     async def history(self, limit: int = 20) -> list[dict[str, Any]]:
         """The most recent transcript turns, oldest first; `[]` for a new thread. The read
-        is one the client makes on its own (`Agent.automatic_read`): it serves the turns
-        this token kept or labelled as the client's `automatic_per_item` says."""
+        is one the client makes on its own (`Agent.automatic_read`), which sends the
+        client's `automatic_per_item`: a turn that carries per-item content comes back only
+        at `True`."""
         try:
             with self._capture():
                 got = await self._read(

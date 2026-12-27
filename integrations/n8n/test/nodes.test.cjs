@@ -139,7 +139,7 @@ test("clearing lists the turns as Per-Item Content says", async () => {
   await history.addMessage(new HumanMessage("hi"));
   calls.length = 0;
   await history.clear();
-  // At None a kept turn, which the listing leaves out, is not cleared.
+  // Clearing deletes only what the listing at None served.
   assert.deepEqual(
     calls.map((c) => [c.op, c.read, c.body.include_per_item]),
     [

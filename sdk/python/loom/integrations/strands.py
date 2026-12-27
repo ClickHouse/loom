@@ -80,10 +80,10 @@ class LoomMemoryStore:
     application-supplied automatic context guards these calls; direct calls
     remain explicit and observe responses.
 
-    ``search`` is a read the client makes on its own (``Agent.automatic_read``): it
-    serves the memories this token kept or labelled as the client's
-    ``automatic_per_item`` says (``loom.per_item``). An ``add`` kept outside the
-    namespace, where ``search`` does not read it back, warns with
+    ``search`` is a read the client makes on its own (``Agent.automatic_read``), which
+    sends the client's ``automatic_per_item`` (``loom.per_item``): a memory that carries
+    per-item content, one Loom kept or labelled, comes back only at ``True``. An ``add``
+    kept outside the namespace, where ``search`` does not read it back, warns with
     ``loom.LoomKeptWriteWarning``.
     """
 

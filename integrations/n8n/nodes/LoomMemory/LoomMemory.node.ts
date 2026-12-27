@@ -54,7 +54,7 @@ export class LoomMemory implements INodeType {
           { name: "Own Only", value: "own" },
         ],
         description:
-          "Which turns drawn from documents served through their own access lists the history reads back: only the ones this token saved, none, or every one the token may read, within each collection's limit",
+          "Sent with the history's reads as include_per_item. A turn drawn from documents served through their own access lists comes back under All Readable alone, when the token may read each of them, within each collection's limit",
       },
     ],
   };

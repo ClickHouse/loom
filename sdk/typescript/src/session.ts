@@ -19,11 +19,11 @@
  * extracts the facts worth keeping. `resume()` is `context.pack` for this
  * scope plus the transcript tail — the system prompt and the recent turns.
  *
- * `resume()` and `history()` read the pack and the transcript as the client's
- * `automaticPerItem` says (`per-item.ts`), so they hold the rows and turns this token
- * kept or labelled. A flush kept outside the namespace, or under another user than the
- * session names, where `resume()` does not read it back, warns with a
- * `LoomKeptWriteWarning`.
+ * `resume()` and `history()` send the client's `automaticPerItem` with the pack and the
+ * transcript reads (`per-item.ts`): a row or turn that carries per-item content, one Loom
+ * kept or labelled, comes back only at `true`. A flush kept outside the namespace, or
+ * under another user than the session names, where `resume()` does not read it back,
+ * warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
@@ -231,8 +231,9 @@ export class Session {
 
   /**
    * The most recent transcript turns, oldest first; `[]` when the thread does not exist yet.
-   * The read is one the client makes on its own (`Agent.automaticRead`): it serves the turns
-   * this token kept or labelled as the client's `automaticPerItem` says.
+   * The read is one the client makes on its own (`Agent.automaticRead`), which sends the
+   * client's `automaticPerItem`: a turn that carries per-item content comes back only at
+   * `true`.
    */
   async history(limit = 20): Promise<ConversationEntry[]> {
     try {
@@ -310,16 +311,11 @@ export class Session {
       messages: batch,
       ...(this.lastFlushed.length && this.carryOver ? { last_messages: this.lastFlushed.slice(-this.carryOver) } : {}),
     } as Body<"memory.set_from_messages">;
+    let out: MemorySetFromMessagesOutput;
     try {
-      const out = await this.call("memory.set_from_messages", body, true, true);
+      out = await this.call("memory.set_from_messages", body, true, true);
       requireAutomaticLocallyAllowed(this.producers, true);
       this.lastFlushed = batch;
-      // `resume()`'s pack reads a flush's memories under the session's user when it names
-      // one, else every user's.
-      const { userId } = this.opts;
-      const named = userId && userId !== "-" ? userId : undefined;
-      warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named);
-      return out;
     } catch (error) {
       if (error instanceof AutomaticCaptureSuppressed || error instanceof SessionProtectionUnavailable) {
         this.pending = [];
@@ -339,6 +335,13 @@ export class Session {
     } finally {
       this.discardProtected();
     }
+    // Warned once the batch is taken, so a logger that throws never sends the flush again.
+    // `resume()`'s pack reads a flush's memories under the session's user when it names
+    // one, else every user's.
+    const { userId } = this.opts;
+    const named = userId && userId !== "-" ? userId : undefined;
+    warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named);
+    return out;
   }
 
   /** Park a large tool result once; keep `.pointer` in the transcript instead of the content. */

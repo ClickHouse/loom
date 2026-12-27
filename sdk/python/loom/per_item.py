@@ -13,10 +13,12 @@ content").
 A reader of documents whose answer left out per-item documents the caller may read says
 so once per process (`warn_left_out`, `LoomPerItemWarning`).
 
-A framework store, session or chat memory reads back its own scope, which holds the rows
-its token kept or labelled. A save that drew on per-item content can be kept in another
-namespace, or under another user, than the store reads, as the write's answer says
-(`withheld.kept_in`); the store does not read such a row back, so it warns of it
+A framework store, session or chat memory reads back its own scope as an automatic read: a
+row there that carries per-item content, one its token kept or labelled, comes back only
+at `True`, when the token's per-item check admits its documents. A save that drew on
+per-item content can be kept in another namespace, or under another user, than the store
+reads, as the write's answer says (`withheld.kept_in`); the store never reads such a row
+back, so it warns of it
 (`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line outside the SDK
 that led to the save, the application's or the framework's that called the store, and the
 default warnings filter shows it once per message and line. A `SyncAgent` call runs on the

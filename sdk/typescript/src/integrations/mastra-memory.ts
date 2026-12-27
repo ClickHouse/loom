@@ -44,12 +44,12 @@ type StorageScope = Pick<CallOptions, "capture" | "observe">;
  * so user erasure includes every row without an ownership cache.
  * When capture is supplied, use one instance per complete logical conversation family;
  * thread and resource IDs identify rows and never restore protection authority.
- * Every read of the rows is one the client makes on its own (`Agent.automaticRead`): it
- * serves the rows this token kept or labelled as the client's `automaticPerItem` says
- * (`per-item.ts`), the reads behind updates, deletes and `dangerouslyClearAll` included, so
- * with `automaticPerItem: false` a kept row reads as missing and stays. A save kept in
- * another namespace or under another user, where the storage does not read it back, warns
- * with a `LoomKeptWriteWarning`.
+ * Every read of the rows is one the client makes on its own (`Agent.automaticRead`), which
+ * sends the client's `automaticPerItem` (`per-item.ts`), the reads behind updates, deletes
+ * and `dangerouslyClearAll` included: a row that carries per-item content, one Loom kept or
+ * labelled, comes back only at `true`, so at `"own"` and `false` it reads as missing and
+ * stays. A save kept in another namespace or under another user, where the storage does
+ * not read it back, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomMemoryStorage extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;

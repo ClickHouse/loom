@@ -16,11 +16,12 @@
  * so once per process (`warnLeftOut`): a `LoomPerItemWarning` process warning where the
  * runtime has one, else a line on the client's logger.
  *
- * A framework store, session or chat memory reads back its own scope, which holds the rows
- * its token kept or labelled. A save that drew on per-item content can be kept in another
- * namespace, or under another user, than the store reads, as the write's answer says
- * (`withheld.kept_in`); the store does not read such a row back, so it warns of it
- * (`warnKept`, `LoomKeptWriteWarning`).
+ * A framework store, session or chat memory reads back its own scope as an automatic read:
+ * a row there that carries per-item content, one its token kept or labelled, comes back
+ * only at `true`, when the token's per-item check admits its documents. A save that drew on
+ * per-item content can be kept in another namespace, or under another user, than the store
+ * reads, as the write's answer says (`withheld.kept_in`); the store never reads such a row
+ * back, so it warns of it (`warnKept`, `LoomKeptWriteWarning`).
  */
 
 import { LoomError } from "./errors.js";

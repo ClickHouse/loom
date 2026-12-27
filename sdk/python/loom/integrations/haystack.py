@@ -57,13 +57,14 @@ class LoomDocumentStore:
     state stays with the application and is not serialized with the connection.
     ``automatic_per_item`` is the clients' setting of the same name, which the store's
     list of its documents (``count_documents``, ``filter_documents``) and
-    ``LoomRetriever``'s search send (``loom.per_item``): they serve the documents this
-    token kept or labelled as it says. It is serialized. The store then reads each document
-    by its URI with no ``include_per_item``, as it does in the existence checks of
-    ``write_documents`` and ``delete_documents``: the SDK raises when a server a release
-    behind leaves that field of a ``knowledge.get`` unapplied. That read serves the
-    documents this token kept at every setting, so ``FAIL``, ``SKIP`` and ``NONE`` never
-    write over a kept document and ``delete_documents`` finds one. A document kept outside
+    ``LoomRetriever``'s search send (``loom.per_item``): a document that carries per-item
+    content, one Loom kept or labelled, is listed only at ``True``. It is serialized. The
+    store then reads each document by its URI with no ``include_per_item``, as it does in
+    the existence checks of ``write_documents`` and ``delete_documents``: the SDK raises
+    when a server a release behind leaves that field of a ``knowledge.get`` unapplied.
+    That read serves every document the token's per-item check admits at every setting,
+    its kept documents among them, so ``FAIL``, ``SKIP`` and ``NONE`` never write over a
+    kept document and ``delete_documents`` finds one. A document kept outside
     the namespace, where the store does not read it back, warns with
     ``loom.LoomKeptWriteWarning``.
     """

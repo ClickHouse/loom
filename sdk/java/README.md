@@ -88,8 +88,8 @@ the caller's per-item check admits, within each collection's `recall_per_item` l
 ([which reads serve per-item
 content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
 `ConversationWindow`, which the Spring AI and LangChain4j chat memories keep their turns
-in, reads its thread through it (`conversation.get`, `conversation.threads`), so a chat
-memory reads back the turns its token kept or labelled as the setting says.
+in, reads its thread through it (`conversation.get`, `conversation.threads`), so a turn
+that carries per-item content comes back to a chat memory only at `ADMITTED`.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference

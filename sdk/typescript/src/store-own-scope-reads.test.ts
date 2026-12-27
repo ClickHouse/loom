@@ -3,8 +3,8 @@
  * the rows it keeps (LangGraph's store, the OpenAI Agents session, Mastra's storage, Strands'
  * memory store and `Session`) is one the client makes on its own (`Agent.automaticRead`). It
  * sends the client's `automaticPerItem` as `include_per_item` and `X-Loom-Read: automatic`,
- * so the store reads back the rows its token kept or labelled, and a save the answer kept
- * where the store does not read it back warns with a `LoomKeptWriteWarning`.
+ * and a save the answer kept where the store does not read it back warns with a
+ * `LoomKeptWriteWarning`.
  *
  * The scan reads every integration module and `session.ts` whole, their module-level helpers
  * included: only the reads a model or a person chooses (`DELIBERATE`) may read their own
@@ -185,7 +185,7 @@ describe("the stores' own reads", () => {
     const session = new LoomSession(agent, "s");
     expect(await session.popItem()).toEqual({ role: "user", content: "hi" });
     await session.clearSession();
-    // A kept item the server leaves out of the list at false is neither popped nor cleared.
+    // Each deletes only an item its read, sent with the setting, served.
     expect(marks(sent)).toEqual([
       ["memory.list", "automatic", false],
       ["memory.delete", null, "-"],
@@ -344,6 +344,21 @@ describe("the kept warning", () => {
     await new LoomMemoryStore(agent, { scope: { userId } }).add("Alice prefers aisle seats");
     const warned = emit.mock.calls.filter(([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING);
     expect(warned).toHaveLength(count);
+  });
+
+  it("a session's flush whose warning throws is not sent again", async () => {
+    vi.spyOn(process, "emitWarning").mockImplementation(() => {
+      throw new Error("warned");
+    });
+    const { agent, sent } = harness({
+      "memory.set_from_messages": { written: [{ memory_key: "k", withheld: withheld() }] },
+    });
+    const session = agent.session("thread-1", { flushEvery: 1 });
+    await expect(session.append({ role: "user", content: "hi" })).rejects.toThrow("warned");
+    // The batch was taken before the warning: nothing is left to send again.
+    expect(session.buffered).toEqual([]);
+    expect(await session.flush()).toBeUndefined();
+    expect(sent.filter((s) => s.op === "memory.set_from_messages")).toHaveLength(1);
   });
 
   it("without a process warning it logs one line", () => {

@@ -2,8 +2,8 @@
 the rows it keeps (LangGraph's store, the OpenAI Agents session, Strands' memory store, Agno's
 database, Haystack's document store and `loom.Session`) is a read the client makes on its own
 (`Agent.automatic_read`), but for Haystack's get of a document by its URI. It sends the client's `automatic_per_item` as `include_per_item` and
-`X-Loom-Read: automatic`, so the store reads back the rows its token kept or labelled, and a
-save the answer kept where the store does not read it back warns with `LoomKeptWriteWarning`.
+`X-Loom-Read: automatic`, and a save the answer kept where the store does not read it back
+warns with `LoomKeptWriteWarning`.
 
 The scan reads every function of every integration module and of `loom.session`, the
 module-level helpers a store calls included: a read of its own scope through a typed client
@@ -400,6 +400,8 @@ def test_the_langgraph_store_reads_every_row_as_an_automatic_read(
     assert (search["agent"], search["namespace_scope"]) == ("bot", "this")
     # Ranked as the typed search ranks, whatever the namespace's search defaults.
     assert (search["search_mode"], search["auto_touch"]) == ("rrf", True)
+    # Keys and scores alone: bulk_get reads the values.
+    assert (search["bodies"], search["explain"]) == ("none", False)
 
 
 @pytest.mark.parametrize("setting", ["own", False, True])

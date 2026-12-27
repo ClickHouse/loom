@@ -48,9 +48,9 @@ import java.util.UUID;
  *
  * <p>A read returns only the turns this class wrote under the thread's current log; other turns
  * in the thread are left alone. Every read of the thread ({@code conversation.get}, {@code
- * conversation.threads}) is one the client makes on its own ({@link LoomClient#automaticRead}):
- * it serves the turns this token kept or labelled as the client's {@link
- * LoomClient.Builder#automaticPerItem} says.
+ * conversation.threads}) is one the client makes on its own ({@link LoomClient#automaticRead}),
+ * which sends the client's {@link LoomClient.Builder#automaticPerItem}: a turn that carries
+ * per-item content comes back only at {@code ADMITTED}.
  *
  * <p>On a client built with a session protection store, the two calls that write ({@code
  * conversation.append} and {@code conversation.create}) go through {@link

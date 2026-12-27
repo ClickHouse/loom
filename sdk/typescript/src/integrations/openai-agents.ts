@@ -86,12 +86,12 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  * name reads the same TypeScript history for the same id and user. Python sessions
  * have a separate history because their item formats differ.
  *
- * Every read of the items is one the client makes on its own (`Agent.automaticRead`): it
- * serves the items this token kept or labelled as the client's `automaticPerItem` says
- * (`per-item.ts`). So do the reads behind `popItem` and `clearSession`: with
- * `automaticPerItem: false` they neither pop nor clear a kept item, which comes back once
- * the setting serves it. An addition kept in another namespace or under another user,
- * where the session does not read it back, warns with a `LoomKeptWriteWarning`.
+ * Every read of the items is one the client makes on its own (`Agent.automaticRead`), which
+ * sends the client's `automaticPerItem` (`per-item.ts`): an item that carries per-item
+ * content, one Loom kept or labelled, comes back only at `true`. So do the reads behind
+ * `popItem` and `clearSession`, which at `"own"` and `false` neither pop nor clear such an
+ * item. An addition kept in another namespace or under another user, where the session
+ * does not read it back, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;

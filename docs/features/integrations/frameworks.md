@@ -247,22 +247,25 @@ is no `process`. A caller whose access admits none of the documents left out is 
 
 ### Stores, sessions and chat memories
 
-A framework store, session or chat memory reads back the rows it saved. Its reads are
-automatic reads as well, so the setting decides which per-item rows come back. Whose
-rows count as its own follows the token: the rows its token wrote or labelled. With
-`"own"`, the store reads back the per-item rows its token saved in its namespace and
-under the user it reads, and none that another writer kept in the same scope; a save
-kept anywhere else warns, as below. `False` reads back none, and `True` reads every one
-the token's per-item check admits. The reads behind a store's clear, pop, delete and
-update take the setting too, but for Haystack's (below), so at `False` they do not
-reach a kept row: a cleared session keeps it, and it comes back once the setting serves
-it. At `False`, Agno's upsert of a kept memory's id writes it as asked with a new
-`created_at`. Haystack's `LoomDocumentStore` lists its documents (`knowledge.list`)
+A framework store, session or chat memory reads back the rows it saved. Its reads of
+them are automatic reads as well: each sends `include_per_item` set to the client's
+`automatic_per_item` and the header `X-Loom-Read: automatic`. A row that holds no
+per-item content comes back at every setting. A row that does, one Loom kept for a
+person or labelled for the readers of its documents ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)), comes
+back only at `True`, when the token's per-item check admits each of its documents,
+within each collection's limit. At `"own"` and `False` the reads leave out every such
+row, the ones the token saved included. The reads behind a store's clear, pop, delete
+and update take the setting too, but for Haystack's (below), so at `"own"` and `False`
+they do not reach such a row: a cleared session keeps it, and it comes back at `True`.
+At `"own"` and `False`, Agno's upsert of a kept memory's id writes it as asked with a
+new `created_at`. Haystack's `LoomDocumentStore` lists its documents (`knowledge.list`)
 with the setting, then gets each one by its URI (`knowledge.get`) unmarked and with no
 `include_per_item`, as it does before a write or a delete: the SDK raises when a server
-a release behind leaves that field of a `knowledge.get` unapplied. That get serves the
-token's kept documents at every setting, so `FAIL`, `SKIP` and the default `NONE` never
-write over a kept document and `delete_documents` finds one.
+a release behind leaves that field of a `knowledge.get` unapplied. That get serves every
+document the token's per-item check admits at every setting, its kept documents among
+them, so `FAIL`, `SKIP` and the default `NONE` never write over a kept document and
+`delete_documents` finds one.
 
 | Adapter                              | Reads of its own rows                                                                |
 | ------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -279,8 +282,8 @@ write over a kept document and `delete_documents` finds one.
 A save that drew on per-item content can be kept in another namespace, or under another
 user, than the store reads; the write's answer then names where in its
 `withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
-`user_id`. A store that reads under one user reads back only the rows kept under that
-user: the LangGraph stores read under none (`-`), the OpenAI Agents sessions, Agno,
+`user_id`. A store that reads under one user never reads back a row kept under
+another: the LangGraph stores read under none (`-`), the OpenAI Agents sessions, Agno,
 Mastra and n8n under theirs, the TypeScript Strands store under its scope's `userId`
 when it names one, and `Session`'s `resume()` reads a flush's memories under the
 session's user when it names one. The Python Strands store and Haystack compare the
@@ -293,18 +296,19 @@ agent's own thread, so the thread that made the call raises the warning once it 
 The default `warnings` filter shows it once for each message and line. TypeScript emits
 a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
 there is no `process`. The n8n node writes it to the execution's memory log and the n8n
-log. A row kept where the store reads is read back and not warned of. A session's
-transcript turns and the Java conversation window's turns (`conversation.append`) are
-stored in their thread, where `history()` and the window read them, so they warn of
-nothing.
+log. A row kept where the store reads is not warned of: the store reads it back at
+`True`, as above. A session's transcript turns and the Java conversation window's turns
+(`conversation.append`) are stored in their thread, where `history()` and the window
+read them, so they warn of nothing.
 
 Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
 a mirror (documents served through their own access lists), a session's later automatic
 reads and writes stop with `AutomaticCaptureSuppressed`
-([session protection](../../reference/python-sdk.md#session-protection)). Reading back
-the token's own kept or labelled rows reads no mirror and never sets it, so the session's
-automatic reads and writes go on. The n8n chat memory has no session protection and keeps
-saving.
+([session protection](../../reference/python-sdk.md#session-protection)). A store's
+read at `True`, and Haystack's get of a document by its URI at every setting, checks a
+row's per-item entries against the mirrors that hold its documents, so its answer can
+carry `mirrored`; its other reads at `"own"` and `False` check no document and never set
+it. The n8n chat memory has no session protection and keeps saving.
 
 ## LangChain
 
@@ -1581,10 +1585,10 @@ Memory to the AI Agent's Memory input and set Session ID to the conversation ide
 (such as the Chat Trigger's session ID). The workflow, user and session identify the
 history. Context Window Length limits the interactions sent to the agent; older
 messages stay in Loom until cleared. The history's reads are
-[automatic reads](#stores-sessions-and-chat-memories): Per-Item Content says which turns
-drawn from per-item content they read back (Own Only, the default; None; All Readable).
-Remember stores durable facts separately from conversation history. Use separate
-namespaces and restricted tokens for mutually untrusted users.
+[automatic reads](#stores-sessions-and-chat-memories) that send Per-Item Content (Own
+Only, the default; None; All Readable), and a turn drawn from per-item content comes back
+under All Readable alone. Remember stores durable facts separately from conversation
+history. Use separate namespaces and restricted tokens for mutually untrusted users.
 
 Without a community package, n8n's MCP Client Tool node can connect to Loom's MCP URL
 with `?toolset=core` and a bearer token, and expose `loom_memory_set` and `loom_search`

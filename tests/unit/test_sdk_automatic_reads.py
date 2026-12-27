@@ -320,6 +320,8 @@ def test_a_recall_body_is_what_the_typed_search_sends() -> None:
     assert automatic == {**typed, "session_id": "-", "run_id": "-"}
     pinned = ("search_mode", "alpha", "scope", "auto_touch", "bodies", "explain")
     assert [automatic[k] for k in pinned] == ["rrf", 0.5, "private", True, "full", False]
+    # A caller that reads only keys and scores asks for no bodies.
+    assert recall_body("seat", top_k=3, bodies="none")["bodies"] == "none"
 
 
 def test_a_knowledge_reader_body_is_what_the_typed_search_sends() -> None:
