@@ -1039,7 +1039,12 @@ class SourceCatalog:
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
-        if self._escapes and (escape := escape_request(query)):
+        # Veto an ambiguous mapping without suppressing unrelated source matches.
+        if (
+            self._escapes
+            and (escape := escape_request(query))
+            and any(c in self._escapes for c in escape.characters)
+        ):
             path = escape.locate(self._escapes)
             return _locations(query, (path,)) if path else ()
         if request := _source_query(query):

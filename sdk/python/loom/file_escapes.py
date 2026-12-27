@@ -249,7 +249,10 @@ def escape_sites(
         return {}
     # Translation precedes tokenization in Java. Escapes for comment or string
     # delimiters and newlines can change what the parser sees as executable.
-    if any(re.search(r"(?<!\\)\\u+00(?:0[aAdD]|22|27|2[aAfF]|5[cC])", t) for t in sources.values()):
+    if any(
+        re.search(r"(?<!\\)(?:\\\\)*\\u+00(?:0[aAdD]|22|27|2[aAfF]|5[cC])", t)
+        for t in sources.values()
+    ):
         return {}
     # Count written values even when a rival compares a numeric code or a
     # raw character. An incomplete prefix may be assembled in another writer.

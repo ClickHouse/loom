@@ -348,3 +348,24 @@ def test_documenting_input_characters_does_not_count_as_escaping_them():
 def test_an_unmatched_character_cannot_change_the_table_for_later_iterations():
     method = _BODY.replace("continue;", "table = BASIC; continue;")
     assert not _local(method)[0].shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_an_unrelated_escape_does_not_suppress_an_existing_source_answer():
+    other = r"""  void emit(String text) {
+    // Escapes the Unicode EURO SIGN.
+    for (char ch : text.toCharArray()) if (ch == 0x20ac) sink.write("\\u20ac");
+  }"""
+    local, _ = _local(other=other)
+    for question in (
+        "Which branch escapes Unicode euro sign?",
+        "Where does the encoder escape Unicode euro sign?",
+    ):
+        assert local.shortlist(question, expected_commit=_REV) == ("src/OtherEncoder.java",)
+
+
+@pytest.mark.parametrize("length", [2, 3, 4, 5])
+def test_only_an_odd_run_of_backslashes_allows_a_line_terminator(length):
+    injection = "//" + "\\" * length + 'u000a out = "XX";\n'
+    body = _BODY.replace("      sink", injection + "      sink")
+    local, _ = _local(body)
+    assert local.shortlist(_QUERY, expected_commit=_REV) == (() if length % 2 else (_PATH,))
