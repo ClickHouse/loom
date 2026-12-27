@@ -1077,7 +1077,7 @@ class _Run:
     apply: bool
     ch: Any
     # The run's start, which an erasure with no receipt is judged from (`erasure`).
-    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    started_at: datetime
     from_ledger: frozenset[str] = frozenset()
     to_request_again: frozenset[str] = frozenset()
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()

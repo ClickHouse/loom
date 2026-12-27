@@ -1073,9 +1073,10 @@ says; then:
    restored, reconcile Postgres first, then ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
-   deployment. For a cell step 3 closed, reopen it with
-   `loom cell limit --cell <cell> --open` with the router operator credential, after attach
-   for a cell that is still attaching
+   deployment within a day of the start of step 4's `--apply`: the recovery worker's first
+   pass then still reads every erasure the reconcile left to it. For a cell step 3 closed,
+   reopen it with `loom cell limit --cell <cell> --open` with the router operator
+   credential, after attach for a cell that is still attaching
    ([when to reopen](../architecture/cells.md#restoring-a-cell)).
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
@@ -1300,7 +1301,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   terminal state, or as abandoned since the point, that were requested in the last 88
   days, the last five for a session erasure: a day inside the 89 and six days the
   recovery worker resumes, so a first pass within a day of the reconcile's start still
-  reads the request: start the workers within that day. Each is counted on the
+  reads the request. Start the workers within that day. Each is counted on the
   "erasures still open" line, which also says how many of them were abandoned since the
   point: the checkpoint of such a one is written again as the others' are, with its
   attempts counted from one, and its Postgres ledger row reads open again. One of
@@ -1937,7 +1938,7 @@ revocations are in force first, each in journal order:
   the run leaves it to the recovery worker, which runs its saga again once the workers
   start, under the requester and urgency its `erasure.request` names: those days are a day
   inside the 89 and six the recovery worker resumes, so a first pass within a day of the
-  run's start still reads the request: start the workers within that day. The run lists an
+  run's start still reads the request. Start the workers within that day. The run lists an
   older one `re-issue`, and skips the record of one the reconcile prints for a new request
   after a ClickHouse restore. Without the Postgres authority a speaker erasure finds the
   decisions that quote the person again from the preview record its saga erases by, since

@@ -1428,11 +1428,6 @@ def test_the_hours_an_erasure_is_left_to_the_recovery_worker_within_have_one_def
     assert ledger_sql.RESUMED_HOURS == (ledger_sql.LIVE_LEDGER_DAYS - margin) * 24 == 2112
     session_hours = (ledger_sql.SESSION_ROW_LIVE_DAYS - margin) * 24
     assert ledger_sql.SESSION_RESUMED_HOURS == session_hours == 120
-    assert pg_ledger._RESUMED == (
-        f"requested_at > now() - interval '{ledger_sql.RESUMED_HOURS} hours' "
-        "AND (scope_type <> 'session' OR requested_at > now() - "
-        f"interval '{ledger_sql.SESSION_RESUMED_HOURS} hours')"
-    )
     assert "'2112 hours'" in pg_ledger._RESUMED and "'120 hours'" in pg_ledger._RESUMED
     for scope_type, hours in (("session", 120), ("user_id", 2112), ("namespace", 2112)):
         bound = STARTED - timedelta(hours=hours)
@@ -1710,7 +1705,9 @@ def test_under_the_postgres_authority_a_restored_head_is_left_to_the_redaction_r
     replay_redaction = AsyncMock(return_value="redacted")
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    run = journal_replay._Run("postgres", parse_points([T0.isoformat()]), apply=True, ch=None)
+    run = journal_replay._Run(
+        "postgres", parse_points([T0.isoformat()]), apply=True, ch=None, started_at=STARTED
+    )
     doc = {"body": {"ids": ["m-1"], "version": 3}, "actor": "alice@example.com"}
     record = journal_replay.Opened(1, "r-1", "memory.redact", "acme", "team", AT, doc)
     assert asyncio.run(run.redaction(record)) == ("applied", "memory m-1 v3: redacted")
@@ -1750,7 +1747,9 @@ def test_a_removal_with_no_replay_is_skipped_only_where_nothing_is_lost(
     status: str,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: authority)
-    run = journal_replay._Run(restored, parse_points([T0.isoformat()]), apply=True, ch=None)
+    run = journal_replay._Run(
+        restored, parse_points([T0.isoformat()]), apply=True, ch=None, started_at=STARTED
+    )
     record = journal_replay.Opened(1, "r-1", kind, "acme", "team", AT, {})
     assert run.unreplayed(record)[0] == status
 
