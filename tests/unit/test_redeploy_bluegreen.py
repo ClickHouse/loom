@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from server.core.ratelimit_shared import HEADER_SIZE, SLOT_STRIDE
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "redeploy.sh"
 COLOUR = ROOT / "dev" / "docker-compose.colour.yml"
@@ -95,7 +97,7 @@ def test_colour_compose_keeps_the_table_on_a_tmpfs_the_server_owns() -> None:
     units = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
     size = options["size"].lower()
     size_bytes = int(size[:-1]) * units[size[-1]] if size[-1] in units else int(size)
-    assert size_bytes >= 64 + 1_048_576 * 32
+    assert size_bytes >= HEADER_SIZE + 1_048_576 * SLOT_STRIDE
     for service in ("loom", "workers"):
         assert "loom-ratelimit:/app/var/ratelimit" in config["services"][service]["volumes"]
 
