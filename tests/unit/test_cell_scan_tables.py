@@ -35,6 +35,7 @@ _DATA_TABLES = frozenset(
         "loom.link_target_checks",
         "loom.memory_refusals",
         "loom.blob_uploads",
+        "loom.capture_inbox",
         "loom.governance_outbox",
         "loom.categories",
         "loom.chunk_ivf",
