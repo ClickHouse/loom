@@ -310,7 +310,7 @@ async def count_left_out(
         per_item_scope.note_uncounted()
         return
     per_item_scope.note_left_out(
-        (item.candidate["namespace"], item.candidate["source_uri"])
+        per_item_scope.copy_address(item.candidate["namespace"], item.candidate["source_uri"])
         for pool in pools
         for item in pool
     )

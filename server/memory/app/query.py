@@ -63,6 +63,7 @@ from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals,
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.read_receipts import note_row, note_served_rows
 from server.memory.app.restore_marks import mark_restore_refused
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
@@ -518,6 +519,7 @@ async def _handle_memory_list(
     rows = await per_item_marks.served(
         input.org, input.namespace, await _served_by_authority(input, rows, _served)
     )
+    note_served_rows(rows)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
     refs = await _instruction_refs(
@@ -585,9 +587,8 @@ async def _handle_memory_list(
         truncated=truncated,
         rows_read=rows_read,
     )
-    want = wanted_trust_fields(input.fields)
     pairs = list(zip(out.entries, rows, strict=True))
-    await apply_page_trust(input.org, pairs, want=want)
+    await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
@@ -607,8 +608,10 @@ _AFTER_MARKS_S = 0.05
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     """The memory.list op: `_list_op`, with what a list of the present covered
-    (`present_read_coverage`), the same on the team's part."""
-    out = await _list_op(input)
+    (`present_read_coverage`), the same on the team's part. Its answer counts the per-item
+    rows its label scopes leave out (`per_item_scope.counting_rows`)."""
+    with per_item_scope.counting_rows():
+        out = await _list_op(input)
     if out.coverage is None:
         out.coverage = _list_coverage(out)
         if (team := private_notes.team_part(out)) is not out:
@@ -873,7 +876,9 @@ async def _list_by_score(
     # `ns` stays bound for the usage fold's join, whose table holds no label column.
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        # The caller's own per-item rows, under own or of a set a collection limit refuses,
+        # are listed, as by recency.
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "tombstoned_at IS NULL",
         "status != 'rejected'",
         *statement,
@@ -913,10 +918,13 @@ async def _list_by_score(
         rows_dict = _within_quotas(rows_dict, input.quotas, input.limit + 1)
     truncated = len(rows_dict) > input.limit
     rows_read = min(len(rows_dict), input.limit)
+    # Each row keeps the namespace it is stored under, a shadow's included, which the
+    # authority's head of it is keyed by.
     page = await _counted_page(input, [{**r, "org": input.org} for r in rows_dict[: input.limit]])
     # Marked once the authority's check has dropped the rows it no longer serves, as the
     # recency path marks its page.
     rows_dict = await per_item_marks.served(input.org, input.namespace, page)
+    note_served_rows(rows_dict)
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
     counted = "count()" if own_kept is None else memory_repo.KEYS_COUNTED
     _total_row = await get_client().query_one(
@@ -1272,7 +1280,6 @@ async def _bulk_get_at(
     A key is read literally: a chunk id has no version history of its own."""
     from server.memory.app import past_time
     from server.memory.app.get_output import past_output
-    from server.memory.app.read_receipts import note_row
 
     read = await past_time.read_keys(
         input.org,
@@ -1328,7 +1335,6 @@ def note_shared_served(operation: str, org: str, namespace: str, rows: Sequence[
     `memory.bulk_get` notes its own: their keys in the exposure ledger, and each row at its
     version for the request's read receipts (`note_row`). Never raises."""
     import server.memory.store as memory_repo
-    from server.memory.app.read_receipts import note_row
 
     if not rows:
         return
@@ -1466,7 +1472,6 @@ async def handle_memory_bulk_get(
     _record_read_exposure(
         "memory.bulk_get", input, list(dict.fromkeys(r.memory_key for r in answered.values()))
     )
-    from server.memory.app.read_receipts import note_row
 
     for r in answered.values():
         note_row(r)

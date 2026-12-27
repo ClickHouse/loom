@@ -1,22 +1,26 @@
 """`profile.render` serves the sections that carry per-item content as the request's
 per-item scope says.
 
-The statement reads every section the caller's per-item check admits, and the scope's rows
-mode decides which of them it serves: under `own` a section whose label set carries items
-only when the caller wrote it, under `none` none of them. The sections it leaves out are
-counted in the scope's `include_per_item` entry, from the same read, which names the
-caller's own such sections it served, and every served section is noted for the run's
-record of its reads. The profile layer of `memory.stack` and the profile section of
-`context.pack` run the same render. The session primer renders the profile under the
-scope the connection's `?include_per_item=` resolves to, so it inlines a section labelled
-with another writer's per-item content, and the caller's own kept one, as the connection
-asks, and ends with a line counting what it left out and one naming the caller's own
-inlined sections that carry items.
+The statement reads every section the caller's per-item check admits, with no collection
+limit, and the scope's rows mode decides which of them it serves: under `own` a section
+whose label set carries items only when the caller wrote it, under `none` none of them, and
+under a limit that refuses the caller none another writer wrote whose set carries a refused
+document, nor, when the limits cannot be read, one whose set carries any. The sections it
+leaves out are counted one each in the scope's `include_per_item` entry, from the same
+read, which names the caller's own such sections it served, and a failed read of the
+limits names no count. Every served section is noted for the run's record of its reads.
+The profile layer of `memory.stack` and the profile section of `context.pack` run the same
+render. The session primer renders the profile under the scope the connection's
+`?include_per_item=` resolves to, so it inlines a section labelled with another writer's
+per-item content, and the caller's own kept one, as the connection asks, and ends with a
+line counting what it left out and one naming the caller's own inlined sections that
+carry items.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -24,13 +28,22 @@ import pytest
 from server.auth import namespace_labels
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import label_scope, per_item_scope, request_work
-from server.core.label_scope import LabelScope
+from server.core.label_scope import ItemRef, LabelScope
 from server.core.naming import shadow_of
-from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.core.per_item_scope import (
+    BULK_LIMIT,
+    RECALL_LIMIT,
+    Items,
+    Limit,
+    PerItemScope,
+    Rows,
+)
+from server.identity.app import per_item_limits
+from server.knowledge.app import item_check
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_profile import ProfileRenderInput, ProfileRenderOutput
-from server.memory.app import context_pack, run_reads, stack
+from server.memory.app import context_pack, labels, run_reads, stack
 from server.memory.app.profile import handle_profile_render
 from server.memory.app.provenance import writer_actor
 from server.transport import mcp_primer
@@ -43,9 +56,10 @@ CALLER = principal(org=ORG, namespaces=(NS,), subject="sa:reader")
 OTHER = "agent:other"
 # Set 7 names a namespace alone. Set 8 carries items every one of whose lists admits the
 # caller, on a row another writer labelled; set 9 carries them too, on the caller's own row
-# kept for them. Set 10 is one a collection limit lets the caller read on their own rows
-# alone.
-PLAIN, LABELLED, KEPT, OWN_ONLY = 7, 8, 9, 10
+# kept for them.
+PLAIN, LABELLED, KEPT = 7, 8, 9
+# The document each set that carries items holds, copied by the collection `docs`.
+DOC = ItemRef("acl-" + "a" * 24, "https://docs.example.com/plan")
 
 
 def _me() -> str:
@@ -86,16 +100,26 @@ ROWS = [
 def _store(
     monkeypatch: pytest.MonkeyPatch,
     answer: Answer,
-    scope: LabelScope = SCOPE,
+    recall: Limit = "any",
     sets: Iterable[int] = (PLAIN, LABELLED, KEPT),
-    carried: Iterable[int] = (LABELLED, KEPT, OWN_ONLY),
+    carried: Iterable[int] = (LABELLED, KEPT),
 ) -> RecordingCH:
-    """A loader that answers `scope` and a store whose profile read answers `answer`, and
-    whose read of the label sets the shadow's sections carry answers `sets`; of the
-    shadow's sets the loader holds, `carried` carry items."""
+    """A loader that answers `SCOPE`, a store whose profile read answers `answer`, and
+    whose read of the label sets the shadow's sections carry answers `sets`, and the
+    collection `docs`, whose `recall_per_item` is `recall`; of the shadow's sets the loader
+    holds, `carried` carry items."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return scope
+        return SCOPE
+
+    async def items_of_sets(org: str, wanted: Any) -> dict:
+        return {pair: (1, (DOC,)) for pair in wanted}
+
+    async def collections(org: str, mirrors: Any) -> dict[str, str]:
+        return {m: "docs" for m in mirrors}
+
+    async def limits(org: str, names: Any) -> dict:
+        return {n: {RECALL_LIMIT: recall, BULK_LIMIT: "any"} for n in names}
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
         held = tuple(ShadowSet(i, (f"n{i}#1",), 10 * i, 1) for i in carried)
@@ -109,6 +133,9 @@ def _store(
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr(labels, "items_of_sets", items_of_sets)
+    monkeypatch.setattr(item_check, "collections_of", collections)
+    monkeypatch.setattr(per_item_limits, "limits_for", limits)
     return client
 
 
@@ -173,28 +200,30 @@ CHECKED = frozenset((SHADOW, i) for i in SECTION_SETS)
 # More sets than one shadow's term binds: the read is cut, so none is named.
 PAST_BOUND = range(1, label_scope.SHADOW_IDS_BOUND_MAX + 1)
 Loaded = tuple[Items, Rows, bool, bool, frozenset[tuple[str, int]] | None]
+# Every load reads every row the check admits, whatever rows the request serves.
+ADMITTED = Rows.ADMITTED
 
 
 @pytest.mark.parametrize(
     ("scope", "sets", "carried", "loaded"),
     [
-        (_counting(Rows.OWN), SECTION_SETS, True, (Items.ADMITTED, Rows.OWN, False, True, CHECKED)),
+        (_counting(Rows.OWN), SECTION_SETS, True, (Items.ADMITTED, ADMITTED, False, True, CHECKED)),
         (
             _counting(Rows.NONE),
             SECTION_SETS,
             True,
-            (Items.ADMITTED, Rows.NONE, False, True, CHECKED),
+            (Items.ADMITTED, ADMITTED, False, True, CHECKED),
         ),
-        (_counting(Rows.OWN), PAST_BOUND, True, (Items.ADMITTED, Rows.OWN, False, True, None)),
-        (_counting(Rows.OWN), (), True, (Items.NONE, Rows.OWN, True, False, None)),
-        (_counting(Rows.OWN), SECTION_SETS, False, (Items.NONE, Rows.OWN, True, False, None)),
+        (_counting(Rows.OWN), PAST_BOUND, True, (Items.ADMITTED, ADMITTED, False, True, None)),
+        (_counting(Rows.OWN), (), True, (Items.NONE, ADMITTED, True, False, None)),
+        (_counting(Rows.OWN), SECTION_SETS, False, (Items.NONE, ADMITTED, True, False, None)),
         (
             PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME, counts=True),
             SECTION_SETS,
             True,
-            (Items.ADMITTED, Rows.ADMITTED, True, False, None),
+            (Items.ADMITTED, ADMITTED, True, False, None),
         ),
-        (per_item_scope.UNBOUND, SECTION_SETS, True, (Items.NONE, Rows.NONE, False, False, None)),
+        (per_item_scope.UNBOUND, SECTION_SETS, True, (Items.NONE, ADMITTED, False, False, None)),
     ],
     ids=[
         "own",
@@ -294,17 +323,85 @@ async def test_a_render_that_checks_its_sections_records_no_set_it_did_not_serve
     assert {e.namespace for e in entries} == {"ops"}
 
 
-async def test_a_set_read_on_the_callers_own_rows_alone_is_read_on_theirs(
+RECALL_CLAMPED = replace(_counting(Rows.ADMITTED), clamp=frozenset({RECALL_LIMIT}))
+
+
+@pytest.mark.parametrize(
+    ("recall", "found", "served", "counted"),
+    [
+        # `off` refuses an agent: another writer's section of a refused set is left out,
+        # and the caller's own is served.
+        ("off", ROWS, ["notes", "persona", "style"], (RECALL_LIMIT, 1)),
+        # The limit is named the same whether or not a section of a refused set matched.
+        ("off", ROWS[2:], ["persona", "style"], (RECALL_LIMIT, 0)),
+        # `any` refuses no one.
+        ("any", ROWS, ["launch", "notes", "persona", "style"], (None, 0)),
+    ],
+)
+async def test_under_a_limit_another_writers_section_of_a_refused_set_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+    recall: Limit,
+    found: list[dict[str, Any]],
+    served: list[str],
+    counted: tuple[str | None, int],
+) -> None:
+    """The statement reads every writer's section of a refused set, and the render leaves
+    out the others' and counts them one each."""
+    client = _store(monkeypatch, lambda *_: list(found), recall)
+    out, entry = await _render(RECALL_CLAMPED)
+    render = _statement(client)
+    assert {LABELLED, KEPT} <= set(render.params["ls_l0"]) and "ls_o" not in render.params
+    assert out.labels == served
+    assert entry is not None and (entry.setting, entry.left_out) == counted
+
+
+async def test_a_failed_read_of_the_limits_leaves_out_other_writers_sections_uncounted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under `true`, a set a collection limit refuses to every row but the reader's is read
-    on the rows the caller wrote; under `none` such a row is left out and counted."""
-    scope = LabelScope(targets=(NS,), own_only={SHADOW: frozenset({OWN_ONLY})}, own_actor=ME)
-    client = _store(monkeypatch, lambda *_: [_row("clamped", SHADOW, OWN_ONLY, ME)], scope)
-    out, _entry = await _render(_counting(Rows.ADMITTED))
-    assert _statement(client).params["ls_o"] == ME and out.labels == ["clamped"]
-    out, entry = await _render(_counting(Rows.NONE))
-    assert out.labels == [] and entry is not None and entry.left_out == 1
+    """Fails when a failed read of the collection limits fails the render, which the primer
+    and the pack then serve with no profile at all; when it serves another writer's section
+    of a set no limit was read for; or when the answer names a count or reads as verified."""
+    from server.memory.app import profile
+
+    unverified: list[bool] = []
+
+    async def unread(org: str, names: Any) -> dict:
+        raise RuntimeError("the limits are unread")
+
+    _store(monkeypatch, lambda *_: list(ROWS))
+    monkeypatch.setattr(per_item_limits, "limits_for", unread)
+    monkeypatch.setattr(profile, "note_answered_unverified", lambda: unverified.append(True))
+    out, entry = await _render(RECALL_CLAMPED)
+    assert out.labels == ["notes", "persona", "style"]
+    assert entry is not None and (entry.setting, entry.left_out) == (None, None)
+    assert unverified == [True]
+
+
+async def test_the_label_scope_is_loaded_for_every_row_with_no_limit(
+    ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the label scope is loaded under the rows the request serves rather than
+    every row, where the statement could neither read nor count the sections the rows
+    mode leaves out; when it is loaded under the request's limit, whose load counts the
+    refused documents of every labelled memory of the namespace (`LabelScope.left_out`)
+    rather than the sections left out; or when a check that failed in the load leaves the
+    request's count exact."""
+    loads: list[tuple[Rows, frozenset[str]]] = []
+    failed = False
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        loads.append((label_scope.request_mode(), per_item_scope.current().clamp))
+        if failed:
+            per_item_scope.note_uncounted()
+        return SCOPE
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _render(_counting(Rows.NONE))
+    await _render(RECALL_CLAMPED)
+    assert loads == [(Rows.ADMITTED, frozenset())] * 2
+    failed = True
+    _out, entry = await _render(_counting(Rows.OWN))
+    assert entry is not None and entry.left_out is None
 
 
 async def test_only_the_asked_sections_are_counted(ch: RecordingCH) -> None:

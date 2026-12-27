@@ -21,7 +21,15 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import authz, namespace_labels
-from server.core import label_scope, naming, per_item_scope, pg, request_work, secrets_at_rest
+from server.core import (
+    audit_label,
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    secrets_at_rest,
+)
 from server.core.errors import DerivationPendingError, OverloadedError
 from server.core.hashing import sha256_value
 from server.core.label_scope import ItemRef, LabelScope
@@ -70,12 +78,13 @@ KEPT_IN_SHADOW = 2
 
 
 class _CH:
-    def __init__(self) -> None:
+    def __init__(self, found: list[dict] = FOUND) -> None:
         self.scopes: list[PerItemScope] = []
+        self.found = found
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         self.scopes.append(per_item_scope.current())
-        return [dict(r) for r in FOUND]
+        return [dict(r) for r in self.found]
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
         assert (params["shadow"], params["kept"]) == (SHADOW, label_scope.KEPT_SUFFIX)
@@ -121,8 +130,9 @@ def _scope(items: Items, rows: Rows, clamp: frozenset[str] = frozenset()) -> Per
     [
         # The bulk default: the caller's own per-item rows.
         (_scope(Items.NONE, Rows.OWN), ["mine", "kept"], 1, 1, None),
-        # `include_per_item: false`: none.
-        (_scope(Items.NONE, Rows.NONE), [], 3, 2, None),
+        # `include_per_item: false`: none. DOC counts once for the two rows that carry it,
+        # and the kept row that carries no document by itself.
+        (_scope(Items.NONE, Rows.NONE), [], 2, 2, None),
         # `true` with no limit: every one the caller's check admits.
         (_scope(Items.ADMITTED, Rows.ADMITTED), ["mine", "theirs", "kept"], 0, 1, None),
         # `true` for a caller the collection's bulk limit refuses: its own rows still.
@@ -161,6 +171,66 @@ async def test_a_snapshot_serves_the_per_item_rows_its_scope_says_and_counts_the
     }
     # The label set of each per-item row served, for the run's record of its reads.
     assert noted.admitted == ({SHADOW: {ITEM_SET, KEPT_SET}} if served else {})
+
+
+BULK_CLAMPED = _scope(Items.ADMITTED, Rows.ADMITTED, frozenset({BULK_LIMIT}))
+
+
+async def test_a_refused_document_counts_once_however_many_rows_and_reads_carry_it(
+    team: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the snapshot counts the rows a limit leaves out by their ids while its
+    audit tail's label scope counts the same document by its copy address: three other
+    writers' rows carrying DOC, beside an audit row labelled with DOC's set, would count
+    four where the caller's access admits one document."""
+    found = [
+        *FOUND,
+        *(_found(f"theirs-{n}", actor=OTHER, set_id=ITEM_SET, entries=("ops#5",)) for n in (2, 3)),
+    ]
+
+    async def request_scope(org: str, targets: Any) -> LabelScope:
+        """The request's own scope of `team` under the limit, noted as the loader notes it."""
+        scope = LabelScope(
+            targets=("team",),
+            shadows={SHADOW: (PLAIN_SET, KEPT_SET)},
+            own_only={SHADOW: frozenset({ITEM_SET})},
+            own_actor=ME,
+            left_out=frozenset({per_item_scope.copy_address(DOC.mirror, DOC.source_uri)}),
+            clamped=frozenset({BULK_LIMIT}),
+        )
+        namespace_labels._note_taken(scope)
+        return scope
+
+    label = {"namespace": SHADOW, "label_set_id": ITEM_SET, "input_namespaces": ["ops#5"]}
+    with per_item_scope.bound(BULK_CLAMPED):
+        read = await snapshot_rows.read_namespace(_CH(found), org="o", namespace="team")
+        monkeypatch.setattr(label_scope, "scope", request_scope)
+        await audit_label.served("o", [json.dumps({audit_label.FIELD: [label]})])
+        applied = per_item_scope.applied_entry()
+    assert [r["memory_key"] for r, _ in read.labelled] == ["mine", "kept"]
+    assert applied is not None
+    assert (applied.left_out, applied.setting) == (1, BULK_LIMIT)
+
+
+async def test_a_check_that_fails_in_a_snapshot_names_no_count(
+    team: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item check that raised under the snapshot's own scope leaves the
+    request's count exact: the rows it hid are counted nowhere."""
+
+    async def check(org: str, items: Any) -> Any:
+        raise RuntimeError("directory unreachable")
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        await namespace_labels.items_admitted(org, [DOC])
+        return LabelScope(targets=("team",), shadows={SHADOW: (PLAIN_SET, KEPT_SET)})
+
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    with per_item_scope.bound(BULK_CLAMPED):
+        await snapshot_rows.read_namespace(team, org="o", namespace="team")
+        applied = per_item_scope.applied_entry()
+    assert applied is not None and applied.left_out is None
 
 
 async def test_a_read_with_no_scope_bound_reads_no_per_item_row(team: _CH) -> None:

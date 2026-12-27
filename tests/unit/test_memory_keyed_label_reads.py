@@ -110,8 +110,9 @@ async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
     assert [r.memory_key for r in got] == ["k"]
     locate, fetch = ch.calls
     assert TESTS in locate.sql
-    # It selects the removals for the label it serves, and tests none.
-    assert NAMES in fetch.sql and "hasAny(reach_removed" not in fetch.sql
+    # The fetch selects the label columns its reader notes the row by, and tests none.
+    where = fetch.sql.split("WHERE", 1)[1]
+    assert NAMES in where and "reach_removed" not in where
     assert fetch.params["lk_n"] == [NS] and "ns" not in fetch.params
 
 

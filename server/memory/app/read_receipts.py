@@ -98,6 +98,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, named_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
+from server.memory.store.rows import row_field
 from server.observability import degradations
 from server.settings import settings
 
@@ -561,14 +562,26 @@ def note_row(row: Any, *, high: bool = False, by_version: bool = False) -> None:
 
 
 def row_label(row: Any) -> dict[str, Any]:
-    """`label_set_id` and `reach_removed` of a fetched row as its read selected them, each
-    None when its statement did not select it: a model row holds a default for a column
-    it was not given, which would record a row as unlabelled."""
+    """`label_set_id` and `reach_removed` of a fetched row, a model or a row dict, as its
+    read selected them, each None when its statement did not select it: a model row holds
+    a default for a column it was not given, which would record a row as unlabelled."""
+    columns = ("label_set_id", "reach_removed")
+    if isinstance(row, Mapping):
+        return {column: row.get(column) for column in columns}
     given = row.model_fields_set if isinstance(row, BaseModel) else None
     return {
         column: getattr(row, column, None) if given is None or column in given else None
-        for column in ("label_set_id", "reach_removed")
+        for column in columns
     }
+
+
+@_never_fails
+def note_served_rows(rows: Iterable[Any]) -> None:
+    """Note each row a page serves, a model or a row dict, on the run's record with the
+    label columns its read selected (`row_label`, `request_work.note_served_row`), so a
+    write drawn from the page carries the items of the rows it served."""
+    for row in rows:
+        request_work.note_served_row(str(row_field(row, "namespace")), **row_label(row))
 
 
 @_never_fails
@@ -581,11 +594,7 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
     (`request_work.note_served_row`)."""
     rows = list(rows)
     for row in rows:
-        request_work.note_served_row(
-            str(row.get("namespace") or namespace),
-            label_set_id=row.get("label_set_id"),
-            reach_removed=row.get("reach_removed"),
-        )
+        request_work.note_served_row(str(row.get("namespace") or namespace), **row_label(row))
     notes = _open_notes()
     if notes is None:
         return

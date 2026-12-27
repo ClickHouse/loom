@@ -402,6 +402,10 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
         "input_namespaces": ["source#0"],
         "reach_removed": [],
         "content_sha256": SHA,
+        # And the row's namespace and label columns, which the page notes it by.
+        "namespace": NS,
+        "label_set_id": 0,
+        "reach_removed": [],
         "value": '"use pnpm"',
         "value_truncated": 0,
     }

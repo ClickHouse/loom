@@ -358,11 +358,15 @@ delegated token or an impersonation; or `off`, no caller. Empty, the default, ap
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
 A value this build does not know reads as `off`. Neither limit binds a caller's own rows
-read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`), a
-question or keyed read an agent calls without the automatic mark, a person's own reads on
-the dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard
-asks for per-item content on the bulk and recall reads and on the reads an earlier
-release's clients make on their own, so a person sees there what their access admits.
+read by key, listed or read for a file (`memory.get`, `memory.bulk_get`, `memory.list`
+with no time field, `memory.keys`, `memory.for_file`) or served among the pinned and
+recent memories of the memory stack (`memory.stack`, `context.pack`) or in the profile
+(`profile.render`), a question or keyed read an agent calls without the automatic mark, a
+person's own reads on the dashboard or a person's data export (`erasure.export` of a
+`user_id`). A `memory.list` with `as_of` or `known_as_of` and `memory.proposals` read no
+writer, so a limit leaves out the caller's own rows there too. The dashboard asks for
+per-item content on the bulk and recall reads and on the reads an earlier release's
+clients make on their own, so a person sees there what their access admits.
 
 A read that a limit refuses leaves the collection's per-item content out: its documents
 and the memories derived from them, except the memories the caller wrote, on the reads
@@ -370,13 +374,17 @@ above; a search serves none of them. The reads that count what they leave out, t
 document searches (`knowledge.search`, `search.query`) and the knowledge of
 `context.pack`, then answer the `include_per_item` entry of `applied` with
 `reason: "clamped"` and the limit's name in `setting` ([the read
-envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
-`knowledge.list`, leaves the collection's documents out and answers no entry. The entry
-names the limit whether or not any of the collection's documents matched, and counts in
-`left_out` only the documents the caller's own access admits, never a memory, so when a
-limit leaves out memories the caller's access admits, the entry answers `left_out: null`.
-A failed read of the limits serves no per-item content, notes `mirror_unread` in
-`degraded` and answers `left_out: null`.
+envelope](../reference/read-envelope.md)), and so do `memory.list`, the memories of
+`context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
+carries a document the limit refuses. A search's entry counts the memories its memory
+legs leave out with its documents. Any other read, such as `knowledge.get`,
+`knowledge.list` or `memory.get`, leaves the collection's content out and answers no
+entry. The entry names the limit whether or not any of the collection's documents or
+memories matched, and counts in `left_out` only what the caller's own access admits:
+each such document once, whether the document or a memory carrying it was left out, and
+each section the profile leaves out once. A failed read of the limits
+serves no per-item content and answers `left_out: null`; a document read notes
+`mirror_unread` in `degraded`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes

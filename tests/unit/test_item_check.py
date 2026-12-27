@@ -179,8 +179,9 @@ async def test_an_item_a_limit_refuses_is_answered_apart_as_clamped(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The items of a collection whose limit refuses the caller are admitted by their
-    lists all the same, so a row the caller wrote that carries them is still read; an
-    item the list refuses is refused whatever the limit."""
+    lists all the same, each with the limit's name, so a row the caller wrote that carries
+    them is still read and the answer names the limit; an item the list refuses is refused
+    whatever the limit."""
     world.reach["ops"] = True
     world.plan.admitted = {E1, O1}
     asked: list[list[str]] = []
@@ -196,7 +197,7 @@ async def test_an_item_a_limit_refuses_is_answered_apart_as_clamped(
     _limits(monkeypatch, limits_for)
     with per_item_scope.bound(_recall()):
         got = await item_check.check(ORG, [E1, E2, O1])
-    assert got == ItemsChecked(frozenset({O1}), frozenset({E1}))
+    assert got == ItemsChecked(frozenset({O1}), {E1: per_item_scope.RECALL_LIMIT})
     # The limits of the collections whose items the lists admit, read once.
     assert asked == [["eng", "ops"]]
 

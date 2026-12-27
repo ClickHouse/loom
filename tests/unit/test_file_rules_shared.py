@@ -268,7 +268,7 @@ class _NsCH:
         (ns,) = _names(p)
         if ns in self.fail:
             raise RuntimeError("boom")
-        return [dict(r) for r in self.by_ns.get(ns, [])]
+        return [dict(r) | {"namespace": ns} for r in self.by_ns.get(ns, [])]
 
 
 def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
@@ -586,7 +586,7 @@ class _OwnCH(_NsCH):
         self.deadline = statement_timeout_var.get()
         self.calls.append(p)
         rows = [
-            dict(r) | {"row_namespace": ns}
+            dict(r) | {"namespace": ns}
             for ns in _names(p)
             for r in self.by_ns.get(ns, [])
             if p["any_actor"] or r["actor"] in p["actors"]
@@ -1119,7 +1119,7 @@ class _TakenCH(_OwnCH):
         if self.slow:
             await asyncio.sleep(self.slow)
         return [
-            dict(r) | {"row_namespace": ns}
+            dict(r) | {"namespace": ns}
             for ns in _names(p)
             for r in self.by_ns.get(ns, [])
             if r["matched_files"]
@@ -1232,6 +1232,34 @@ async def test_a_taken_up_line_names_its_namespace_and_author_and_is_capped(
     assert footer.startswith("- A team rule wrong or outdated? ")
     [printed] = out.printed
     assert (printed.namespace, printed.line, printed.binding) == ("team-pay", line, True)
+
+
+@pytest.mark.asyncio
+async def test_a_taken_up_row_of_a_derived_shadow_is_its_namespaces(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a taken-up row stored in its namespace's derived shadow, where a labelled
+    write saves it, drops every taken-up row, or reads in the reply as another namespace's
+    row than the one taken up."""
+    from server.core.label_scope import present_answer
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("team-pay")
+
+    class _ShadowCH(_TakenCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            rows = await super().query_all(sql, params)
+            return [r | {"namespace": shadow} for r in rows] if "BY namespace" in sql else rows
+
+    ch = _ShadowCH({"team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-pay"])
+    out = present_answer(
+        await mff.handle_memory_for_file(_request(include_taken_up=True)), [shadow]
+    )
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("team-pay", "rules/no-card-data")]
+    [_, line, _footer] = out.rendered.splitlines()
+    assert line.startswith('- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]')
 
 
 @pytest.mark.asyncio
