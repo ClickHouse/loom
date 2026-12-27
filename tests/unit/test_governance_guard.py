@@ -217,7 +217,7 @@ def test_ungoverned_covers_governance_tables_and_no_removal() -> None:
     ],
 )
 def test_the_statement_target(sql: str, found: tuple[str, bool] | None) -> None:
-    assert governance_journal._ch_target(sql) == found
+    assert governance_journal._ch_target(sql, "loom") == found
 
 
 def test_a_postgres_statement_names_each_table_it_writes() -> None:

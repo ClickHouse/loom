@@ -2003,7 +2003,7 @@ _CH_WRITE = re.compile(
 
 
 @functools.lru_cache(maxsize=4096)
-def _ch_target(sql: str, database: str = "loom") -> tuple[str, bool] | None:
+def _ch_target(sql: str, database: str) -> tuple[str, bool] | None:
     """The table a ClickHouse write statement writes, an unqualified one in `database`, and
     whether it removes rows; None for any other statement (a read, DDL, an ALTER that
     changes no row)."""
