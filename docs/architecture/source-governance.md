@@ -208,9 +208,10 @@ its re-derive age is written anew. A write of such a copy with new text, or past
 age, derives it at the write and embeds it again with no stored vector reused, as a native
 rolling source's does; one that changes only its revision, list or bytes keeps the copy's
 `derived_at` and its vectors, in a put and a batch alike. Every check that decides by a
-source's window (the sweep, a suite pin, a decision sample's draw, a removal's purge and
-the revocation purge) reads a worker-fed source's from its terms
-(`source_windows.window`), and tells the two kinds of source apart the same way.
+source's window (the sweep, the release of a copy a legal hold kept, a suite pin, a
+decision sample's draw, a removal's purge and the revocation purge) reads a worker-fed
+source's from its terms (`source_windows.window`), and tells the two kinds of source apart
+the same way.
 
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the

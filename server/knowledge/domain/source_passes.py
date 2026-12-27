@@ -32,6 +32,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.kinds import linear, notion
 from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.source_worker_schedule import WITHHELD_PUTS
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -147,16 +148,7 @@ def status_of_worker(error: str, listing: str, absent_held: int) -> Status:
 
 
 # The worker counts of documents not written for a reason of their own, not a failure.
-_WITHHELD = (
-    "over_cap",
-    "access_missing",
-    "acl_stale",
-    "withheld_n1",
-    "mailbox_refused",
-    "access_mismatch",
-    "mailbox_members_unknown",
-    "acl_too_large",
-)
+_WITHHELD = ("over_cap", *WITHHELD_PUTS)
 
 
 def worker_counts(counts: Mapping[str, Any], retired: int) -> dict[str, int]:

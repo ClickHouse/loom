@@ -273,13 +273,14 @@ def test_a_refused_namespace_mail_source_prints_its_readers_and_keeps_its_sender
     )
 
 
+@pytest.mark.parametrize("created", [True, False])
 def test_a_dry_run_of_a_namespace_mail_source_prints_its_readers_and_a_clear(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], created: bool
 ) -> None:
-    """Fails when a dry run of a new mail source every reader of the namespace would read
-    does not say so with the people who then read it, or its confirming command drops a
-    clear of the sender exclusions."""
-    server.preview = WIDE_MAIL
+    """Fails when a dry run of a mail source every reader of the namespace would read, a
+    new one or an assigned namespace source it makes one, does not say so with the people
+    who then read it, or its confirming command drops a clear of the sender exclusions."""
+    server.preview = {**WIDE_MAIL, "created": created}
     assert run_source([*ASSIGN, *MAIL, "--clear-sender-exclusions", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "This widens who reads the copies: every reader of docs reads each thread" in out

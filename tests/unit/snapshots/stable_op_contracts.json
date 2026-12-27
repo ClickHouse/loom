@@ -9703,6 +9703,10 @@
      ]
     },
     "repository_sets[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
      "required": false,
      "type": [
       "null",
@@ -11933,6 +11937,10 @@
      ]
     },
     "sources[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
      "required": false,
      "type": [
       "null",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -399,6 +400,44 @@ async def test_a_released_rolling_record_goes_while_its_copy_is_past_its_age(
     monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, head: Any, verdict: str
 ) -> None:
     assert await _rolling_verdict(monkeypatch, src, head) == verdict
+
+
+WEEK = {"storage": "bounded", "bounded_days": 7}  # an expire age of 6 days
+
+
+@pytest.mark.parametrize(
+    ("terms", "head", "verdict"),
+    [
+        # Written again by the worker within its window while the hold stood.
+        (WEEK, _drive_head(1, tag="threads"), "cancel"),
+        (WEEK, _drive_head(6.5, tag="threads"), "remove"),
+        (WEEK, _drive_head(1, tag="other"), "cancel"),
+        # Terms that bound no copy since: the source keeps its copies.
+        ({"storage": "allowed"}, _drive_head(27, tag="threads"), "cancel"),
+        # Terms unread: no verdict.
+        (RuntimeError("cards unread"), _drive_head(27, tag="threads"), "keep"),
+    ],
+)
+async def test_a_released_worker_fed_record_follows_the_window_its_terms_set(
+    monkeypatch: pytest.MonkeyPatch, terms: Any, head: HeadFacts, verdict: str
+) -> None:
+    """Fails when a held copy of a source a worker feeds, whose kind is no rolling one, is
+    removed on release though the worker wrote it again within the window its terms in
+    force set, or though those terms bound its copies no more."""
+    from server.knowledge.app import source_windows
+    from tests.unit.test_rolling_sweep import _fed
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        if isinstance(terms, Exception):
+            raise terms
+        return {tuple(k): {"terms_override": json.dumps(terms)} for k in keys}
+
+    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(source_windows.catalog_store, "read_cards", read_cards)
+    monkeypatch.setattr(source_windows.store, "read_states_across", read_states_across)
+    assert await _rolling_verdict(monkeypatch, _fed(), head) == verdict
 
 
 def test_the_release_leg_finds_the_rolling_evaluator_for_any_source() -> None:

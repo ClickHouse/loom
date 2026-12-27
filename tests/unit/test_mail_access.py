@@ -41,7 +41,7 @@ from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.source_claims_fake import claims as claims  # the fixture
-from tests.unit.test_assigned_source import _Registry
+from tests.unit.test_assigned_source import _body, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_contract_choice import EVERY, _change, _contract, _refused
 from tests.unit.test_email_thread_put import (
@@ -196,6 +196,20 @@ _INSIDE = frozenset({"example.com"})
 _ASK = {"name": "Ana Ruiz", "email": A}
 
 
+def _senders(**over: Any) -> SenderRules:
+    """Sender rules with each one stated: `example.com` inside, outside senders included,
+    no exclusion, automated mail left out and attachment names listed; `over` replaces
+    any of them."""
+    stated: dict[str, Any] = {
+        "inside": _INSIDE,
+        "external": "include",
+        "exclusions": frozenset(),
+        "automated": "exclude",
+        "attachment_names": True,
+    }
+    return SenderRules(**(stated | over))
+
+
 @pytest.mark.parametrize(
     ("external", "kept", "omitted", "left_out"),
     [
@@ -210,7 +224,7 @@ def test_an_outside_senders_message_is_kept_as_the_rule_says(
     """Fails when an outside sender's body is kept under `omit_bodies`, its turn kept under
     `exclude`, or an inside sender's message changed by either."""
     thread = _composed(
-        SenderRules(inside=_INSIDE, external=external),
+        _senders(external=external),
         _message(0, _ASK, "Shall we launch on Monday?"),
         _message(1, OUTSIDER, "Our quote is attached."),
     )
@@ -224,7 +238,7 @@ def test_an_outside_senders_message_is_kept_as_the_rule_says(
 
 def test_an_exclusion_drops_by_address_or_domain() -> None:
     thread = _composed(
-        SenderRules(inside=_INSIDE, exclusions=frozenset({"@vendor.example", B})),
+        _senders(exclusions=frozenset({"@vendor.example", B})),
         _message(0, _ASK, "Shall we launch on Monday?"),
         _message(1, OUTSIDER, "Our quote is attached."),
         _message(2, {"name": "Ben Ode", "email": B}, "Monday works."),
@@ -248,8 +262,8 @@ def _top_posted(n: int, answer: str, quoted: dict[str, Any], **fields: Any) -> d
 @pytest.mark.parametrize(
     "rules_",
     [
-        SenderRules(inside=_INSIDE, external="exclude"),
-        SenderRules(inside=_INSIDE, exclusions=frozenset({"@vendor.example"})),
+        _senders(external="exclude"),
+        _senders(exclusions=frozenset({"@vendor.example"})),
     ],
     ids=["exclude", "exclusion"],
 )
@@ -276,12 +290,12 @@ def test_a_domain_matches_in_either_spelling() -> None:
     assert exclusions == ("@xn--bcher-kva.example", "ben@xn--bcher-kva.example")
     vendor = {"name": "Vic Vendor", "email": "vic@bücher.example"}
     thread = _composed(
-        SenderRules(inside=_INSIDE, exclusions=frozenset(exclusions)),
+        _senders(exclusions=frozenset(exclusions)),
         _message(0, _ASK, "Shall we launch on Monday?"),
         _message(1, vendor, "Our quote is attached."),
     )
     assert "Our quote" not in thread.parts[0].composed.text and thread.excluded_left_out == 1
-    inside = SenderRules(inside=frozenset({"xn--bcher-kva.example"}), external="exclude")
+    inside = _senders(inside=frozenset({"xn--bcher-kva.example"}), external="exclude")
     thread = _composed(inside, _message(0, vendor, "Our quote is attached."))
     assert "Our quote is attached." in thread.parts[0].composed.text
 
@@ -309,8 +323,8 @@ async def test_verified_domains_are_read_in_one_spelling(monkeypatch: pytest.Mon
 
 def test_attachment_names_off_lists_no_attachment() -> None:
     message = _message(0, _ASK, "The plan.", attachments=[{"name": "plan.pdf", "bytes": 2048}])
-    shown = _composed(SenderRules(inside=_INSIDE), message).parts[0].composed.text
-    hidden = _composed(SenderRules(inside=_INSIDE, attachment_names=False), message)
+    shown = _composed(_senders(), message).parts[0].composed.text
+    hidden = _composed(_senders(attachment_names=False), message)
     assert "plan.pdf" in shown and "plan.pdf" not in hidden.parts[0].composed.text
 
 
@@ -641,6 +655,46 @@ async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confir
             assert changed.value.to_detail()["reason"] == "preview_changed"
         confirmed = wide.model_copy(update=sha)
         assert (await assigned.handle_knowledge_source_worker_assign(confirmed)).created
+    assert registry.rows["notes"].access == NAMESPACE_ACCESS
+
+
+@pytest.mark.parametrize("access", [None, "namespace"])
+async def test_a_namespace_source_made_a_mail_source_is_confirmed_as_a_new_one_is(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch, access: str | None
+) -> None:
+    """Fails when a held source every reader of the namespace reads becomes a mail source,
+    sent `access: namespace` or with `access` left out, without the hash of the preview
+    that showed who then reads its threads, or when a mail source held so is asked for one
+    again."""
+    _person_facts(monkeypatch)
+
+    async def namespace_grants(org: str, namespace: str) -> list[tuple[str, str]]:
+        return [("ada@example.com", "reader")]
+
+    monkeypatch.setattr(assigned.direct_roles, "namespace_grants", namespace_grants)
+    mail = _mail_body(mailboxes=[HELP], **({} if access is None else {"access": access}))
+    with _caller(person=False):
+        assert (await assigned.handle_knowledge_source_worker_assign(_body())).created
+        with pytest.raises(LoomServerError) as refused:
+            await assigned.handle_knowledge_source_worker_assign(mail)
+        assert refused.value.to_detail()["reason"] == "preview_required"
+        assert writes.cards == []
+        preview = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(**mail.model_dump(exclude_unset=True))
+        )
+        assert not preview.created and preview.switch == ""
+        assert preview.readers == 1 and preview.preview_sha256
+        confirmed = mail.model_copy(update={"preview_sha256": preview.preview_sha256})
+        await assigned.handle_knowledge_source_worker_assign(confirmed)
+        (card,) = writes.cards
+        assert rules.mail_config(card["mail"]) is not None
+
+        async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+            return {tuple(k): {**catalog_store.CARD_DEFAULTS, **card} for k in keys}
+
+        monkeypatch.setattr(catalog_store, "read_cards", cards)
+        # A mail source already: sent again, it is taken with no hash.
+        assert not (await assigned.handle_knowledge_source_worker_assign(mail)).created
     assert registry.rows["notes"].access == NAMESPACE_ACCESS
 
 

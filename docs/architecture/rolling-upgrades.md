@@ -26433,14 +26433,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      bound its copies, purging each copy past its expire age with no fetch, and N writes a
      put of such a copy past its re-derive age anew; N-1's leg skips worker-fed sources and
      N-1 answers such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and
-     written again by the worker's next put. The answer fields `mail_terms_line`,
+     written again by the worker's next put. A copy of such a source a legal hold kept gets
+     a deferred record from N's sweep, which N's release leg judges by the source's window
+     and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
+     source; the worker's next put writes it again. The answer fields `mail_terms_line`,
      `external_senders_effective` and, on list and inspect, the stored sender fields, the
      commit counts and a thread part's `omitted_bodies`, `external_left_out` and
-     `excluded_left_out` are additive. A rollback
-     leaves the sender fields and `outside_bodies` stored, which N-1 ignores and drops at
-     its next write of the card, and the member reports in the sync state, which N-1's
-     commit keeps or replaces; N-1 then stores outside bodies again and stops sweeping
-     worker-fed sources. `tests/unit/test_mail_access.py`,
+     `excluded_left_out` are additive. A rollback leaves the sender fields and
+     `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
+     and the member reports in the sync state, which N-1's commit keeps or replaces. N-1
+     ignores the whole sender block, so a thread it writes after the rollback keeps outside
+     bodies, the messages of `sender_exclusions` senders and of outside senders under
+     `external_senders: exclude`, and attachment names under `attachment_names: off`,
+     until N writes it again; N-1 also stops sweeping worker-fed sources. `tests/unit/test_mail_access.py`,
      `tests/unit/test_rolling_sweep.py` and `source_worker/tests/test_mail_members.py`
      check the gate, and the mixed-version gate does not check this rule.
 

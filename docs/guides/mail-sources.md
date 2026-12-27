@@ -193,9 +193,12 @@ A deployment that stores no mirrored source refuses such an assignment 422 `BAD_
 `access: namespace` is read by every reader of the namespace, and since that widens who
 reads it, it is confirmed as a switch to the namespace is: the assignment is refused 412
 `PRECONDITION_FAILED` (`preview_required`) until it sends the `preview_sha256` its
-preview answered with the namespace's `readers`. The hash covers what the preview showed:
-the worker subject, the spec digest, the mailboxes and the sender fields, with the
-namespace's live grants. `loom knowledge source assign` shows that
+preview answered with the namespace's `readers`. So is an assigned source every reader of
+the namespace reads that an assignment makes a mail source, sent `shape: email_thread`
+with `access: namespace` or with `access` left out, which keeps the access it holds; send
+`access: mirrored` with the shape to have its threads read per thread instead. The hash
+covers what the preview showed: the worker subject, the spec digest, the mailboxes and the
+sender fields, with the namespace's live grants. `loom knowledge source assign` shows that
 preview, the namespace's live grants and the command that confirms it, every option it
 was given included; the dashboard's review says so and its save sends the hash.
 

@@ -63037,6 +63037,15 @@ pub struct LagBoundsView {
     pub deletion_s: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TermsViewOutsideBodies {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TermsView {
@@ -63046,7 +63055,7 @@ pub struct TermsView {
     #[serde(default = "default_terms_view_note")]
     pub note: String,
     #[serde(default = "default_terms_view_outside_bodies")]
-    pub outside_bodies: Option<String>,
+    pub outside_bodies: Option<TermsViewOutsideBodies>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

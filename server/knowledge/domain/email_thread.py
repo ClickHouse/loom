@@ -252,13 +252,14 @@ class SenderRules:
     and `@domain`s whose messages are left out; whether automated mail is kept; and
     whether a message's turn lists its attachments' names and sizes. The domains and
     exclusions are in their normal form (`mail_domains.normalized`,
-    `mail_guard.sender_exclusions_of`)."""
+    `mail_guard.sender_exclusions_of`). No field has a default, so every caller states
+    each rule (`mail_access.sender_rules`) and none keeps every body by omission."""
 
-    inside: frozenset[str] = frozenset()
-    external: ExternalSenders = "include"
-    exclusions: frozenset[str] = frozenset()
-    automated: mail.AutomatedSenders = "exclude"
-    attachment_names: bool = True
+    inside: frozenset[str]
+    external: ExternalSenders
+    exclusions: frozenset[str]
+    automated: mail.AutomatedSenders
+    attachment_names: bool
 
 
 def _sender(address: str) -> tuple[str, str]:

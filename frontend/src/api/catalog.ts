@@ -116,7 +116,7 @@ export interface TermsView {
   storage: string;
   bounded_days: number | null;
   note: string;
-  outside_bodies?: string | null;
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 /** The stored qualification report of a worker source's spec, to a namespace admin. */

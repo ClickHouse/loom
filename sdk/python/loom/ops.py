@@ -24668,7 +24668,7 @@ class TermsView(TypedDict, total=False):
     storage: Required[str]
     bounded_days: NotRequired[Optional[int]]
     note: NotRequired[str]
-    outside_bodies: NotRequired[Optional[str]]
+    outside_bodies: NotRequired[Optional[Literal["allow", "deny"]]]
 
 
 class QualificationView(TypedDict, total=False):
