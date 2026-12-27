@@ -1469,9 +1469,10 @@ def _init_run_instruments(meter: Any) -> None:
         unit="1",
     )
     # Writes drawn from per-item reads, by outcome (`labelled`, `kept`, `withheld`,
-    # `refused`) and writer kind: a rising `kept` share means writers draw on items their
-    # targets' readers may not open. A write is counted as its item set is stored, before
-    # the checks after it (a precondition, a quota, a conflict), so one those refuse counts.
+    # `refused`, `disclosed`) and writer kind: a rising `kept` share means writers draw on
+    # items their targets' readers may not open. A write is counted as its item set is
+    # stored, before the checks after it (a precondition, a quota, a conflict), so one those
+    # refuse counts; a disclosure is counted once its row is published.
     _write_derived_from_mirror = meter.create_counter(
         name="loom.write.derived_from_mirror",
         description=(

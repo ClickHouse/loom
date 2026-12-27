@@ -132,10 +132,10 @@ CHURN = (
     + " AND database = {db:String} AND table IN {tables:Array(String)} AND error = 0) "
     "WHERE toUInt32OrZero(splitByChar('_', part)[4]) > 0"
 )
-# The reads of the graphs by replica: document searches (a read of the document index
-# outside the workers) and, with `with_build`, every statement of the memory build; the
-# reads since the replica started apart from the earlier ones (`uptime()` is each replica's
-# own).
+# The reads of the graphs by replica: document searches (a read of any of the document
+# index's graph tables outside the workers) and, with `with_build`, every statement of the
+# memory build; the reads since the replica started apart from the earlier ones
+# (`uptime()` is each replica's own).
 READS = (
     "SELECT hostName() AS replica, startsWith(log_comment, {build:String}) AS build, "
     "event_time >= now() - toIntervalSecond(uptime()) AS since_start, "
@@ -143,8 +143,8 @@ READS = (
     "sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6 "
     "AS cpu_s FROM system.query_log WHERE "
     + in_log_window()
-    + " AND type = 'QueryFinish' AND ((query_kind = 'Select' AND has(tables, {chunks:String}) "
-    "AND NOT startsWith(log_comment, 'worker.')) "
+    + " AND type = 'QueryFinish' AND ((query_kind = 'Select' "
+    "AND hasAny(tables, {chunks:Array(String)}) AND NOT startsWith(log_comment, 'worker.')) "
     "OR ({with_build:UInt8} = 1 AND startsWith(log_comment, {build:String}))) "
     "GROUP BY replica, build, since_start"
 )
@@ -223,6 +223,12 @@ STATEMENTS = (
 
 def mib(n: int) -> str:
     return f"{n / 2**20:,.1f} MiB"
+
+
+def graph_tables(specs: Sequence[IndexSpec]) -> list[str]:
+    """Every graph table of the indexes, as the system tables name it: a namespace's
+    index may be placed in any of its class's (`IndexSpec.tables`)."""
+    return [split_table(table)[1] for spec in specs for table in spec.tables]
 
 
 def named(state: IndexState) -> str:
@@ -658,10 +664,9 @@ class Cell(ClusterReads):
 
     def reads(self, *, with_build: bool) -> dict[tuple[str, int, int], dict[str, Any]]:
         """READS' rows by replica, build and since_start."""
-        db, name = split_table(DOCUMENT_INDEX.index_table)
         params = {
             "hours": self.hours,
-            "chunks": f"{db}.{name}",
+            "chunks": [".".join(split_table(table)) for table in DOCUMENT_INDEX.tables],
             "build": f"worker.{MEMORY_INDEX.worker}",
             "with_build": int(with_build),
         }
@@ -674,7 +679,7 @@ class Cell(ClusterReads):
         )
 
     def replicas(self, specs: Sequence[IndexSpec], *, with_build: bool) -> list[Replica]:
-        tables = [spec.index_name for spec in specs]
+        tables = graph_tables(specs)
         sizes = self.server_settings()
         caches = {str(r["replica"]): r for r in self.rows(CACHES)}
         parts = {
@@ -703,7 +708,7 @@ class Cell(ClusterReads):
         return out
 
     def churn(self, specs: Sequence[IndexSpec]) -> int:
-        params = {"hours": self.hours, "db": self.db, "tables": [s.index_name for s in specs]}
+        params = {"hours": self.hours, "db": self.db, "tables": graph_tables(specs)}
         return int(self.rows(CHURN, params)[0]["churn"])
 
     def build_cpu_s(self) -> float:

@@ -855,8 +855,16 @@ _PUBLIC_GRANT = (
     "in place of `dry_run=true` grants it. Tell the user which collection to open. "
     f"{_NO_WORKAROUND}"
 )
+_DISCLOSURE = (
+    "Only a person decides a disclosure, in the dashboard: a memory's Publish to the "
+    "namespace in its drawer, which previews what it publishes before it is confirmed, or a "
+    "source's Disclosure setting (Documents → the source → Access), which a namespace admin "
+    f"changes. Tell the user what to publish or set. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "disclosure": _DISCLOSURE,
+    "preview_sha256": _DISCLOSURE,
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,

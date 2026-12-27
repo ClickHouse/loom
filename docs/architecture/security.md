@@ -1949,14 +1949,15 @@ than its flags. This build enforces all four flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
-  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
-  preview, request and export included, and any route outside the op endpoint, 403
-  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
-  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
-  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
-  never above `grants_only_max_role`, and never takes or writes over a grant wider than
-  that: the live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart, and a `<repository>@<branch>` name it
+  gives is not resolved; `grants.list`, `grants.resolve`, `grants.create` and
+  `grants.revoke` are served, and every other op, the person erasure's preview, request
+  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
+  routes stay open to it: `/v1/whoami`, which describes the token alone, and `/v1/health`,
+  which gives it the view a caller without a token gets. The bot grants and revokes for
+  persons only (an account under any spelling, or `user:<id>`), never above
+  `grants_only_max_role`, and never takes or writes over a grant wider than that: the live
+  row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at

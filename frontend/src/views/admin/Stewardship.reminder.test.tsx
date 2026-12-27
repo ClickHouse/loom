@@ -497,43 +497,6 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(save()).toHaveAccessibleDescription(line);
   });
 
-  // Fails if the line reads an org admin's claim as a role on a repository: its own reach
-  // covers none, and the server refuses the register a reader sends.
-  it("an org admin who is a reader by grant on a repository is not offered the save", async () => {
-    stored = { ...base, namespace: "code-shop", kind: "code", reminder_inbox: "ops" };
-    owned = [inbox("ops"), inbox("alerts")];
-    const reader: MyNamespaceEntry = {
-      namespace: "code-shop",
-      role: "viewer",
-      status: "active",
-      visibility: "private",
-      description: "",
-      joined_at: null,
-      is_new: false,
-      kind: "code",
-    };
-    act(() => {
-      useStore.setState({
-        identity: { org: "acme", namespace: "code-shop", agent: "loom-ui" },
-        whoami: { ...person, roles: ["ORG_ADMIN"], namespaces: [], reads_org: true },
-        myNamespaces: Object.assign([reader], { token_roles_read: true }),
-      });
-    });
-    render(<NamespaceReminderInbox org="acme" namespace="code-shop" phone={false} />);
-    await screen.findByText("Weekly reminder: ops", undefined, WAIT);
-    await settle();
-    const line = "Needs maintainer on code-shop. A maintainer of it can grant that.";
-    expect(selector()).toBeDisabled();
-    expect(selector()).toHaveAccessibleDescription(line);
-    for (const button of [save(), turnOff() as HTMLElement]) {
-      expect(button).toHaveAttribute("aria-disabled", "true");
-      expect(button).toHaveAccessibleDescription(line);
-      await userEvent.click(button);
-    }
-    await settle();
-    expect(registered()).toHaveLength(0);
-  });
-
   // The line alone on the repository code-shop. `rows` is what the store holds of list_mine;
   // with null the line reads it itself, and `mine` answers.
   async function repositoryLine(whoami: WhoAmI, rows: MyNamespaceEntry[] | null) {
@@ -562,6 +525,41 @@ describe("the Stewardship tab's weekly reminder", () => {
     await settle();
     expect(registered()).toHaveLength(0);
   }
+
+  // The caller's grant row on the repository, read with the token's roles.
+  const granted = (role: "viewer" | "admin") =>
+    Object.assign(
+      [
+        {
+          namespace: "code-shop",
+          role,
+          status: "active",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+          kind: "code",
+        } satisfies MyNamespaceEntry,
+      ],
+      { token_roles_read: true },
+    );
+
+  // Fails if the line reads an org admin's claim as a role on a repository: its own reach
+  // covers none, and the server refuses the register a reader sends.
+  it("an org admin who is a reader by grant on a repository is not offered the save", async () => {
+    await repositoryLine({ ...person, roles: ["ORG_ADMIN"], namespaces: [], reads_org: true }, granted("viewer"));
+    await unavailable("Needs maintainer on code-shop. A maintainer of it can grant that.");
+  });
+
+  // Pins the other side: the repository's maintainer by grant turns its reminder off.
+  it("a repository's maintainer by grant is offered the save", async () => {
+    await repositoryLine({ ...person, namespaces: ["code-shop"] }, granted("admin"));
+    expect(selector()).toBeEnabled();
+    await userEvent.click(turnOff() as HTMLElement);
+    await settle();
+    expect(registered()).toHaveLength(1);
+    expect(registered()[0]).toMatchObject({ namespace: "code-shop", reminder_inbox: "" });
+  });
 
   // Fails if a repository's line goes by the rule of any other namespace, which offers the
   // save while the caller's role is unread: only a grant row says who its maintainer is, and

@@ -1,6 +1,7 @@
-"""memory.set of a new key under ClickHouse alone answers once its row is stored, with
-`conflict_verdict` "pending", and the verdict lands on the row after the answer; with
-`wait_for_verdict` it answers the verdict (`server/memory/app/set_after_answer.py`)."""
+"""memory.set of a new key answers once its row is stored, under Postgres once it is
+committed, with `conflict_verdict` "pending", and the verdict lands on the row after the
+answer; with `wait_for_verdict` it answers the verdict
+(`server/memory/app/set_after_answer.py`)."""
 
 from __future__ import annotations
 
@@ -30,12 +31,6 @@ from tests.integration._resources import unique_org  # noqa: E402
 ORG = unique_org("set-after-answer")
 FIRST = "Always use 2-space indentation"
 CLOSE = "Always use 2-space indentation throughout the project"
-
-
-@pytest.fixture(autouse=True)
-def _clickhouse_alone() -> None:
-    if pg.enabled():
-        pytest.skip("under the Postgres authority every memory.set answers its verdict")
 
 
 @asynccontextmanager
@@ -346,7 +341,14 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
         ("verify", FIRST),
         # The JSON column drops the null member, so an attestation stores another hash.
         ("verify", {"limit": 5, "owner": None}),
-        ("withdraw", FIRST),
+        pytest.param(
+            "withdraw",
+            FIRST,
+            # A withdrawal waits for the send, which holds the key's head over its insert.
+            marks=pytest.mark.skipif(
+                pg.enabled(), reason="under Postgres a withdrawal waits for the send's head lock"
+            ),
+        ),
     ],
     ids=["verify", "verify_served_in_another_form", "withdraw"],
 )

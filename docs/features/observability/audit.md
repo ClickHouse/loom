@@ -298,7 +298,7 @@ copy's ledger row keeps its source in `from_namespace`, which `erasure.export` a
 blank to a caller who does not read the source; beside a blank `from_namespace` it answers
 `_sha256` as `''`, since the digest covers the name. A move's or a declassification's row
 an earlier build wrote keeps a digest that covers the names, until ledger retention
-removes it ([rule 965](../../architecture/rolling-upgrades.md#the-rules)).
+removes it ([rule 970](../../architecture/rolling-upgrades.md#the-rules)).
 
 ## The row
 
@@ -615,7 +615,7 @@ A page whose rows the caller is served none of still carries the next page's cur
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
-| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
