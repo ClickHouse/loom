@@ -603,6 +603,10 @@ def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
+        ("Where does the stream list both files in the output?", ("lib/stream.py",)),
+        ("What are the two files implementing the stream?", ()),
+        ("Which single file defines read_frame and send_frame?", ()),
+        ("Which 1 file defines read_frame and send_frame?", ()),
         ("Which two files handle the stream?", ()),
         ("Follow the stream. Where are those two methods defined?", ()),
         ("Which stream merges two files?", ("lib/stream.py",)),

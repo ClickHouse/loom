@@ -405,13 +405,18 @@ _WHERE = re.compile(
 
 
 _COUNTED_LOCATIONS = re.compile(
-    r"(?<!\.)(?<!::)\b(?:which|what|show|find|locate|list|name|identify|where\s+are)\s+"
-    r"(?:me\s+)?(?:(?:the|those|these|exactly)\s+)?"
-    r"(both|two|three|four|five|[2-9]|[1-9][0-9]+)\s+"
+    # "Which helper can find two files?" asks for the helper. Count an
+    # imperative only at a request boundary or when addressed to the reader.
+    r"(?:(?<!\.)(?<!::)\b(?:(?:which|what)(?:\s+(?:are|is))?|where\s+(?:are|is))"
+    r"|(?:(?:^|[.?!;]\s+)(?:please\s+)?|\b(?:could|can|would)\s+you\s+(?:please\s+)?)"
+    r"(?:show|find|locate|list|name|identify)(?:\s+me)?)\s+"
+    r"(?:(?:the|those|these|exactly)\s+)?"
+    r"(single|one|both|two|three|four|five|[1-9][0-9]*)\s+"
     r"(?:(?:distinct|separate|source|implementation)\s+)?"
-    r"(files|paths|methods|functions|definitions)\b",
+    r"(files?|paths?|methods?|functions?|definitions?)\b",
     re.I,
 )
+_LOCATION_COUNTS = {"single": "1", "one": "1", "both": "2", "two": "2", "three": "3"}
 
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -421,11 +426,11 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     # Count only requested results. A decoder reading two files is one operation.
     for match in _COUNTED_LOCATIONS.finditer(query):
         number, unit = match[1].lower(), match[2].lower()
-        expected = {"both": "2", "two": "2", "three": "3"}.get(number, number)
-        if unit in ("files", "paths"):
+        expected = _LOCATION_COUNTS.get(number, number)
+        if unit.removesuffix("s") in ("file", "path"):
             if str(len(paths)) != expected:
                 return ()
-        elif len(paths) == 1:
+        elif expected != "1" and len(paths) == 1:
             # A filename cannot establish that both declarations are in it.
             return ()
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
