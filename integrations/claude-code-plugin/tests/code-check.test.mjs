@@ -317,6 +317,33 @@ test("each off switch passes, named, where the base would warn", async (t) => {
   });
 });
 
+test("a warm negative cache on a checkout with no remote stays no_remote", async (t) => {
+  const bare = temp(t, "loom-check-noremote-");
+  git(bare, "init", "-q");
+  await session(t, {}, async ({ tmp, url }) => {
+    // What resolveIndexedRepo writes when the lookup never asked: no repo name.
+    writePrivateFile(cachePathFor(bare, tmp, { serverUrl: url, token: TOKEN }), JSON.stringify({ ts: Date.now(), indexed: false }));
+    const r = await codeCheck({ cwd: bare });
+    assert.equal(r.lookup.reason, "no_remote");
+    assert.match(lines(r).checkout[1], /no git remote Loom can match/);
+    assert.equal(lines(r).checkout[1].includes("not in this Loom's code index"), false);
+  });
+});
+
+test("a negative cache with no repo names the checkout's remote", async (t) => {
+  const { dir } = repository(t);
+  await session(t, {}, async ({ tmp, url }) => {
+    writePrivateFile(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), JSON.stringify({ ts: Date.now(), indexed: false }));
+    const r = await codeCheck({ cwd: dir });
+    assert.equal(r.lookup.reason, "not_indexed");
+    assert.equal(r.lookup.repo, "x/y");
+    assert.match(
+      lines(r).checkout[1],
+      /: x\/y is not in this Loom's code index, so Read and Grep run locally\. Fix: index it with loom code init, then start a new session\.$/,
+    );
+  });
+});
+
 test("a checkout with no index to answer from says why", async (t) => {
   const { dir } = repository(t);
   const bare = temp(t, "loom-check-bare-");

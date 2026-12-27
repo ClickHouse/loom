@@ -40,9 +40,11 @@ export const READ_CAP_DENIALS_PER_FILE = 2;
 
 // A whole-file line count or a ranged-read cap from the environment, then
 // ~/.loom/config.json, then the default. A value that is not an integer in
-// range is skipped, so a bad setting leaves the default in force.
-export function shuntLimit(raw, fallback, min = 0, max = 100000) {
-  if (raw == null || raw === "") return null;
+// range is skipped, so a bad setting leaves the default in force. A boolean
+// and a blank string are not integers: Number(true) is 1 and Number(" ") is 0.
+export function shuntLimit(raw, min = 0, max = 100000) {
+  if (raw == null || raw === "" || typeof raw === "boolean") return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
   const n = Number(raw);
   if (!Number.isInteger(n) || n < min || n > max) return null;
   return n;
@@ -51,10 +53,10 @@ export function shuntLimit(raw, fallback, min = 0, max = 100000) {
 /** `{maxLines, readWindow, maxLinesFrom, readWindowFrom}`. `env` wins over
  *  `config` (`shunt_max_lines`, `shunt_read_cap`); either may be unset. */
 export function shuntLimits(env = process.env, config = {}) {
-  const maxEnv = shuntLimit(env.LOOM_SHUNT_MAX_LINES, DEFAULT_MAX_LINES, 0);
-  const maxCfg = shuntLimit(config.shunt_max_lines, DEFAULT_MAX_LINES, 0);
-  const readEnv = shuntLimit(env.LOOM_SHUNT_READ_CAP, DEFAULT_READ_CAP, 0);
-  const readCfg = shuntLimit(config.shunt_read_cap, DEFAULT_READ_CAP, 0);
+  const maxEnv = shuntLimit(env.LOOM_SHUNT_MAX_LINES, 0);
+  const maxCfg = shuntLimit(config.shunt_max_lines, 0);
+  const readEnv = shuntLimit(env.LOOM_SHUNT_READ_CAP, 0);
+  const readCfg = shuntLimit(config.shunt_read_cap, 0);
   return {
     maxLines: maxEnv ?? maxCfg ?? DEFAULT_MAX_LINES,
     readWindow: readEnv ?? readCfg ?? DEFAULT_READ_CAP,

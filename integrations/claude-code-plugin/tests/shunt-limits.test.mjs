@@ -23,6 +23,18 @@ test("a missing or bad setting leaves the measured defaults", () => {
   assert.equal(bad.readWindow, DEFAULT_READ_CAP);
 });
 
+test("a boolean or a blank setting leaves the default", () => {
+  const blank = shuntLimits({}, { shunt_max_lines: "   ", shunt_read_cap: true });
+  assert.equal(blank.maxLines, DEFAULT_MAX_LINES);
+  assert.equal(blank.maxLinesFrom, "default");
+  assert.equal(blank.readWindow, DEFAULT_READ_CAP);
+  assert.equal(blank.readWindowFrom, "default");
+  const skipped = shuntLimits({ LOOM_SHUNT_MAX_LINES: false, LOOM_SHUNT_READ_CAP: " " }, { shunt_max_lines: 10 });
+  assert.equal(skipped.maxLines, 10);
+  assert.equal(skipped.maxLinesFrom, "config");
+  assert.equal(skipped.readWindow, DEFAULT_READ_CAP);
+});
+
 test("the environment wins over the config file, and the file wins over the default", () => {
   const fromFile = shuntLimits({}, { shunt_max_lines: 200, shunt_read_cap: 40 });
   assert.equal(fromFile.maxLines, 200);

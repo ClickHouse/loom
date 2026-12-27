@@ -113,8 +113,12 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
   const entry = await checkoutEntry(root, token, deadline);
   if (!entry) return missed("no_remote");
   if (entry.unresolved) return missed("unanswered");
-  if (!entry.indexed || !entry.namespace)
-    return missed(entry.unreadable ? "unreadable" : "not_indexed", entry.unreadable || entry);
+  if (!entry.indexed || !entry.namespace) {
+    const refused = entry.unreadable || entry;
+    // A negative cache the hook wrote names no repository. The remote does.
+    const repo = String(refused.repo || checkoutRemotes(root)[0]?.slug || "");
+    return missed(entry.unreadable ? "unreadable" : "not_indexed", { ...refused, repo });
+  }
   const asOf = SHA_RE.test(entry.asOf || "") ? entry.asOf : "";
   const state = await localChanges(root, entry, { deadline });
   const counted = state.mode === "local" || state.mode === "server";
@@ -140,14 +144,17 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
   };
 }
 
-/** The hooks' fresh, definite entry for `root`, read before the remotes: it
- *  may have matched through a `code_repo` this process lacks. Else a lookup
- *  of this process's own that writes no cache; null when the checkout has no
- *  remote to match an index by. */
+/** The hooks' fresh, definite entry for `root`. An indexed entry stands even
+ *  when this process sees no remote: the hooks may have matched through a
+ *  `code_repo` it lacks. A negative entry does not, when the checkout has no
+ *  remote: the hook writes `{indexed: false}` after one run, and that is
+ *  `no_remote`, not `not_indexed`. Else a lookup of this process's own that
+ *  writes no cache; null when the checkout has no remote to match an index by. */
 async function checkoutEntry(root, token, deadline) {
   const cached = readCache(root);
+  const remotes = checkoutRemotes(root);
+  if (!remotes.length && !cached?.indexed) return null;
   if (cached && !cached.unresolved) return cached;
-  if (!checkoutRemotes(root).length) return null;
   const timeoutMs = Math.max(500, Math.floor((deadline - Date.now()) * LOOKUP_SHARE));
   return (await lookupIndexedRepo(root, { token, cache: false, consumer: CONSUMER, timeoutMs })).entry;
 }
