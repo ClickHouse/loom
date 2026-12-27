@@ -486,9 +486,14 @@ class RevisionCarriesAccess(Protocol):
     """A reader whose listed revision names when each document's access list was read
     upstream, when `revision_carries_access` is True: a list read again is a new
     revision, so a copy at the listed revision holds the newest list the upstream has,
-    and a mirrored turn never fetches it again only to read its list."""
+    and a mirrored turn never fetches it again only to read its list.
+    `content_revision` is the part of such a revision that names the content alone: a
+    document listed at a new revision whose content part is its copy's is sent again for
+    its list alone."""
 
     revision_carries_access: bool
+
+    def content_revision(self, revision: str) -> str: ...
 
 
 @runtime_checkable

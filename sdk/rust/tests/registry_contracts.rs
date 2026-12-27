@@ -3049,6 +3049,16 @@ fn memory_get_by_id() {
         "memory.get_by_id:review_actions"
     );
     assert_eq!(
+        encoded["review_kinds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_kinds"
+    );
+    assert_eq!(
+        encoded["proposed_revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:proposed_revision"
+    );
+    assert_eq!(
         encoded["review_refusals"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:review_refusals"
@@ -12865,6 +12875,11 @@ fn decision_review() {
         encoded["as_admin"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "decision.review:as_admin"
+    );
+    assert_eq!(
+        encoded["people"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "decision.review:people"
     );
 }
 #[test]

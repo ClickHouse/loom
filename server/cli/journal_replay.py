@@ -53,8 +53,9 @@ is removed. A selected record is made again in the store that was restored:
 A legal hold this run does not make again is not in the restored store, and an erasure's
 steps keep only the documents the holds they read name: every erasure of the hold's org
 that completed after the hold, by its receipt or the erasure ledger's entry, or that holds
-no completion time, is listed for the operator instead of run. A hold covers documents
-alone, so a redaction or a clear runs.
+no completion time, one with no receipt or one the reconcile counts as still open, is
+listed for the operator instead of run or requeued. A hold covers documents alone, so a
+redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
@@ -578,10 +579,12 @@ class JournalRun:
         )
 
     def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:
-        """The erasure ledger's `erasures` this run may run again: one of an org whose
-        legal hold, placed before the erasure completed, this run did not make again would
-        delete what the hold keeps, and is listed for the operator instead, as is the
-        journal's record of it, which the replay left to the ledger's entry."""
+        """The erasure ledger's `erasures` this run may run again or requeue: one of an
+        org whose legal hold, placed before the erasure completed (for an open one, any
+        hold of the org placed by the time the run reads the entry), this run did not
+        make again would delete what the hold keeps, and is listed for the operator
+        instead, as is the journal's record of it, which the replay left to the ledger's
+        entry."""
         kept: list[E] = []
         replayed = {out.record_id: out for out in self.report.restrictive}
         for entry in erasures:

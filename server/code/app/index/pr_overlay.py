@@ -260,6 +260,13 @@ class PrOverlay:
         }
 
 
+def scoped_key_matches(key: str, kind: str, requested: str) -> bool:
+    """A local key includes its owner. A quoted key containing :: still needs one."""
+    if kind == "local_function":
+        return "::" in requested
+    return "::" not in key or requested.endswith("::" + key)
+
+
 def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
     """The definitions among `symbols` that `name` names: by the exact qualified name, else a
     `::`-suffix of it, else the bare name, else `Job.step` for `Job::step`, as
@@ -273,7 +280,7 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
             s
             for s in symbols
             if s.qualified_name.endswith("::" + name)
-            and ("::" in name or getattr(s, "kind", "") != "local_function")
+            and scoped_key_matches(s.name, getattr(s, "kind", ""), name)
         ]
     if not out and "::" not in name:
         out = [s for s in symbols if s.name == name]

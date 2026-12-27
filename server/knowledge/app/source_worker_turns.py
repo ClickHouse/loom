@@ -3324,24 +3324,31 @@ class CopyRoom:
         """The room at `home` for one call of `turn`."""
         return cls(turn.src, home, turn.config.max_documents, probe_uri(turn))
 
-    async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
+    async def fits(self, uri: str, held: dict[str, Any] | None) -> bool:
         """Whether the upload at `uri`, whose copy there is `held` (`store.document_at`),
-        fits: a copy the source holds and the access probe always fit, and a new copy fits
-        while the copies are under the source's cap, and is then counted.
+        fits now, taking none of the room: a copy the source holds and the access probe
+        always fit, and a new copy fits while the copies are under the source's cap.
         SOURCE_ADDRESS_TAKEN when a document the source does not own is at the address."""
         _refuse_taken(held)
-        if held is not None or uri == self._probe:
-            return True
+        return held is not None or uri == self._probe or await self._count() < self._max
+
+    async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
+        """Whether the upload at `uri` fits (`fits`), a new copy that fits then counted."""
+        if not await self.fits(uri, held):
+            return False
+        if held is None and uri != self._probe:
+            self._copies = await self._count() + 1
+        return True
+
+    async def _count(self) -> int:
+        """The copies counted at `home`, read once."""
         if self._copies is None:
             src = self._src
             with sequential_reads():  # a replica behind the turn's own writes would say room
                 self._copies = await store.count_assigned_copies(
                     src.org, self._home, src.source_id, besides=self._probe
                 )
-        if self._copies >= self._max:
-            return False
-        self._copies += 1
-        return True
+        return self._copies
 
 
 async def _store_upload(

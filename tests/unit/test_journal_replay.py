@@ -1930,6 +1930,33 @@ def test_a_hold_the_run_makes_again_holds_nothing_back(
     assert run.unplaced == [] and run.hold_back([{"id": "l-1", "org": "acme"}])
 
 
+def test_a_legal_hold_record_after_a_postgres_restore_holds_back_no_erasure(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After a Postgres restore the holds' head is in ClickHouse, which was not restored:
+    the hold's record is skipped, the run counts no hold as not made again, and an open
+    erasure of the hold's org is kept, with nothing printed for it."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    store = _journal(ring, [_hold(T0 + timedelta(minutes=2))])
+    points = parse_points([T0.isoformat()])
+    report = journal_replay.new_report("postgres", points, apply=True, store=store.kind)
+    run = JournalRun(points, report, store)
+    assert asyncio.run(run.prepare("postgres")) == 0
+    assert asyncio.run(run.replay("postgres", apply=True, ch=None)) == 0
+    (hold,) = run.report.restrictive
+    assert (hold.kind, hold.status, hold.detail) == (
+        "legal_holds",
+        "skipped",
+        "its head is in clickhouse, which was not restored",
+    )
+    assert run.unplaced == []
+    capsys.readouterr()
+    entry = {"id": "e2", "org": "acme", "scope_type": "user_id", "completed_at": None}
+    assert run.hold_back([entry]) == [entry]
+    assert capsys.readouterr().out == ""
+    assert run.exit_code(0) == 0
+
+
 @pytest.mark.parametrize("kind", ["bucket", "postgres"])
 def test_a_receipt_the_batch_holds_twice_keeps_its_first_body(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, kind: str

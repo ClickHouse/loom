@@ -469,6 +469,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
+            "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.review_queue:queue_keys_sql",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",

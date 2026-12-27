@@ -5957,6 +5957,9 @@ type ProposalSource = wire.ProposalSource
 // ProposedBoard is a model used by Loom operations.
 type ProposedBoard = wire.ProposedBoard
 
+// ProposedRevisionOut is a model used by Loom operations.
+type ProposedRevisionOut = wire.ProposedRevisionOut
+
 // ProtectedCounts is a model used by Loom operations.
 type ProtectedCounts = wire.ProtectedCounts
 
@@ -6259,6 +6262,12 @@ type ReviewEntry = wire.ReviewEntry
 
 // ReviewedProposal is a model used by Loom operations.
 type ReviewedProposal = wire.ReviewedProposal
+
+// RevisionChange is a model used by Loom operations.
+type RevisionChange = wire.RevisionChange
+
+// RevisionSource is a model used by Loom operations.
+type RevisionSource = wire.RevisionSource
 
 // RevisionView is a model used by Loom operations.
 type RevisionView = wire.RevisionView
@@ -17336,6 +17345,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"curator.status":                         {{"audience", "audience"}},
 	"decision.outcome":                       {{"audience", "audience"}},
 	"decision.pr_block":                      {{"reply_offset", ""}, {"audience", "audience"}},
+	"decision.review":                        {{"audience", "audience"}},
 	"decision.review_queue":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"delegation.list":                        {{"reply_offset", ""}, {"bot", ""}, {"cursor", ""}, {"limit", ""}, {"person", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"scope", ""}},
 	"entity.decide":                          {{"audience", "audience"}},

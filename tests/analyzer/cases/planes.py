@@ -1045,8 +1045,9 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a memory coded copy, `loom.memory_ivf` or `loom.memory_chunk_ivf`
     (`copy`): a search's candidates of the probed clusters, codes first and at full
-    precision, and a recall check's of every cluster; the count of a scope's or the
-    namespace's rows and of those a search's identity terms keep; the build's back-fill
+    precision, and a recall check's of every cluster; a write's conflict read of the
+    value rows; the count of a scope's or the namespace's rows and of those a search's
+    or a writer's identity terms keep; the build's back-fill
     count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
     recall sample and exact neighbours; the count of the dead rows, their keys and their
     delete by key, applied before it returns or after; and the sweep's reads and delete
@@ -1072,7 +1073,23 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
             ch=ch,
         )
     if facts:
+        # A write's conflict read of the probed clusters' value rows.
+        await C.value_rows(
+            ORG,
+            NS,
+            model=MODEL,
+            scope="private",
+            vector=[0.0] * 8,
+            cids=[1, 2],
+            count=40,
+            multiplier=4.0,
+            seconds=1,
+            ch=ch,
+        )
         await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
+        writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
+        bound = {"scope_uid": "u", "scope_sid": "s"}
+        await C.scope_rows(ORG, NS, model=MODEL, scope="private", terms=writer, params=bound, ch=ch)
         key: tuple[Any, ...] = ("private", "a", "-", "-", "k", 3, "value")
         of: tuple[Any, ...] = ("private", "a", "-", "-", "k")
     else:
@@ -1234,8 +1251,9 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
     walk of both legs, counts and checks, the fill of the staging table, its parts, the
     graphs' mutation and its state, the swap, the reads of a stored vector's candidates
-    of each leg, the read that loads the graphs, a search's candidates and the rows a
-    dry run prices a graph by."""
+    of each leg, the read that loads the graphs, a search's candidates and a write's
+    conflict read of the same rows, the counts of a scope's value rows and of those a
+    writer's user and session keep, and the rows a dry run prices a graph by."""
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -1286,17 +1304,24 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         of = (*own[:6], leg)
         await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
-    await V.candidates(
-        ORG,
-        NS,
-        model="m",
-        scope="private",
-        vector=[0.0] * 8,
-        count=160,
-        candidate_list=256,
-        seconds=1,
-        ch=ch,
-    )
+    # A search's candidates, and a write's conflict read of the same rows, unfolded.
+    for read in (V.candidates, V.leg_rows):
+        await read(
+            ORG,
+            NS,
+            model="m",
+            scope="private",
+            vector=[0.0] * 8,
+            count=160,
+            candidate_list=256,
+            seconds=1,
+            ch=ch,
+        )
+    # The scope's value rows, and those a writer's user and session keep.
+    await V.scope_rows(ORG, NS, model="m", scope="private", ch=ch)
+    writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
+    bound = {"scope_uid": "u", "scope_sid": "s"}
+    await V.scope_rows(ORG, NS, model="m", scope="private", terms=writer, params=bound, ch=ch)
     await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
     await V.indexed(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
@@ -1919,6 +1944,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    # ... and keyed, over the keys a graph or the clusters proposed.
+    proposed = [(AGENT, "-", "-", "k2")]
+    await conflict_candidates.peer_candidates(
+        ch, _peer, "", 50, label=label, method="hnsw", keys=proposed
+    )
     peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
     await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
@@ -3588,16 +3618,20 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
-    keys with the default filters, then with every filter and a cursor, and its counts alone;
-    then S-Q2's marked keys, with and without a key and a cursor."""
+    keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
+    its counts alone, and the open decisions of departed owners; then S-Q2's marked keys,
+    with and without a key and a cursor."""
+    from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)
-    after = (_dt.datetime(2026, 2, 1), "decision:k1")
-    bare = store.QueueFilters(origins=("meeting", "chat"), since=since)
+    marked_after = (_dt.datetime(2026, 2, 1), "decision:k1")
+    after = (*marked_after, "m1")
+    bare = store.QueueFilters(origins=("meeting", "chat"), since=since, kinds=DEFAULT_KINDS)
     every = store.QueueFilters(
         origins=("meeting",),
         since=since,
+        kinds=("unconfirmed",),
         source="zoom",
         source_uri="zoom://weekly",
         memory_key="decision:k1",
@@ -3607,11 +3641,17 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     aliases = ("ana@example.com",)
     await store.queue_keys(ORG, NS, bare, aliases=aliases, after=None, limit=25, ch=ch)
-    await store.queue_keys(ORG, NS, every, aliases=aliases, after=after, limit=25, ch=ch)
+    await store.queue_keys(
+        ORG, NS, every, aliases=aliases, caller="human:ana", after=after, limit=25, ch=ch
+    )
     unflagged = replace(bare, since=None, has_check_flags=False)
     await store.queue_keys(ORG, NS, unflagged, aliases=(), after=None, limit=0, ch=ch)
+    owned = replace(bare, since=None, kinds=("owner_inactive",))
+    await store.queue_keys(
+        ORG, NS, owned, aliases=(), after=None, limit=25, owner_tags=("decision:owner:k1",), ch=ch
+    )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
-    await store.marked_keys(ORG, NS, memory_key="decision:k1", after=after, limit=25, ch=ch)
+    await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:

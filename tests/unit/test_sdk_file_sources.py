@@ -1262,3 +1262,193 @@ async def test_a_call_or_quoted_name_is_not_a_prose_handoff(spelling: str) -> No
     name = "refund2" if "2" in spelling else "refund"
     sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
     assert not await _select(_preview(), _TWO_STEPS.replace("checkout", spelling), sources)
+
+
+def _guarded_reader(
+    *,
+    action='throw new Error("Cannot read the stream buffer while draining")',
+    extra="",
+    copies=1,
+    owner="interface",
+    prefix="",
+    wrong_line=False,
+    duplicate=False,
+    exact="readFrame",
+    card=True,
+):
+    nested = (
+        "export function openReader() {\n"
+        f"  function {exact}(): number {{\n"
+        f"    {prefix}if (drainingBuffer) {{\n"
+        f"      {action}\n"
+        "    }\n"
+        "    return currentFrame\n"
+        "  }\n"
+        "  return { readFrame }\n"
+        "}\n"
+    )
+    sources = {
+        "src/stream.ts": nested,
+        "src/types.ts": "export interface Reader {\n  readFrame(): number\n}\n",
+        "src/other.ts": extra or "export const outputLimit = 100\n",
+    }
+    if copies == 2:
+        sources["src/rival.ts"] = nested
+
+    def entry(name, qualified, start, end, kind="function"):
+        return dict(
+            name=name,
+            qualified_name=qualified,
+            kind=kind,
+            tier="treesitter",
+            start_line=start,
+            end_line=end,
+        )
+
+    files = []
+    for path, text in sources.items():
+        module = path[:-3].replace("/", ".") + "::"
+        file = {**_row(path, text), "declarations": []}
+        if text == nested:
+            file["declarations"] = [entry("openReader", module + "openReader", 1, 9)]
+            file["local_functions"] = {
+                "total": copies,
+                "spans": [[0, "readFrame", 3 if wrong_line else 2, 7]],
+            }
+        elif path.endswith("types.ts"):
+            file["declarations"] = [
+                entry("Reader", module + "Reader", 1, 3, owner),
+                entry("readFrame", module + "Reader::readFrame", 2, 2),
+            ]
+        elif duplicate == "interface":
+            file["declarations"] = [
+                entry("Writer", module + "Writer", 1, 3, "interface"),
+                entry("readFrame", module + "Writer::readFrame", 2, 2),
+            ]
+        elif duplicate:
+            file["declarations"] = [entry("readFrame", module + "readFrame", 1, 1)]
+        files.append(file)
+    answer = dict(
+        files=files, total=len(files), truncated=False, as_of=dict(status="fresh", commit=_COMMIT)
+    )
+    catalog = from_files("org", "code-a", answer, include_links=card)
+    assert catalog
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    return local
+
+
+_BUFFER = "Where does readFrame throw the stream buffer error?"
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _BUFFER,
+        "The stream buffer throws during draining. Where does readFrame enforce this check?",
+        "A draining stream buffer throws. Where does readFrame check that condition?",
+        "Where does readFrame throw an error for a draining stream buffer?",
+    ],
+)
+def test_a_local_guard_can_identify_the_source_behind_an_interface(q):
+    local = _guarded_reader()
+    assert not local.catalog.shortlist(q, expected_commit=_COMMIT)
+    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.ts",)
+    assert not local.shortlist(q, expected_commit="c" * 40)
+    assert "Cannot read" not in repr(local)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(action='// throw new Error("Cannot read the stream buffer while draining")'),
+        dict(action='console.log("throw stream buffer error")'),
+        dict(action='throw new Error("Payment expired")'),
+        dict(action='throw new Error("stream buffer")', prefix="/* "),
+        dict(prefix="const fake = `"),
+        dict(copies=2),
+        dict(
+            duplicate="interface",
+            extra="export interface Writer {\n  readFrame(): number\n}\n",
+        ),
+        dict(action='throw new Error("The stream buffer " + status)'),
+        dict(action='throw new Error("The stream buffer " + invalid("state"))'),
+        dict(action='throw new Error("The stream buffer " + "drained" + status)'),
+        dict(action='throw new Error("The stream buffer " + "unfinished"'),
+        dict(card=False),
+        dict(duplicate=True, extra="function readFrame() { return 1 }"),
+        dict(owner="class"),
+        dict(wrong_line=True),
+        dict(exact="ReadFrame"),
+        dict(extra="// Where does readFrame throw the stream buffer error?\n" * 20),
+    ],
+)
+def test_a_guard_location_needs_unique_and_concrete_evidence(changes):
+    assert not _guarded_reader(**changes).shortlist(_BUFFER, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is readFrame implemented?",
+        "Where does readFrame throw the invoice reconciliation error?",
+        "Where does readFrame throw the stream buffer error and close the database?",
+        "A stream buffer throws. Where does readFrame write that result?",
+        "A stream buffer throws. Where does readFrame enforce the output limit?",
+        "Where does writeFrame throw the stream buffer error?",
+        "Where does readFrame throw the stream buffer error without retrying?",
+        "Where does readFrame throw the stream buffer error in tests?",
+        "Where do readFrame and writeFrame throw the stream buffer error?",
+        "Does readFrame throw the stream buffer error?",
+        "Closing the stream buffer throws. Where does readFrame enforce that restriction?",
+        "A stream buffer throws. The reader is offline. Where does readFrame enforce that rule?",
+        "A stream buffer throws during shutdown. Where does readFrame enforce this rule?",
+        "The stream buffer rejects reads. Where does readFrame throw this error?",
+        "A stream buffer throws. Where does readFrame throw a billing error?",
+        "A stream buffer error. Where does readFrame throw the buffer error?",
+        "Where does readFrame prevent the stream buffer error?",
+        "Where does readFrame block the stream buffer error?",
+        "Where does readFrame check the stream buffer error?",
+        "Draining the stream buffer throws. Where does readFrame enforce this check?",
+        "A stream buffer throws. Where does readFrame prevent this error?",
+        "The stream buffer throws though the alarm works. Where does readFrame enforce this rule?",
+        "A remote stream buffer throws. Where does readFrame check that condition?",
+    ],
+)
+def test_an_error_message_does_not_prove_another_action(question):
+    assert not _guarded_reader().shortlist(question, expected_commit=_COMMIT)
+
+
+def test_guard_evidence_includes_the_static_parts_of_the_same_message():
+    local = _guarded_reader(
+        action="throw new Error(\n        'The stream ' +\n        'buffer drained'\n      )"
+    )
+    assert local.shortlist(_BUFFER, expected_commit=_COMMIT) == ("src/stream.ts",)
+
+
+def test_a_name_can_also_occur_in_the_report_without_providing_independent_evidence():
+    local = _guarded_reader()
+    enough = "Where does readFrame throw the stream buffer read error?"
+    assert local.shortlist(enough, expected_commit=_COMMIT) == ("src/stream.ts",)
+    assert not local.shortlist(
+        "Where does readFrame throw the stream read error?", expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does readFrame throw error 404 for the stream buffer?",
+        "The stream buffer throws error 404. Where does readFrame enforce this check?",
+        "Where does readFrame throw the stream buffer error before draining?",
+        "Where does readFrame throw the stream buffer error after draining?",
+        "The stream buffer throws before draining. Where does readFrame enforce this check?",
+        "The stream buffer throws after draining. Where does readFrame enforce this check?",
+    ],
+)
+def test_a_guard_must_not_ignore_an_error_code_or_event_order(question):
+    local = _guarded_reader(
+        action='throw new Error("Cannot read stream buffer 403 while draining")',
+        extra="const status = 404\n",
+    )
+    assert not local.shortlist(question, expected_commit=_COMMIT)

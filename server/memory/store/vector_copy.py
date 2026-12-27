@@ -157,15 +157,30 @@ def _fact_candidates(probed: str) -> str:
     )
 
 
+def _fact_scope_rows(terms: Sequence[str] = ()) -> str:
+    """The value rows of one scope that every one of `terms` keeps: the rows its
+    clusters propose keys from, which a search weighs the share its narrowing terms keep
+    against, and a write's conflict read the share its writer's user or session keeps,
+    as `vector_index._scope_rows` does for a graph."""
+    kept = "".join(f" AND {t}" for t in terms)
+    return (
+        f"SELECT count() AS n FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} "
+        f"AND leg = 'value'{kept} {_settings(index_store.COUNT_TIME)}"
+    )
+
+
 # A search's read of the probed clusters, and a recall check's reference read of every
 # cluster.
 FACT_CANDIDATES: Final = _fact_candidates(_PROBED)
-# The value rows of one scope: the rows its clusters propose keys from, which a search
-# weighs the share its narrowing terms keep against, as `vector_index.SCOPE_ROWS` does
-# for a graph.
-FACT_SCOPE_ROWS: Final = (
-    f"SELECT count() AS n FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} "
-    f"AND leg = 'value' {_settings(index_store.COUNT_TIME)}"
+# A write's conflict read: the scope's value rows of the probed clusters nearest to the
+# query, one row each, nearest first. The check weighs value vectors alone and keeps each
+# key's nearest row itself (`memory_vector_leg.peer_keys`). `leg` follows the probed
+# clusters in the sort key, so the read leaves the key rows' granules out.
+FACT_VALUES: Final = (
+    "SELECT agent, user_id, session_id, memory_key, 'value' AS leg_name, "
+    "cosineDistance(embedding, {q:Array(Float32)}) AS distance "
+    f"FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} AND set_id = 0"
+    f"{_PROBED} AND leg = 'value' ORDER BY distance ASC LIMIT {{c:UInt32}}"
 )
 _FACT_LIVE = (
     f"SELECT {_VERSION} FROM loom.memory_embeddings FINAL "
@@ -451,20 +466,79 @@ async def candidates(
     per key, nearest first, each with its distance and its rows among them (`n`): codes
     first, with a shortlist of `count` x `multiplier`, or at full precision for `exact`
     or a copy without the codec, rescored from the same column. For `memory_ivf` the
-    rows of `scope`. None for `cids` reads every cluster (a recall check's reference).
-    The read has `seconds`, in ClickHouse and in this process."""
+    rows of `scope`. None for `cids` reads every cluster (a recall check's reference, or
+    a copy read as one cluster). The read has `seconds`, in ClickHouse and in this
+    process."""
     sql = copy.every_cluster if cids is None else copy.candidates
     params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "q": list(vector)}
-    params["c"] = count
-    if cids is not None:
-        params["cids"] = [int(c) for c in cids]
     if copy.scoped:
         params["scope"] = scope
-    fragment = vector_search_settings(
-        limit=count,
-        table=copy.table,
-        fetch_multiplier=multiplier,
+    return await _nearest(
+        sql,
+        copy.table,
+        params,
+        cids=cids,
+        count=count,
+        multiplier=multiplier,
         quantized=False if exact else None,
+        seconds=seconds,
+        ch=ch,
+    )
+
+
+async def value_rows(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    vector: Sequence[float],
+    cids: Sequence[int],
+    count: int,
+    multiplier: float | None,
+    seconds: float,
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """The scope's `count` value rows of `loom.memory_ivf` nearest to `vector`
+    themselves, one row each with its leg, nearest first, of the clusters `cids`
+    (`FACT_VALUES`): a write's conflict read, codes first with a shortlist of `count` x
+    `multiplier`. The read has `seconds`, in ClickHouse and in this process."""
+    params = {"org": org, "ns": namespace, "model": model, "scope": scope, "q": list(vector)}
+    return await _nearest(
+        FACT_VALUES,
+        COPY_TABLE,
+        params,
+        cids=cids,
+        count=count,
+        multiplier=multiplier,
+        quantized=None,
+        seconds=seconds,
+        ch=ch,
+    )
+
+
+async def _nearest(
+    sql: str,
+    table: str,
+    params: dict[str, Any],
+    *,
+    cids: Sequence[int] | None,
+    count: int,
+    multiplier: float | None,
+    quantized: bool | None,
+    seconds: float,
+    ch: _Reads | None,
+) -> list[dict[str, Any]]:
+    """The rows of `sql`, a read of the `count` rows of `table` nearest to the vector
+    `params` names, in the clusters `cids`, every one for None: codes first with a
+    shortlist of `count` x `multiplier` where they apply (`vector_search_settings`),
+    at full precision for `quantized` False. The read has `seconds`, in ClickHouse and
+    in this process."""
+    params = {**params, "c": count}
+    if cids is not None:
+        params["cids"] = [int(c) for c in cids]
+    fragment = vector_search_settings(
+        limit=count, table=table, fetch_multiplier=multiplier, quantized=quantized
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(
@@ -473,11 +547,19 @@ async def candidates(
 
 
 async def scope_rows(
-    org: str, namespace: str, *, model: str, scope: str, ch: _Reads | None = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    terms: Sequence[str] = (),
+    params: Mapping[str, Any] | None = None,
+    ch: _Reads | None = None,
 ) -> int:
-    """The value rows of the scope in `loom.memory_ivf` (`FACT_SCOPE_ROWS`)."""
-    params = {"org": org, "ns": namespace, "model": model, "scope": scope}
-    return await index_store.count(FACT_SCOPE_ROWS, params, ch)
+    """The value rows of the scope in `loom.memory_ivf` that every one of `terms` keeps,
+    with the `params` they name: every value row with no term (`_fact_scope_rows`)."""
+    bound = {**(params or {}), "org": org, "ns": namespace, "model": model, "scope": scope}
+    return await index_store.count(_fact_scope_rows(terms), bound, ch)
 
 
 async def chunk_rows(org: str, namespace: str, *, model: str, ch: _Reads | None = None) -> int:

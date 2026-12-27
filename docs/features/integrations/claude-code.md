@@ -577,10 +577,11 @@ which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, wh
 outranks both. Each takes `own`, `false` or `true` in any case, and reads `on`, `yes` and
 `1` as `true` and `off`, `no` and `0` as `false`. Name the same value as `include_per_item`
 in `server_url`, beside `toolset`, for the MCP connection, where a server that reads it takes
-the same words; a server that does not read `include_per_item` from the MCP URL ignores it
-there. The plugin cannot change the URL Claude Code connects to, so where
-`server_url` names another value than the option (none counts as `own`), the SessionStart
-primer says so.
+the same words and the connection's startup instructions outside `code` mode inline your
+profile as it says ([MCP reference](../../reference/mcp.md#endpoint)); a server that does
+not read `include_per_item` from the MCP URL ignores it there. The plugin cannot change the
+URL Claude Code connects to, so where `server_url` names another value than the option (none
+counts as `own`), the SessionStart primer says so.
 
 **The session rule.** An answer that served per-item content carries `mirrored: true`, and
 one that served only your own rows does not. Once a session has seen such an answer, from
