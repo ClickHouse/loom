@@ -210,7 +210,8 @@ def _question(query: str) -> bool:
     )
 
 
-def _clauses(query: str) -> Iterator[str]:
+def _clauses(query: str) -> tuple[list[str], set[bytes]]:
+    """Split independent requests and collect terms a repeated object can hide."""
     parts = sentences(query)
     # A named check of "that condition" refers to the reported failure.
     # A different request must have evidence of its own.
@@ -222,22 +223,38 @@ def _clauses(query: str) -> Iterator[str]:
         elif ask := _WHERE_CHECK.fullmatch(question):
             name = _referenced_check(ask)
         if _SPELLED.search(name):
-            yield from _SEPARATOR.split(query)
-            return
+            return _SEPARATOR.split(query), set()
+    clauses = []
+    required: set[bytes] = set()
     for part in parts:
-        yield from _SEPARATOR.split(part.text)
+        clauses.extend(_SEPARATOR.split(part.text))
+        if len(parts) > 1 and (part.asked or _REQUEST.search(part.text)):
+            # Two words from the report can meet the clause minimum on their own.
+            terms = set(_terms(part.text))
+            other = {w for s in parts if s is not part for w in _terms(s.text)}
+            if len(terms & other) >= 2:
+                required.update(terms)
+    return clauses, required
 
 
-def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
+def _parts(query: str, repeated: _Repeated | None) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     parts = []
     # "Does the queue store ..." requires the queue, even when only the
     # action and the object occur in this checkout.
     modifiers = {w for subject in _SUBJECT.findall(query) for w in _terms(subject)}
+    if repeated:
+        # Compare implementations on the reported behavior and exact name.
+        # Words in the request for a check can occur in an interface comment.
+        report, _, _ = query.partition(". ")
+        report = report.replace("doing the same thing ", "doing that ")
+        return [(*_terms(report), *_terms(repeated.name))], modifiers
     # The target of a definition request must stand on its own. The verb is
     # verified against declaration metadata, not words in a source passage.
     if _DEFINITION_TARGET.match(query):
         query = _DEFINITION.sub(" ", query)
-    for item in _clauses(query):
+    clauses, required = _clauses(query)
+    modifiers.update(required)
+    for item in clauses:
         head, *tail = _TEMPORAL.split(item)
         parts.append(tuple(_terms(head)))
         for text in tail:
@@ -347,29 +364,13 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     """Check the single-file question before reading any source."""
     if len(query) > 256 or not query.isprintable() or not _question(query):
         return None
-    parts, modifiers = _parts(query)
     repeated = _repeated_action(query) if catalog._locals and catalog._contracts else None
     if repeated and not (
         any(d.name == repeated.name for d in catalog._contracts)
         and any(item.qualified.endswith("::" + repeated.name) for item in catalog._locals or ())
     ):
         repeated = None
-    if repeated:
-        # Compare implementations on the reported behavior and exact name.
-        # Words in the request for a check can occur in an interface comment.
-        report, _, _ = query.partition(". ")
-        report = report.replace("doing the same thing ", "doing that ")
-        parts = [(*_terms(report), *_terms(repeated.name))]
-    elif len(parts) > 1 and ". " in query:
-        # Two words from the report can meet the clause minimum on their own.
-        # When they do, require the rest of the question in the source as well.
-        context = sentences(query)
-        for ask in context:
-            if _REQUEST.search(ask.text):
-                subject = set(_terms(ask.text))
-                other = {w for s in context if s is not ask for w in _terms(s.text)}
-                if len(subject & other) >= 2:
-                    modifiers.update(subject)
+    parts, modifiers = _parts(query, repeated)
     terms = sorted({term for part in parts for term in part})
     anchors = set(_ordered_anchors(query))
     # Exempt only the grammatical occurrence. A later "when I is set" still counts.

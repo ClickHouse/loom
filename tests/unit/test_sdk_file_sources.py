@@ -759,6 +759,10 @@ def test_an_ambiguous_list_item_stays_open():
         ("Which file formats thumbnails?", ()),
         ("Where is the lease clock deleted?", ()),
         ("Where is the lease clock reset?", ()),
+        ("Is the lease clock deleted?", ()),
+        ("Does it delete the lease clock?", ()),
+        ("Is the lease clock reset?", ()),
+        ("Does it update the lease clock?", ("src/jobs.py",)),
         ("Where is the lease clock updated?", ("src/jobs.py",)),
     ],
 )
@@ -816,6 +820,17 @@ def test_a_report_can_repeat_an_object_when_the_source_supports_both_actions():
     query = "The scheduler updates the lease clock. Where is the lease clock deleted?"
     assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
     assert not local.shortlist(query.replace("deleted", "reset"), expected_commit=_COMMIT)
+
+
+def test_a_repeated_subject_keeps_the_definition_check_out_of_the_source_terms():
+    sources = {
+        "src/jobs.py": "def readFrame(): return decode(binary, packets)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = "Find the definition of readFrame for binary packets. It decodes binary packets."
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
 
 
 def test_a_report_cannot_break_a_tie_for_the_requested_operation():
@@ -1806,6 +1821,7 @@ _BUFFER = "Where does readFrame throw the stream buffer error?"
         "The stream buffer throws during draining. Where does readFrame enforce this check?",
         "A draining stream buffer throws. Where does readFrame check that condition?",
         "The stream buffer throws. Where does readFrame raise this exception?",
+        "The stream buffer throws an exception during draining. Where does readFrame throw this exception?",
         "Where does readFrame throw an error for a draining stream buffer?",
     ],
 )
