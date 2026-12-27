@@ -1855,7 +1855,9 @@ async def test_no_build_moves_while_a_process_below_the_staging_tables_is_live(
 
 
 @pytest.mark.parametrize("method", [vi.HNSW, vi.DEFAULT])
-async def test_one_read_of_the_processes_answers_every_gate_of_a_pass(ch: _CH, method: str) -> None:
+async def test_a_pass_reads_the_processes_once_for_its_build_gates_and_once_for_its_tables(
+    ch: _CH, method: str
+) -> None:
     """The pass reads the processes below the index's migration and those below the
     staging tables', the migration that stamps the index rows and the one below which a
     graph with no override is none in one statement, whether a `method` row or the class

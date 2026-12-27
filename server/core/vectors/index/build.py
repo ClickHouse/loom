@@ -638,7 +638,8 @@ async def read_pass(
     (`indexed`) and, when one's rows expire, the index table's TTL merge period, the
     graphs and the builds in flight of every index of the deployment, and the memory
     budget. The graph table each namespace's index was placed in comes with its state
-    (`IndexState.placed`). `refused` is the orgs that take no work
+    (`IndexState.placed`), and whether a process below the graph tables' migration is
+    live, a read of the processes of its own. `refused` is the orgs that take no work
     (`org_registry.work_refused`): their builds hold no slot. Raises when one but the
     budget cannot be read, so the pass writes no stamp; an unread budget is noted and
     leaves `limit` None. The pass's budget runs from `started` when given, a pass of
@@ -658,6 +659,8 @@ async def read_pass(
         limit = None
     tables_ready = True
     if spec.tables_migration:
+        # Its own read: as a gate of `read_fleet` it would count every older process's
+        # beat as one that writes no default graph rows, and begin each default graph again.
         _age_ms, tables_live = await instances.read_below(get_client(), spec.tables_migration)
         tables_ready = not tables_live
     expiry_days = await plane.hooks.expiry_days(
