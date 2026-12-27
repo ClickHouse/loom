@@ -14,7 +14,7 @@ from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_links import Link, connected, read_links
-from loom.file_ordering import OrderSite, read_orders
+from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -272,7 +272,7 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
-        if response_header(query, self):
+        if response_header(query, self) or reports_tie(query, self._owners):
             return ()
         anchors = _ordered_anchors(query)
         if self._unresolved_definitions(parts, anchors):

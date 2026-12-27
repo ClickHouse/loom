@@ -61,6 +61,7 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import (
+    citation_prior,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -1027,11 +1028,22 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
     # After the glossary's passages, and outside the tally: the linked items move no hit,
-    # and the copies their reads leave out count nowhere in the answer.
+    # and the copies their reads leave out count nowhere in the answer. A read of mirrored
+    # items reads their links and their credits as private work.
     with private_work() if request_work.mirror_marked() else nullcontext():
         expanded = await links_expand.decorate(
             input.org, input.namespace, expanding, output.results, op="knowledge.search"
         )
+        if input.citation_prior > 0:
+            # After every step that drops hits, so the prior reorders only the served ones,
+            # and before the coverage names the rechecks by their served places.
+            ranked = await citation_prior.apply_to_models(
+                input.org,
+                output.results,
+                input.citation_prior,
+                machine_authored=input.machine_authored,
+            )
+            output = output.model_copy(update={"results": ranked})
     # The coverage reads the search's own tally again.
     with coverage_tally.collect(tally):
         coverage = _covered(input, output, expanded)

@@ -2310,6 +2310,15 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The read of citation credits: the distinct citers of each item, which a search's
+    citation prior reads."""
+    from server.knowledge.store import citation_credits
+
+    items = [("memory", NS, "k1"), ("document", NS, "doc://a")]
+    await citation_credits.credit_counts(ORG, items, days=30, ch=ch)
+
+
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the sessions of a run, the idle
     sweep's two legs, a run's spend over its window, the items its receipts name, and the
@@ -5119,6 +5128,14 @@ def cases() -> list[Case]:
             "read_receipts.revision_reads",
             "server.memory.store.receipt_reads",
             _revision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "citation_credits.reads",
+            "server.knowledge.store.citation_credits",
+            _citation_credit_reads,
             {},
         )
     )

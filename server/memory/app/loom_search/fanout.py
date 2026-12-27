@@ -60,6 +60,7 @@ from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shap
 from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.app import (
     catalog_section,
+    citation_prior,
     coverage_sources,
     coverage_tally,
     hit_copies,
@@ -68,6 +69,7 @@ from server.knowledge.app import (
     repo_docs,
     source_publication,
 )
+from server.knowledge.app.hit_marks import served_key
 from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverage
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
@@ -394,7 +396,8 @@ class _Knowledge(NamedTuple):
     hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
     repository's documents were dropped from it (`_repo_dropped`), the first search's
     facet counts leg and whether they lost the mirrored copies, and how the served
-    search's vector leg ranked each namespace; the section carries none of them."""
+    search's vector leg ranked each namespace, and the hits an open mark ranked lower;
+    the section carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -411,6 +414,13 @@ class _Knowledge(NamedTuple):
     facet_leg: LegCoverage | None = None
     facet_mirrors_unread: bool = False
     vector: tuple[VectorLeg, ...] = ()
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
+
+
+def _lowered(found: KnowledgeSearchOutput) -> frozenset[tuple[str, str, int]]:
+    """The hits of `found` an open mark ranked lower (`hit_marks.apply`), by served key:
+    a dump drops the mark, and a render under private work notes none on the request."""
+    return frozenset(served_key(h) for h in found.results if h._lowered_by is not None)
 
 
 async def _filtered_knowledge(
@@ -478,6 +488,7 @@ async def _filtered_knowledge(
         facet_leg=first._facet_leg,
         facet_mirrors_unread=first._facet_mirrors_unread,
         vector=tuple(served._vector),
+        lowered=_lowered(served),
     )
 
 
@@ -967,6 +978,7 @@ async def _knowledge_result(
         literal=knowledge.literal,
         documents_folded=knowledge.documents_folded,
         looked=Looked(knowledge.unreached, repo_dropped=knowledge.repo_dropped),
+        lowered=knowledge.lowered,
     )
     if knowledge.facet_leg is not None:
         result.legs.append(knowledge.facet_leg)
@@ -1386,6 +1398,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
         # The memory, document, catalogue and tracker hits carry their labels from their legs.
         await label_sections(plan.org, payload, namespace=plan.namespace)
+        # After every step that drops hits: the prior reorders only the served ones.
+        await _apply_citation_prior(plan, knowledge, payload["knowledge"], deadline)
         read_in = _served_models(payload, memory.models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()
@@ -1409,13 +1423,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
                 payload["memory"],
                 payload[SERVED_MEMORY_HITS],
             )
-        payload[SERVED_APPLIED] = [
-            a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
-        ]
-        payload[SERVED_PAST] = [
-            r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
-        ]
-        payload[SERVED_LOOKED] = {r.name: r.looked for r in results.values()}
+        _note_legs(payload, results.values())
         if knowledge is not None:
             # The rechecks are named for the hits the answer serves, after every step
             # above that leaves hits out.
@@ -1456,6 +1464,20 @@ def _render_reader(
     if len(team) < len(rows):
         payload[SERVED_TEAM_BLOCK] = fields(team)
     memory.update(fields(rows))
+
+
+async def _apply_citation_prior(
+    plan: SearchPlan, knowledge: SectionResult | None, section: dict[str, Any], deadline: Deadline
+) -> None:
+    """The knowledge section's served hits reordered by the request's citation prior, the
+    hits an open mark ranked lower keeping their slots; untouched at a prior of 0. The
+    credits are read within what is left of the search's `deadline`: past it, the
+    served order stands."""
+    prior = plan.input.citation_prior
+    if prior > 0 and knowledge is not None and (hits := section.get("results")):
+        section["results"] = await citation_prior.apply_to_dicts(
+            plan.org, hits, prior, lowered=knowledge.lowered, within_s=deadline.left()
+        )
 
 
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
@@ -1822,6 +1844,16 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _note_legs(payload: dict[str, Any], results: Iterable[SectionResult]) -> None:
+    """What the served legs applied and their past-time reads, and what every leg looked
+    at."""
+    results = list(results)
+    served = [r for r in results if r.leg.state in SERVED_STATES]
+    payload[SERVED_APPLIED] = [a for r in served for a in r.applied]
+    payload[SERVED_PAST] = [r.past for r in served if r.past]
+    payload[SERVED_LOOKED] = {r.name: r.looked for r in results}
 
 
 def _note_folds_of_served(knowledge: dict[str, Any], result: SectionResult | None) -> None:

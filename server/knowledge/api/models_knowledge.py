@@ -204,6 +204,12 @@ NamedNamespaces = Annotated[
     Field(max_length=NAMED_NAMESPACES_MAX),
 ]
 
+# Why `citation_prior` is refused with `order: "recent"`; `search.query` extends it to its
+# other order by date.
+CITATION_PRIOR_RECENT: Final = (
+    'citation_prior reorders hits by relevance; it cannot be combined with order: "recent"'
+)
+
 # The worst state of the code a knowledge section describes, as a hit or a cited chunk
 # serves it: the memory hit's names, '' for a section that tracks no code.
 SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
@@ -991,6 +997,11 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Raise each served hit by the distinct people and agents who cited its document
+    # within the read receipts' retention, 0 to 1: 0 (the default) reads no credit and
+    # keeps the order exactly. It reorders only the hits served, never which hits. Not
+    # with `order: "recent"` or `known_as_of`.
+    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # What to add to each hit once the hits are ranked, which moves none: `links` adds the
     # links of its document you may read under `linked`. Refused with `known_as_of`;
     # unset adds nothing.
@@ -1046,6 +1057,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
         if self.glossary_namespaces and not self.glossary:
             raise ValueError("glossary_namespaces needs glossary: true")
+        return self
+
+    @model_validator(mode="after")
+    def _citation_prior_ranks_by_relevance(self) -> KnowledgeSearchInput:
+        if self.citation_prior > 0 and self.order == "recent":
+            raise ValueError(CITATION_PRIOR_RECENT)
         return self
 
     @field_validator("source_classes")
@@ -1113,12 +1130,14 @@ class GlossaryResult(BaseModel):
 
 
 class KnowledgeSearchOutput(AudienceEcho):
-    # Hits best first (empty when nothing matched): when `reranked_by` is set, the
-    # reranked head in the reranker's order, then the rest by `score`; else by `score`
-    # (then similarity). With `knowledge_noise_filter` on, noise sections then move
-    # below the hits close to the query. With `order: "recent"`: one hit per document,
-    # newest first by the document's date, then namespace and `source_uri` descending.
-    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
+    # Hits best first: the reranked head in the reranker's order when `reranked_by` is
+    # set, the rest by `score` (then similarity); with `citation_prior`, then reordered
+    # by their documents' citers, no hit crossing a placed one, the literal boundary or
+    # the edge of the passages `machine_authored: demote` served last. Empty when nothing
+    # matched. With `knowledge_noise_filter` on, noise sections move below the hits close
+    # to the query. With `order: "recent"`: one hit per document, newest first by the
+    # document's date, then namespace and `source_uri` descending. With `glossary`, the
+    # passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
