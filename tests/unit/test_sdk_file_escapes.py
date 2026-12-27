@@ -289,3 +289,18 @@ def test_incompatible_java_grammar_does_not_break_catalog_setup(error, monkeypat
     monkeypatch.setattr(tree_sitter_java, "language", fail)
     local, _ = _local()
     assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_one_character_name_takes_precedence_over_its_two_parts():
+    query = "Which branch escapes Unicode Latin capital letter U with diaeresis and macron?"
+    parts = _BODY.replace("2190", "00DC").replace("2192", "00AF")
+    whole = _BODY.replace("2190", "01D5").replace("2192", "01D6")
+    local, _ = _local(parts, other=whole)
+    assert local.shortlist(query, expected_commit=_REV) == ("src/OtherEncoder.java",)
+    assert not _local(parts)[0].shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("update", ["i++, table = BASIC", "i++, i = 0"])
+def test_a_second_loop_update_invalidates_the_escape_scan(update):
+    local, _ = _local(_BODY.replace("i++)", update + ")"))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)

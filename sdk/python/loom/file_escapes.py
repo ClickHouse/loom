@@ -41,12 +41,14 @@ def _point(text: str) -> bytes | None:
 
 
 def _characters(text: str) -> tuple[bytes, ...]:
-    left, sep, right = text.upper().partition(" AND ")
+    # A single Unicode name can itself contain the word "and".
+    text = text.upper()
+    if one := _point(text):
+        return (one,)
+    left, sep, right = text.partition(" AND ")
     if not sep:
-        one = _point(left)
-        return (one,) if one else ()
-    # Try complete character names first. A common noun can occur only
-    # once in prose, as in "leftwards and rightwards arrows".
+        return ()
+    # A common noun can occur only once, as in "leftwards and rightwards arrows".
     a, b = _point(left), _point(right)
     if not a and not b and " " in right and right.endswith("S"):
         plural = right.rsplit(" ", 1)[1]
@@ -167,14 +169,14 @@ def _reads(loop: Node, char: re.Match[str], sizes: Mapping[str, str]) -> bool:
     """Iterate over the input containing the character being compared."""
     init = loop.child_by_field_name("init")
     condition = loop.child_by_field_name("condition")
-    update = loop.child_by_field_name("update")
-    if not init or not condition or not update:
+    updates = loop.children_by_field_name("update")
+    if not init or not condition or len(updates) != 1:
         return False
     name, index = char[2], char[3]
     left, _, right = _statement(condition).partition(" < ")
     return (
         _statement(init) == f"int {index} = 0;"
-        and _statement(update) in (index + "++", "++" + index)
+        and _statement(updates[0]) in (index + "++", "++" + index)
         and left == index
         and (right == name + ".length()" or sizes.get(right) == name)
     )
