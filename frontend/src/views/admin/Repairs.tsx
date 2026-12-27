@@ -403,7 +403,7 @@ function restoredText(counts: RestoreCounts): string {
   }
   const foreign = counts.skipped_foreign_person ?? 0;
   if (foreign > 0) {
-    parts.push(`${memories(foreign)} kept for another person ${foreign === 1 ? "was" : "were"} not written.`);
+    parts.push(`${memories(foreign)} that only another person reads ${foreign === 1 ? "was" : "were"} not written.`);
   }
   return parts.join(" ");
 }

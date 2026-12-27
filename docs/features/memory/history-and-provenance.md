@@ -1438,8 +1438,8 @@ any other change to the row breaks it.
    previous one, is stored with its own entries and documents.
 3. Any other row is written as the caller's content. Its namespace entries and removals
    are kept and its documents dropped, and what the caller read labels it as it labels any
-   write of that text into the target. A kept entry of the caller's own stays. A row kept
-   for another person is not written.
+   write of that text into the target. A person entry of the caller's own stays. A row
+   that only another person reads, kept for them or not, is not written.
 
 `counts` names the rows of the third kind when there are any: `written_as_content`, of
 them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and

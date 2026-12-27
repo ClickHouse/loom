@@ -1510,9 +1510,11 @@ label before its first write (`snapshot_rows.restore_plan`):
    namespace entries and removals, its items dropped, joined with the label the caller's
    reads give a write of content into the target that declares nothing, as an ingest
    write's implicit `labels: []` (`labels.restore_reads`), and settled by the caller's
-   per-item reads as a write's label is (`labels.restored_label`). A kept entry of the
-   caller's own stays and files the row under that person. A row holding another person's
-   kept entry is not written. A kept or labelled row is tagged `restored:<snapshot_id>`.
+   per-item reads as a write's label is (`labels.restored_label`). A person entry of the
+   caller's own, plain or kept, stays and files the row under that person. A row with a
+   person entry that names anyone else (`labels.held_by_writer`) is not written, since it
+   would be stored in that person's scope. A kept or labelled row is tagged
+   `restored:<snapshot_id>`.
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was

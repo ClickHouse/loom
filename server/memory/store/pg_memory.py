@@ -4336,13 +4336,15 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
 async def history_targets(org: str, spans: Sequence[tuple[str, int, int]]) -> list[dict[str, Any]]:
     """`history_target` of every journal revision each span `(memory_id, first, last)`
     names (each id a UUID): the revisions of the memory from version `first` to `last`,
-    delivered to ClickHouse or not."""
+    delivered to ClickHouse or not. The ids narrow the read by `memory_journal_by_id`: a
+    semi-join on a range cannot be driven from its spans, so without them the org's whole
+    journal would be scanned."""
     if pg.unstorable(org) or not spans:
         return []
     rows = await pg.fetch(
-        _HISTORY_TARGET_SELECT
-        + "AND EXISTS (SELECT 1 FROM unnest($2::uuid[], $3::bigint[], $4::bigint[])"
-        " AS s(id, lo, hi) WHERE s.id = memory_id AND version BETWEEN s.lo AND s.hi)",
+        _HISTORY_TARGET_SELECT + "AND memory_id = ANY($2::uuid[]) AND EXISTS (SELECT 1 FROM"
+        " unnest($2::uuid[], $3::bigint[], $4::bigint[]) AS s(id, lo, hi)"
+        " WHERE s.id = memory_id AND version BETWEEN s.lo AND s.hi)",
         org,
         [UUID(m) for m, _, _ in spans],
         [int(lo) for _, lo, _ in spans],

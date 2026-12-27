@@ -5,8 +5,8 @@ Defects these fail on: a snapshot that exports another writer's per-item row by 
 serves a row a collection's bulk limit refuses, or miscounts what it leaves out; a seal
 that a JavaScript client's rounding of the version breaks, or that survives an edit; a
 restore that trusts a payload's entries without a stored version or a seal, verifies a
-version in a namespace its caller does not administer, writes a row kept for another
-person, or stores a sealed row's items after the label that carries them.
+version in a namespace its caller does not administer, writes a row only another person
+reads, or stores a sealed row's items after the label that carries them.
 """
 
 from __future__ import annotations
@@ -220,7 +220,7 @@ async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest
 ) -> None:
     """Fails when the restore's match reads ClickHouse for a span the Postgres journal holds
     a version of, misses a version only ClickHouse holds, binds the journal's spans in
-    another shape than the three arrays the statement unnests, binds ClickHouse's without
+    another shape than the three arrays the statement unnests, reads either store without
     the ids that narrow its read, or sends a span no store can hold (versions past a bigint
     or not above 0), uncut."""
     from server.memory.store import history
@@ -268,6 +268,7 @@ async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest
     assert {t.label_set_id for t in found} == {ITEM_SET}
     ((sql, args),) = sent
     assert "unnest($2::uuid[], $3::bigint[], $4::bigint[])" in sql
+    assert "memory_id = ANY($2::uuid[])" in sql  # the index on (org, memory_id)
     # The spans the store can hold, in the three arrays the statement unnests.
     assert args == ("o", [uuid.UUID(journal_id), uuid.UUID(delivered_id)], [6, 8], [8, 10])
 
@@ -392,7 +393,9 @@ class _World:
         monkeypatch.setattr(labels, "item_set_for", AsyncMock(return_value=9))
         monkeypatch.setattr(labels, "restore_reads", reads)
         monkeypatch.setattr(labels, "_attributed", settle)
-        monkeypatch.setattr(labels, "kept_for_writer", lambda ctx, e: e == MINE_KEPT)
+        monkeypatch.setattr(
+            labels, "held_by_writer", lambda ctx, e: label_scope.person_of(e) == "ana"
+        )
         monkeypatch.setattr(labels, "person_user", person)
 
     def store_version(
@@ -555,6 +558,21 @@ async def test_an_unverified_row_is_the_callers_content_kept_or_labelled_and_tag
     ((labelled,), counts) = await world.plan(plain)
     assert labelled.label.items == (DOC,) and labelled.tags == ("restored:s1",)
     assert counts.nonzero() == {"written_as_content": 1, "labelled": 1}
+
+
+@pytest.mark.parametrize("entry", ["user:bo", "user:bo/helper", "user:Bo#0"])
+async def test_an_unverified_row_another_person_reads_is_not_written(
+    world: _World, entry: str
+) -> None:
+    """Fails when a row Loom cannot verify whose plain person entry names someone other than
+    its caller is written: the entry would file it under that person, for them alone."""
+    planned, counts = await world.plan(_payload("theirs", entries=("ops#5", entry)))
+    assert planned == [] and world.settled == []
+    assert counts.nonzero() == {"skipped_foreign_person": 1}
+    # The caller's own person entry stays on the row.
+    ((mine,), counts) = await world.plan(_payload("mine", entries=("ops#5", "user:ana/helper")))
+    assert mine.label.entries == ("ops#5", "user:ana/helper")
+    assert counts.nonzero() == {"written_as_content": 1}
 
 
 async def test_a_sealed_rows_item_set_is_stored_before_its_label(

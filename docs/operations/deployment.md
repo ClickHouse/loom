@@ -360,7 +360,7 @@ back.
   root verify only while that root is `LOOM_SEALING_SECRET_PREVIOUS`. Once it is removed,
   a memory of such a snapshot that no stored version matches restores as the restoring
   caller's content: without its documents, labelled by what that caller read, and not at
-  all when it is kept for another person. Take fresh snapshots before removing the
+  all when only another person reads it. Take fresh snapshots before removing the
   previous root.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own

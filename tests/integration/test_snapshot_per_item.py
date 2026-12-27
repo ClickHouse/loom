@@ -11,9 +11,10 @@ row it leaves out, or names an item in its audit tail; a payload whose per-item 
 their items or kept entry; a restore that serves a stripped row to a reader its version's
 items refuse, loses a sealed row's entries once its version is gone, attributes a verified
 row to the restorer's reads, serves a restorer the items refuse what it restored, lets
-another org's readers read a row whose items that org does not hold, writes a row kept for
-another person, or leaves an unverified one unlabelled; and a rollback that brings back a
-labelled or kept version without its entries, or one whose item is gone to any reader.
+another org's readers read a row whose items that org does not hold, writes a row only
+another person reads, or leaves an unverified one unlabelled; and a rollback that brings
+back a labelled or kept version without its entries, or one whose item is gone to any
+reader.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from server.core import secrets_at_rest
 from server.core.datetimes import naive_utc_now
 from server.settings import settings
 from tests.integration._resources import grant_rows, unique_org
-from tests.integration.per_item_world import _people
+from tests.integration.per_item_world import add_people
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -255,7 +256,7 @@ async def test_a_payload_restored_into_an_org_without_its_items_serves_their_row
     w = team.w
     snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
     other = unique_org("per-item-other")
-    await _people(w.store, other)
+    await add_people(w.store, other)
     w.tokens["admin-other"] = mint_test_token(
         org=other, namespaces=["*"], roles=["admin"], subject="sa:ops"
     )
@@ -317,13 +318,16 @@ async def test_a_row_no_version_or_seal_verifies_is_the_restorers_content(
         "memory_key": "for-l",
         "input_namespaces": ["user:l#kept"],
     }
-    payload = {**snap, "snapshot_id": str(uuid.uuid4()), "memories": [made, theirs]}
-    payload |= {"labelled_memories": [], "labelled_memory_count": 0, "memory_count": 2}
+    # A plain person entry names l too: written, it would be l's row, for l alone.
+    lone = {**theirs, "memory_id": str(uuid.uuid4()), "memory_key": "l-only"}
+    lone["input_namespaces"] = ["user:l"]
+    payload = {**snap, "snapshot_id": str(uuid.uuid4()), "memories": [made, theirs, lone]}
+    payload |= {"labelled_memories": [], "labelled_memory_count": 0, "memory_count": 3}
     target = f"u-{uuid.uuid4().hex[:8]}"
     out = await w.ok("xa", "namespace.restore", {"target_namespace": target, "payload": payload})
     counts = out["counts"]
     # x read `P` within the window: the hand-made row is kept for x or labelled with `P`.
-    assert (counts["written_as_content"], counts["skipped_foreign_person"]) == (1, 1), counts
+    assert (counts["written_as_content"], counts["skipped_foreign_person"]) == (1, 2), counts
     assert counts.get("kept", 0) + counts.get("labelled", 0) == 1, counts
     (head,) = await team.heads("hand-made")
     assert head["namespace"] == f"{target}~derived"
@@ -335,7 +339,7 @@ async def test_a_row_no_version_or_seal_verifies_is_the_restorers_content(
         {"org": w.org},
     )
     assert f"restored:{payload['snapshot_id']}" in tagged["tags"]
-    assert await team.heads("for-l") == []
+    assert await team.heads("for-l") == await team.heads("l-only") == []
 
 
 async def test_a_rollback_reinstates_a_labelled_and_a_kept_version_with_their_entries(

@@ -461,10 +461,10 @@ describe("RepairsPanel", () => {
     expect(status).toHaveTextContent(
       "3 memories in the file could not be verified and were written as your content: 1 kept in your own scope " +
         "and 1 labelled with restricted items. Publish a kept one from Memories to share it. For a deleted " +
-        "namespace, the deployment's backup holds its memories with their entries. 1 memory kept for another " +
-        "person was not written.",
+        "namespace, the deployment's backup holds its memories with their entries. 1 memory that only another " +
+        "person reads was not written.",
     );
-    // The file's count less the row kept for another person, which was not written.
+    // The file's count less the row only another person reads, which was not written.
     expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");
     await userEvent.click(within(status).getByRole("button", { name: "Show them in Memories" }));
     expect(searchByTag).toHaveBeenCalledWith("restored:s1");

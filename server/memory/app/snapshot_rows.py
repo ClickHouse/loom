@@ -389,8 +389,8 @@ class RestoredRow:
 class RestoreCounts:
     """What a restore's answer counts of the payload rows it could not verify: those it
     wrote as its caller's content, of them those kept in the caller's own scope or
-    labelled by the caller's per-item reads, and those it did not write because they hold
-    another person's kept entry."""
+    labelled by the caller's per-item reads, and those it did not write because an entry
+    names another person."""
 
     written_as_content: int = 0
     kept: int = 0
@@ -435,12 +435,12 @@ async def restore_plan(
     written as the caller's content: its namespace entries and removals, its items dropped,
     joined with what the caller's reads label a write of content into the target with and
     settled by its per-item reads (`labels.restore_reads`, `labels.restored_label`),
-    keeping a kept entry of the caller's own, filed under the person it is kept for, and
-    tagged (`restored_tag`) when kept or labelled. Such a row holding another person's kept
-    entry is not written, and the counts it answers hold those alone: the caller counts
-    each row once it is written (`RestoreCounts.count`). Raises 503 when a grant, a seal or
-    the caller's reads cannot be read, and refuses as a write's label does (422
-    `label_too_wide` or `per_item_label_over_limit`)."""
+    keeping a person entry of the caller's own, filed under that person, and tagged
+    (`restored_tag`) when kept or labelled. Such a row with a person entry, plain or kept,
+    that names anyone else is not written, and the counts it answers hold those alone: the
+    caller counts each row once it is written (`RestoreCounts.count`). Raises 503 when a
+    grant, a seal or the caller's reads cannot be read, and refuses as a write's label
+    does (422 `label_too_wide` or `per_item_label_over_limit`)."""
     by_version = await _by_version(org, memories, ch=ch)
     out: list[RestoredRow | None] = []
     content: list[tuple[int, Any]] = []
@@ -480,12 +480,14 @@ async def _as_content(
 ) -> RestoredRow | None:
     """`restore_plan`'s row for a payload row Loom could not verify, labelled as a write of
     content is by its caller's reads `read` and `found` (`labels.restore_reads`); None for
-    one it does not write."""
-    kept = [e for e in m.input_namespaces if label_scope.is_kept_entry(e)]
-    if not all(labels.kept_for_writer(ctx, e) for e in kept):
+    one it does not write: one whose person entry names anyone but its caller, which would
+    file the row in that person's scope."""
+    sent = row_label(m)
+    people = [e for e in sent.entries if label_scope.is_person_entry(e)]
+    if not all(labels.held_by_writer(ctx, e) for e in people):
         counts.skipped_foreign_person += 1
         return None
-    sent = row_label(m)
+    kept = [e for e in people if label_scope.is_kept_entry(e)]
     own = tuple(e for e in sent.entries if e not in kept)
     label = await labels.restored_label(ctx, (own, sent.reach_removed), read, found)
     if kept and not _kept_label(label):
