@@ -789,7 +789,10 @@ retracts what the removed source still holds
 only their item's deletion removes them. A moved item's live links and aliases are
 written again under its new address at new versions with their `asserted_at` kept,
 before the old address's tombstone retracts them (`carry_on_move`); a failed carry is
-logged and the move stands.
+logged and the move stands. A document a declassification relabels in place writes the
+links, facet values and derivation record it owns again under its head's new label, each
+row keeping its writer (`relabel_owner`); a failure is logged and leaves them under the
+old label, which serves fewer readers.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
@@ -3042,12 +3045,12 @@ build writes is erased by this one.
   `take_steps`, `WalkCursor` and `walk_digest`.
 - `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
   `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
-  `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending` and the
-  inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
+  `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending`,
+  `relabel_record` and the inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_exact`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
-  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
-  `preview_plan`.
+  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `relabel_owner`,
+  `record_move`, `preview_plan`.
 - `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
   `TrustEntry`, `ExtractorSpec`, `extractor_specs`, `merge`, `digest`, `class_digests`,
   `digest_current`, `encode`, `decode`.

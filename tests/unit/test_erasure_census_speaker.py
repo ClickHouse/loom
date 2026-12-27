@@ -55,7 +55,7 @@ def test_the_person_decision_gate_names_its_comment_only_migration() -> None:
     assert all(ln.startswith("--") for ln in migration.read_text().splitlines() if ln.strip())
 
 
-def test_nineteen_tables_belong_to_a_speaker_step() -> None:
+def test_twenty_tables_belong_to_a_speaker_step() -> None:
     owned = {s.table: s.speaker_step for s in census._CENSUS if s.speaker_step}
     assert owned == {
         **dict.fromkeys(
@@ -82,6 +82,7 @@ def test_nineteen_tables_belong_to_a_speaker_step() -> None:
         "loom.link_target_checks": "speaker.entities",
         "loom.address_aliases": "speaker.entities",
         "loom.address_alias_owners": "speaker.entities",
+        "loom.citation_credits": "speaker.receipts",
     }
     assert census.census_tables("speaker") == [s.table for s in census._CENSUS if s.speaker_step]
 
@@ -103,6 +104,7 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"decision_scrub:loom.memory_record_fields": 1}, {"speaker.decisions"}),
         ({"decision_people:loom.memory": 2}, {"speaker.decisions"}),
         ({"loom.read_receipts_private": 1}, {"speaker.receipts"}),
+        ({"loom.citation_credits": 1}, {"speaker.receipts"}),
         ({"events:loom.agent_events": 2}, {"speaker.receipts"}),
         ({"events:loom.agent_spend_hourly": 1}, {"speaker.receipts"}),
         ({"loom.entity_records": 1}, {"speaker.entities"}),
