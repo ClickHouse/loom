@@ -78,13 +78,16 @@ def _group(sid: str, n: int, *, lists: int = 1, items: int = 1) -> MirrorGroup:
 @dataclass
 class _Mirror:
     """The groups the mirror statement answers, in its order, each read's keyword
-    arguments, how many groups were pulled off it and whether it was closed."""
+    arguments, how many groups were pulled off it and whether the task that read it
+    closed it."""
 
     groups: list[MirrorGroup] = field(default_factory=list)
     calls: list[dict[str, Any]] = field(default_factory=list)
     # (n, error): the read raises `error` once `n` groups were pulled.
     fails_after: tuple[int, Exception] | None = None
     pulled: int = 0
+    # False for a read its reader dropped open: the event loop closes that one later, in
+    # a task of its own, outside the block that marks the read.
     closed: bool = False
 
 
@@ -98,6 +101,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
         where: Any, params: Any, **kw: Any
     ) -> AsyncGenerator[MirrorGroup, None]:
         out.calls.append({**kw, "params": params})
+        reader = asyncio.current_task()
         try:
             for group in out.groups:
                 if out.fails_after is not None and out.pulled == out.fails_after[0]:
@@ -105,7 +109,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
                 out.pulled += 1
                 yield group
         finally:
-            out.closed = True
+            out.closed = asyncio.current_task() is reader
 
     monkeypatch.setattr(document_facets, "mirror_groups", mirror_groups)
     return out
@@ -434,7 +438,7 @@ async def test_lists_left_as_their_read_nears_its_timeout_are_not_read_and_said(
     got = await facet_reads.count_set(_query(), plan)  # type: ignore[arg-type]
     (call,) = mirror.calls
     assert call["timeout_s"] == timeout_s
-    assert len(plan.asked) == batches and mirror.pulled == batches
+    assert len(plan.asked) == batches and mirror.pulled == batches and mirror.closed
     assert got.params["admitted"] == [(MIRROR, "s1", n) for n in range(batches)]
     assert got.partial == partial
 
