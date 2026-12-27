@@ -53,10 +53,10 @@ _WATCHED = {
 SUPPORTED = tuple(_WATCHED)
 LISTEN_MAX_S = 600  # not a setting: under the proxy's read timeout, as task.watch's bound
 KEEPALIVE_S = 15  # not a setting: the keep-alive comment's interval
-# Not a setting: how often a stream re-reads its person's provisioning and its delegation,
+# not a setting: how often a stream re-reads its person's provisioning and its delegation,
 # which reads stores, where its token's expiry and revocations are read each tick.
 RECHECK_S = 60
-# Not a setting: a listen request names its notices and its `_meta`, a few hundred bytes,
+# not a setting: a listen request names its notices and its `_meta`, a few hundred bytes,
 # and the request keeps its body, counted in the process's body pool, while it streams.
 LISTEN_BODY_MAX = 16 * 1024
 
