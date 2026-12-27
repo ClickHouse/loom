@@ -1,10 +1,12 @@
 """memory.export_evidence against a server leaves out what names a row its caller does not
 read. For a reader who does not hold the namespace removed from a row's label, it leaves out
 the typed link with that row at an end, the chunk cut from it and the digest that repeats
-it, and it drops the row's key from the links of a chunk it serves. A page whose every item
-is left out comes back empty, and its cursor still moves on. A reader who holds the removed
-namespace reads every item. A token bound to one user is refused: the export answers
-namespace-scoped callers only.
+it, and it drops the row's key from the links of a chunk it serves. A page reads on past the
+items it leaves out, so no page is empty or names one in its cursor. A reader who holds the
+removed namespace reads every item. Once a writer who holds that namespace deletes the row,
+its tombstone carries the row's label: the reader who does not hold it still reads neither
+the link nor the chunk, and `memory.backlinks` lists no link to the row. A token bound to
+one user is refused: the export answers namespace-scoped callers only.
 
 The removal entry is seeded straight to the store, as in
 tests/integration/test_label_lapse_reads.py. Skips without LOOM_BASE_URL and LOOM_CH_HOST,
@@ -107,11 +109,11 @@ _EVERY = (
     [[("c1", 0, ["lapsed", "prefs"])], [("c1", 1, [])], [("c1", 2, [])]],
     ["s1", "s3"],
 )
-# What a reader who does not hold the removal on `lapsed` reads: the empty pages are those
-# of the link and the chunk left out.
+# What a reader who does not hold the removal on `lapsed` reads: each page holds one item,
+# read past the link and the chunk left out.
 _WITHOUT_LAPSED = (
-    [[], [("prefs", "plan")]],
-    [[("c1", 0, ["prefs"])], [], [("c1", 2, [])]],
+    [[("prefs", "plan")]],
+    [[("c1", 0, ["prefs"])], [("c1", 2, [])]],
     ["s1"],
 )
 
@@ -150,6 +152,22 @@ def test_a_row_the_caller_does_not_read_takes_its_links_chunks_and_digests_out_o
         description="the links, chunks and digests of the lapsed row left out",
     )
     assert served(holding) == _EVERY
+
+    # Deleted by a writer who reads it, the row stays hidden by its tombstone's label. Once
+    # the reader who holds the removal no longer reads the deleted row's digest, the reader
+    # who does not still reads neither the link to the row nor the chunk cut from it.
+    deleter = mint_test_token(org=org, namespaces=[ns, removed], roles=["writer"])
+    at = {"org": org, "namespace": ns, "agent": _AGENT, "user_id": _USER, "session_id": "s3"}
+    assert ok(base, deleter, "memory.delete", {**at, "memory_key": "lapsed"})["tombstoned"]
+    wait_until(
+        lambda: served(holding) == (*_EVERY[:2], ["s1"]),
+        max_wait=15.0,
+        description="the digest of the deleted row left out",
+    )
+    assert served(lacking) == _WITHOUT_LAPSED
+    body = {"org": org, "namespace": ns, "agent": _AGENT, "memory_key": "plan"}
+    linked = ok(base, lacking, "memory.backlinks", body)
+    assert [link["memory_key"] for link in linked["links_in"] + linked["links_out"]] == ["prefs"]
 
     bound = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], read_user_id=_USER)
     refused = post(base, bound, "memory.export_evidence", {"org": org, "namespace": ns})

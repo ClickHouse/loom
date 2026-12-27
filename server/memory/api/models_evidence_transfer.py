@@ -102,7 +102,9 @@ class MemoryExportEvidenceOutput(AudienceEcho):
     # those that name a row you do not read, or a session (`summary:<session>`, a key no live
     # row holds) whose latest digest is not proved from rows you read.
     edges: list[EvidenceEdge] = Field(default_factory=list)
-    # True when more rows exist past this page.
+    # True when more items you read exist past this page; a page reads on past the items it
+    # leaves out, so when another follows it holds `limit` items, those in `held_high`
+    # included.
     has_more: bool = False
     # Pass as `cursor` for the next page; empty on the last page and always for digests.
     next_cursor: str = ""

@@ -2531,9 +2531,10 @@ async def _judged[K](
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
-    authority, as memory.keys does. The request's read scope is not tested: the transports
-    refuse both callers, memory.export_evidence and memory.backlinks, to a request bound
-    below the namespace. Raises past `_KEY_LABELS_MAX` label sets in a slice."""
+    authority, as memory.keys does. The request's read scope is not tested: both callers,
+    memory.export_evidence and memory.backlinks, refuse a request bound below the
+    namespace, as the transports do first. Raises past `_KEY_LABELS_MAX` label sets in a
+    slice."""
     every = label_scope.every_row(namespace, shadow_of(namespace))
     sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():

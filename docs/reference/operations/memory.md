@@ -423,7 +423,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `memory_key` | `str` | Echo of the requested key. |
-| `found` | `bool` | True when the key has at least one stored version. |
+| `found` | `bool` | True when the key has at least one stored version; a key whose rows you do not read answers as one nothing names, false with nothing listed or counted. |
 | `versions` | `list[_BacklinkVersion]` | The key's versions, newest first, with status and write time. |
 | `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first; one whose text its source rows no longer prove, or one of whose source rows you do not read, is left out. |
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
@@ -1245,7 +1245,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
 | `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
 | `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
-| `has_more` | `bool` | True when more rows exist past this page. |
+| `has_more` | `bool` | True when more items you read exist past this page; a page reads on past the items it leaves out, so when another follows it holds `limit` items, those in `held_high` included. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
 | `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |

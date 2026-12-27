@@ -49,9 +49,9 @@ async def withheld_digests(org: str, namespace: str, keys: Iterable[str]) -> set
 
     params: dict[str, Any] = {"org": org, "sessions": sorted(sessions)}
     # The digests hold no label column: the namespace's names alone, and the rows they repeat.
-    _, names = await label_scope.terms(params, org=org, targets=[namespace])
+    key = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
     where = [
-        names,
+        key,
         "org = {org:String}",
         "tombstoned_at IS NULL",
         "session_id IN {sessions:Array(String)}",

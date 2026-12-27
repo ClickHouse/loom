@@ -272,6 +272,7 @@ async def test_a_key_names_the_class_of_a_version_a_revision_in_loom_replaced() 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("link_ends_asked")
 async def test_the_classes_of_many_long_keys_are_read_a_form_field_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -355,20 +356,18 @@ async def test_an_outline_session_names_the_class_of_the_memories_its_digest_rep
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_blacklisted_values")
-async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_caller_cannot_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A digest repeats its memories word for word: the outline leaves out the session of
-    one that repeats a memory carrying a removal the caller does not hold, and its total
-    counts the digests that caller reads, not every live one."""
+@pytest.fixture
+def lapsed_digests(monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Two digests of `k1`, of sessions s0 and s1, each repeating its own head of the key,
+    under a label scope that does not hold the removal s1's head carries: the digest rows
+    and the heads, which a case may replace."""
     from server.core import label_scope
     from server.memory.store.rows import identity_key
     from tests.unit.test_memory_verify import _row
 
     lapsed = "ops#1:public"
-    rows, heads = [], []
+    rows: list[dict[str, Any]] = []
+    heads: list[Any] = []
     for session, removed in (("s0", []), ("s1", [lapsed])):
         text = f"digest {session}"
         at = datetime(2026, 9, 12)
@@ -403,6 +402,18 @@ async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_cal
 
     monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
     monkeypatch.setattr(label_scope, "scope", scope_of)
+    return rows, heads
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, lapsed_digests: tuple[list[dict[str, Any]], list[Any]]
+) -> None:
+    """A digest repeats its memories word for word: the outline leaves out the session of
+    one that repeats a memory carrying a removal the caller does not hold, and its total
+    counts the digests that caller reads, not every live one."""
+    rows, heads = lapsed_digests
     ch = _RoutedCH(
         {
             "coalesce(valid_at, created_at)": rows,
@@ -427,11 +438,18 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a link is listed by namespace name alone: the key at its other end, a row
-    the caller does not read or a session whose digest it is not served, would be named."""
+    the caller does not read or a session whose digest it is not served, would be named. A
+    key the caller is not served answers as one nothing names, whatever links it has: its
+    dependents and evidence counted would tell of it."""
     unserved: set[str] = set()
+    asked: list[set[str]] = []
 
     async def unserved_ends(org: str, namespace: str, keys: Any) -> set[str]:
+        asked.append(set(keys))
         return unserved & set(keys)
+
+    async def dependents_total(*_a: Any, **_k: Any) -> int:
+        return 3
 
     def link(key: str) -> dict[str, Any]:
         return {"memory_key": key, "relation": "supports", "created_at": "2026-09-13"}
@@ -440,68 +458,57 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
         {
             "AND to_key = {k:String}": [link("secret"), link("plan")],
             "AND from_key = {k:String}": [link("summary:s9"), link("notes")],
+            "loom.memory_versions": [{"version": 1, "status": "active"}],
+            "loom.memory_belief_sources": [{"c": 2}],
         }
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(cur, "unserved_ends", unserved_ends)
+    monkeypatch.setattr(cur, "dependents_total", dependents_total)
     inp = MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="user_pref")
     unserved.update({"secret", "summary:s9"})
     out = await cur.handle_memory_backlinks(inp)
     assert [e.memory_key for e in out.links_in] == ["plan"]
     assert [e.memory_key for e in out.links_out] == ["notes"]
-    # A key whose rows the caller does not read lists no link at all.
+    assert (out.found, out.dependents_total, out.evidence_count) == (True, 3, 2)
+    # A key whose rows the caller does not read answers as a key nothing names, with or
+    # without links, and nothing past its links is read.
     unserved.add("user_pref")
-    out = await cur.handle_memory_backlinks(inp)
-    assert out.links_in == [] and out.links_out == []
+    ch.calls.clear()
+    assert await cur.handle_memory_backlinks(inp) == MemoryBacklinksOutput(memory_key="user_pref")
+    assert all("loom.operator_edges" in sql for sql, _ in ch.calls)
+    ch.by_table["AND to_key = {k:String}"] = ch.by_table["AND from_key = {k:String}"] = []
+    assert await cur.handle_memory_backlinks(inp) == MemoryBacklinksOutput(memory_key="user_pref")
+    assert asked[-1] == {"user_pref"}
 
 
-@pytest.mark.usefixtures("no_blacklisted_values")
-async def test_backlinks_list_no_digest_that_repeats_a_memory_the_caller_cannot_read(
+async def test_backlinks_refuse_a_request_bound_below_the_namespace(
     monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when backlinks reach a request bound to one user: none of its reads keeps the
+    answer inside that scope, so the handler refuses it, as the transports do first."""
+    from server.core.errors import AuthInsufficientError
+    from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+
+    def no_client() -> Any:
+        raise AssertionError("read under a narrowed scope")
+
+    monkeypatch.setattr("server.core.ch.get_client", no_client)
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    with read_filters_bound(None, one_user), pytest.raises(AuthInsufficientError):
+        await cur.handle_memory_backlinks(
+            MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k")
+        )
+
+
+@pytest.mark.usefixtures("no_blacklisted_values", "link_ends_asked")
+async def test_backlinks_list_no_digest_that_repeats_a_memory_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, lapsed_digests: tuple[list[dict[str, Any]], list[Any]]
 ) -> None:
     """Fails when a digest is listed by its lineage alone: the session of one that repeats
     a memory carrying a removal the caller does not hold would be named, as `memory.digests`
     does not name it."""
-    from server.core import label_scope
-    from server.memory.store.rows import identity_key
-    from tests.unit.test_memory_verify import _row
-
-    lapsed = "ops#1:public"
-    rows, heads = [], []
-    for session, removed in (("s0", []), ("s1", [lapsed])):
-        text = f"digest {session}"
-        at = datetime(2026, 9, 12)
-        rows.append(
-            {
-                "session_id": session,
-                "agent": "a",
-                "user_id": "-",
-                "summary_text": text,
-                "key_facts": [text],
-                "derived_from": ["k1"],
-                "created_at": at,
-                "d": at,
-            }
-        )
-        heads.append(
-            _row(
-                namespace="n",
-                agent="a",
-                session_id=session,
-                memory_key="k1",
-                value=text,
-                reach_removed=removed,
-            )
-        )
-
-    async def read(keys, **kwargs):
-        return {identity_key(r): r for r in heads if identity_key(r) in keys}
-
-    async def scope_of(_org: str, _targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("n",), unheld={"n": (lapsed,)})
-
-    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
-    monkeypatch.setattr(label_scope, "scope", scope_of)
+    rows, _ = lapsed_digests
     ch = _RoutedCH({"coalesce(valid_at, created_at)": rows})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     out = await cur.handle_memory_backlinks(
@@ -525,6 +532,7 @@ async def test_backlinks_of_an_unknown_key_is_empty_not_an_error(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("link_ends_asked")
 async def test_backlinks_of_a_decision_key_list_its_resting_documents_or_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -8,18 +8,22 @@ export does not serve, unless a live row holds that `summary:` key. A key is jud
 live rows in the namespace and its derived shadow, else by its newest deleted row there: it
 is hidden when the request's label scope admits none of those rows, and a writer's key is
 withheld when it leaves out any of that writer's rows of it, so a deleted row stays hidden
-from a caller who could not read it; a key no row holds (a digest's) is neither. The export
-reads the whole namespace: a request bound below it is refused before any read."""
+from a caller who could not read it; a key no row holds (a digest's) is neither. A page
+reads on past the items it leaves out until it holds `limit` items or the listing ends, and
+its cursor names the last item it serves; one that reads its whole scan budget short of
+that refuses. The export reads the whole namespace: a request bound below it is refused
+before any read."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 
 import server.memory.store as memory_repo
 from server.core import label_scope
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer, link_ends
@@ -189,31 +193,75 @@ def hidden(monkeypatch: pytest.MonkeyPatch) -> list[set[Any]]:
     return asked
 
 
-async def test_a_link_naming_a_hidden_row_is_left_out_and_the_page_moves_past_it(
+def _listing(stored: list[dict[str, Any]]) -> Callable[..., Awaitable[list[dict[str, Any]]]]:
+    """`operator_edges.list_live` over `stored`: in edge order, past `after`, `limit` at most."""
+
+    async def list_live(
+        _org: str, _ns: str, *, limit: int, after: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        rows = sorted(stored, key=evidence_transfer._edge_at)
+        return [r for r in rows if after is None or evidence_transfer._edge_at(r) > after][:limit]
+
+    return list_live
+
+
+async def _edge_pages(limit: int) -> list[tuple[list[tuple[str, str]], Any]]:
+    """Every page of typed links at `limit` a page: its links, and its cursor decoded."""
+    pages: list[tuple[list[tuple[str, str]], Any]] = []
+    cursor = ""
+    while True:
+        asked = MemoryExportEvidenceInput(
+            org="o", namespace="team", kind="edges", limit=limit, cursor=cursor
+        )
+        page = await evidence_transfer._export_edges(asked)
+        cursor = page.next_cursor
+        decoded = evidence_transfer._decode_edge_cursor(cursor)
+        pages.append(([(e.from_key, e.to_key) for e in page.edges], decoded))
+        assert page.has_more == bool(cursor)
+        if not page.has_more:
+            return pages
+
+
+async def test_a_link_naming_a_hidden_row_is_left_out_and_the_page_reads_on_past_it(
     monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]]
 ) -> None:
+    """Fails when a page ends on a link it leaves out: its cursor, which any client can
+    decode, would name that link's keys, and a page short of `limit` that says more follow
+    would count it."""
     stored = [_edge("a", "b"), _edge("a", "secret"), _edge("gone", "b"), _edge("c", "d")]
+    monkeypatch.setattr(operator_edges, "list_live", _listing(stored))
+    # Each page holds one link and its cursor names that link, read past those left out.
+    assert await _edge_pages(1) == [([("a", "b")], ("a", "b", "supports")), ([("c", "d")], None)]
+    # Each page read on, twice as many links each time, until it served one past its limit
+    # or the listing ended.
+    assert hidden == [
+        {"a", "b", "secret"},
+        {"c", "d", "gone", "b"},
+        {"a", "secret", "c", "d"},
+        {"gone", "b"},
+    ]
+    # A listing that ends on links left out ends with the last link served, and one whose
+    # every link is left out is one empty page: no page says more follow.
+    stored[:] = [_edge("a", "b"), _edge("a", "secret")]
+    assert await _edge_pages(1) == [([("a", "b")], None)]
+    stored[:] = [_edge("a", "secret"), _edge("gone", "b")]
+    assert await _edge_pages(1) == [([], None)]
 
-    async def list_live(_org: str, _ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
-        return stored[:limit]
 
-    monkeypatch.setattr(operator_edges, "list_live", list_live)
-
-    async def page(limit: int) -> Any:
-        asked = MemoryExportEvidenceInput(org="o", namespace="team", kind="edges", limit=limit)
-        return await evidence_transfer._export_edges(asked)
-
-    first = await page(3)
-    assert [(e.from_key, e.to_key) for e in first.edges] == [("a", "b")]
-    assert hidden == [{"a", "b", "secret", "gone"}]
-    # The cursor follows the last link read, so the next page starts after the left-out ones.
-    assert first.has_more
-    assert evidence_transfer._decode_edge_cursor(first.next_cursor) == ("gone", "b", "supports")
-    # A page whose every link names a hidden row is empty and still moves on.
-    stored[:] = [_edge("a", "secret"), _edge("c", "d")]
-    empty = await page(1)
-    assert empty.edges == [] and empty.has_more
-    assert evidence_transfer._decode_edge_cursor(empty.next_cursor) == ("a", "secret", "supports")
+async def test_a_page_short_of_its_limit_after_its_scan_budget_is_refused(
+    monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]]
+) -> None:
+    """Fails when a page that reads its whole scan budget answers short with more to come,
+    which would count the links it left out."""
+    stored = [_edge(f"k{i}", "secret") for i in range(6)] + [_edge("z", "b")]
+    monkeypatch.setattr(operator_edges, "list_live", _listing(stored))
+    monkeypatch.setattr(evidence_transfer, "_PAGE_SCAN_MAX", 6)
+    with pytest.raises(BackendUnavailableError):
+        await _edge_pages(1)
+    # Two links, then four, and the budget is spent.
+    assert hidden == [{"k0", "k1", "secret"}, {"k2", "k3", "k4", "k5", "secret"}]
+    monkeypatch.setattr(evidence_transfer, "_PAGE_SCAN_MAX", 7)
+    assert await _edge_pages(1) == [([("z", "b")], None)]
 
 
 async def test_a_link_to_a_session_digest_the_export_leaves_out_is_left_out(
@@ -253,25 +301,29 @@ async def test_a_link_to_a_session_digest_the_export_leaves_out_is_left_out(
         _edge("summary:s1", "summary:s3"),
         _edge("summary:s1", "secret"),
     ]
-
-    async def list_live(_org: str, _ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
-        return stored[:limit]
-
     monkeypatch.setattr(link_ends, "get_client", lambda: _CH())
-    monkeypatch.setattr(operator_edges, "list_live", list_live)
+    monkeypatch.setattr(operator_edges, "list_live", _listing(stored))
     page = await evidence_transfer._export_edges(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
     )
     # s2's digest repeats a row the caller does not read, and s3 has none.
     assert [(e.from_key, e.to_key) for e in page.edges] == [("summary:s1", "a")]
     assert asked == [["s1", "s2", "s3"]]
+    # Paged one link at a time, each cursor names a link served: none names a link left out,
+    # or the session of a digest the caller is not served.
+    stored.append(_edge("summary:s1", "zeta"))
+    assert await _edge_pages(1) == [
+        ([("summary:s1", "a")], ("summary:s1", "a", "supports")),
+        ([("summary:s1", "zeta")], None),
+    ]
     # A page that names no session digest reads none.
+    asked.clear()
     stored[:] = [_edge("a", "b")]
     page = await evidence_transfer._export_edges(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
     )
     assert [(e.from_key, e.to_key) for e in page.edges] == [("a", "b")]
-    assert asked == [["s1", "s2", "s3"]]
+    assert asked == []
 
 
 async def test_a_link_to_a_row_keyed_like_a_session_digest_follows_the_row(
@@ -289,12 +341,8 @@ async def test_a_link_to_a_row_keyed_like_a_session_digest_follows_the_row(
             return []
 
     stored = [_edge("summary:weekly", "plan"), _edge("summary:s9", "plan")]
-
-    async def list_live(_org: str, _ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
-        return stored[:limit]
-
     monkeypatch.setattr(link_ends, "get_client", lambda: _CH())
-    monkeypatch.setattr(operator_edges, "list_live", list_live)
+    monkeypatch.setattr(operator_edges, "list_live", _listing(stored))
     page = await evidence_transfer._export_edges(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
     )
@@ -334,7 +382,9 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             assert "loom.memory_chunks" in sql
-            return stored[: params["lim"]]
+            # Every chunk is of session `s`: the cursor's index alone places a page.
+            after = params.get("c_idx", -1)
+            return [c for c in stored if c["chunk_index"] > after][: params["lim"]]
 
     async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
         found = {("s", 0): ["k", "gone"], ("s", 1): ["vault"], ("s", 4): ["prefs"]}
@@ -359,15 +409,31 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     # The secret row's chunk and u1's chunk of `prefs` are left out unseen, the chunk
     # linked to the high row is held back as high, and the chunks the caller keeps name only
     # the keys it reads.
-    assert [(c.chunk_index, c.memory_keys) for c in page.chunks] == [(0, ["k"]), (4, ["prefs"])]
+    assert [(c.chunk_index, c.memory_keys) for c in page.chunks] == [
+        (0, ["k"]),
+        (4, ["prefs"]),
+        (5, []),
+    ]
     assert page.held_high == 1
     assert sorted(hidden, key=len) == [
         {("a", "-", "note"), ("a", "-", "secret"), ("a", "u1", "prefs"), ("a", "u2", "prefs")},
         {"note", "secret", "prefs", "k", "gone", "vault"},
     ]
-    # The cursor follows the last chunk read, kept or not.
-    assert page.has_more
-    assert evidence_transfer._decode_cursor(page.next_cursor) == ("s", 4)
+    # The page read on to the listing's end short of five chunks: it says no more follow.
+    assert not page.has_more and page.next_cursor == ""
+    # Two a page: the first reads on past the chunks left out, and its cursor names the last
+    # chunk it holds, the one held back as high, which the caller reads.
+    first = await evidence_transfer.handle_memory_export_evidence(
+        MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=2)
+    )
+    assert [c.chunk_index for c in first.chunks] == [0] and first.held_high == 1
+    assert first.has_more and evidence_transfer._decode_cursor(first.next_cursor) == ("s", 1)
+    rest = await evidence_transfer.handle_memory_export_evidence(
+        MemoryExportEvidenceInput(
+            org="o", namespace="team", kind="chunks", limit=2, cursor=first.next_cursor
+        )
+    )
+    assert [c.chunk_index for c in rest.chunks] == [4, 5] and not rest.has_more
     # Released on request, the chunk linked to the high hidden row names only its parent
     # key, in the answer and in the audit row of its release.
     every = await evidence_transfer.handle_memory_export_evidence(
@@ -379,6 +445,7 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         (0, ["k"]),
         (1, []),
         (4, ["prefs"]),
+        (5, []),
     ]
     assert audits == [
         [{"kind": "chunks", "session_id": "s", "chunk_index": 1, "memory_keys": ["note"]}]

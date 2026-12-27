@@ -6,7 +6,9 @@ link layout: per chunk, or compact per session), `loom.session_summaries` or
 the namespace is refused. A chunk, a digest or a typed link follows the rows it names: one
 of a row the caller does not read is left out, and so is a chunk's link to such a row
 (`hidden_keys`, `withheld_writer_keys`) and a typed link to a session digest the export
-leaves out (`link_ends.unserved_ends`).
+leaves out (`link_ends.unserved_ends`). A page reads on past the items it leaves out until
+it holds `limit` items or the listing ends, and its cursor names the last item it serves
+(`_filled`), so nothing in a page tells of an item left out.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -23,16 +25,17 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime
 from typing import Any, Literal
 
+import server.memory.store as memory_repo
 from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
@@ -116,6 +119,46 @@ def _decode_edge_cursor(cursor: str) -> tuple[str, str, str] | None:
         return None
 
 
+# An export page first reads `limit + 1` items. While the items it leaves out keep it short
+# of `limit + 1` it serves, it reads on, twice as many each time up to `_READ_MAX`, and once
+# it has read `_PAGE_SCAN_MAX` it refuses: a short page that says more follow would count
+# the items it left out. Scale bounds, not settings.
+_READ_MAX = 4096
+_PAGE_SCAN_MAX = 50_000
+
+
+async def _filled[R, P](
+    read: Callable[[P | None, int], Awaitable[list[R]]],
+    serve: Callable[[list[R]], Awaitable[list[R]]],
+    position: Callable[[R], P],
+    after: P | None,
+    limit: int,
+) -> tuple[list[R], P | None]:
+    """The first `limit` items `serve` keeps of a listing, read past `after` with
+    `read(after, size)`, and the position of the last of them when another kept item
+    follows, else None: the next page starts after an item served, never after one left
+    out. Raises once `_PAGE_SCAN_MAX` items are read."""
+    kept: list[R] = []
+    size, scanned = limit + 1, 0
+    while scanned < _PAGE_SCAN_MAX:
+        rows = await read(after, size)
+        if rows:
+            kept += await serve(rows)
+        if len(kept) > limit or len(rows) < size:
+            page = kept[:limit]
+            return page, (position(page[-1]) if len(kept) > limit else None)
+        scanned += len(rows)
+        after = position(rows[-1])
+        size = min(2 * size, _READ_MAX)
+    raise BackendUnavailableError(
+        "memory.export_evidence read past its scan budget without filling the page"
+    )
+
+
+def _edge_at(row: dict[str, Any]) -> tuple[str, str, str]:
+    return str(row["from_key"]), str(row["to_key"]), str(row["relation"])
+
+
 async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenceOutput:
     """`kind: edges`: the namespace's live typed links, one per edge whatever its authors,
     paged by edge `(from_key, to_key, relation)`. With `own`, the links the caller's own
@@ -123,19 +166,25 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     from server.memory.app.ops import edge_author
     from server.memory.store import operator_edges as operator_edges_repo
 
-    rows = await operator_edges_repo.list_live(
-        input.org,
-        input.namespace,
-        limit=int(input.limit) + 1,
-        after=_decode_edge_cursor(input.cursor),
-        author=edge_author() if input.own else None,
+    author = edge_author() if input.own else None
+
+    async def read(after: tuple[str, str, str] | None, size: int) -> list[dict[str, Any]]:
+        return await operator_edges_repo.list_live(
+            input.org, input.namespace, limit=size, after=after, author=author
+        )
+
+    async def serve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # A link follows the items at its ends: one that names a row the caller does not
+        # read, or a session digest the export leaves out, is left out.
+        ends = {str(r[end]) for r in rows for end in ("from_key", "to_key")}
+        hidden = await unserved_ends(input.org, input.namespace, ends)
+        return [
+            r for r in rows if str(r["from_key"]) not in hidden and str(r["to_key"]) not in hidden
+        ]
+
+    rows, last = await _filled(
+        read, serve, _edge_at, _decode_edge_cursor(input.cursor), input.limit
     )
-    has_more = len(rows) > input.limit
-    rows = rows[: input.limit]
-    # A link follows the items at its ends: one that names a row the caller does not read, or
-    # a session digest the export leaves out, is left out, with nothing that says so.
-    ends = {str(k) for r in rows for k in (r["from_key"], r["to_key"])}
-    hidden = await unserved_ends(input.org, input.namespace, ends)
     edges = [
         EvidenceEdge(
             from_key=str(r["from_key"]),
@@ -148,18 +197,12 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
             source_class=COPIED_EVIDENCE,
         )
         for r in rows
-        if str(r["from_key"]) not in hidden and str(r["to_key"]) not in hidden
     ]
-    next_cursor = ""
-    if has_more:
-        # After the last link read, kept or not, so a page whose links are all left out
-        # still moves on.
-        last = rows[-1]
-        next_cursor = _encode_cursor(
-            str(last["from_key"]), str(last["to_key"]), str(last["relation"])
-        )
     return MemoryExportEvidenceOutput(
-        edges=edges, has_more=has_more, next_cursor=next_cursor, own=input.own
+        edges=edges,
+        has_more=last is not None,
+        next_cursor=_encode_cursor(*last) if last else "",
+        own=input.own,
     )
 
 
@@ -175,8 +218,7 @@ async def handle_memory_export_evidence(
         )
     if input.kind == "edges":
         return await _export_edges(input)
-    ch = get_client()
-    params: dict[str, Any] = {"org": input.org, "lim": int(input.limit) + 1}
+    params: dict[str, Any] = {"org": input.org}
     # The chunks an export serves take the request's label condition (after FINAL); the
     # digests, which hold no label column, the namespace's names alone, and they follow the
     # rows they repeat (`verified_summary_page`).
@@ -185,82 +227,99 @@ async def handle_memory_export_evidence(
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
+    if input.kind == "chunks":
+        return await _export_chunks(input, [names, *where], params)
 
-    if input.kind == "digests":
-        from server.memory.store.summary_pages import verified_summary_page
+    from server.memory.store.summary_pages import verified_summary_page
 
-        rows = await verified_summary_page(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            where=" AND ".join([key, *where]),
-            params=params,
-            limit=input.limit,
-            order="session",
-        )
-        digests = [
-            EvidenceDigest(
-                session_id=str(r["session_id"]),
-                summary_text=str(r.get("summary_text") or ""),
-                agent=str(r.get("agent") or "-"),
-                user_id=str(r.get("user_id") or "-"),
-                key_facts=[str(k) for k in (r.get("key_facts") or [])],
-                derived_from=[str(k) for k in (r.get("derived_from") or [])],
-                valid_at=_iso(r.get("valid_at")),
-                created_at=_iso(r.get("created_at")),
-            )
-            for r in rows[: input.limit]
-        ]
-        kept = await _exported(input, digests)
-        return MemoryExportEvidenceOutput(
-            digests=kept, has_more=len(rows) > input.limit, held_high=len(digests) - len(kept)
-        )
-
-    after = _decode_cursor(input.cursor)
-    if after is not None:
-        where.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
-        params["c_sid"], params["c_idx"] = after
-    rows = await ch.query_all(
-        f"""
-        SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
-               parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim
-        FROM loom.memory_chunks FINAL
-        WHERE {" AND ".join([names, *where])}
-        ORDER BY session_id ASC, chunk_index ASC
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
-    has_more = len(rows) > input.limit
-    rows = rows[: input.limit]
-    from server.memory.app.chunk_links import chunk_memory_keys
-
-    links = await chunk_memory_keys(
-        ch,
+    rows = await verified_summary_page(
+        get_client(),
         org=input.org,
         namespace=input.namespace,
-        chunks=[(str(r["session_id"]), int(r["chunk_index"])) for r in rows],
+        where=" AND ".join([key, *where]),
+        params=params,
+        limit=input.limit,
+        order="session",
     )
-    # A chunk follows the row it was cut from, its parent key at its writer: it is left out
-    # when the caller reads no row of that key or does not read one of its writer's rows of
-    # it, and its link to a key the caller reads no row of is dropped, with nothing that
-    # says so.
-    parents = [_parent(r) for r in rows]
-    named_keys = [*(p.memory_key for p in parents), *(k for v in links.values() for k in v)]
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-    reads: tuple[Awaitable[Any], ...] = (
-        _hidden_keys(input, named_keys),
-        _withheld_parents(input, parents),
-    )
-    found: HiddenKeys
-    withheld: set[WriterKey]
-    found, withheld = await gather_or_cancel(*reads)
-    hidden = found.hidden
-    shown = [
-        r
-        for r, parent in zip(rows, parents, strict=True)
-        if parent.memory_key not in hidden and parent not in withheld
+    digests = [
+        EvidenceDigest(
+            session_id=str(r["session_id"]),
+            summary_text=str(r.get("summary_text") or ""),
+            agent=str(r.get("agent") or "-"),
+            user_id=str(r.get("user_id") or "-"),
+            key_facts=[str(k) for k in (r.get("key_facts") or [])],
+            derived_from=[str(k) for k in (r.get("derived_from") or [])],
+            valid_at=_iso(r.get("valid_at")),
+            created_at=_iso(r.get("created_at")),
+        )
+        for r in rows[: input.limit]
     ]
+    kept = await _exported(input, digests)
+    return MemoryExportEvidenceOutput(
+        digests=kept, has_more=len(rows) > input.limit, held_high=len(digests) - len(kept)
+    )
+
+
+def _chunk_at(row: dict[str, Any]) -> tuple[str, int]:
+    return str(row["session_id"]), int(row["chunk_index"])
+
+
+async def _export_chunks(
+    input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
+) -> MemoryExportEvidenceOutput:
+    """`kind: chunks`: the live chunks `where` admits, paged by `(session_id, chunk_index)`,
+    each with its links to the keys the caller reads a row of."""
+    from server.memory.app.chunk_links import chunk_memory_keys
+
+    ch = get_client()
+    links: dict[tuple[str, int], list[str]] = {}
+    hidden: set[str] = set()
+
+    async def read(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
+        clauses, bound = list(where), {**params, "lim": size}
+        if after is not None:
+            clauses.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
+            bound["c_sid"], bound["c_idx"] = after
+        return await ch.query_all(
+            f"""
+            SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
+                   parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim
+            FROM loom.memory_chunks FINAL
+            WHERE {" AND ".join(clauses)}
+            ORDER BY session_id ASC, chunk_index ASC
+            LIMIT {{lim:UInt32}}
+            """,
+            params=bound,
+        )
+
+    async def serve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # A chunk follows the row it was cut from, its parent key at its writer: it is left
+        # out when the caller reads no row of that key or does not read one of its writer's
+        # rows of it, and its link to a key the caller reads no row of is dropped.
+        found = await chunk_memory_keys(
+            ch, org=input.org, namespace=input.namespace, chunks=[_chunk_at(r) for r in rows]
+        )
+        links.update(found)
+        parents = [_parent(r) for r in rows]
+        named_keys = {p.memory_key for p in parents} | {k for v in found.values() for k in v}
+        # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+        reads: tuple[Awaitable[Any], ...] = (
+            memory_repo.hidden_keys(input.org, input.namespace, named_keys - {""}),
+            memory_repo.withheld_writer_keys(
+                input.org, input.namespace, {p for p in parents if p.memory_key}
+            ),
+        )
+        keys: HiddenKeys
+        withheld: set[WriterKey]
+        keys, withheld = await gather_or_cancel(*reads)
+        hidden.update(keys.hidden)
+        return [
+            r
+            for r, parent in zip(rows, parents, strict=True)
+            if parent.memory_key not in keys.hidden and parent not in withheld
+        ]
+
+    shown, last = await _filled(read, serve, _chunk_at, _decode_cursor(input.cursor), input.limit)
     chunks = [
         EvidenceChunk(
             session_id=str(r["session_id"]),
@@ -270,7 +329,7 @@ async def handle_memory_export_evidence(
             agent=str(r.get("agent") or ""),
             user_id=str(r.get("user_id") or "-"),
             parent_memory_key=str(r.get("parent_memory_key") or ""),
-            memory_keys=links.get((str(r["session_id"]), int(r["chunk_index"])), []),
+            memory_keys=links.get(_chunk_at(r), []),
             line_start=int(r.get("line_start") or 0),
             line_end=int(r.get("line_end") or 0),
             created_at=_iso(r.get("created_at")),
@@ -278,28 +337,17 @@ async def handle_memory_export_evidence(
         )
         for r in shown
     ]
-    # After the last chunk read, kept or not.
-    next_cursor = (
-        _encode_cursor(str(rows[-1]["session_id"]), int(rows[-1]["chunk_index"]))
-        if has_more
-        else ""
-    )
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
     kept = await _exported(
         input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown], hidden
     )
     return MemoryExportEvidenceOutput(
-        chunks=kept, has_more=has_more, next_cursor=next_cursor, held_high=len(chunks) - len(kept)
+        chunks=kept,
+        has_more=last is not None,
+        next_cursor=_encode_cursor(*last) if last else "",
+        held_high=len(chunks) - len(kept),
     )
-
-
-async def _hidden_keys(input: MemoryExportEvidenceInput, keys: Iterable[str]) -> HiddenKeys:
-    """Of `keys`, those a live row of the namespace holds, and those whose rows the caller's
-    label scope hides, which an export names nowhere (`hidden_keys`)."""
-    import server.memory.store as memory_repo
-
-    return await memory_repo.hidden_keys(input.org, input.namespace, {k for k in keys if k})
 
 
 def _parent(row: dict[str, Any]) -> WriterKey:
@@ -309,18 +357,6 @@ def _parent(row: dict[str, Any]) -> WriterKey:
         str(row.get("user_id") or "-"),
         str(row.get("parent_memory_key") or ""),
     )
-
-
-async def _withheld_parents(
-    input: MemoryExportEvidenceInput, parents: Iterable[WriterKey]
-) -> set[WriterKey]:
-    """Of `parents` (`_parent`), those a row of which the caller does not read
-    (`withheld_writer_keys`): a chunk does not always name the session of the row it was cut
-    from, so any of its writer's rows of the key may be that row."""
-    import server.memory.store as memory_repo
-
-    asked = {p for p in parents if p.memory_key}
-    return await memory_repo.withheld_writer_keys(input.org, input.namespace, asked)
 
 
 def _trace(item: Any) -> str:
@@ -344,8 +380,6 @@ async def _exported(
     the others."""
     if not items:
         return items
-    import server.memory.store as memory_repo
-
     linked = [k for item in items for k in evidence_keys(item) if k]
     marks = await memory_repo.evidence_marks(input.org, input.namespace, linked)
     for item in items:

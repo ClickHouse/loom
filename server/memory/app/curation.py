@@ -36,7 +36,12 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.errors import (
+    AuthInsufficientError,
+    ChecksRequiredError,
+    QuotaExceededError,
+    caller_text,
+)
 from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
@@ -44,7 +49,7 @@ from server.core.past_time import bound_time, record_bound_ns
 from server.core.read_envelope import NextCall
 from server.core.repo_base import query_all_sliced
 from server.identity.app.policy_gate import gate_row
-from server.identity.app.request_scope import request_scope
+from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
     ReadFilters,
     scope_and,
@@ -352,26 +357,22 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     (`_key_classes`). A digest is listed only while `memory.digests` would serve it
     (`verified_summary_page`, which reads its source rows), and a link only beside the items
     at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
-    the sessions they name). A decision key adds the resting documents' reads (the reverse
-    link table's prefix, a readability read per namespace, the readable ones' heads and the
-    listed ones' titles)."""
+    the sessions they name). A key the label scope leaves out is answered, after the link
+    reads and that check, as one nothing names: `found` false and nothing listed or
+    counted. A decision key adds the resting documents' reads (the reverse link table's
+    prefix, a readability read per namespace, the readable ones' heads and the listed ones'
+    titles). Like memory.export_evidence it reads the whole namespace: a request bound
+    below it is refused, by the transports first (`read_scope.honours_read_scope`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
+    if request_narrowed():
+        raise AuthInsufficientError(
+            "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
+        )
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
-    versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
-    digests = await verified_summary_page(
-        ch,
-        org=input.org,
-        namespace=input.namespace,
-        where="org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
-        "AND has(derived_from, {k:String})",
-        params=base,
-        limit=lim,
-        order="newest",
-    )
     # Each link once, at its newest live author row's write.
     links_in = await ch.query_all(
         "SELECT from_key AS memory_key, relation, toString(max(created_at)) AS created_at "
@@ -388,15 +389,25 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         {**base, "lim": lim},
     )
     # The link table is read by namespace name alone: a link is listed only beside the items
-    # at both its ends, this key and the other.
+    # at both its ends, this key and the other. A key the caller is not served is answered
+    # as one nothing names, whatever links it has: its lists and counts would tell of it.
     ends = {str(r["memory_key"]) for r in (*links_in, *links_out)}
-    if ends:
-        unserved = await unserved_ends(input.org, input.namespace, {input.memory_key, *ends})
-        if input.memory_key in unserved:
-            links_in, links_out = [], []
-        else:
-            links_in = [r for r in links_in if str(r["memory_key"]) not in unserved]
-            links_out = [r for r in links_out if str(r["memory_key"]) not in unserved]
+    unserved = await unserved_ends(input.org, input.namespace, {input.memory_key, *ends})
+    if input.memory_key in unserved:
+        return MemoryBacklinksOutput(memory_key=input.memory_key)
+    links_in = [r for r in links_in if str(r["memory_key"]) not in unserved]
+    links_out = [r for r in links_out if str(r["memory_key"]) not in unserved]
+    versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
+    digests = await verified_summary_page(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        where="org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
+        "AND has(derived_from, {k:String})",
+        params=base,
+        limit=lim,
+        order="newest",
+    )
     # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
     # version of the same key, so only the latest version says whether it is live.
     ev = await ch.query_all(

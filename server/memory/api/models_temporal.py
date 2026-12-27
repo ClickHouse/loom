@@ -158,7 +158,8 @@ class _BacklinkRelated(BaseModel):
 class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
-    # True when the key has at least one stored version.
+    # True when the key has at least one stored version; a key whose rows you do not read
+    # answers as one nothing names, false with nothing listed or counted.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)
