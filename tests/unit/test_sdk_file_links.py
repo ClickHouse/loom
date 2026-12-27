@@ -234,6 +234,76 @@ def test_clues_on_only_one_side_do_not_settle_an_unrelated_request(query: str):
     assert not _catalog(*_entries()).shortlist(query, expected_commit=_HEAD)
 
 
+def _java_entries() -> tuple[dict[str, Any], dict[str, Any]]:
+    caller = _entry("src/Sender.java", "sendBatch", [0, 1, 0, "calls"])
+    target = _entry("src/Codec.java", "encode", kind="function")
+    caller["declarations"][0]["qualified_name"] = "src.Sender::Sender.Client.sendBatch"
+    target["declarations"][0]["qualified_name"] = "src.Codec::Codec.PacketEncoder.encode"
+    return caller, target
+
+
+def test_java_calls_keep_nested_owners_separate_from_the_module():
+    caller, target = _java_entries()
+    catalog = _catalog(caller, target)
+    expected = ("src/Sender.java", "src/Codec.java")
+    assert (
+        catalog.shortlist(_QUESTION.replace("send_batch", "sendBatch"), expected_commit=_HEAD)
+        == expected
+    )
+    assert not catalog.shortlist(
+        "Trace sendBatch to the codec packet it calls", expected_commit=_HEAD
+    )
+    target["declarations"][0].update(
+        name="encodePacket", qualified_name="src.Codec::Codec$Inner.encodePacket"
+    )
+    assert (
+        _catalog(caller, target).shortlist(
+            "Trace sendBatch to the encode packet it calls", expected_commit=_HEAD
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "qualified",
+    [
+        "src.Codec::Codec.PacketEncoder.write",
+        "src.Missing::Codec.PacketEncoder.encode",
+        "src.Codec::Codec..PacketEncoder.encode",
+        "src.Codec::Codec.Packet Encoder.encode",
+        "src.Codec::Codec::PacketEncoder.encode",
+        "src.Codec::Codec.PacketEncoder.encode.",
+    ],
+)
+def test_malformed_java_name_discards_the_link_section(qualified: str):
+    caller, target = _java_entries()
+    target["declarations"][0]["qualified_name"] = qualified
+    first, second = _entries()
+    first["links"][0][1] = 3
+    catalog = _catalog(caller, target, first, second)
+    assert not catalog.shortlist(_QUESTION, expected_commit=_HEAD)
+    assert catalog.shortlist("send_batch", expected_commit=_HEAD) == ("lib/send.py",)
+
+
+def test_nested_java_class_link_survives_alongside_a_python_call():
+    caller = _entry("src/Reports.java", "CsvExport", [0, 1, 0, "inherits"], kind="class")
+    caller["declarations"][0]["qualified_name"] = "src.Reports::Reports.CsvExport"
+    target = _entry("src/RecordWriter.java", "RecordWriter", kind="class")
+    first, second = _entries()
+    first["links"][0][1] = 3
+    catalog = _catalog(caller, target, first, second)
+    assert catalog.shortlist(
+        "Trace CsvExport to its record writer base class", expected_commit=_HEAD
+    ) == ("src/Reports.java", "src/RecordWriter.java")
+    assert catalog.shortlist(_QUESTION, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+def test_dotted_method_names_need_a_java_declaration():
+    caller, target = _entries()
+    target["declarations"][0]["qualified_name"] = "lib.frame::Frame.packet_encoder"
+    assert not _catalog(caller, target).shortlist(_QUESTION, expected_commit=_HEAD)
+
+
 def test_conflicting_declaration_identity_cannot_supply_a_second_endpoint():
     first, second = _entries()
     second["declarations"][0]["name"] = "plain"

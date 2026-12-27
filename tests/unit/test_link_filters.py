@@ -33,11 +33,12 @@ from server.knowledge.app.link_filters import (
     compile_link_filters,
 )
 from server.knowledge.app.source_filter import SourceSelection
-from server.knowledge.domain.addresses import key
+from server.knowledge.domain.addresses import decision_address, key
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.item_links import RowPosition
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, RowPosition
 from server.knowledge.store.item_links import CandidateFilter
-from server.memory.app import records
+from server.memory.app import decision_ends, records
+from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
 from server.observability import degradations
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld
@@ -444,6 +445,64 @@ async def test_a_finding_whose_records_cannot_be_read_holds_no_link_and_says_so(
         assert await unlinked() == ()
         notes = degradations.current()
     assert "knowledge: finding_records_unread (ConnectionError)" in notes, notes
+
+
+DECIDED_OUT = {"relations": ["decided_in"], "direction": "out"}
+
+
+async def test_a_link_to_a_decision_counts_only_where_the_decision_resolves(
+    world: FilterWorld,
+) -> None:
+    """Fails when a filter counts a `decided_in` link to a decision the reader is not
+    shown: one that resolves to nothing, or one stored in a namespace the reader does not
+    read."""
+    shown, absent = decision_address("pub", "db-choice"), decision_address("pub", "cache")
+    hidden = decision_address("restricted", "db-choice")
+    world.decisions[shown] = ("pub", "Use the column store")
+    world.decisions[hidden] = ("restricted", "Use the column store")
+    for uri in (ISSUE, FIX, "docs/note.md"):
+        world.doc(uri)
+    world.link(shown, ISSUE, shown, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(absent, FIX, absent, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(hidden, "docs/note.md", hidden, ns="restricted", relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
+
+    assert await unlinked(not_linked=DECIDED_OUT) == (("pub", ISSUE),)
+    assert await linked(address=ISSUE, **DECIDED_OUT) == (("pub", shown),)
+    for uri in (FIX, "docs/note.md"):
+        assert await linked(address=uri, **DECIDED_OUT) == ()
+
+
+async def test_a_link_to_a_decision_counts_nowhere_while_the_decisions_are_unread(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the decision resolver itself, its reads stood in: fails when a filter counts a
+    link with a decision at an end while the decisions cannot be read, or answers without
+    naming `knowledge: decisions_unread` in `degraded`."""
+
+    async def unread(*args: Any) -> list[Any]:
+        raise ConnectionError("decision store down")
+
+    async def no_heads(idents: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_versions(*args: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", unread)
+    monkeypatch.setattr(decision_ends, "guidance_heads", no_heads)
+    monkeypatch.setattr(decision_ends, "decision_record_versions", no_versions)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    decision = decision_address("pub", "db-choice")
+    world.doc(ISSUE)
+    world.link(decision, ISSUE, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    with degradations.scoped():
+        assert await unlinked(not_linked=DECIDED_OUT) == ()
+        assert await linked(address=ISSUE, **DECIDED_OUT) == ()
+        notes = degradations.current()
+    assert "knowledge: decisions_unread (ConnectionError)" in notes, notes
 
 
 async def test_a_busy_candidate_is_read_to_its_first_link(

@@ -315,6 +315,10 @@ The tier identifies the source of the line span. An empty list means the index h
 no declaration of those kinds for that file. Each span belongs to the file's
 `indexed_commit`, which can predate the repository head for an unchanged file.
 
+After an edit, the parser can confirm that the same names and spans still
+describe the file. That check covers the complete set of parser declarations.
+Calls and inheritance still need separate evidence at the file revision.
+
 Loom omits `declarations` from every file if the listing is truncated, an index
 error affects any listed file, or freshness or line spans cannot be confirmed.
 The listing must fit the reply budget, a 2 MiB serialized size limit and a total
@@ -394,6 +398,18 @@ method whose docstring agrees with the code. It looks for a repeated term
 in the method name and a value the method reads, or a phrase from the
 question in an error the method raises. If several methods match, it keeps
 the usual ranking.
+
+For a display change, name two fields the string representation reads.
+Compact mode can show a unique matching `__str__` method and a helper
+it calls directly. An action such as "normalize titles" can also
+select a matching import. Check the binding before calling the helper.
+
+When a dispatcher calls several functions in its file, compact mode
+can show just the short helper for one field. The field must appear
+repeatedly in the question, in an equality check, in the helper name
+and in its code or docstring. Pass `compress_callers=False` to keep
+the dispatcher alongside that helper when both fit. A phrase like
+`preserve labels` or `change the guard` keeps the usual selection.
 
 If the window misses all calls to a helper shown in the same file,
 compact mode can show the calls and their guards alongside the matching

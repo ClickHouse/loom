@@ -46,4 +46,5 @@ def read_filters(input: MemorySearchFields) -> dict[str, Any]:
         "private_tag": input._private_tag,
         "category": input.category or "",
         "category_soft": bool(input.category_soft),
+        "decision_filter": input._decision_filter,
     }

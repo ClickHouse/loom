@@ -12,8 +12,8 @@ closes that hole per commit, bounded:
                      what this commit changed —
                      (a) live declined sites naming a symbol added or removed,
                      (b) live edges into a symbol tombstoned this commit,
-                     (c) imports of a Python or TypeScript/JavaScript module
-                         whose re-exports can change without a symbol change,
+                     (c) imports of Python, TypeScript/JavaScript or Java files whose
+                         re-exports or method modifiers can change without a symbol change,
                      (d) live repo-wide (0.6) edges into a name that now has
                          several definitions — they must fall back to a miss.
                      The commit's own paths qualify too:
@@ -57,6 +57,7 @@ from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
 )
+from server.code.domain.extract.jvm_imports import java_binding_path
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import (
@@ -133,7 +134,9 @@ class CommitDelta:
 
     @property
     def binding_paths(self) -> list[str]:
-        return sorted(p for p in self.touched_paths if p.endswith(_BINDING_EXTS))
+        paths = {p for p in self.touched_paths if p.endswith(_BINDING_EXTS)}
+        paths.update(owner for p in self.touched_paths if (owner := java_binding_path(p)))
+        return sorted(paths)
 
 
 @dataclass
@@ -779,6 +782,10 @@ async def run_for_commit(
         edge_rows = []
         miss_tombstones = []
         for m, t in zip(resolvable, targets, strict=True):
+            # Leave Java sites for the bounded re-extraction below. Only the parser
+            # can check the imported class and choose the overload.
+            if dependents_enabled and str(m["path"]).endswith(".java"):
+                continue
             edge_rows.append(
                 build_row(
                     "code_edges",

@@ -241,6 +241,8 @@ Authentication, tokens and identity providers.
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
 | `LOOM_LABELS_TOKEN_RUN_WINDOW_S` | `int` | `28800` | live | Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts. |
 | `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
+| `LOOM_WRITE_LABEL_MAX_ITEMS` | `int` | `64` | live | Restricted items a write's label may carry and stay labelled for the target's readers; past it the write is kept for its person or its writer alone. Read at write time only. |
+| `LOOM_KEPT_LABEL_MAX_ITEMS` | `int` | `4096` | live | Restricted items a kept row's label may carry; past it the write is refused (per_item_label_over_limit). Read at write time only. |
 
 ### Timeouts, budgets and caches
 
@@ -473,7 +475,7 @@ Resource limits (rlimits) for each process of a sandboxed repository job (clone,
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_SANDBOX_CPU_SECONDS` | `int` | `7200` |  | CPU seconds one process of a sandboxed repository job may use. |
-| `LOOM_CODE_SANDBOX_MEMORY_MB` | `int` | `16384` |  | Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit. |
+| `LOOM_CODE_SANDBOX_MEMORY_MB` | `int` | `16384` |  | Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit. At least 1024: a tier job's heap is capped at three quarters of it, which stays above code_scip_jvm_heap_mb's floor of 512. |
 | `LOOM_CODE_SANDBOX_MAX_PIDS` | `int` | `2048` |  | Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower). |
 | `LOOM_CODE_SANDBOX_REQUIRED` | `bool` | `False` |  | Set by deployments that ship the sandbox profiles: a repository job refuses to run rather than run unsandboxed, and /v1/health reports the missing sandbox as an error. False: without the sandbox, jobs fall back to plain processes as "Without the sandbox" in code-index-operations.md says. |
 | `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` | `bool` | `False` |  | True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. It also lets that host add a branch of an operator entry whose remote is a path on the server; what such a branch runs there, under either value, is in "Without the sandbox" in code-index-operations.md. Refused at load without code_self_service_platform_admin_only, where a request can carry no principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False: an entry with a network remote needs the sandbox, and so does adding any entry. |
@@ -777,12 +779,12 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow. |
+| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | Recheck callers of changed symbols and importers of changed Java, Python, JavaScript or TypeScript files. A competing Kotlin or Scala file also triggers a Java import check. Each ingest pass drains the overflow. |
 | `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES` | `int` | `200` |  | Dependent files re-extracted per commit; the overflow queues for the drain. |
 | `LOOM_CODE_INGEST_DEPENDENTS_CONCURRENCY` | `int` | `4` |  | Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster. |
 | `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` | `int` | `5000` |  | Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A drain stages at least one path from a cursor even when the queue size is zero. |
 | `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` | `int` | `2000` | live | Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share. |
-| `LOOM_CODE_CLOSURE_REPAIR_ENABLED` | `bool` | `True` |  | Closure repair: a bare function name the commit added with exactly ONE live definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several definitions leave them declined. Capped per commit. |
+| `LOOM_CODE_CLOSURE_REPAIR_ENABLED` | `bool` | `True` |  | Bind unresolved calls at 0.6 when a name the commit adds has one live definition in the repository. With dependent repair on, Java callers go through the parser to check imports and overloads. Capped per commit. |
 | `LOOM_CODE_CLOSURE_REPAIR_MAX_NAMES` | `int` | `500` |  | Added and removed names per commit closure repair considers; the rest are skipped. |
 | `LOOM_CODE_CLOSURE_REPAIR_MAX_SITES` | `int` | `2000` |  | Unresolved call sites closure repair reads per commit for the names it binds. |
 
@@ -1173,8 +1175,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` | `int` | `2` | live | Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. |
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `int` | `1` | live | Of those, builds of one org at once, 1 to 32. |
 | `LOOM_VECTOR_INDEX_PART_BUDGET` | `int` | `2500` | live | Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it. |
-| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`. |
-| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` | `'exact' \| 'codes_first' \| 'hnsw' \| 'ivf'` | `'hnsw'` | live | The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows the documents default, `hnsw`, has its graph's build queued within an hour of passing it, once each of its sources has completed its first full listing and while its graph fits the vector index memory budget. |
+| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` | `'exact' \| 'codes_first' \| 'hnsw' \| 'ivf'` | `'hnsw'` | live | The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no `method` row by it. With `hnsw`, the scan serves a namespace until its graph is ready, whose build is queued past knowledge_vector_index_min_chunks or at once on a set of `default` over another method. No build begins from `ivf`. |
 | `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec) or `hnsw` (`hnsw` once every live process serves it). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. The main fact leg reads codes first unless it is `exact`. |
 | `LOOM_VECTOR_METHOD_DEFAULT_CODE` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of a code branch's chunks and file cards: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. |
 | `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of conversation turns and session summaries: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is. |
@@ -1249,6 +1251,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_CORRECTIONS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole. |
+
+### Citation checks
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_CITATION_LINK_ROWS_READ` | `int` | `2000000` | live | Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`. |
 
 ### Chunking
 
@@ -1499,6 +1507,10 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
 | `LOOM_LIVE_VALUE_INDEX_MAX_VALUES` | `int` | `1000` | live | Distinct values of one admin-selected column that join its table's schema card. A column with more is left out of the index. Zero turns the value index off. |
+| `LOOM_LIVE_PROMOTION_ENABLED` | `bool` | `True` |  | Run the live_promotion worker, which proposes the statement shapes past the live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts already proposed can still be reviewed. |
+| `LOOM_LIVE_PROMOTION_MIN_RUNS` | `int` | `10` | live | Proven-query runs of one statement shape on a live source, within live_promotion_window_days, before Loom proposes the shape as a named operation for a namespace admin to approve. |
+| `LOOM_LIVE_PROMOTION_MIN_PRINCIPALS` | `int` | `3` | live | Distinct people among those runs before the shape is proposed. |
+| `LOOM_LIVE_PROMOTION_WINDOW_DAYS` | `int` | `14` | live | Days of proven queries the live_promotion worker counts. |
 | `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none. |
 
 ## Mcp

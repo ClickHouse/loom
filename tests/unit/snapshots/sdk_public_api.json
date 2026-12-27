@@ -195,6 +195,7 @@
           "charts",
           "citation_retry",
           "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -219,6 +220,7 @@
           "charts",
           "citation_retry",
           "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -3679,7 +3681,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -4646,7 +4653,12 @@
           "stated_dates_only",
           "cursor",
           "include_per_item",
-          "private_to"
+          "private_to",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",
@@ -5795,7 +5807,9 @@
     "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantCompletion",
     "AssistantHistoryUsed",
     "AssistantNotChecked",

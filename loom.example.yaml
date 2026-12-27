@@ -1467,6 +1467,15 @@ settings:
   # (label_too_wide) rather than stored for almost nobody. [live]
   # write_label_max_namespaces: 16
 
+  # Restricted items a write's label may carry and stay labelled for the target's
+  # readers; past it the write is kept for its person or its writer alone. Read at write
+  # time only. [live]
+  # write_label_max_items: 64
+
+  # Restricted items a kept row's label may carry; past it the write is refused
+  # (per_item_label_over_limit). Read at write time only. [live]
+  # kept_label_max_items: 4096
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1894,7 +1903,9 @@ settings:
 
   # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
   # repository job may use, in MiB. Not address space: node reserves far more of that
-  # than it uses. Linux only: macOS refuses to lower the limit. [restart]
+  # than it uses. Linux only: macOS refuses to lower the limit. At least 1024: a tier
+  # job's heap is capped at three quarters of it, which stays above
+  # code_scip_jvm_heap_mb's floor of 512. [restart]
   # code_sandbox_memory_mb: 16384
 
   # Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's
@@ -2727,8 +2738,9 @@ settings:
 
   # --- dependents, closure repair and call guards ---
 
-  # Recompute edges for files that depend on changed symbols or import changed Python,
-  # JavaScript or TypeScript modules. Each ingest pass drains the overflow. [restart]
+  # Recheck callers of changed symbols and importers of changed Java, Python, JavaScript
+  # or TypeScript files. A competing Kotlin or Scala file also triggers a Java import
+  # check. Each ingest pass drains the overflow. [restart]
   # code_ingest_dependents_enabled: true
 
   # Dependent files re-extracted per commit; the overflow queues for the drain.
@@ -2748,9 +2760,9 @@ settings:
   # of the pass time; also what a first index slice's drains share. [live]
   # code_ingest_dependents_drain_per_pass: 2000
 
-  # Closure repair: a bare function name the commit added with exactly ONE live
-  # definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several
-  # definitions leave them declined. Capped per commit. [restart]
+  # Bind unresolved calls at 0.6 when a name the commit adds has one live definition in
+  # the repository. With dependent repair on, Java callers go through the parser to
+  # check imports and overloads. Capped per commit. [restart]
   # code_closure_repair_enabled: true
 
   # Added and removed names per commit closure repair considers; the rest are skipped.
@@ -3992,12 +4004,17 @@ settings:
   # vector_index_part_budget: 2500
 
   # Live chunks from which a graph of a namespace's documents pays off: below it a scan
-  # is as fast, and a dry run of `hnsw` warns `below_min_size`. [live]
+  # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
+  # the documents default, `hnsw`, has its graph's build queued within an hour of
+  # passing it, once each of its sources has completed its first full listing and while
+  # its graph fits the vector index memory budget. [live]
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
   # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
-  # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
+  # `method` row by it. With `hnsw`, the scan serves a namespace until its graph is
+  # ready, whose build is queued past knowledge_vector_index_min_chunks or at once on a
+  # set of `default` over another method. No build begins from `ivf`. [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact`, `codes_first` (exact on a
@@ -4232,6 +4249,13 @@ settings:
   # a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the
   # namespace whole. [live]
   # knowledge_corrections_scan_cap: 20000
+
+  # --- citation checks ---
+
+  # Rows a draft's citation check may read in one namespace to find the documents a bare
+  # link names; past it, a link that is no document's address reads `over_budget`.
+  # [live]
+  # knowledge_citation_link_rows_read: 2000000
 
   # --- chunking ---
 
@@ -5154,6 +5178,22 @@ settings:
   # Distinct values of one admin-selected column that join its table's schema card. A
   # column with more is left out of the index. Zero turns the value index off. [live]
   # live_value_index_max_values: 1000
+
+  # Run the live_promotion worker, which proposes the statement shapes past the
+  # live_promotion_* thresholds as named operations. Off, no shape is proposed; the
+  # drafts already proposed can still be reviewed. [restart]
+  # live_promotion_enabled: true
+
+  # Proven-query runs of one statement shape on a live source, within
+  # live_promotion_window_days, before Loom proposes the shape as a named operation for
+  # a namespace admin to approve. [live]
+  # live_promotion_min_runs: 10
+
+  # Distinct people among those runs before the shape is proposed. [live]
+  # live_promotion_min_principals: 3
+
+  # Days of proven queries the live_promotion worker counts. [live]
+  # live_promotion_window_days: 14
 
   # The operator's settings profile a live ClickHouse registration's user must have
   # enabled, else its checklist refuses it. Empty = none. [restart]

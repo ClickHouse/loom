@@ -165,11 +165,16 @@ async def _row_id(ch: Any, s: dict[str, str], key: str) -> str:
 
 
 async def _supersede(ch: Any, s: dict[str, str], old: str, new: str) -> None:
-    """`new` supersedes `old`, as conflicts.resolve settles a conflict between them."""
+    """`new` supersedes `old`, as conflicts.resolve settles a conflict between them, once
+    the step that lands each decision's conflict verdict after its answer has ended
+    (`set_after_answer`): the settle writes only over the heads it read, so a verdict that
+    lands between its read and its write refuses it."""
     from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import after_write
     from server.memory.app.conflicts_ops import handle_conflicts_resolve
     from server.memory.store import lifecycle
 
+    await after_write.drain()
     ids = {k: await _row_id(ch, s, k) for k in (old, new)}
     peers = {ids[old]: ids[new], ids[new]: ids[old]}
     await lifecycle.write_versions_by_ids(

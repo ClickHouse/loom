@@ -569,6 +569,11 @@ def test_the_journal_files() -> None:
         "458_memory_chunk_vectors.sql",
         "459_decision_versions_gate.sql",
         "460_unspaced_word_split.sql",
+        "461_vector_default_graph_gate.sql",
+        "462_decision_lineage_links_gate.sql",
+        "463_per_item_write_gate.sql",
+        "464_decision_removals_gate.sql",
+        "465_parser_declarations.sql",
     ]
 
 

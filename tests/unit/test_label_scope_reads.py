@@ -569,7 +569,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
             "server.knowledge.store.vector_index:count_past",
+            "server.knowledge.store.vector_index:namespace_sizes",
             "server.knowledge.store.vector_index:namespaces_before",
+            "server.knowledge.store.vector_index:namespaces_past",
             "server.knowledge.store.vector_index:staging_exact_neighbours",
             "server.knowledge.store.vector_index:unlisted_orgs",
             "server.knowledge.store.vector_recentre:_held",
@@ -804,6 +806,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:turns_to_embed",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
+            # the promotion pass's count of a live source's statement shapes
+            "server.live.store.proven:shapes_past",
             "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
@@ -919,6 +923,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:delete_owned_keys",
             "server.knowledge.store.item_links:derivation_records",
+            # the lineage writer's read of the decisions whose lineage links a purge rewrites
+            # (`item_links_read.lineage_holders`)
+            "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
         ),
         _WRITE,

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
+from loom._decision_filters import DecisionOrigin, add_decision_filters
 from loom.ops import (
     Citation,
     EventFlag,
@@ -2022,6 +2023,11 @@ class MemoryClient:
         cursor: str | None = None,
         include_per_item: bool | Literal["own"] | None = None,
         private_to: str | None = None,
+        owner: str | None = None,
+        decision_maker: str | None = None,
+        origin: DecisionOrigin | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> MemoryListOutput:
         """List memory entries under this identity tuple.
 
@@ -2065,6 +2071,15 @@ class MemoryClient:
         you have any. An agent on `private_namespace` lists them all with
         `private_to=<the team's namespace>`.
 
+        The decision filters list decisions only: `owner` and
+        `decision_maker` keep a person's decisions, the person named by a
+        person address (`entity:<kind>/<key>`) or an email, never a name;
+        `origin` keeps decisions of one origin (`meeting`, `chat`, `email`,
+        `issue`, `document` or `recorded`); `since` and `until`
+        (timezone-aware) bound when a decision was said. Sent with no
+        `memory_type`, a filter narrows the list to `decision` and the
+        answer says so in `applied`.
+
         Returns a dict with `entries` (list of metadata records, no values
         — call `get` for values) and `truncated` (bool, true if more exist
         beyond `limit`); `offset` skips that many rows, so a caller pages
@@ -2098,6 +2113,14 @@ class MemoryClient:
             payload["private_to"] = private_to
         if include_per_item is not None:
             payload["include_per_item"] = include_per_item
+        add_decision_filters(
+            payload,
+            owner=owner,
+            decision_maker=decision_maker,
+            origin=origin,
+            since=since,
+            until=until,
+        )
         return cast(
             "MemoryListOutput", await self._agent.transport.post("/v1/memory.list", payload)
         )

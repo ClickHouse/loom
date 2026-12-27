@@ -1462,12 +1462,15 @@ async def _load_item_sets(
         log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
         return {}
     memo.loaded += charge
-    # A set that loads short lost an item to an erasure of its mirror; one holding the
-    # retired marker lost one to a whole purge of its document, and is never read again.
-    return {
-        i: loaded[i] if len(loaded[i]) == count else (*loaded[i], label_scope.RETIRED_ITEM)
-        for i, count in taken.items()
-    }
+    return {i: as_counted(loaded[i], count) for i, count in taken.items()}
+
+
+def as_counted(items: tuple[ItemRef, ...], count: int) -> tuple[ItemRef, ...]:
+    """An item set's items as its label set counts them (`item_count`): a set that loads
+    short lost an item to an erasure of its mirror, and carries the retired marker too, so
+    no list admits it; one holding the marker already lost one to a whole purge of its
+    document. Neither is read again."""
+    return items if len(items) == count else (*items, label_scope.RETIRED_ITEM)
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -1505,11 +1508,16 @@ async def _read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]
     ]
 
 
-async def items_admitted(org: str, items: Iterable[ItemRef]) -> frozenset[ItemRef]:
+async def items_admitted(
+    org: str, items: Iterable[ItemRef], *, read: bool = True
+) -> frozenset[ItemRef]:
     """The items of `items` whose current list admits the current request. The check the
     knowledge plane installs (`label_scope.install_item_check`) runs once for the items
     the request has not checked yet, and its answer holds for the rest of the request. No
-    installed check, a check that could not verify and one that fails admit none."""
+    installed check, a check that could not verify and one that fails admit none. A
+    write's check of the items it draws on (`read` false) serves nothing: it counts no
+    per-item check, marks no answer unverified, and keeps no answer it could not verify,
+    so a read of those items later in the request checks them again."""
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
@@ -1524,13 +1532,15 @@ async def items_admitted(org: str, items: Iterable[ItemRef]) -> frozenset[ItemRe
                     found = await check(org, new)
             except Exception as e:  # noqa: BLE001 — an item no check verified is read by no one
                 log.warning("item check of org %s failed: %s", log_value(org), error_summary(e))
+        if found is None and not read:
+            return frozenset(i for i in wanted if known.get(i))
         admitted = found if found is not None else frozenset()
         known.update((i, i in admitted) for i in new)
         if found is None:
             # A row hidden because its items could not be checked is the server's answer.
             note_answered_unverified()
             metrics.count_label_per_item_checks("unverified", len(new))
-        else:
+        elif read:
             metrics.count_label_per_item_checks("admitted", sum(i in admitted for i in new))
             metrics.count_label_per_item_checks("refused", sum(i not in admitted for i in new))
     return frozenset(i for i in wanted if known.get(i))
@@ -1571,10 +1581,11 @@ async def _admission(
     show, not a namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
     namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
-    person), the context also says whom the request reads as, its bot and its audience
-    (`_person_context`). Beside it, whether the gate could not verify one of `names`, in
-    this call or earlier in the request."""
-    from server.auth import authz
+    person), the context also says whom the request reads as, its bot, its audience
+    (`_person_context`) and its writer identity (`reader_identity.writer_identity`).
+    Beside it, whether the gate could not verify one of `names`, in this call or earlier
+    in the request."""
+    from server.auth import authz, reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
     from server.core.background import bounded_gather
@@ -1604,6 +1615,7 @@ async def _admission(
         reader=reader,
         bot=bot,
         audience=audience,
+        writer=reader_identity.writer_identity(auth, bot_family=bot) if needs_persons else "",
     )
     return admit, any(known[(org, n, bound)] is None for n in names)
 
