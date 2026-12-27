@@ -413,13 +413,14 @@ async def test_an_entry_is_matched_by_the_spellings_that_name_the_user_alone(
     assert await saga_steps.naming_spellings("acme", "lee@example.com", _USER_SPELLINGS) == named
 
 
-@pytest.mark.parametrize("holder", ["pat", "sam"])
+@pytest.mark.parametrize("holder", ["pat", "sam", "ray"])
 async def test_an_address_another_person_proved_as_an_alias_names_that_person(
     directory: RecordingCH, monkeypatch: pytest.MonkeyPatch, holder: str
 ) -> None:
     """Fails when the entry list of a user erasure holds an email the user's account
     stores unverified that another person holds as a verified alias, whatever the state
-    of that person's account: the address names the person who proved it."""
+    of that person's account and with no account under their handle: the address names
+    the person who proved it."""
     proved = (holder, "lee@typed.example.com", alias_rows.VERIFIED)
     monkeypatch.setitem(globals(), "_ALIASES", [*_ALIASES, proved])
     assert await saga_steps.naming_spellings("acme", "lee", _USER_SPELLINGS) == [
@@ -427,6 +428,9 @@ async def test_an_address_another_person_proved_as_an_alias_names_that_person(
         "lee@example.com",
         "lee@old.example.com",
     ]
+    # No account of that person is read: the last read judges the user's own aliases.
+    judged = ["lee", "lee@held.example.com", "lee@old.example.com"]
+    assert directory.calls[-1].params["names"] == judged
 
 
 @pytest.mark.parametrize("user_id", ["sam", "sam@example.com"])
@@ -452,8 +456,9 @@ async def test_the_entry_list_holds_the_alias_of_a_deactivated_account(
 
 async def test_a_user_id_two_accounts_hold_names_no_account(directory: RecordingCH) -> None:
     """Fails when the entry list of an erasure named by an address two accounts hold has
-    more than that address: the handle of either account, or an alias of either."""
-    spellings = ["lee", "pat", "team@example.com"]
+    more than that address: the handle of either account, an alias of either, or an email
+    one of them stores unverified."""
+    spellings = ["lee", "lee@typed.example.com", "pat", "team@example.com"]
     assert await saga_steps.naming_spellings("acme", "team@example.com", spellings) == [
         "team@example.com"
     ]

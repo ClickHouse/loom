@@ -310,9 +310,9 @@ async def verified_pairs(
 ) -> list[tuple[str, str]]:
     """The (person, address) pairs of the `verified` alias rows of `org` whose person is one
     of `persons` or whose address is one of `addresses` (both lower-cased), whoever the
-    person is: a person's own aliases, and the alias another person proved at an address,
-    for `admitted` to judge. One statement on the head of the memory authority, on `ch`
-    under ClickHouse-only, read past every committed write (`_stored`), none for no
+    person is: a person's own aliases, for `admitted` to judge, and the alias another
+    person proved at an address. One statement on the head of the memory authority, on
+    `ch` under ClickHouse-only, read past every committed write (`_stored`), none for no
     person and no address; raises when it cannot be read."""
     if not persons and not addresses:
         return []

@@ -23068,17 +23068,17 @@ in ClickHouse as before.
      under `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is
      a spelling that names the user and nobody else (the user's id, the login handle of
      their account, active or deactivated, an address the directory ties to them that no
-     other account holds and no other person proved as an alias, or an address they hold
-     as a verified alias that no other account holds), alone or after `user:`, in any
-     letter case. On a row it selects by an entry alone, N writes `<erased>` over each
-     such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`, the
-     `memory_key` and every other entry. N-1's step selects by the three columns. Each
-     build's step runs its own statement and both builds read a rewritten entry as any
-     other value: nothing is gated. Where N's form is wanted for an erasure, request it
-     once every replica runs N. A rollback needs no step and rewrites nothing back.
-     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
-     `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
-     this rule.
+     other account holds and no other person proved as an alias, or, while their account
+     holds a verified email, an address they hold as a verified alias that no other
+     account holds), alone or after `user:`, in any letter case. On a row it selects by
+     an entry alone, N writes `<erased>` over each such entry and over `_sha256`, and
+     keeps the caller's `user_id` and `subject`, the `memory_key` and every other entry.
+     N-1's step selects by the three columns. Each build's step runs its own statement
+     and both builds read a rewritten entry as any other value: nothing is gated. Where
+     N's form is wanted for an erasure, request it once every replica runs N. A rollback
+     needs no step and rewrites nothing back. `tests/unit/test_ledger_scrub_args.py`,
+     `tests/unit/test_alias_erasure.py` and `tests/integration/test_erasure.py` check N;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

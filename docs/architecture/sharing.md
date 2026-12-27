@@ -1070,18 +1070,19 @@ them (a read records a person audience by login handle), and keeps its caller's
 identity. A call of another caller whose `subject` or `read_user_id` entry names the user
 and nobody else (by their id, the login handle of their account, active or deactivated, an
 address the directory ties to them that no other account holds and no other person proved
-as an alias, or a verified alias of theirs that no other account holds) has that entry and
-the digest of its arguments scrubbed, and keeps its caller's identity and every other
-entry. The user's newest-call row is deleted. Deleting a SCIM group revokes the grants
-that named it, so a group made later under the same id starts with none. Collections that
-hold other writers' documents stay: Loom deletes only what its writer asked to delete.
-`collection.delete` purges what its collection held (a namespace erasure that takes the
-rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
-returns the chunks and the conversation rows (transcript turns, saved messages and
-threads) that user owns in the collections its caller may read, and in the user's own
-personal collection. An org admin may erase a collection's rows without reading them; a
-platform admin sees every collection. Each section's read leaves out what the caller may
-not see before its limit, so a hidden row never takes a visible row's place on the page.
+as an alias, or, while their account holds a verified email, a verified alias of theirs
+that no other account holds) has that entry and the digest of its arguments scrubbed, and
+keeps its caller's identity and every other entry. The user's newest-call row is deleted.
+Deleting a SCIM group revokes the grants that named it, so a group made later under the
+same id starts with none. Collections that hold other writers' documents stay: Loom
+deletes only what its writer asked to delete. `collection.delete` purges what its
+collection held (a namespace erasure that takes the rows off disk) before the collection
+leaves the tree. A user-scope `erasure.export` returns the chunks and the conversation
+rows (transcript turns, saved messages and threads) that user owns in the collections its
+caller may read, and in the user's own personal collection. An org admin may erase a
+collection's rows without reading them; a platform admin sees every collection. Each
+section's read leaves out what the caller may not see before its limit, so a hidden row
+never takes a visible row's place on the page.
 
 ## Namespace guides
 
