@@ -4,7 +4,6 @@
 # about; `python -m tests.inventory.ledger --prune-gaps` deletes it. Keep sorted.
 
 [gaps]
-"cli:entity-export" = { owner = "platform", reason = "No test invokes this command." }
 "cli:export-actions" = { owner = "platform", reason = "No test invokes this command." }
 "cli:tracker-probe" = { owner = "platform", reason = "No test invokes this command." }
 "sdk-py:TokenClaims" = { owner = "platform", reason = "No test uses this export." }
