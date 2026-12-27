@@ -3363,9 +3363,10 @@ _LOCATED_HOPS = (
     "which a call sends back to name a node (`LOCATED_UNFENCED`)"
 )
 _LOCATED_NOTES = (
-    "the notes of failed runs: the fence wraps each `note` and leaves the ids of the "
-    "transition the run ended on, the agent that reported it and the time the server "
-    "stamped on it (`LOCATED_UNFENCED`)"
+    "the notes of failed runs: the fence wraps each `note`, the agent that reported it "
+    "and the step its run came from (`src`), which the run's recorder wrote, and leaves "
+    "the id of the node the run ended on and the time the server stamped on it "
+    "(`LOCATED_UNFENCED`)"
 )
 # Each content field of an item a walked op serves (`_walked_verdicts`) that names its
 # class (`source_class`), or of a record nested in one, that the fence leaves as it is, by
@@ -4414,10 +4415,9 @@ _SENT_AS_AT = "which a call sends back as `at` to say where the agent is"
 LOCATED_UNFENCED: dict[str, str] = {
     "id": f"a node's id, {_SENT_AS_AT} and in `procedure.record_run`'s `path`",
     "tool": f"a node's tool name, {_SENT_AS_AT}",
-    "src": "the id of the node a transition leaves, a node's id as `id` is",
-    "dst": f"the id of the node a transition leads to, {_SENT_AS_AT}",
+    "src": "the id of the node a transition ahead leaves, a node's id as `id` is",
+    "dst": f"the id of the node a transition or a failed run leads to, {_SENT_AS_AT}",
     "dst_tool": f"the next node's tool name, {_SENT_AS_AT}",
-    "agent": "the agent that reported the failed run, left as a row's `agent` is on every read",
     "ts": "the time the server stamped on the failed run",
 }
 
@@ -4444,10 +4444,15 @@ async def _located_strings(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[st
     return served | {"failure_notes": [k for k, held in note.items() if isinstance(held, str)]}
 
 
-def _located_unfenced(served: dict[str, list[str]]) -> set[str]:
-    """The fields of `served` (`_located_strings`) the fence leaves on a copied answer."""
+def _located_unfenced(served: dict[str, list[str]]) -> set[tuple[str, str]]:
+    """The fields of `served` (`_located_strings`) the fence leaves on a copied answer,
+    each with the key that holds its object: a transition's `src` is left and a failed
+    run's is not."""
     return {
-        name for under, names in served.items() for name in names if not _fenced_path([name], under)
+        (under, name)
+        for under, names in served.items()
+        for name in names
+        if not _fenced_path([name], under)
     }
 
 
@@ -4461,13 +4466,18 @@ async def test_every_string_a_located_procedure_serves_is_fenced_or_named(
     now or gone, or when one of the three objects holds no field the fence wraps."""
     served = await _located_strings(monkeypatch)
     left = _located_unfenced(served)
-    assert sorted(left - LOCATED_UNFENCED.keys()) == []
-    assert sorted(LOCATED_UNFENCED.keys() - left) == []
+    left_names = {name for _, name in left}
+    assert sorted(left_names - LOCATED_UNFENCED.keys()) == []
+    assert sorted(LOCATED_UNFENCED.keys() - left_names) == []
     assert all(LOCATED_UNFENCED.values())
-    assert {under: sorted(set(names) - left) for under, names in served.items()} == {
+    fenced = {
+        under: sorted(name for name in names if (under, name) not in left)
+        for under, names in served.items()
+    }
+    assert fenced == {
         "active": ["text"],
         "hops": ["condition", "dst_text", "guidance", "pitfalls"],
-        "failure_notes": ["note"],
+        "failure_notes": ["agent", "note", "src"],
     }
 
 
@@ -4480,7 +4490,7 @@ async def test_the_guard_finds_a_located_transition_s_text_unfenced(
     served = await _located_strings(monkeypatch)
     under = {k: v for k, v in prompt_fence.UNTRUSTED_FIELDS_UNDER.items() if k != "hops"}
     monkeypatch.setattr(prompt_fence, "UNTRUSTED_FIELDS_UNDER", under)
-    assert _located_unfenced(served) - LOCATED_UNFENCED.keys() == {
+    assert {name for _, name in _located_unfenced(served)} - LOCATED_UNFENCED.keys() == {
         "dst_text",
         "condition",
         "guidance",

@@ -277,11 +277,11 @@ async def assert_set(
 async def after_rewrite(
     org: str, namespace: str, memory_key: str, writer: tuple[str, str, str]
 ) -> None:
-    """Send the set of the decision `memory_key` of `namespace` once decision.outcome or a
-    reviewer's correction wrote it a new version under `writer` (agent, user_id,
-    session_id), so the version's `supersedes` link is not left to the decision's next
-    lineage event (`assert_set`); nothing for a writer other than the extractor. A set not
-    sent is logged and left to that event: the version stands."""
+    """Send the set of the decision `memory_key` of `namespace` once decision.outcome, or a
+    reviewer's correction or accept of a proposed revision, wrote it a new version under
+    `writer` (agent, user_id, session_id), so the version's `supersedes` link is not left
+    to the decision's next lineage event (`assert_set`); nothing for a writer other than
+    the extractor. A set not sent is logged and left to that event: the version stands."""
     if writer != EXTRACTOR_WRITER:
         return
     try:

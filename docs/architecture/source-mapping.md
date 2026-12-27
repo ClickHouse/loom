@@ -1082,16 +1082,17 @@ removed during the call changes one of them, and the reader logs
 `table snapshot changed during its listing` with the three numbers. A count that fails
 with `timeout` or `upstream_unavailable`, or answers with no number, says nothing either
 way: the page is not `complete`, the reader logs `table row count unread` with the code,
-and a first page that named no count is followed by no end count. A row added above
-the walk's first row and another removed below its cursor change none, and the call then
+and a first page that named no count is followed by no end count. A row added above the
+walk's first row and another removed below its cursor change none, and the call then
 named the table as it ended. A row named twice because an edit moved it after the walk
 passed it, and two rows of one key and one time, named once and counted twice, leave the
 numbers unequal, so such a call is never complete: it fails closed, and retires nothing
 by absence. A row an edit moved past the walk's cursor is named by neither leg; when
-another row named twice balances it, `still_held` keeps its copy. A `column` profile
-reads no count. The reader's `absence_retires` is true for `snapshot` and false for
-`column`, and the engine reports no copy absent for a reader whose absence retires
-nothing ([the engine's turn](#the-engines-turn)).
+other changes balance the numbers again, such as another row named twice, or a row added
+above the walk's first row with one the walk named removed, `still_held` keeps its copy.
+A `column` profile reads no count. The reader's `absence_retires` is true for `snapshot`
+and false for `column`, and the engine reports no copy absent for a reader whose absence
+retires nothing ([the engine's turn](#the-engines-turn)).
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
 reads the deleted and private marks again: no row, a row that is marked and a row whose
@@ -1250,11 +1251,14 @@ A turn, in order:
    (500), or 30 seconds before the claim ends, also when that time cuts a reader's
    request after a commit of the turn landed. A turn whose claim answer lists
    `put_batch` stops listing and fetching sooner, by the 180 seconds a batch may take to
-   answer (`BATCH_TIMEOUT_S`) or by half its reading time when that is less, so the
-   batch its deadline cuts, and the one a reader failure sends, are answered before the
-   last commit's 30 seconds when the call is answered at its first try. An entry's wait
-   that would end after the turn stops reading ends the turn as a rate limit does; a
-   client wait, a resend or a split can still outlast the claim. The turn then ends
+   answer (`BATCH_TIMEOUT_S`) or by half its reading time when that is less: the time
+   the batch its deadline cuts, and the one a reader failure sends, have to answer before
+   the last commit's 30 seconds. A claim of 390 seconds or more
+   (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 by default) keeps the whole 180
+   seconds, so a call answered at its first try lands before them; a shorter one keeps
+   half its reading time, which a slower answer can outlast. An entry's wait that would
+   end after the turn stops reading ends the turn as a rate limit does; a client wait, a
+   resend or a split can still outlast the claim. The turn then ends
    `lost`, and the next turn finds in `stored` what was written. When the uploads reach
    the bound while a batch holds some of them, the batch is sent and the bound read
    again, so a mirrored refresh spends none of it, as by `put`. The page that
@@ -1459,6 +1463,10 @@ time and not by its upload count. A namespace turn skips a copy at the listed re
 whatever its list's age, and so does a turn of a reader whose listed revision names when
 the list was read (`RevisionCarriesAccess`, a `per_document` table): a list read again
 upstream is a new revision, so a copy at the listed one holds the newest list there is.
+A document such a reader lists at a new revision of the content its copy holds, which
+its `content_revision` names, is sent for its list alone, and on a mirrored turn spends
+none of `documents_per_turn` either. A revision that is empty names no content, so a copy
+written again at one counts as an upload.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
