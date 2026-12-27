@@ -165,9 +165,13 @@ def _request(query: str) -> tuple[_Route, str] | None:
     if not parts or _OMIT.intersection(re.findall("[a-z]+", query.lower())):
         return None
     anchors = _ordered_anchors(query)
-    if len(anchors) != 1 or not anchors[0].isidentifier() or query.count(anchors[0]) != 1:
+    if len(anchors) != 1 or not anchors[0].isidentifier():
         return None
     name, key = anchors[0], anchors[0].lower()
+    # The roles below use lowercase. A second spelling in a data slot
+    # would let the exact identifier supply the wrong role.
+    if query.lower().count(key) != 1:
+        return None
     clauses = [
         clause
         for sentence in parts

@@ -579,6 +579,12 @@ def test_the_preserved_value_and_choice_must_belong_to_the_same_consumer(old, ne
 
 
 def test_a_setting_name_as_data_or_an_unrelated_selector_cannot_supply_a_role():
+    _pick(
+        _PRESERVE.replace("UseEscapedName", "useescapedname").replace(
+            "escaped space", "escaped UseEscapedName"
+        )
+    )
+    _pick(_PRESERVE.replace("escaped space", "escaped useescapedname"))
     _pick(_ASK.split("? ")[1] + " A name can contain an escaped UseEscapedName.")
     _pick(
         _FLOW.replace("UseEscapedName", "useescapedname")
