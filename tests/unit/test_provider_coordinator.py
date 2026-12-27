@@ -83,7 +83,7 @@ async def test_not_every_participant_drained_means_no_effects(setup, monkeypatch
 
 @pytest.mark.asyncio
 async def test_no_drain_and_no_step_while_an_older_build_serves(setup, monkeypatch):
-    """A build before the migration from which document vectors are stored in their copy
+    """A build before the migration that lets a write store document vectors in their copy
     alone publishes that copy empty: while one serves, this process acknowledges no change
     and runs no step, so an older coordinator's barrier, which waits for it, never passes."""
     _, _, writes, step, _ = setup

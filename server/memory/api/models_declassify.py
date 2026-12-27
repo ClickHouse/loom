@@ -280,7 +280,11 @@ class LabelledRow(BaseModel):
     )
     target: str = Field(..., description="The target the row belongs to.")
     title: Annotated[str | None, CONTENT] = Field(
-        default=None, description="The row's title; null unless you read every label namespace."
+        default=None,
+        description=(
+            "The row's title; null unless your label scope of its target admits the row, its "
+            "removals included, and, for a document, a read serves its address."
+        ),
     )
     label_namespaces: list[str] = Field(
         default_factory=list, description="The label namespaces you read."

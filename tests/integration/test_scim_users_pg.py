@@ -13,8 +13,10 @@ verified address, and only on a token issued after the newest link of the person
 accounts in the token's org, read from the registry's and the links' heads;
 `_held_by_another_inactive` answers from the registry's, the links' and the users' heads,
 escaping the registry's emails in SQL as `pg.escape_text` does; the export carries a person
-deactivated after the upgrade; the cell token's deactivation still reaches every org; and
-the reads use their indexes (`server/auth/pg_scim.py`). Every server statement here runs
+deactivated after the upgrade; the cell token's deactivation still reaches every org; the
+people who left are the cell's and the org's deactivated and deleted users with an email,
+the most recently changed first; and the reads use their indexes
+(`server/auth/pg_scim.py`). Every server statement here runs
 under the Postgres authority: the run's moved-table check counts any on a copied ClickHouse
 table but the copy step's own."""
 
@@ -624,6 +626,33 @@ async def test_another_inactive_user_holds_the_subject_its_email_reaches(
     assert not await scim._held_by_another_inactive(other, f"nobody-{u}")
 
 
+async def test_the_people_who_left_are_the_cell_and_org_users_deactivated_or_deleted(
+    admin: Any,
+) -> None:
+    """Fails when the read keeps an active user, one of another org or one with no email,
+    leaves out a deleted one or the cell's, or orders the most recently changed anywhere
+    but first (`scim.inactive`, `pg_scim.inactive`)."""
+    u = uuid.uuid4().hex[:8]
+    org, other = unique_org("scim-left"), unique_org("scim-stay")
+    left: list[tuple[str, datetime]] = []
+    for email, owner, state in (
+        (f"cell-{u}@example.com", "", {"active": 0}),
+        (f"own-{u}@example.com", org, {"active": 0}),
+        (f"gone-{u}@example.com", org, {"active": 0, "deleted": 1}),
+    ):
+        _, changed = await pg_scim.upsert(_row(email, org=owner, **state))
+        left.append((email, changed))
+    for email, owner, state in (
+        (f"here-{u}@example.com", "", {}),
+        (f"own-here-{u}@example.com", org, {}),
+        (f"other-{u}@example.com", other, {"active": 0}),
+    ):
+        await pg_scim.upsert(_row(email, org=owner, **state))
+    await pg_scim.upsert({**_row(f"blank-{u}@example.com", org=org, active=0), "email": ""})
+    assert await scim.inactive(org, 10) == left[::-1]
+    assert await scim.inactive(org, 1) == left[-1:]
+
+
 async def test_the_sql_escape_of_a_registry_email_is_pg_escape_text(admin: Any) -> None:
     """`inactive_reaching` escapes the registry's emails in SQL to match the users' escaped
     ones: on text Postgres stores as it is, `escaped_sql` gives `pg.escape_text`."""
@@ -700,6 +729,7 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "inactive": await _statements(lambda: pg_scim.inactive_reaching("id-1", "u300")),
         "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"], org="")),
         "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"], org="")),
+        "people who left": await _statements(lambda: pg_scim.inactive("", 10)),
     }
     wanted = {
         "find": ["scim_users_user_name_folded"],
@@ -708,6 +738,7 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "inactive": ["scim_users_inactive"],
         "deleted subjects": ["scim_users_subjects"],
         "by id": ["scim_users_pkey"],
+        "people who left": ["scim_users_inactive"],
     }
     for read, statements in reads.items():
         for (sql, args), index in zip(statements, wanted[read], strict=True):

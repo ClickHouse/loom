@@ -27,6 +27,13 @@ ON CONFLICT (org, namespace, label_set_id)
 DO UPDATE SET removed = false WHERE loom.label_sets.removed
 RETURNING 1
 """
+_ITEMS_CARRIED: Final = """
+SELECT s.namespace, s.label_set_id, s.item_set_id, s.item_count
+FROM loom.label_sets AS s
+JOIN unnest($2::text[], $3::bigint[]) AS k(namespace, label_set_id)
+  ON s.namespace = k.namespace AND s.label_set_id = k.label_set_id
+WHERE s.org = $1 AND NOT s.removed
+"""
 _CARRYING: Final = """
 SELECT namespace, label_set_id, item_set_id
 FROM loom.label_sets
@@ -72,6 +79,26 @@ async def insert_set(
         item_count,
     )
     return bool(stored)
+
+
+async def items_carried(
+    org: str, keys: Iterable[tuple[str, int]]
+) -> dict[tuple[str, int], tuple[int, int]]:
+    """`label_sets.items_carried` under the Postgres authority: one primary-key statement,
+    each id unsigned again."""
+    wanted = sorted(set(keys))
+    if not wanted:
+        return {}
+    rows = await pg.fetch_rows(
+        _ITEMS_CARRIED, org, [s for s, _ in wanted], [pg_int64(i) for _, i in wanted]
+    )
+    return {
+        (str(r["namespace"]), u64(int(r["label_set_id"]))): (
+            u64(int(r["item_set_id"])),
+            int(r["item_count"]),
+        )
+        for r in rows
+    }
 
 
 async def carrying(org: str, item_set_ids: Iterable[int]) -> list[tuple[str, int, int]]:

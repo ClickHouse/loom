@@ -992,7 +992,10 @@ def _span_of(rng) -> tuple[int, int]:
     if not rng:
         return (0, 0)
     start = int(rng[0]) + 1
-    end = int(rng[2]) + 1 if len(rng) >= 4 else start
+    end = start
+    if len(rng) >= 4:
+        # A half-open range ending at column zero excludes its final line.
+        end = int(rng[2]) + (0 if int(rng[3]) == 0 else 1)
     return (start, max(start, end))
 
 

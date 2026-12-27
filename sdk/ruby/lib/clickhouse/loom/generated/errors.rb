@@ -145,6 +145,11 @@ module ClickHouse
       CODE = "BAD_FIELD_VALUE"
     end
 
+    # `BAD_FORGE`: Server code
+    class BadForge < Error
+      CODE = "BAD_FORGE"
+    end
+
     # `BAD_INPUT`: Server code
     class BadInput < Error
       CODE = "BAD_INPUT"
@@ -308,6 +313,16 @@ module ClickHouse
     # `CLIENT_DISCONNECTED`: Server code
     class ClientDisconnected < Error
       CODE = "CLIENT_DISCONNECTED"
+    end
+
+    # `CLIENT_ID_URL_TAKEN`: HTTP 409. 409 — another active bot of the org registers the public client's client ID URL: the message names that bot, and nothing was saved.
+    class ClientIdUrlTaken < Error
+      CODE = "CLIENT_ID_URL_TAKEN"
+    end
+
+    # `CLIENT_METADATA_REFUSED`: HTTP 422. 422 — a public client's metadata document was refused, and a registration saves nothing: `reason` names why and the message how to fix it.
+    class ClientMetadataRefused < Error
+      CODE = "CLIENT_METADATA_REFUSED"
     end
 
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
@@ -1140,7 +1155,7 @@ module ClickHouse
       CODE = "PUSH_UNVERIFIED"
     end
 
-    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
+    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
     end
@@ -1183,6 +1198,11 @@ module ClickHouse
     # `REMOTE_REFUSED`: Server code
     class RemoteRefused < Error
       CODE = "REMOTE_REFUSED"
+    end
+
+    # `REMOVE_AND_ADD`: Server code
+    class RemoveAndAdd < Error
+      CODE = "REMOVE_AND_ADD"
     end
 
     # `REPO_EXISTS`: Server code
@@ -1233,6 +1253,11 @@ module ClickHouse
     # `RESTRICTED_NOT_OPEN`: Server code
     class RestrictedNotOpen < Error
       CODE = "RESTRICTED_NOT_OPEN"
+    end
+
+    # `RESTRICTED_NOT_ORG_READABLE`: Server code
+    class RestrictedNotOrgReadable < Error
+      CODE = "RESTRICTED_NOT_ORG_READABLE"
     end
 
     # `RETENTION_APPLIES`: HTTP 422. 422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a namespace that removes memories by age (its own `retention_days`, its org's default or `retention_memory_days`)…
@@ -1600,12 +1625,17 @@ module ClickHouse
       CODE = "TOO_MANY_TOKENS"
     end
 
+    # `TRUNK_EXISTS`: Server code
+    class TrunkExists < Error
+      CODE = "TRUNK_EXISTS"
+    end
+
     # `UNKNOWN_ARGUMENT`: Server code
     class UnknownArgument < Error
       CODE = "UNKNOWN_ARGUMENT"
     end
 
-    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status` named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
     class UnknownBranch < Error
       CODE = "UNKNOWN_BRANCH"
     end
@@ -1700,6 +1730,7 @@ module ClickHouse
       "BAD_ENUM_FIELD" => BadEnumField,
       "BAD_FIELD_NAME" => BadFieldName,
       "BAD_FIELD_VALUE" => BadFieldValue,
+      "BAD_FORGE" => BadForge,
       "BAD_INPUT" => BadInput,
       "BAD_JOIN_POLICY" => BadJoinPolicy,
       "BAD_KIND" => BadKind,
@@ -1733,6 +1764,8 @@ module ClickHouse
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
       "CLIENT_DISCONNECTED" => ClientDisconnected,
+      "CLIENT_ID_URL_TAKEN" => ClientIdUrlTaken,
+      "CLIENT_METADATA_REFUSED" => ClientMetadataRefused,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1908,6 +1941,7 @@ module ClickHouse
       "READS_LLM_FREE" => ReadsLlmFree,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,
       "REMOTE_REFUSED" => RemoteRefused,
+      "REMOVE_AND_ADD" => RemoveAndAdd,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
       "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
@@ -1918,6 +1952,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RESTRICTED_NOT_ORG_READABLE" => RestrictedNotOrgReadable,
       "RETENTION_APPLIES" => RetentionApplies,
       "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
@@ -1991,6 +2026,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "TOO_MANY_TOKENS" => TooManyTokens,
+      "TRUNK_EXISTS" => TrunkExists,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
       "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
@@ -2016,6 +2052,7 @@ module ClickHouse
       "derivation_unknown" => "LabelRefused",
       "derived_from_mirror" => "LabelRefused",
       "label_too_wide" => "LabelRefused",
+      "per_item_label_over_limit" => "LabelRefused",
     }.freeze
   end
 end

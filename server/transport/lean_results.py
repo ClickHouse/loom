@@ -33,7 +33,7 @@ from pydantic import BaseModel
 from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_search import CodeSearchOutput
 from server.core import request_work
-from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
+from server.core.ifc import DEFAULT_LABEL
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.nesting import MAX_NESTING, nests_past
@@ -44,6 +44,7 @@ from server.knowledge.domain import mark_notes
 from server.memory.api.models_loom_search import TRACKER_ITEM_LISTS, DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
+from server.memory.domain.provenance import names_copied
 from server.memory.domain.review_state import Confirmation
 from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
@@ -481,6 +482,12 @@ def mcp_op_result(
         drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
         out = lean_pack(out)
+    if op_name == "memory.get" and isinstance(out, dict) and out.get("found") is False:
+        from server.transport.mcp_tools import recall_connection
+
+        # End the case lookup at its supplied scope, even when another user holds the key.
+        if recall_connection(toolset) and "next" in out:
+            out = {k: v for k, v in out.items() if k != "next"}
     if op_name == "memory.for_file" and isinstance(out, dict):
         out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
@@ -620,11 +627,12 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
-# The values of those a hit keeps: the class `fence_structured` fences a copied hit by, and
+# Whether a hit keeps its value of one of those: the class `fence_structured` fences a
+# copied hit by, one this build does not know included (`provenance.names_copied`), and
 # the status of a replaced fact, which stands when its successor could not be read.
-SEARCH_HIT_SAID: Mapping[str, frozenset[str]] = {
-    "source_class": UNTRUSTED_CLASSES,
-    "status": frozenset({"superseded"}),
+SEARCH_HIT_SAID: Mapping[str, Callable[[Any], bool]] = {
+    "source_class": names_copied,
+    "status": lambda status: status == "superseded",
 }
 # What a memory hit of a search at another time keeps beside the rest: the version
 # served, when it was recorded, what happened to the key since, how its similarity was
@@ -1046,7 +1054,8 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            if h.get(k) not in SEARCH_HIT_SAID.get(k, ()):
+            said = SEARCH_HIT_SAID.get(k)
+            if said is None or not said(h.get(k)):
                 h.pop(k, None)
         if not explain:
             lean_decision(h)

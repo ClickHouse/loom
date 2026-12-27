@@ -104,7 +104,10 @@ async def test_the_sql_terms_leave_out_a_shadow() -> None:
 
 @pytest.mark.parametrize("auth", [None, _platform_admin()])
 async def test_the_gate_admits_no_token_to_a_shadow(auth: AuthInfo | None) -> None:
-    with pytest.raises(PermissionError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        PermissionError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         await authz.check_authorized(auth, Role.VIEWER, org="o", namespace=SHADOW)
 
 

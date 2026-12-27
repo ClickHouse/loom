@@ -1,9 +1,9 @@
-import { type MouseEvent, useId } from "react";
+import { Fragment, type MouseEvent, useId } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Popover } from "@clickhouse/click-ui/Popover";
-import type { AnswerScope, Citation, Support } from "../../api/assistantChat";
+import type { AnswerScope, Citation, DecisionHistory, Support } from "../../api/assistantChat";
 import type { ReadCoverage } from "../../api/knowledge";
 import { IconButton } from "../../components/IconButton";
 import { CoverageNote } from "../../components/ui/CoverageNote";
@@ -106,8 +106,10 @@ export function supportLabel(support: Support, citations: Citation[], unknownNam
  * and an abstention lists what it searched and each leg it did not (lib/abstention.ts). A
  * document found in Loom links to its page at its source, else to itself in the Library,
  * with its month and year; a memory found opens in the drawer, a docs page on the docs
- * site; a citation not found says why. Under them, the server's sentence for what the
- * answer's reads left out, when they were not complete.
+ * site; a citation not found says why. A decision reads as the server's line for it,
+ * linking to its quote at its source, else opening in the drawer, and the change history
+ * of each decision the answer cites two or more versions of follows the rows. Under them,
+ * the server's sentence for what the answer's reads left out, when they were not complete.
  */
 export function Sources({
   citations,
@@ -122,6 +124,8 @@ export function Sources({
   idPrefix,
   namespace,
   coverage = null,
+  clarifying = false,
+  decisionHistory = [],
 }: {
   citations: Citation[];
   /** Absent: none came (a server that sends none, or a check that never came back). */
@@ -144,11 +148,18 @@ export function Sources({
   namespace?: string | null;
   /** What the answer's reads covered; null from a server that sends none. */
   coverage?: ReadCoverage | null;
+  /** The answer asks which reading is meant: its support is none, but it is a question,
+   *  not an abstention or an answer cut short, so what it searched, missed or stopped
+   *  before is not listed. */
+  clarifying?: boolean;
+  /** The change history of each decision the answer cites two or more versions of. */
+  decisionHistory?: DecisionHistory[];
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
   const labelId = useId();
   const listId = useId();
+  const historyId = useId();
   const label = support ? supportLabel(support, citations, unknownNames) : checkLost ? NOT_CHECKED : null;
   // The drawer and the Library read the header's namespace: a memory of a conversation about
   // another opens nothing, as its cards' keys do (cards/linked.tsx), and a document of
@@ -180,10 +191,21 @@ export function Sources({
   const rows = named
     .map((r) => (r.versioned && (count.get(r.name) ?? 0) > 1 ? { ...r, name: r.versioned } : r))
     .sort((a, b) => rank(a.c) - rank(b.c));
-  const lines = support === "none" && scope ? abstentionLines(scope) : null;
+  // Each change history's versions under the number their citation's row shows, never the
+  // server's index: the rows are numbered as the text draws its markers. A version whose
+  // citation has no number goes, and so does a group left with fewer than two versions.
+  const groups = decisionHistory.flatMap((g) => {
+    const versions = g.versions.flatMap((v) => {
+      const c = citations[v.citation - 1];
+      const n = c && numberOf(c);
+      return n === undefined ? [] : [{ n, line: v.line, c }];
+    });
+    return versions.length > 1 ? [versions] : [];
+  });
+  const lines = support === "none" && scope && !clarifying ? abstentionLines(scope) : null;
   const abstention = lines && (lines.searched !== null || lines.notSearched.length > 0) ? lines : null;
-  const gap = coverage?.complete === false && !!coverage.summary;
-  const wrapUp = scope ? wrapUpLine(scope) : null;
+  const gap = !clarifying && coverage?.complete === false && !!coverage.summary;
+  const wrapUp = scope && !clarifying ? wrapUpLine(scope) : null;
   if (!label && citations.length === 0 && !abstention && !gap && !wrapUp) return null;
   return (
     <div className="mt-2 space-y-1" data-testid="assistant-sources">
@@ -240,12 +262,18 @@ export function Sources({
               // date's month and year, which its tooltip says is when it was created or last
               // modified.
               const doc = c.kind === "doc" && c.verified && !!c.ref;
+              // A decision found in Loom links to its quote at its source.
+              const decision = c.verified && !!c.decision;
               const when = doc ? monthYear(c.date) : "";
               const title = doc && c.title;
               const name = title ? (r.section ? `${title} § ${r.section}` : title) : r.name;
               const detail = r.detail && when && c.dateKind ? `${r.detail}, ${c.dateKind} ${when}` : r.detail;
               const external =
-                c.kind === "help" && c.verified && c.ref ? docsUrl(c.ref, c.anchor) : doc ? displayLink(c.link) : null;
+                c.kind === "help" && c.verified && c.ref
+                  ? docsUrl(c.ref, c.anchor)
+                  : doc || decision
+                    ? displayLink(c.link)
+                    : null;
               const n = numberOf(c);
               return (
                 <li key={c.text} id={n && idPrefix ? `${idPrefix}-${n}` : undefined} className="source-row break-words">
@@ -300,7 +328,38 @@ export function Sources({
           </ul>
         </>
       )}
-      <CoverageNote coverage={coverage} />
+      {groups.length > 0 && (
+        <>
+          {/* One label over the histories, as over the rows; with two or more, each list's
+              name adds the title of the source its first version was said in. Histories
+              and their versions never change order: keyed by place. */}
+          <p id={historyId} className="section-label">
+            Change history
+          </p>
+          {groups.map((versions, i) => {
+            const title = groups.length > 1 ? versions[0].c.decision?.sourceTitle : "";
+            const titleId = `${historyId}-${i}`;
+            return (
+              <Fragment key={i}>
+                {title && (
+                  <p id={titleId} className="text-xs text-text-muted">
+                    {title}
+                  </p>
+                )}
+                <ol className="space-y-1 text-xs" aria-labelledby={title ? `${historyId} ${titleId}` : historyId}>
+                  {versions.map((v, k) => (
+                    <li key={k} className="break-words">
+                      <span className="text-text-muted">{`${v.n}. `}</span>
+                      {v.line}
+                    </li>
+                  ))}
+                </ol>
+              </Fragment>
+            );
+          })}
+        </>
+      )}
+      {gap && <CoverageNote coverage={coverage} />}
     </div>
   );
 }
@@ -325,19 +384,21 @@ function liveFacts(c: Citation): string {
   return ` · ${rows} ${rows === 1 ? "row" : "rows"}${read ? ` · read ${read}` : ""}${c.complete ? "" : " · partial"}`;
 }
 
-/** A citation as the reader knows it: a memory's key, a document's address and section, a
- *  docs page, a code path, a SQL query by its first line, a live call by its operation's
- *  title (its operation when it has none); a quote the marker ends with is left out of the
- *  name. `detail` (its tooltip) adds the kind and a memory's version, null where it would
- *  add nothing; `versioned`, a memory's key with its version, tells two rows of one memory
- *  apart; `section`, a document's section, tells two rows of one document apart when they
- *  read as its title. */
+/** A citation as the reader knows it: a decision by the server's line for it, a memory's
+ *  key, a document's address and section, a docs page, a code path, a SQL query by its
+ *  first line, a live call by its operation's title (its operation when it has none); a
+ *  quote the marker ends with is left out of the name. `detail` (its tooltip) adds the kind
+ *  and a memory's version, null where it would add nothing; `versioned`, a memory's key
+ *  with its version, tells two rows of one memory apart; `section`, a document's section,
+ *  tells two rows of one document apart when they read as its title. */
 export function sourceName(c: Citation): {
   name: string;
   detail: string | null;
   versioned?: string;
   section?: string;
 } {
+  // The line names the decision, its source and its people: a tooltip would add nothing.
+  if (c.decision) return { name: c.decision.line, detail: null };
   if (c.kind === "live" && c.operation)
     return { name: c.operationTitle || c.operation, detail: `${KINDS.live} ${c.operation}` };
   if (c.kind === "sql") {

@@ -1004,6 +1004,7 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
                     "revision": 1,
                     "text_bytes": 3,
                     "deleted": row["superseded_at"] is not None,
+                    "reach_removed": [],
                 }
                 for uri, row in rows.items()
                 if uri in params["uris"]

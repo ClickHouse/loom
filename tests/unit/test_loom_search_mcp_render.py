@@ -53,6 +53,9 @@ _KNOWLEDGE = {
             "similarity": 0.52,
             "tags": ["kind:runbook"],
             "section": "Release > Freeze",
+            # A document written in Loom: a hit that names no class is read as copied,
+            # and its line is fenced under a nonce no recorded answer can hold.
+            "source_class": "asserted",
         }
     ],
 }
@@ -666,6 +669,7 @@ def _knowledge_text(bodies: str) -> str:
         tags=[],
         distance=0.4,
         similarity=0.6,
+        source_class="asserted",
     )
     payload = {
         "memory": {"results": []},
@@ -1317,6 +1321,7 @@ def _rendered(
     arguments = {"query": "q", **arguments}
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=SearchInput(org="o", namespace="alice", **arguments),
         arguments=arguments,
         rl_ns="alice",
@@ -1672,6 +1677,8 @@ def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:
             similarity=0.6,
             title="Weekly sync" if discussion else "",
             source_link=link if discussion else None,
+            # Written in Loom, so its line prints as written.
+            source_class="asserted",
         )
         h.discussion = discussion
         return h.model_dump()
@@ -1835,6 +1842,7 @@ def _transcript_text(spans: list[dict[str, Any]], bodies: str = "excerpt") -> st
         tags=[],
         distance=0.4,
         similarity=0.6,
+        source_class="asserted",
     )
     hit.discussion = said
     payload = {

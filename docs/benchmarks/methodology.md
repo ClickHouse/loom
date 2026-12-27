@@ -33,17 +33,18 @@ Each harness keeps its source's category labels, so a result reads per category.
 
 ## Ground truth
 
-| Kind                            | Where                                                                                                | How it is built                                                                                                                    | Weakness                                                                       |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Substring gold keys             | `bench/datasets/synthetic_memory_qa.json`, `extraction_regressions.json`, `graph_regressions.json`   | Hand-written; a hit is any gold string in the returned `memory_key` or excerpt (case-folded, `_` as space)                         | Lenient on purpose; a verbose excerpt can match by accident                    |
-| Published gold answers          | Third-party datasets ([datasets](./running.md#datasets))                                             | The dataset's answer and evidence labels                                                                                           | Inherits the dataset's label errors and saturation                             |
-| Hand-labelled query → key pairs | `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py` `--dataset`                        | A consumer labels queries against an existing corpus                                                                               | Small sets; labels stay out of the repository                                  |
-| Committed query → key pairs     | `bench/fixtures/served_status/` (`queries.json`, `replay_only.json`)                                 | Synthetic corpus and queries written together; gold is the row a default read serves                                               | Small and invented: holds a change to main, never an absolute                  |
-| Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
-| Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
-| Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
-| Labelled links                  | `bench/fixtures/link_quality/`                                                                       | Synthetic items with decoys, one label per link their text states ([method](#link-extraction-quality))                             | Small and invented: compares an extractor change with main's numbers only      |
-| Quote-position decision gold    | `bench/datasets/decision_strata/`                                                                    | Synthetic items and their decisions written together; a gold decision is spans of its item, counted only once a person verifies it | Invented text; an origin scores nothing until people verify its rows           |
+| Kind                            | Where                                                                                                | How it is built                                                                                                                                                                                                              | Weakness                                                                         |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Substring gold keys             | `bench/datasets/synthetic_memory_qa.json`, `extraction_regressions.json`, `graph_regressions.json`   | Hand-written; a hit is any gold string in the returned `memory_key` or excerpt (case-folded, `_` as space)                                                                                                                   | Lenient on purpose; a verbose excerpt can match by accident                      |
+| Published gold answers          | Third-party datasets ([datasets](./running.md#datasets))                                             | The dataset's answer and evidence labels                                                                                                                                                                                     | Inherits the dataset's label errors and saturation                               |
+| Hand-labelled query → key pairs | `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py` `--dataset`                        | A consumer labels queries against an existing corpus                                                                                                                                                                         | Small sets; labels stay out of the repository                                    |
+| Committed query → key pairs     | `bench/fixtures/served_status/` (`queries.json`, `replay_only.json`)                                 | Synthetic corpus and queries written together; gold is the row a default read serves                                                                                                                                         | Small and invented: holds a change to main, never an absolute                    |
+| Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                                                                                                                   | Joined by time, not id; favours what the current ranking already surfaced        |
+| Documents labelled by use       | `relied_on_set.py --kind document` → `bench/datasets/relied_on_documents/`                           | A run's served documents (its read receipts) that it credited by a checked citation (a verified quote, a found citation check, a person's `correct` or `partly_correct` label); the question comes from the caller's run log | Only runs whose questions were logged; favours what the current ranking surfaced |
+| Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported                                                                                           | The index contains every fix: absolutes are an upper bound, read paired deltas   |
+| Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                                                                                                                         | A miss may be the label's; `secondary` paths are never credited                  |
+| Labelled links                  | `bench/fixtures/link_quality/`                                                                       | Synthetic items with decoys, one label per link their text states ([method](#link-extraction-quality))                                                                                                                       | Small and invented: compares an extractor change with main's numbers only        |
+| Quote-position decision gold    | `bench/datasets/decision_strata/`                                                                    | Synthetic items and their decisions written together; a gold decision is spans of its item, counted only once a person verifies it                                                                                           | Invented text; an origin scores nothing until people verify its rows             |
 
 Structural code gold (`symbol_def`, `callers`) is exact but was written from knowledge of
 the upstream repository. After every fresh backfill, run once without gates, read the
@@ -297,17 +298,18 @@ does not count it.
 
 The fingerprint covers the models in tier order, the prompt files under
 `bench/rubrics/claim_verifier/`, the rubric, every budget and `decision_repeats`, the
-scoring file (its risk level, thresholds, checker windows and held-out half) with the reply
-schemas, the tools' digest, and the identity the grounding checker reports. It also covers
-the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
-`bench/judge_configs.py` names: every function from filling the prompts and sending the
-requests (`bench/judges.py`'s request and the tool loop's) to reading the replies, running
-the cascade and labelling the answer, the result cut that makes the text an excerpt is
-checked against included, with the effort, the retry counts, the refusal rules and the
-patterns they read, and the grounding checker's calls with the page limit of a gold
-document read, the checker's timeout and the word pattern that picks a citation. The
-spec's `reach`, the two families `second_family` declares (only the preflight reads them)
-and where the files sit do not count. `bench/fixtures/judge_fingerprints.json` pins the
+scoring file (its risk level, thresholds, checker windows and held-out half, the defaults
+of what it leaves out included) with the reply schemas, the tools' digest, and the identity
+the grounding checker reports. It also covers the code and constants the `claim_verifier`
+entry of `SPEC_JUDGES` in `bench/judge_configs.py` names: every function from filling the
+prompts and sending the requests (`bench/judges.py`'s request and the tool loop's, with
+the text a call past the tool budget gets) to reading the replies, running the cascade and
+labelling the answer. Those include the cut of a tool result, whose text is what an excerpt
+is checked against; the effort, the retry counts, the refusal rules and the patterns they
+read; and the grounding checker's calls, with the page limit of a gold document read, the
+checker's timeout and the word pattern that picks a citation. The spec's `reach`, the two
+families `second_family` declares (only the preflight reads them) and where the files sit
+do not count. `bench/fixtures/judge_fingerprints.json` pins the
 example spec's fingerprint as `claim_verifier`; a run writes its own on every row.
 
 The gate prints each arm's mean answer length and cost, the judge's spend, its errors by
@@ -1241,10 +1243,13 @@ UTF-8), over the names the server listed, before any client prefix
 the model-tool form (`input_schema`) alike. Arm B's hash covers the recorded listing
 followed by the residual tools.
 
-**What the plan pins.** The model, its effort and the loop limits, the system prompt,
-the items (by a hash of their records, gold included), the strata, the hold-out and the
-A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
-`--judge-model`), the budget against the high estimate, and per cohort the recorded,
+**What the plan pins.** The plan format's version (`plan_version`), the model, its effort
+and the loop limits, the system prompt, the items (by a hash of their records, gold
+included), the strata, the hold-out and the A/A sample, the arms and trials, the margin,
+the trust thresholds (`gate.trust_thresholds`, from `--trust-thresholds`), the judge (the
+`longmemeval` judge under `--judge-model`, its fingerprint as `judge.fingerprint` and the
+provenance of the judged items' gold as `judge.gold`), the budget against the high
+estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
 offered before a tool search, the surface text, each `arm_text` text by its hash, the
 recordings file, the A5 record, the hash of each arm's system prompt, the hashes of
@@ -1253,7 +1258,10 @@ recordings file, the A5 record, the hash of each arm's system prompt, the hashes
 hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
-holds. Every line prints together, and the exit code is 2.
+holds. Every line prints together, and the exit code is 2. An items file with a judged
+item whose gold no person wrote or verified, or that has no evidence, or neither an
+answer nor nuggets and is not a no-answer item, is refused alone, with that item's line,
+as the items load ([gold a person wrote or verified](#gold-a-person-wrote-or-verified)).
 
 - No margin, or no budget.
 - A model the price table lacks, or a high estimate above the budget.
@@ -1272,12 +1280,13 @@ holds. Every line prints together, and the exit code is 2.
 - A gated plan, one with `--judge-j`, with fewer than 50 `linked_multi_hop` items, or
   whose strata leave that stratum out: the linked multi-hop failure rate is measured
   on no fewer.
-- At `check` only: a plan flag given with another value than the plan's; any entry that
-  comes out otherwise when the plan is composed again from its own arguments at this
-  checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
-  recording or A5 record); arm B's tools other than the recorded listing plus the residual
-  tools; and with `--base-url`, a cohort whose client fetches another listing than the
-  recorded one, or whose fetch fails. The refusals above apply to the plan's own entries.
+- At `check` only: a plan of another `plan_version`, refused alone; a plan flag given
+  with another value than the plan's; any entry that comes out otherwise when the plan is
+  composed again from its own arguments at this checkout and on these inputs (a hand
+  edit, or a changed prompt, price, item, listing, recording or A5 record); arm B's tools
+  other than the recorded listing plus the residual tools; and with `--base-url`, a cohort
+  whose client fetches another listing than the recorded one, or whose fetch fails. The
+  refusals above apply to the plan's own entries.
 
 **The run.** `run` checks the plan as `check --base-url` does, then refuses before any
 model request unless the bench server's request ledger records each call's prompt and
@@ -1380,8 +1389,9 @@ reads. Each trial's row holds:
   and the slowest call of each turn, summed;
 - its upstream calls: those a per-system tool answered, plus the statements or requests
   each live query sent upstream (its ledger row's `out_upstream_calls`, which counts no
-  cached answer, page of a stored result or refused call), and the Loom cost from its
-  ledger rows;
+  cached answer, page of a stored result or call refused before it sent anything, and
+  counts what the run of a call refused for the reply budget sent), and the Loom cost
+  from its ledger rows;
 - its label, and whether its arm could reach the gold evidence. A selection error is
   evidence in reach that no call addressed.
 

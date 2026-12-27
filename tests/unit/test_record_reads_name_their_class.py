@@ -74,5 +74,6 @@ def test_a_record_at_a_past_time_names_the_class_of_the_version_served(
         "since": "current",
         "source_class": stored,
     }
-    item = past_time_records._item(row, {})
+    item = past_time_records._item(row, {}, "person")
     assert item.source_class == served and item.record == {"city": "Oslo"}
+    assert item.schema_name == "person"

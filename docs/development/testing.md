@@ -160,8 +160,14 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 - The suite's clients declare session protection
   (`tests/integration/_session_protection.py`): every request the test process sends to a
   Loom route through httpx carries `X-Loom-Session-Protection: v1`, and a `loom` command a
-  test starts reads `LOOM_SESSION_PROTECTION=v1`. Once a mirror exists the deployment
-  refuses every undeclared session-content call ([the session
+  test starts reads `LOOM_SESSION_PROTECTION=v1`. An application that serves a
+  session-content op in the test process is the server's `HTTPApplication`
+  (`server/transport/request_scope.py`), which binds the declaration to the request; a
+  bare `FastAPI` binds none. A client whose requests the test process does not send
+  through httpx declares itself: one in a process a test starts sends `DECLARED` as its
+  headers, and a call of a transport's function with no request around it runs inside
+  `declared_request()`. Once a mirror exists the deployment refuses every undeclared
+  session-content call ([the session
   rule](../architecture/document-sources.md#the-session-rule)), and any test may run after
   one made a mirror. A test of an undeclared client says so: the `undeclared` mark for a
   whole case or file, which also drops `LOOM_SESSION_PROTECTION` from a command's

@@ -52,11 +52,15 @@ async def document(
     metadata: dict[str, Any] | None = None,
     source_class: str = "",
     user_id: str = "-",
+    ingested_at: datetime | None = None,
+    reach_removed: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Write a document's row and its one chunk, the whole text with its place in it,
     published, as `actor`, with `metadata` and `source_class`, for `user_id` alone when
-    it names one, and answer the row. The chunk is embedded as `embed`, or as its own
-    text, and its copy row written first, so a search for that text finds it."""
+    it names one, the row carrying `reach_removed` when it names any, and answer the row.
+    The chunk is embedded as `embed`, or as its own text, and its copy row written first,
+    so a search for that text finds it. Both are written at `ingested_at`, now when None,
+    to the second, which dates a document with no source date in a listing by date."""
     from server.core import pg
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -78,12 +82,14 @@ async def document(
         "version": _VERSION,
         "revision": 0,
         "superseded_at": None,
-        "ingested_at": datetime.now(UTC).replace(microsecond=0),
+        "ingested_at": (ingested_at or datetime.now(UTC)).replace(microsecond=0),
         "access_json": access_json,
         "actor": actor,
         "source_class": source_class,
         "user_id": user_id,
     }
+    if reach_removed:
+        row["reach_removed"] = list(reach_removed)
     ch = get_client()
     vector = await embedder.embed(embed or content)
     await ch.insert("loom.documents", [row])
@@ -102,6 +108,7 @@ async def document(
                 "embedding_dim": len(vector),
                 "embedding": vector,
                 "tags": list(tags),
+                "ingested_at": row["ingested_at"],
                 "source_class": source_class,
                 "user_id": user_id,
             }

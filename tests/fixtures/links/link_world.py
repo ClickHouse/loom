@@ -11,12 +11,14 @@ and `install_cause_read` the bisect's cause read too.
 does (with `last_first`, it sends each page's rows last first, an order a `UNION ALL` may
 send them in), and records every page it answers; `head_columns` records the addresses of
 each read, and `source_kinds` the names and ids of each. The plan admits a copy for as
-long as it is in `admitted`, so a proof checked after it leaves fails.
+long as it is in `admitted`, so a proof checked after it leaves fails; search and listing
+show the reader every admitted copy but those in `unlisted`, and `confirmed` records the
+copies the plan was asked to confirm.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -31,7 +33,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import item_links_read, link_audits
 from server.knowledge.app.item_links_read import Downgraded, StrongOnly
 from server.knowledge.app.source_access import Admitted
-from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.addresses import canonical, key, parse_decision_address
 from server.knowledge.domain.item_links import (
     DIRECTION_CODE,
     EPOCH,
@@ -42,6 +44,7 @@ from server.knowledge.domain.item_links import (
     RowPosition,
 )
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app.decision_ends import DecisionEnd
 
 ORG = "acme"
 AT = datetime(2026, 12, 1, 12, 0)
@@ -101,8 +104,9 @@ class Page:
 @dataclass
 class LinkWorld:
     """The stores of one org. `reach` holds the namespaces the reader reads, `withheld`
-    the documents there it may not read, and `admitted` the mirrored copies
-    `(mirror, source_uri)` its plan admits."""
+    the documents there it may not read, `admitted` the mirrored copies
+    `(mirror, source_uri)` its plan admits, and `unlisted` those of them search and
+    listing do not show the reader."""
 
     reach: set[str] = field(default_factory=lambda: {"pub"})
     withheld: set[tuple[str, str]] = field(default_factory=set)
@@ -114,6 +118,9 @@ class LinkWorld:
     aliases: list[dict[str, Any]] = field(default_factory=list)
     mirror_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     admitted: set[tuple[str, str]] = field(default_factory=set)
+    unlisted: set[tuple[str, str]] = field(default_factory=set)
+    # the copies the plan was asked to confirm, in order
+    confirmed: list[tuple[str, str]] = field(default_factory=list)
     marked: bool = False
     last_first: bool = False
     kinds: list[tuple[str, str, str, str]] = field(default_factory=list)
@@ -137,6 +144,8 @@ class LinkWorld:
     live: dict[str, Any] = field(default_factory=dict)
     # the addresses of each `entity_read.live_calls` call
     live_reads: list[list[str]] = field(default_factory=list)
+    # decision address -> the namespace that stores it and its title; any other names none
+    decisions: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -330,16 +339,26 @@ class LinkWorld:
         return [k for k in self.kinds if (k[0], k[1]) in set(names) or k[2] in set(ids)]
 
     async def prepare(self, org: str, namespaces: list[str], **_: Any) -> Any:
-        async def check(candidates: list[dict[str, Any]]) -> list[Admitted]:
+        def stored(item: Admitted) -> tuple[str, str]:
+            return (item.candidate["namespace"], item.candidate["source_uri"])
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Admitted]:
+            """The copies the plan admits; it confirms none itself."""
             return [
                 Admitted(c["namespace"], c, self.heads[(c["namespace"], c["source_uri"])].row())
                 for c in candidates
                 if (c["namespace"], c["source_uri"]) in self.admitted
             ]
 
+        async def confirm(items: list[Admitted]) -> list[Admitted]:
+            self.confirmed += [stored(item) for item in items]
+            return items
+
         return SimpleNamespace(
             sources=dict(self.mirror_sources),
             check=check,
+            confirm=confirm,
+            discoverable=lambda item: stored(item) not in self.unlisted,
             marked=self.marked,
             failed=False,
             unread=False,
@@ -379,8 +398,20 @@ class LinkWorld:
             self.live_reads.append(list(addresses))
             return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
 
+        async def resolve_decisions(
+            org: str, namespaces: Collection[str], addresses: Iterable[str]
+        ) -> dict[str, DecisionEnd | None]:
+            return {
+                a: DecisionEnd(*self.decisions[a], "derived")
+                if a in self.decisions and self.decisions[a][0] in namespaces
+                else None
+                for a in addresses
+                if parse_decision_address(a) is not None
+            }
+
         monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
         monkeypatch.setattr(read.entity_read, "live_calls", live_calls)
+        monkeypatch.setattr(read.decision_ends, "resolve", resolve_decisions)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)

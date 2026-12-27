@@ -1,24 +1,51 @@
-"""Every statement of decision.review_queue: the narrow key page of the discussion decisions
-that wait for a person (S-Q1) and of the decisions whose mark stands (S-Q2). One row per
-decision, with the counts over every page in the same statement; the handler reads the
-page's wide columns by key afterwards (server/memory/app/review_queue.py).
+"""Every statement of decision.review_queue: the narrow key page of the decisions that wait
+for a reviewer (S-Q1) and of the decisions whose mark stands (S-Q2). One row per decision,
+with the counts over every page in the same statement; the handler reads the page's wide
+columns by key afterwards (server/memory/app/review_queue.py).
 
-S-Q1 names `decision_sources` three times: twice in the narrow CTE `n` (three key columns,
-no FINAL), which only restricts the reads of `loom.memory` and `loom.discussion_turns` to
-its keys and documents, and once in `e` (FINAL, one live edge per key), which ClickHouse
-evaluates again at each reference and so is referenced once.
+S-Q1 lists each decision once with every review kind it holds (`review_state.REVIEW_KINDS`):
+the mined decisions no person stands behind (`unconfirmed`, the CTEs `n`, `e`, `m`, `k`),
+and the decisions with a pending proposed revision, an owner or decision maker no person
+confirmed, or an open decision whose owner left (`x`, `xe`, `xm`, `xk`). Each kind's arm
+applies its own window: an unconfirmed decision by its item's time, a proposed revision by
+when it was said, a people lead by its record's time, and an owner who left at every date.
+A mined decision with no live edge of a listed origin is left out; any other decision with
+none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
+origin and time from its first kind, and whether it is the caller's: they took part in its
+item (the item's recorded emails hold one of their spellings, or its participants' person
+keys or its edge's speaker keys one of their person keys), own or decided it (its row's
+people tags name one of their person keys), or confirmed it.
+
+S-Q1 names `decision_sources` three times for the unconfirmed kind: twice in the narrow CTE
+`n` (three key columns, no FINAL), which only restricts the reads of `loom.memory` and
+`loom.discussion_turns` to its keys and documents, and once in `e` (FINAL, one live edge
+per key), which ClickHouse evaluates again at each reference and so is referenced once.
+`x` reads the other kinds' FINAL arms once, into a scalar array that its three references
+unnest; `xe` is referenced twice (`xk`, `mine`), over the few keys of the other kinds.
+
+The live edge `e` and `xe` take for a key is its newest one that names no proposal as its
+version, else a proposal's (`decision_filters.not_proposal_sql`, a read of the proposals'
+key columns). A proposal's edge supports a change waiting for a reviewer and never speaks
+for the decision, so the page selects and counts a decision a later source proposes to
+change by the source that speaks for it, the one the handler serves it by.
 
 No statement aliases anything `AS memory_id`: the alias would shadow the UUID column in
 WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
 
+S-Q1 reads the decision rows of `loom.memory` and the records of `loom.memory_records`
+under the request's namespace condition (`label_scope`), after the merge: a row the
+request may not read waits for no one there. The record fields that name a lead only
+select records among those, and the edge, proposal, review and turn tables hold no label
+column.
+
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
-ngram filter cost seconds for tens of thousands of keys. `m` takes the request's namespace
-condition (`label_scope`) after the merge; the tables beside it hold no label column.
+ngram filter cost seconds for tens of thousands of keys.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -26,7 +53,12 @@ from typing import Any, Final, NamedTuple
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_filters import not_proposal_sql
+from server.memory.domain.decision_people import UNCONFIRMED_BASES
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.review_state import REVIEW_KINDS
+from server.memory.store.decision_owners import open_owned_sql
 from server.memory.store.sql import attested_sql
 
 # The extractor's rows of one namespace's identity: after the org and the namespace, the
@@ -34,40 +66,115 @@ from server.memory.store.sql import attested_sql
 _EXTRACTOR: Final = f"agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'"
 # The extractor's decisions of one namespace: a prefix of both tables' sort keys.
 _PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_EXTRACTOR}"
-# A live edge of a listed origin inside the window; an edge with no item time is judged by
-# its row's time in `k`. A live edge carrying a privacy cause marks a decision the next
-# cascade pass purges: never offered for review.
-_LIVE_EDGES: Final = (
+# A live edge of a listed origin; a live edge carrying a privacy cause marks a decision the
+# next cascade pass purges: never offered for review.
+_LIVE: Final = (
     f"{_PREFIX} AND state = 'live' AND cause NOT IN {{privacy:Array(String)}}"
     " AND origin IN {origins:Array(String)}"
+)
+# ... inside the window; an edge with no item time is judged by its row's time in `k`.
+_LIVE_EDGES: Final = (
+    f"{_LIVE}"
     " AND ({all:UInt8} OR item_time IS NULL OR item_time >= {since:DateTime64(3, 'UTC')})"
 )
 _URI: Final = " AND source_uri = {source_uri:String}"
 _KEY: Final = " AND memory_key = {memory_key:String}"
-_SOURCE: Final = " AND e.doc_namespace = {ns:String} AND e.source_name = {source:String}"
+# Where an arm of `x` takes `_KEY`.
+_KEY_AT: Final = "/*memory_key*/"
+# Whether a time is inside the window.
+_WINDOW: Final = "({{all:UInt8}} OR {at} >= {{since:DateTime64(3, 'UTC')}})"
+_SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:String}"
 _EVIDENCE: Final = (
-    " AND m.mid IN (SELECT toString(memory_id) FROM loom.decision_reviews"
+    " AND mid IN (SELECT toString(memory_id) FROM loom.decision_reviews"
     " WHERE org = {org:String} AND namespace = {ns:String} AND action = 'needs_evidence')"
 )
+# A decision row whose people tags name the caller as its owner or decision maker.
+_TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
+# An edge whose outcome quote the caller said.
+_SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
+# The decisions the caller confirmed or corrected and did not withdraw since: a superset,
+# as a confirmation of an earlier text still counts here.
+_CONFIRMED: Final = """mid IN (
+        SELECT toString(memory_id) FROM loom.decision_reviews
+        WHERE org = {org:String} AND namespace = {ns:String} AND actor = {caller:String}
+          AND action IN ('confirm', 'correct')
+          AND review_id NOT IN (
+              SELECT withdraws FROM loom.decision_reviews
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND actor = {caller:String} AND action = 'withdraw'
+          )
+    )"""
 _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
-    " OR (item_time = {ct:DateTime64(3, 'UTC')} AND memory_key > {ck:String}))"
+    " OR (item_time = {ct:DateTime64(3, 'UTC')} AND (memory_key > {ck:String}"
+    " OR (memory_key = {ck:String} AND mid > {cm:String}))))"
 )
-# `m` is a primary-key read: the ngram filter skips nothing and costs a check per key.
-_SETTINGS: Final = "SETTINGS ignore_data_skipping_indices = 'memory_key_ngram'"
+# `m` is a primary-key read: the ngram filter skips nothing and costs a check per key. An
+# unmatched edge of `xk`'s outer join reads as empty columns.
+_SETTINGS: Final = "SETTINGS ignore_data_skipping_indices = 'memory_key_ngram', join_use_nulls = 0"
 _MARKED_AFTER: Final = (
     " AND (marked_at < {ct:DateTime64(3, 'UTC')}"
     " OR (marked_at = {ct:DateTime64(3, 'UTC')} AND mid > {ck:String}))"
 )
+# The people fields whose basis makes a lead (`review_state.LEAD_FIELDS`).
+_LEAD_BASES: Final = ("decision_maker_basis", "owner_basis")
+# The time each kind of `x` is ordered and windowed by, as `at`.
+_ROW_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
+# The order that picks a key's live edge: one naming no proposal first, then the newest.
+_EDGE_ORDER: Final = (
+    f"memory_key, {not_proposal_sql('namespace = {ns:String}')} DESC,"
+    " item_time DESC NULLS LAST, doc_namespace, source_uri"
+)
+
+
+def _strings(values: tuple[str, ...]) -> str:
+    return "(" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def _rank(column: str) -> str:
+    """The place of the kind in `column` in REVIEW_KINDS, from 1."""
+    return f"indexOf([{_strings(REVIEW_KINDS)[1:-1]}], {column})"
+
+
+# Each kind of `x`: the identities of the decisions holding it in its window, and its
+# time. A pending proposal by when it was said; a lead by its record's time; a departed
+# owner's decision at every date.
+_X_ARMS: Final = {
+    "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key,
+           'proposed_revision' AS kind, max(said_at) AS at
+    FROM loom.decision_proposals FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state = 'pending'{_KEY_AT}
+      AND {_WINDOW.format(at="said_at")}
+    GROUP BY agent, user_id, session_id, memory_key""",
+    "people_lead": f"""SELECT identity_agent AS agent, user_id, session_id, memory_key,
+           'people_lead' AS kind, {_ROW_AT} AS at
+    FROM loom.memory_records FINAL
+    WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'{_KEY_AT}
+      AND status = 'active' AND tombstoned_at IS NULL AND {_WINDOW.format(at=_ROW_AT)}
+      AND record_id IN (
+          SELECT record_id FROM loom.memory_record_fields FINAL
+          WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            AND schema_name = '{SCHEMA_NAME}' AND field_name IN {_strings(_LEAD_BASES)}
+            AND value_string IN {_strings(UNCONFIRMED_BASES)} AND tombstoned_at IS NULL
+      )""",
+    "owner_inactive": f"""SELECT agent, user_id, session_id, memory_key,
+           'owner_inactive' AS kind, {_ROW_AT} AS at
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+      AND /*owned*/""",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class QueueFilters:
-    """What S-Q1 selects. `since` None lists every date; `needs_evidence` keeps only the
-    decisions with a steward's request on record (a superset: the handler folds them)."""
+    """What S-Q1 selects. `kinds` are the review kinds listed; `origins` the decisions'
+    origins, `recorded` among them for the decisions no document holds. `since` None
+    lists every date; `needs_evidence` keeps only the decisions with a steward's request
+    on record (a superset: the handler folds them)."""
 
     origins: tuple[str, ...]
     since: datetime | None
+    kinds: tuple[str, ...]
     source: str = ""
     source_uri: str = ""
     memory_key: str = ""
@@ -77,8 +184,9 @@ class QueueFilters:
 
 
 class QueueKey(NamedTuple):
-    """One decision of a page: its key, row id, the live edge the page names, and the time
-    it is ordered by (the item's, else the row's)."""
+    """One decision of a page: its key, row id, the live edge the page names ('' for a
+    recorded decision), the time it is ordered by (its first kind's), and its kinds in
+    REVIEW_KINDS order."""
 
     memory_key: str
     memory_id: str
@@ -87,7 +195,11 @@ class QueueKey(NamedTuple):
     origin: str
     item_time: datetime
     has_flags: bool
-    caller_item: bool  # the item's recorded emails include one of the caller's
+    # The caller took part in its item, its people tags name the caller, or the caller
+    # confirmed it.
+    caller_item: bool
+    kinds: tuple[str, ...]
+    agent: str  # the decision's writer
 
 
 class KeyPage(NamedTuple):
@@ -106,62 +218,199 @@ class MarkedPage(NamedTuple):
     total: int
 
 
-def queue_keys_sql(f: QueueFilters, names: str, *, after: bool) -> str:
-    """S-Q1 for `f`, over the decision rows the namespace condition `names` keeps (its
-    values bound by the caller), with the cursor condition when `after`."""
+def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
+    """`n`, `e` and `m`: the live edges in the window, one per key (`_EDGE_ORDER`), and
+    the unattested extractor rows they name."""
+    key = _KEY if f.memory_key else ""
+    return [
+        f"""n AS (
+    SELECT memory_key, doc_namespace, source_uri
+    FROM loom.decision_sources
+    WHERE {_LIVE_EDGES}{narrow}
+)""",
+        f"""e AS (
+    SELECT memory_key, doc_namespace, source_uri, source_name, origin, item_time,
+           check_flags != '[]' AS has_flags, {_SPOKE}
+    FROM loom.decision_sources FINAL
+    WHERE {_LIVE_EDGES}{narrow}
+    ORDER BY {_EDGE_ORDER}
+    LIMIT 1 BY memory_key
+)""",
+        f"""m AS (
+    SELECT memory_key, toString(memory_id) AS mid,
+           toDateTime64(ifNull(valid_at, created_at), 3, 'UTC') AS row_time, {_TAGGED}
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND /*names*/ AND {_EXTRACTOR}
+      AND memory_key IN (SELECT memory_key FROM n){key}
+      AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
+      AND NOT (startsWith(verified_by, 'human:') AND {attested_sql()})
+)""",
+    ]
+
+
+def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
+    """`x`, `xe` and `xm`: the identities holding the other kinds, the live edge of each
+    mined one (`_EDGE_ORDER`), and their decision rows. `x` reads its arms once, into one
+    array: ClickHouse runs a WITH subquery again at each place that names it, and `xe`,
+    `xm` and `xk` each name `x`, while it computes a scalar subquery once."""
+    key = _KEY if f.memory_key else ""
+    arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace(_KEY_AT, key) for k in kinds)
+    return [
+        f"""x AS (
+    SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key, t.5 AS kind,
+           t.6 AS at
+    FROM (SELECT arrayJoin((
+    SELECT groupArray((agent, user_id, session_id, memory_key, kind, at)) FROM (
+    {arms}
+    )
+    )) AS t)
+)""",
+        f"""xe AS (
+    SELECT memory_key, doc_namespace, source_uri, source_name, origin,
+           check_flags != '[]' AS has_flags, {_SPOKE}
+    FROM loom.decision_sources FINAL
+    WHERE {_LIVE}{narrow}
+      AND memory_key IN (SELECT memory_key FROM x WHERE {_EXTRACTOR})
+    ORDER BY {_EDGE_ORDER}
+    LIMIT 1 BY memory_key
+)""",
+        f"""xm AS (
+    SELECT memory_key, agent, user_id, session_id, toString(memory_id) AS mid, {_TAGGED}
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND /*names*/
+      AND (agent, user_id, session_id, memory_key)
+          IN (SELECT agent, user_id, session_id, memory_key FROM x){key}
+      AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
+)""",
+    ]
+
+
+def _mine_cte(sources: list[str]) -> str:
+    """`mine`: the documents of the namespace among `sources` whose recorded participant
+    emails hold one of the caller's spellings, or whose participants' person keys one of
+    their person keys."""
+    uris = " UNION ALL ".join(
+        f"SELECT source_uri FROM {s} WHERE doc_namespace = {{ns:String}}" for s in sources
+    )
+    return f"""mine AS (
+    SELECT DISTINCT namespace, source_uri
+    FROM loom.discussion_turns FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND source_uri IN ({uris})
+      AND (hasAny(participant_emails, {{aliases:Array(String)}})
+          OR hasAny(person_keys, {{person_keys:Array(String)}}))
+)"""
+
+
+_K: Final = f"""k AS (
+    SELECT m.mid AS mid, e.memory_key AS memory_key, '{EXTRACTOR_AGENT}' AS agent,
+           e.doc_namespace AS doc_namespace,
+           e.source_uri AS source_uri, e.source_name AS source_name, e.origin AS origin,
+           ifNull(e.item_time, m.row_time) AS item_time, e.has_flags AS has_flags,
+           ((e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
+               OR e.spoke OR m.tagged) AS caller_item,
+           'unconfirmed' AS kind
+    FROM e INNER JOIN m ON m.memory_key = e.memory_key
+    WHERE ({{all:UInt8}} OR ifNull(e.item_time, m.row_time) >= {{since:DateTime64(3, 'UTC')}})
+)"""
+# A mined row of `x` takes its edge's origin and item, and one with no live edge of a
+# listed origin is left out (its origin reads ''); any other is `recorded`, with no item.
+_MINED_XM: Final = f"(xm.agent = '{EXTRACTOR_AGENT}' AND xm.user_id = '-' AND xm.session_id = '-')"
+_XK: Final = f"""xk AS (
+    SELECT xm.mid AS mid, xm.memory_key AS memory_key, xm.agent AS agent,
+           if({_MINED_XM}, xe.doc_namespace, '') AS doc_namespace,
+           if({_MINED_XM}, xe.source_uri, '') AS source_uri,
+           if({_MINED_XM}, xe.source_name, '') AS source_name,
+           if({_MINED_XM}, xe.origin, 'recorded') AS origin,
+           x.at AS item_time, {_MINED_XM} AND xe.has_flags AS has_flags,
+           ({_MINED_XM} AND ((xe.doc_namespace, xe.source_uri)
+               IN (SELECT namespace, source_uri FROM mine) OR xe.spoke)
+               OR xm.tagged) AS caller_item,
+           x.kind AS kind
+    FROM x
+    INNER JOIN xm ON xm.memory_key = x.memory_key AND xm.agent = x.agent
+        AND xm.user_id = x.user_id AND xm.session_id = x.session_id
+    LEFT JOIN xe ON xe.memory_key = xm.memory_key
+    WHERE if({_MINED_XM}, xe.origin, 'recorded') IN {{origins:Array(String)}}
+)"""
+
+
+def _g(*, confirmed: bool) -> str:
+    """`g`: each decision once, its kinds in REVIEW_KINDS order and its first kind's row;
+    with `confirmed`, a decision the caller confirmed counts as theirs."""
+    rank = _rank("kind")
+    mine = f"max(caller_item) OR {_CONFIRMED}" if confirmed else "max(caller_item)"
+    return f"""g AS (
+    SELECT mid, memory_key, agent,
+           argMin(doc_namespace, {rank}) AS doc_namespace,
+           argMin(source_uri, {rank}) AS source_uri,
+           argMin(source_name, {rank}) AS source_name,
+           argMin(origin, {rank}) AS origin,
+           argMin(item_time, {rank}) AS item_time,
+           max(has_flags) AS has_flags,
+           {mine} AS caller_item,
+           arraySort(t -> {_rank("t")}, groupUniqArray(kind)) AS kinds
+    FROM u
+    GROUP BY mid, memory_key, agent
+)"""
+
+
+def queue_keys_sql(
+    f: QueueFilters,
+    names: str,
+    *,
+    after: bool,
+    params: dict[str, Any] | None = None,
+    owner_tags: Sequence[str] = (),
+) -> str:
+    """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
+    keeps, with the cursor condition when `after`, and for the `owner_inactive` kind the
+    open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
+    no decision), bound in `params`. The decisions the caller confirmed are theirs when
+    `params` names a caller."""
+    params = {} if params is None else params
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
-    flags = {None: "", True: " AND e.has_flags", False: " AND NOT e.has_flags"}
+    flags = {None: "", True: " AND has_flags", False: " AND NOT has_flags"}
     wide = (
         (_SOURCE if f.source else "")
         + flags[f.has_check_flags]
         + (_EVIDENCE if f.needs_evidence else "")
         + (" AND caller_item" if f.participant_mine else "")
     )
-    return f"""WITH n AS (
-    SELECT memory_key, doc_namespace, source_uri
-    FROM loom.decision_sources
-    WHERE {_LIVE_EDGES}{narrow}
-),
-e AS (
-    SELECT memory_key, doc_namespace, source_uri, source_name, origin, item_time,
-           check_flags != '[]' AS has_flags
-    FROM loom.decision_sources FINAL
-    WHERE {_LIVE_EDGES}{narrow}
-    ORDER BY memory_key, item_time DESC NULLS LAST, doc_namespace, source_uri
-    LIMIT 1 BY memory_key
-),
-m AS (
-    SELECT memory_key, toString(memory_id) AS mid,
-           toDateTime64(ifNull(valid_at, created_at), 3, 'UTC') AS row_time
-    FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND {names} AND {_EXTRACTOR}
-      AND memory_key IN (SELECT memory_key FROM n){_KEY if f.memory_key else ""}
-      AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
-      AND NOT (startsWith(verified_by, 'human:') AND {attested_sql()})
-),
-mine AS (
-    SELECT DISTINCT namespace, source_uri
-    FROM loom.discussion_turns FINAL
-    WHERE org = {{org:String}} AND namespace = {{ns:String}}
-      AND source_uri IN (SELECT source_uri FROM n WHERE doc_namespace = {{ns:String}})
-      AND hasAny(participant_emails, {{aliases:Array(String)}})
-),
-k AS (
-    SELECT e.memory_key AS memory_key, m.mid AS mid, e.doc_namespace AS doc_namespace,
-           e.source_uri AS source_uri, e.origin AS origin,
-           ifNull(e.item_time, m.row_time) AS item_time, e.has_flags AS has_flags,
-           (e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
-               AS caller_item
-    FROM e INNER JOIN m ON m.memory_key = e.memory_key
-    WHERE ({{all:UInt8}} OR ifNull(e.item_time, m.row_time) >= {{since:DateTime64(3, 'UTC')}}){wide}
-)
-SELECT memory_key, mid, doc_namespace, source_uri, origin, item_time, has_flags, caller_item,
+    unconfirmed = "unconfirmed" in f.kinds
+    others = [k for k in REVIEW_KINDS if k in f.kinds and k != "unconfirmed"]
+    ctes: list[str] = []
+    sources: list[str] = []
+    arms: list[str] = []
+    if unconfirmed:
+        ctes += _unconfirmed_ctes(f, narrow)
+        sources.append("n")
+    if others:
+        ctes += _other_ctes(f, narrow, others)
+        sources.append("xe")
+    ctes.append(_mine_cte(sources))
+    if unconfirmed:
+        ctes.append(_K)
+        arms.append("SELECT * FROM k")
+    if others:
+        ctes.append(_XK)
+        arms.append("SELECT * FROM xk")
+    ctes.append("u AS (\n    " + "\n    UNION ALL\n    ".join(arms) + "\n)")
+    ctes.append(_g(confirmed="caller" in params))
+    if "owner_inactive" in others:
+        owned = open_owned_sql(params, owner_tags)
+        ctes = [c.replace("/*owned*/", owned) for c in ctes]
+    columns = "memory_key, mid, agent, doc_namespace, source_uri, origin, item_time, has_flags"
+    sql = f"""WITH {",\n".join(ctes)}
+SELECT {columns}, caller_item, kinds,
        count() OVER () AS total, countIf(caller_item) OVER () AS participant_items
-FROM k
+FROM g
+WHERE 1{wide}
 QUALIFY 1{_AFTER if after else ""}
-ORDER BY item_time DESC, memory_key ASC
+ORDER BY item_time DESC, memory_key ASC, mid ASC
 LIMIT {{limit_plus_one:UInt32}}
 {_SETTINGS}"""
+    return sql.replace("/*names*/", names)
 
 
 def queue_keys_params(
@@ -170,10 +419,16 @@ def queue_keys_params(
     f: QueueFilters,
     *,
     aliases: tuple[str, ...],
-    after: tuple[datetime, str] | None,
+    caller: str,
+    after: tuple[datetime, str, str] | None,
     limit: int,
+    person_keys: Collection[str] = (),
+    people_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """S-Q1's parameters. With no aliases `[""]`, which no recorded email equals."""
+    """S-Q1's parameters but the departed owners' tags, which `queue_keys_sql` binds. With
+    no aliases `[""]`, which no recorded email equals, and with no person keys or people
+    tags `[""]`, which no participant, speaker or row carries; the caller, whose
+    confirmations make a decision theirs, only when one is given."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -182,8 +437,12 @@ def queue_keys_params(
         "all": 1 if f.since is None else 0,
         "since": f.since or datetime(1970, 1, 1),
         "aliases": list(aliases) or [""],
+        "person_keys": sorted(person_keys) or [""],
+        "people_tags": list(people_tags) or [""],
         "limit_plus_one": limit + 1,
     }
+    if caller:
+        params["caller"] = caller
     if f.source_uri:
         params["source_uri"] = f.source_uri
     if f.memory_key:
@@ -191,7 +450,7 @@ def queue_keys_params(
     if f.source:
         params["source"] = f.source
     if after is not None:
-        params["ct"], params["ck"] = after
+        params["ct"], params["ck"], params["cm"] = after
     return params
 
 
@@ -201,18 +460,34 @@ async def queue_keys(
     f: QueueFilters,
     *,
     aliases: tuple[str, ...],
-    after: tuple[datetime, str] | None,
+    caller: str = "",
+    after: tuple[datetime, str, str] | None,
     limit: int,
+    owner_tags: tuple[str, ...] = (),
+    person_keys: Collection[str] = (),
+    people_tags: tuple[str, ...] = (),
     ch: _CHClient | None = None,
 ) -> KeyPage:
-    """One page of S-Q1, newest item first, after the `(item_time, memory_key)` position
-    `after`; the counts cover every page. A page with no row counts nothing: rerun with
-    no cursor and `limit` 0 for the counts alone."""
-    params = queue_keys_params(org, namespace, f, aliases=aliases, after=after, limit=limit)
-    names = await label_scope.where(params, org=org, targets=[namespace])
-    rows = await (ch or _default_client()).query_all(
-        queue_keys_sql(f, names, after=after is not None), params
+    """One page of S-Q1, newest first, after the `(item_time, memory_key, memory_id)`
+    position `after`; the counts cover every page. A page with no row counts nothing:
+    rerun with no cursor and `limit` 0 for the counts alone. `aliases` and `person_keys`
+    (whose items), `people_tags` (whose owned or decided decisions) and `caller` (whose
+    confirmations, '' for no caller) are what `participant_mine` keeps; `owner_tags` the
+    departed owners' tags the `owner_inactive` kind matches."""
+    params = queue_keys_params(
+        org,
+        namespace,
+        f,
+        aliases=aliases,
+        caller=caller,
+        after=after,
+        limit=limit,
+        person_keys=person_keys,
+        people_tags=people_tags,
     )
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    sql = queue_keys_sql(f, names, after=after is not None, params=params, owner_tags=owner_tags)
+    rows = await (ch or _default_client()).query_all(sql, params)
     keys = [
         QueueKey(
             memory_key=str(r["memory_key"]),
@@ -223,6 +498,8 @@ async def queue_keys(
             item_time=r["item_time"],
             has_flags=bool(r["has_flags"]),
             caller_item=bool(r["caller_item"]),
+            kinds=tuple(str(k) for k in r["kinds"]),
+            agent=str(r["agent"]),
         )
         for r in rows
     ]

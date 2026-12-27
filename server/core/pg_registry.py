@@ -123,6 +123,8 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("writer_proposals", "LowCardinality(String)"),
     ("assistant_default_namespaces", "Array(String)"),
     ("decision_categories", "Array(String)"),
+    ("recall_per_item", "LowCardinality(String)"),
+    ("bulk_per_item", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -333,6 +335,13 @@ async def orgs() -> list[str]:
     return [str(r["org"]) for r in await pg.fetch(pg.skip_scan_sql(TABLE))]
 
 
+async def orgs_holding(conn: Any, namespace: str, *, limit: int) -> list[str]:
+    """The orgs whose head holds a row of `namespace`, whatever its state, in order, at
+    most `limit` of them, on `conn`: a diagnostic's read across every org."""
+    sql = f"SELECT org FROM {TABLE} WHERE namespace = $1 ORDER BY org LIMIT $2"
+    return [str(r["org"]) for r in await conn.fetch(sql, namespace, limit)]
+
+
 async def count(where: str, *args: Any) -> int:
     """How many head rows match `where`, its arguments read as `select` reads them."""
     bound = _storable(args)
@@ -421,6 +430,12 @@ def folded(expr: str) -> str:
     """`expr` lower-cased as ClickHouse's lower() does, ASCII letters alone: Postgres folds
     so under the "C" collation, whatever the database's locale."""
     return f'lower({expr} COLLATE "C")'
+
+
+def c_collated(expr: str) -> str:
+    """`expr` read under the "C" collation, whatever the database's locale: a regular
+    expression's `(?i)` then folds ASCII letters alone."""
+    return f'({expr}) COLLATE "C"'
 
 
 def folded_or_wide(column: str, param: str) -> str:

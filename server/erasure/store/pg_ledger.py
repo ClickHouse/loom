@@ -29,7 +29,8 @@ from server.erasure.domain.ledger_sql import (
     LEDGER_TTL_DAYS,
     LIVE_LEDGER_DAYS,
     PG_FENCE_SCOPE_VALUE,
-    SESSION_ROW_LIVE_DAYS,
+    RESUMED_HOURS,
+    SESSION_RESUMED_HOURS,
 )
 from server.erasure.domain.owner_notices import without_notices
 from server.erasure.domain.receipts import pinned_person_hashes
@@ -387,24 +388,20 @@ async def completed_since(point: datetime) -> list[dict[str, Any]]:
     return await _rows("completed_at >= date_trunc('second', $1::timestamptz)", point)
 
 
-# The day between a reconcile and the first pass of the recovery worker over what the
-# reconcile left to it: an erasure is left to the worker only while the worker's reads
-# (`ledger.LIVE_LEDGER`) still take its request that day later.
-_RECOVERY_MARGIN_DAYS = 1  # not a setting: the two bounds of `_RESUMED` are derived from it
 # An erasure a restore of ClickHouse to $1 left unended: with no terminal state, or
 # abandoned from the whole second of $1 on, the margin `completed_since` gives a completion.
 _UNENDED_SINCE = (
     "completed_at IS NULL AND (abandoned_at IS NULL "
     "OR abandoned_at >= date_trunc('second', $1::timestamptz))"
 )
-# One requested within the days the recovery worker resumes, a session erasure's being
-# fewer, less the margin, as elapsed hours: each bound then sits a day inside the worker's
-# whatever the time zone of the session. The hours are in the text: `_rows` binds times
-# alone.
+# One requested within the hours a reconcile leaves an erasure to the recovery worker
+# (`ledger_sql.RESUMED_HOURS`, a session erasure's being fewer), as elapsed hours: each
+# bound then sits a day inside the worker's whatever the time zone of the session. The
+# hours are in the text: `_rows` binds times alone.
 _RESUMED = (
-    f"requested_at > now() - interval '{(LIVE_LEDGER_DAYS - _RECOVERY_MARGIN_DAYS) * 24} hours' "
+    f"requested_at > now() - interval '{RESUMED_HOURS} hours' "
     "AND (scope_type <> 'session' OR requested_at > now() - "
-    f"interval '{(SESSION_ROW_LIVE_DAYS - _RECOVERY_MARGIN_DAYS) * 24} hours')"
+    f"interval '{SESSION_RESUMED_HOURS} hours')"
 )
 
 
@@ -482,20 +479,28 @@ def _since(since_s: int, margin_s: int) -> datetime:
 
 
 async def unfinished_since(
-    org: str, since_s: int, margin_s: int, *, limit: int | None = None
+    org: str,
+    since_s: int,
+    margin_s: int,
+    *,
+    limit: int | None = None,
+    skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's erasures, a session's aside, that had not finished by `since_s`:
-    running, abandoned, or completed after `since_s - margin_s`, at most `limit` of them
-    (every one for None). Each row has `erasure_id`, `scope_type`, `scope_value` and
-    `state`: `completed`, `failed` for an abandoned one, else `in_progress`."""
+    running, abandoned (unless `skip_abandoned`), or completed after `since_s - margin_s`,
+    at most `limit` of them (every one for None). Each row has `erasure_id`, `scope_type`,
+    `scope_value` and `state`: `completed`, `failed` for an abandoned one, else
+    `in_progress`."""
     rows = await pg.fetch(
         f"SELECT id::text AS erasure_id, scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value, CASE "
         "WHEN completed_at IS NOT NULL THEN 'completed' "
         "WHEN abandoned_at IS NOT NULL THEN 'failed' ELSE 'in_progress' END AS state "
-        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} LIMIT $3",
+        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} "
+        "AND NOT ($4 AND abandoned_at IS NOT NULL) LIMIT $3",
         org,
         _since(since_s, margin_s),
         limit,
+        skip_abandoned,
     )
     return [dict(r) for r in rows]
 

@@ -25,10 +25,10 @@ import {
 import { useStore, useIdentity } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { canUpdateNamespace, restrictedReason } from "../../lib/namespaceUpdate";
-import { NO_NAMESPACE_PICKED, needsRole, serverDecides, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, needsRole, serverDecides } from "../../lib/namespaceRole";
 import { holdsDirectRow, roleGap, scopedUnseen, unreadLine } from "../../lib/callReason";
 import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
-import { useGrantRows } from "../../lib/useGrantRows";
+import { useGrantRows, useRoleRead } from "../../lib/useGrantRows";
 import { notApplied, notSupportedLine } from "../../lib/notApplied";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
@@ -232,7 +232,9 @@ function SpendTab() {
     [identity.org, identity.namespace],
   );
   // Edit cap stays in view for whoever cannot change it, with what that needs (editCapReason).
-  const capRead = useNamespaceRoleRead(identity.namespace);
+  // A repository's role is its own, read from the caller's grant rows under an admin claim
+  // too: the claim settles no role there.
+  const capRead = useRoleRead(identity.org, identity.namespace, nsRow?.kind === "code");
   const canEditCap = canUpdateNamespace(whoami, capRead.rows, identity, nsRow);
   const bothRead = capRead.rows !== null && nsRowRead === "answered";
   const capUnread = roleGap(capRead, whoami, identity.namespace);
@@ -250,12 +252,13 @@ function SpendTab() {
     }
     if (restricted)
       return restrictedReason(grantRows, whoami, identity, { name: ns, adminWord: "admin", what: "its cap" });
-    // canUpdateNamespace counts an unread grant list as admin, so an unread role wins over its
-    // yes unless both reads answered (it then admits an auto-registered row's owner too).
+    // Off a repository canUpdateNamespace counts an unread grant list as admin, so an unread
+    // role wins over its yes unless both reads answered (it then admits an auto-registered
+    // row's owner too). On a repository an unread role is no yes: the unread line shows.
     if (capUnread && !(canEditCap && bothRead)) return capUnread;
     if (canEditCap) return null;
     if (scopedUnseen(whoami, holdsDirectRow(capRead.rows, ns))) return serverDecides(ns);
-    return needsRole("admin", ns, whoami, capRead.role);
+    return needsRole("admin", ns, whoami, capRead.role, nsRow?.kind === "code");
   };
   const capReason = editCapReason();
 

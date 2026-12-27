@@ -44,6 +44,21 @@ def _catalog(*rows: Any) -> FileCatalog:
     return result
 
 
+def test_type_and_property_tests_cannot_own_implementation_answers() -> None:
+    def source(path: str, name: str) -> dict[str, Any]:
+        return {**_file(path, _symbol(name)), "size_bytes": 122}
+
+    catalog = _catalog(
+        source("pkg/merge.test-d.ts", "mergeValues"),
+        source("pkg/merge.spec-d.mts", "mergeValues"),
+        source("pkg/merge.test-prop.ts", "mergeValues"),
+        source("pkg/merge.ts", "mergeValues"),
+        source("pkg/merge.test-data.ts", "buildData"),
+    )
+    assert catalog.source_paths == ("pkg/merge.ts", "pkg/merge.test-data.ts")
+    assert catalog.shortlist("mergeValues", expected_commit=_HEAD) == ("pkg/merge.ts",)
+
+
 @pytest.mark.asyncio
 async def test_one_scoped_read_for_many_local_questions():
     answer = _reply(
@@ -109,6 +124,52 @@ def test_overloads_on_one_file_and_conflicting_owners():
     assert not index.shortlist(
         "Where do readFrame and other.readFrame meet?", expected_commit=_HEAD
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("reader.go", "/.stream::Reader::Read"),
+        ("src/stream-reader.ts", "src.stream-reader::Read"),
+        ("io-core/Reader.java", "io-core.Reader::Reader.Read"),
+    ],
+)
+def test_stored_package_spelling_needs_one_file_at_the_expected_commit(path, name):
+    row = _symbol("Read", name, kind="method")
+    file = _file(path, row, {**row, "tier": "scip"})
+    catalog = _catalog(file)
+    assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert not catalog.shortlist(name, expected_commit="b" * 40)
+    assert not catalog.shortlist(name.lower(), expected_commit=_HEAD)
+    assert not _catalog(file, _file("other.go", row)).shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("key", ["Item::Read", "Item.Read"])
+def test_quoted_method_in_another_file_can_share_the_stored_name(key):
+    scope = "src.io-core::Store::"
+    name = scope + "Item::Read"
+    nested = _file("src/io-core.ts", _symbol("Read", name, kind="method"))
+    quoted = _file("src/io-core.js", _symbol(key, scope + key, kind="method"))
+    for files in ((nested, quoted), (quoted, nested)):
+        assert not _catalog(*files).shortlist(name, expected_commit=_HEAD)
+
+
+def test_stored_package_never_guesses_a_suffix_or_another_separator():
+    name = "src.io-core::Reader.Read"
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    for query in ("io-core::Reader.Read", "src.io-core::Reader::Read", "src.io-core::Read"):
+        assert not catalog.shortlist(query, expected_commit=_HEAD)
+    rival = _file("rival.ts", _symbol("Read", "src.io-core::Reader::Read"))
+    both = _catalog(_file("io.ts", _symbol("Read", name)), rival)
+    assert not both.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "name", ["../io-core::Read", "/.bad path::Read", "src.io-core::(A, B)::Read"]
+)
+def test_unstructured_text_does_not_gain_a_package_match(name):
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    assert not catalog.shortlist(name, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
@@ -185,6 +246,8 @@ def test_a_module_and_its_declarations_must_agree_on_a_topic():
         "Which module validates a batch and stores its digest in the current ledger?",
         "What decodes a record and scans its header for ledger entries?",
         "Find the processor that normalizes records then sends them to the ledger.",
+        "Find the reconciliation process that checks each ledger for duplicates.",
+        "Locate the high-priority dispatch which sends records to a ledger.",
         "Which component prepares the output or appends it into an existing ledger?",
     ],
 )
@@ -201,6 +264,7 @@ def test_a_destination_alone_cannot_establish_the_module(question: str) -> None:
         "Which module validates a batch and updates the ledger in place?",
         "How do I write records to the ledger?",
         "Ledger and event handling",
+        "Find the ledger formatter that accepts a payment.",
         "Which file declares Ledger?",
     ],
 )
@@ -208,6 +272,12 @@ def test_a_direct_mention_can_still_identify_the_module(question: str) -> None:
     ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
     catalog = _catalog(ledger, _file("pkg/writer.py", _symbol("process")))
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
+def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later():
+    module = _file("pkg/ledger.py", _symbol("ledger"), _symbol("reconciliation"))
+    query = "Find the reconciliation process that checks each ledger for duplicates."
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("pkg/ledger.py",)
 
 
 def test_another_filename_or_directory_can_be_the_more_specific_topic():
@@ -600,6 +670,31 @@ def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
         assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where does the stream list both files in the output?", ("lib/stream.py",)),
+        ("What are the two files implementing the stream?", ()),
+        ("Which single file defines read_frame and send_frame?", ()),
+        ("Which 1 file defines read_frame and send_frame?", ()),
+        ("Which two files handle the stream?", ()),
+        ("Follow the stream. Where are those two methods defined?", ()),
+        ("Which stream merges two files?", ("lib/stream.py",)),
+        ("Which 2 files define read_frame and send_frame?", ("lib/parse.py", "lib/send.py")),
+        ("Show the three files for read_frame and send_frame", ()),
+        ("Which two files define read_frame, send_frame and open_frame?", ()),
+    ],
+)
+def test_a_file_count_can_rule_out_a_topic_or_a_list_of_owners(query, expected):
+    catalog = _catalog(
+        _file("lib/stream.py", _symbol("Stream", "lib.stream::Stream", kind="class")),
+        _file("lib/send.py", _symbol("send_frame", "lib.send::send_frame")),
+        _file("lib/parse.py", _symbol("read_frame", "lib.parse::read_frame")),
+        _file("lib/open.py", _symbol("open_frame", "lib.open::open_frame")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
+
+
 def test_each_location_question_needs_its_own_candidate():
     catalog = _catalog(
         _file("lib/stream.py", _symbol("Stream", "lib.stream::Stream", kind="class")),
@@ -672,7 +767,296 @@ def test_a_declaration_cannot_settle_which_file_implements_a_contract(kind):
         assert catalog.shortlist(query, expected_commit=_HEAD) == ()
 
 
+@pytest.mark.parametrize("suffix", ["ts", "tsx", "mts", "cts"])
+@pytest.mark.parametrize("tier", ["treesitter", "scip"])
+def test_interface_signatures_cannot_supply_an_implementation_file(suffix: str, tier: str):
+    path = f"src/api.{suffix}"
+    api = _file(
+        path,
+        _symbol("readFrame", "src.api::IO::Reader::readFrame", tier=tier),
+        _symbol("Reader", "src.api::IO::Reader", kind="interface"),
+    )
+    catalog = _catalog(api)
+    for name in ("readFrame", "Reader.readFrame", "src.api::IO::Reader::readFrame"):
+        assert catalog.shortlist(f"Where is {name} implemented?", expected_commit=_HEAD) == ()
+        assert catalog.shortlist(f"Which file declares {name}?", expected_commit=_HEAD) == (path,)
+        assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert (
+        catalog.shortlist("Show the implementation of Reader.readFrame", expected_commit=_HEAD)
+        == ()
+    )
+
+
+def test_a_lowercase_implementation_request_checks_the_declarations_before_the_filename():
+    contract = _file(
+        "src/types/constructor.ts", _symbol("constructor", "types::constructor", kind="type")
+    )
+    first = _file("src/open.ts", _symbol("constructor", "open::Channel::constructor"))
+    second = _file("src/io.ts", _symbol("constructor", "io::Reader::constructor"))
+    catalog = _catalog(contract, first, second)
+    assert not catalog.shortlist("Which file implements constructor?", expected_commit=_HEAD)
+    assert not catalog.shortlist("Where is constructor implemented?", expected_commit=_HEAD)
+    assert catalog.shortlist(
+        "Where is Channel.constructor implemented?", expected_commit=_HEAD
+    ) == ("src/open.ts",)
+
+
+def test_a_folded_filename_does_not_implement_the_interface_it_declares():
+    reader = _file("src/reader.ts", _symbol("Reader", "src.reader::Reader", kind="interface"))
+    catalog = _catalog(reader)
+    assert catalog.shortlist("Where is reader implemented?", expected_commit=_HEAD) == ()
+    assert catalog.shortlist("Where is Reader defined?", expected_commit=_HEAD) == (
+        "src/reader.ts",
+    )
+
+
+def test_a_lowercase_topic_can_still_refer_to_a_concrete_type():
+    catalog = _catalog(_file("src/buffer.go", _symbol("buffer", "src::buffer", kind="struct")))
+    assert catalog.shortlist("Where is buffer implemented?", expected_commit=_HEAD) == (
+        "src/buffer.go",
+    )
+
+
+def test_a_contract_blocks_only_its_own_methods_at_the_same_path():
+    contract = _symbol("Reader", "api::Reader", kind="interface")
+    other = _symbol("readFrame", "binary::Reader::readFrame")
+    query = "Which file implements Reader.readFrame?"
+    together = _catalog(_file("api.ts", contract, other))
+    apart = _catalog(
+        _file("api.ts", contract),
+        _file("binary.ts", _symbol("readFrame", "api::Reader::readFrame")),
+    )
+    assert together.shortlist(query, expected_commit=_HEAD) == ("api.ts",)
+    assert apart.shortlist(query, expected_commit=_HEAD) == ("binary.ts",)
+
+
 def test_implementation_in_a_qualified_name_does_not_change_a_definition_request():
     api = _file("src/api.ts", _symbol("Reader", "implementation::Reader", kind="interface"))
     query = "Which file declares implementation.Reader?"
     assert _catalog(api).shortlist(query, expected_commit=_HEAD) == ("src/api.ts",)
+
+
+def _script(path="lib.ts"):
+    return {
+        **_file(path, _symbol("factory", "lib::factory")),
+        "local_functions": {"total": 1, "spans": [[0, "readFrame", 3, 5]]},
+    }
+
+
+def _scoped(*files):
+    catalog = from_files("org", "code-a", _reply(*files), include_links=True)
+    assert catalog
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "factory.readFrame",
+        "lib::factory::readFrame",
+        "factory::readFrame",
+        "Which file defines factory.readFrame?",
+        "Where is factory.readFrame implemented?",
+    ],
+)
+def test_nested_function_requires_a_qualified_name_and_an_explicit_link_request(query):
+    script = _script()
+    catalog = _scoped(script)
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib.ts",)
+    assert not catalog.shortlist(query, expected_commit="b" * 40)
+    assert not _catalog(script).shortlist(query, expected_commit=_HEAD)
+    assert "readFrame" not in catalog._owners
+    assert not catalog._links
+    for other in (
+        "readFrame",
+        "Where is readFrame implemented?",
+        "other.readFrame",
+        "factory.readframe",
+    ):
+        assert not catalog.shortlist(other, expected_commit=_HEAD)
+
+
+def test_returned_method_keeps_its_place_and_a_competing_address_has_no_winner():
+    script = {**_script(), "local_functions": {"total": 1, "spans": [[0, "open::readFrame", 3, 5]]}}
+    catalog = _scoped(script)
+    assert catalog.shortlist("factory.open.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    quoted = _file("adapter.ts", _symbol("open::readFrame", "adapter::factory::open::readFrame"))
+    assert not _scoped(script, quoted).shortlist("factory.open.readFrame", expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    other = {**_script("lib.js"), "local_functions": script["local_functions"]}
+    catalog = _scoped(script, other)
+    assert len(catalog._locals) == 2
+    assert not catalog.shortlist("factory.open.readFrame", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "cut",
+        [[0, "x"]],
+        [[True, "readFrame", 3, 5]],
+        [[1, "readFrame", 3, 5]],
+        [[0, "readFrame", True, 5]],
+        [[0, "readFrame", 1, 5]],
+        [[0, "readFrame", 3, 7]],
+        [[0, "readFrame", 4, 3]],
+        [[0, "readFrame", 3, 4]] * 2,
+        [[0, "a::", 3, 4]],
+        [[0, "x" * 2050, 3, 4]],
+        [[0, "readFrame", 3, 4]] * 8192,
+    ],
+)
+def test_incomplete_or_invalid_scope_lists_cannot_leave_an_apparent_unique_match(bad):
+    script = _script()
+    count = 1 + (len(bad) if isinstance(bad, list) else 1)
+    script["local_functions"]["total"] = count
+    other = {**_script("lib.js"), "local_functions": {"total": count, "spans": bad}}
+    catalog = _scoped(script, other)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert "factory" in catalog._owners
+
+
+@pytest.mark.parametrize("change", ["missing", "tier", "key", "kind", "script", "overload"])
+def test_unusable_scope_metadata_preserves_ordinary_owners(change):
+    file = _script()
+    owner = file["declarations"][0]
+    if change == "missing":
+        file.pop("local_functions")
+    elif change == "tier":
+        owner["tier"] = "scip"
+    elif change == "key":
+        owner["name"] = "another"
+    elif change == "kind":
+        owner["kind"] = "interface"
+    elif change == "script":
+        file["path"] = "lib.py"
+    elif change == "overload":
+        file["declarations"].append({**owner, "start_line": 1})
+    catalog = _scoped(file)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert owner["name"] in catalog._owners
+
+
+@pytest.mark.parametrize(
+    "change", ["missing", "partial", "conflict", "negative", "bool", "malformed"]
+)
+def test_sparse_scope_counts_cover_all_returned_files(change):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    other = _script("other.ts")
+    other["local_functions"] = {"total": 2, "spans": [[0, "writeFrame", 3, 5]]}
+    assert _scoped(script, other).shortlist("factory.readFrame", expected_commit=_HEAD) == (
+        "lib.ts",
+    )
+    if change == "missing":
+        other.pop("local_functions")
+    elif change == "partial":
+        other["local_functions"].pop("spans")
+    elif change == "malformed":
+        other["local_functions"] = None
+    else:
+        other["local_functions"]["total"] = {"conflict": 3, "negative": -1, "bool": True}[change]
+    assert not _scoped(script, other)._locals
+
+
+@pytest.mark.parametrize("extension", [".vue", ".svelte", ".astro"])
+def test_component_and_script_scopes_share_the_same_count(extension):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    component = _script("component" + extension)
+    component["local_functions"] = {"total": 2, "spans": [[0, "paintFrame", 3, 5]]}
+    component["declarations"][0]["qualified_name"] = "component::factory"
+    catalog = _scoped(script, component)
+    assert catalog.shortlist("factory.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert catalog.shortlist("factory.paintFrame", expected_commit=_HEAD) == (component["path"],)
+    component["local_functions"]["spans"][0][1] = "readFrame"
+    both = _scoped(script, component)
+    assert not both.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert both.shortlist("component::factory::readFrame", expected_commit=_HEAD) == (
+        component["path"],
+    )
+
+
+def test_partial_scopes_cannot_make_an_ordinary_qualified_match_unique():
+    script = _script()
+    public = _file(
+        "other.ts",
+        _symbol("readFrame", "other::factory::readFrame"),
+        _symbol("sendFrame", "other::sendFrame"),
+    )
+    query = "factory.readFrame"
+    assert _scoped(public).shortlist(query, expected_commit=_HEAD) == ("other.ts",)
+    assert not _scoped(public, script).shortlist(query, expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    incomplete = _scoped(public, script)
+    assert not incomplete.shortlist(query, expected_commit=_HEAD)
+    assert not incomplete.shortlist("Which file defines factory.readFrame?", expected_commit=_HEAD)
+    assert incomplete.shortlist("sendFrame", expected_commit=_HEAD) == ("other.ts",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What code puts a space between the channel and the payload?",
+        "Which routine separates the channel from the payload?",
+        "How do we select the channel or the payload?",
+        "How is the payload split into a channel and a header?",
+        "Where does it read the channel then decode the payload?",
+        "How do we open a channel with a payload?",
+        "How does it convert the channel to a payload?",
+        "How are the channel and the payload stored? I saw two entries.",
+    ],
+)
+def test_a_method_suffix_cannot_supply_a_second_subject(query: str) -> None:
+    members = _file(
+        "lib/transit.py",
+        _symbol("channel", "lib.transit::Pipe::channel"),
+        _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
+    )
+    assert not _catalog(members).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How are channels opened?",
+        "How to open channels?",
+        "I selected an entry and got a channel. Where is its identifier assigned?",
+    ],
+)
+def test_a_single_topic_can_still_use_a_related_method(query: str) -> None:
+    members = _file(
+        "lib/transit.py",
+        _symbol("channel", "lib.transit::Pipe::channel"),
+        _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
+    )
+    assert _catalog(members).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+@pytest.mark.parametrize("verb", ["channel", "register"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "Where to {}?",
+        "Show me how to {}.",
+        "Where is the code to {}?",
+        "Find the function to {}.",
+        "What is the function to {}?",
+        "Which method is used to {}?",
+        "Where can I find the code to {}?",
+        "Is there a way to {}?",
+        "Can you tell me where to {}?",
+        "Where does the code decide to {}?",
+    ],
+)
+def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str) -> None:
+    member = f"lib.transit::Pipe::{verb}"
+    related = "_do_" + verb
+    module = _file(
+        "lib/transit.py", _symbol(verb, member), _symbol(related, f"lib.transit::Pipe::{related}")
+    )
+    action = "open channels" if verb == "channel" else verb
+    query = pattern.format(action)
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)

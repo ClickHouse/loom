@@ -220,7 +220,8 @@ none is masked. Each tracker op then answers as for a tracker that cannot serve,
 class as far as a note's bound holds them. `knowledge.get`, `knowledge.search` and
 `knowledge.list` serve those items masked, and a grant on the namespace that lists the
 class reads the binding. A class of a read namespace the request does not read refuses
-nothing; declarations or grants that cannot be read refuse the read.
+nothing; declarations or grants that cannot be read refuse the read, and so does a class
+hidden where a role could not be read, with no `field_class_not_granted` note.
 
 A run's record of its reads counts a reply as served from every read namespace and
 readable shadow the caller's scope reads, with every label a row of it may carry, so a
@@ -235,9 +236,11 @@ write the run makes afterwards is labelled from them.
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
   A duplicate check's lexical and frames legs and its error names find nothing on it, and
   its vector leg admits the binding as a read does and answers `not_computed`: it embeds
-  no draft and no item, and reads no vector. A bisect reads no vocabulary and no cause
-  statements from it, and a review brief and a symbol history list no open issue that
-  names a function.
+  no draft and no item, and reads no vector. A duplicate check asks what the request reads
+  of the binding before its legs, so a request the binding refuses is answered
+  `tracker_unavailable: true` with every leg `tracker_unavailable`, whatever its draft
+  holds. A bisect reads no vocabulary and no cause statements from it, and a review brief
+  and a symbol history list no open issue that names a function.
 - **Credential and mapping operations.** `tracker.source.inspect` and a
   `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding on
   Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is

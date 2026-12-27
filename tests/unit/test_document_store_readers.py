@@ -99,6 +99,7 @@ READS: dict[str, frozenset[str]] = {
             "list_rows_at",
             "list_with_chunk_counts",
             "live_addresses",
+            "live_uris_by_link",
             "live_versions",
             "ordinary_live_source_uris",
             "own_document_counts",
@@ -256,6 +257,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
+            "heads_answer",  # probes availability without returning a document
             "hold_for_republish",
             "hold_heads",
             "hold_tombstones",
@@ -298,9 +300,11 @@ NOT_READS: dict[str, frozenset[str]] = {
 APPLIES = frozenset(
     {
         "knowledge.app.access_explain._withheld",
+        "knowledge.app.citation_credits.live_items",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.citations.first_unshared",
+        "knowledge.app.citations.served_revision_heads",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -328,6 +332,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
+        "knowledge.app.draft_citations._documents",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.drafts.get_reads",
@@ -347,7 +352,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
@@ -382,6 +387,7 @@ APPLIES = frozenset(
         "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
+        "knowledge.app.vector_index_read._read_legs",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
         "memory.app.declassify.Reader.admits",
@@ -452,6 +458,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.drafts._publish": "writer",
     "knowledge.app.document_rules.rules_note": "count",
     "knowledge.app.document_gate.admit": "writer",
+    # a write's label reads the label columns of the newest copy of each address that a
+    # mirror the namespace marks holds, in that mirror, once the copy's access list
+    # admitted it (`source_documents.admitted_copies`)
+    "knowledge.app.document_reads._admitted_copy_heads": "mirror",
     "knowledge.app.document_reads._ordinary_rows": (
         "inner",
         "knowledge.app.document_reads.run_checked_list",
@@ -527,15 +537,18 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # documents a later page of a link-filtered search serves again, those of the sample
     # a source profile preview draws, those of a link audit's sampled owners, and those
     # of the items an entity suggestion's example or an address decision's dry run
-    # names a mention by, each then checked by `visible`
+    # names a mention by, each then checked by `visible`; and those a source profile
+    # preview reads once a chunk is planned, of items it checked before it read their
+    # text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile.preview",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
     ),
@@ -637,8 +650,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # The head a worker's original is written over: the worker's own copy.
     "knowledge.app.worker_originals._refresh": "worker",
     "knowledge.app.media_sources._write_original": "worker",
-    # A batch's heads, which its one write stores over: the worker's own copies.
-    "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_judged": "writer",
@@ -680,6 +691,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
     # A restore's note of the settings that shape a table's definition names the table.
     "server/cli/backup.py": "text",
+    # `loom doctor --rollback-to` counts the live documents a live kept copy in the
+    # target's shadow stands beside at the same address; it names no document.
+    "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its

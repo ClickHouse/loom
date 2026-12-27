@@ -92,6 +92,10 @@ def test_a_kept_term_says_why_loom_s_version_stays():
         "Changed in Loom since the file's base; the file does not change it."
     )
     assert said(moved, changed_file, mode="create_only") == "Loom's kept: already in billing."
+    inherited = frozenset({("entity_type", "a")})
+    assert said([], changed_file, mode="create_only", inherited=inherited) == (
+        "Loom's kept: billing inherits it from the org."
+    )
     keep = {("entity_type", "a")}
     assert said([exported], changed_file, keep_loom=keep) == "Loom's version is kept."
     base = [term("a", description="d0")]

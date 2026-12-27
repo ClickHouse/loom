@@ -84,6 +84,140 @@ test("shouldAsk skips short prompts and slash commands", () => {
   assert.equal(shouldAsk("where do we retry s3 uploads"), true);
 });
 
+test("a standalone progress or review status question needs no code pointers", () => {
+  for (const prompt of [
+    "What is the current status?",
+    "Is this done yet?",
+    "Show me the pull request link.",
+    "How many PRs are still open?",
+    "Which pull requests are left?",
+    "Please check the CI status of this PR.",
+    "Did the tests pass?",
+    "Are all checks green?",
+    "Please check whether the tests on the current pull request have passed.",
+    "What’s left to do?",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    for (const compact of [false, true]) {
+      const lookup = codeLookup(prompt, "", { compact });
+      assert.equal(lookup, null, prompt);
+      assert.equal(pickAsked(lookup, ""), false, prompt);
+    }
+  }
+});
+
+test("standalone Git and pull request instructions leave memory recall independent", () => {
+  for (const prompt of [
+    "Please commit and push.",
+    "  COMMIT  these changes! ",
+    "Commit my changes and push.",
+    "Push the current branch.",
+    "Commit and push all changes.",
+    "Please push this branch.",
+    "Please show me the git status.",
+    "Check git status.",
+    "Create a PR.",
+    "Open a draft pull request.",
+    "Please commit and push, then open a PR.",
+    "Push and create a pull request.",
+    "Please merge this PR.",
+    "Squash and merge the pull request.",
+    "Merge PR #123.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    assert.equal(pickAsked(codeLookup(prompt, ""), ""), false, prompt);
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact }), null, prompt);
+  }
+});
+
+test("only the whole prompt can rule out a code lookup for a workflow request", () => {
+  const mixed = "Open a draft pull request. Reply with the parser file names.";
+  assert.equal(searchQuery(mixed), "Open a draft pull request.");
+  for (const prompt of [mixed, "Review this pull request.", "Push the update.", "Merge the branches."])
+    assert.equal(codeLookup(prompt, "")?.op, "code.search", prompt);
+  for (const prompt of [
+    "Commit and push. Fix the parser code first.",
+    "Check git status and explain the failed tests.",
+    "Commit and push the changes in client.py.",
+    "Open a PR. Reply with the parser file names.",
+    "Please merge this PR.\nReview api.py first.",
+    "Please commit the changes and run tests.",
+    "Create a PR to fix the upload bug.",
+    "Rebase the branch after checking the code.",
+    "How does the push method commit its changes?",
+    "Where does the code open a pull request?",
+    'Find the string "Commit and push" in the code.',
+    "Merge PR #123 after fixing test_upload.py.",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
+test("a request about code is distinct from the status of the work", () => {
+  const mixed = "Is this done yet? Reply with the names of the parser files.";
+  assert.equal(searchQuery(mixed), "Is this done yet?");
+  assert.equal(codeLookup(mixed, "")?.op, "code.search");
+  for (const prompt of [
+    "Which tests are left to cover the parser?",
+    "Did the tests pass? Fix the retry bug.",
+    "Are all checks green?\nRecheck the test code.",
+    "What is the current status of the worker in jobs.py?",
+    'Find the UI string "What is the current status?" in the code.',
+    "Please check the CI status of this PR and debug the test failure.",
+    "How many PRs are still open according to the function countPending?",
+    "Run the affected tests.",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
+test("a follow-up without a search subject keeps memory recall independent", () => {
+  for (const prompt of [
+    "Please find the bug and fix it.",
+    "Please rerun the relevant checks.",
+    "Go ahead and complete everything.",
+    "Investigate the bug and fix it.",
+    "Can you investigate why it failed and fix it?",
+    "Please continue with the remaining steps.",
+    "Could you fix it now?",
+    "Thanks! Can you run all the tests again?",
+    "Any idea what went wrong?",
+    "Why did that fail?",
+    "Please keep going!",
+    "Yes, could you please finish that up?",
+    "Is it done yet?",
+    "What is the status?",
+    "Diagnose the problem.",
+    "Find the root cause and fix the issue.",
+    "Investigate what went wrong and fix it.",
+    "Fix the issue.",
+    "Please run the tests again.",
+    "How many PRs are done?",
+    "Is this now complete?",
+    "Please finish the remaining work.",
+    "Please continue with the remaining tasks.",
+    "Are we done yet?",
+    "Please complete everything.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact }), null, prompt);
+  }
+  for (const prompt of [
+    "Fix the issue in parser.py.",
+    "Fix the bug. Reply with the retry code.",
+    "Find the bug and fix it.\nThe worker times out.",
+    "Diagnose the error in parseRequest.",
+    "Run the tests for the HTTP client.",
+    "What’s left in the code migration?",
+    "Find the bug and fix it (#123).",
+    "Find the bug and fix it. Run the tests.",
+    "Please continue. Run the tests.",
+    'Which file contains "Fix the issue"?',
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
 test("only a whole continuation skips the code lookup, leaving recall independent", () => {
   for (const prompt of [
     "Please continue.",
@@ -1085,6 +1219,47 @@ test("the texts name what the server starts a pick with, and the bound that leav
     const text = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\s*\n[\s/]*/g, " ");
     assert.ok(text.includes(`only with ${say(floor)} of its deadline left`), `${file}: ${say(floor)}`);
     if (hook) assert.ok(text.includes(`under about ${say(least)} plus`), `${file}: ${say(least)}`);
+  }
+});
+
+test("only automatic single-line searches let the server pick from matching source", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const query = "Where does the upload client send the bucket and key before retrying an upload?";
+  const lookup = { op: "code.search", prompt: query };
+  const body = lookupBody(repo, lookup, { token: "" });
+  assert.equal(body.allow_source_pick, true);
+  assert.equal(body.rerank, PICK);
+  assert.equal(pickAsked(lookup, ""), true);
+  assert.equal("allow_source_pick" in searchBody(repo, query), false);
+  assert.equal("allow_source_pick" in lookupBody(repo, lookup, { token: "", topK: 1 }), false);
+  for (const other of [
+    { ...lookup, compact: true },
+    { ...lookup, prompt: "Where is the upload client?" },
+    { ...lookup, prompt: "Fix a crash when the request fails." },
+    { ...lookup, prompt: query + "\nTraceback: upload.py:18" },
+  ]) {
+    assert.equal("allow_source_pick" in lookupBody(repo, other, { token: "" }), false);
+  }
+
+  const chunk = (kind, path, start, end, symbol) => ({ path, start_line: start, end_line: end, symbol, kind });
+  const first = chunk("function", "src/client.py", 25, 29, "send");
+  const second = chunk("function", first.path, 38, 61, "retry");
+  const third = chunk("function", "src/other.py", 10, 26, "request");
+  const all = [first, second, third];
+  const res = { results: all, retrieval_risk: "low", retrieval_work: { source_picks: 2 } };
+  const send = (answer) => pointerBlock(body, answer, query).pointers;
+  assert.deepEqual(send(res), [first, second]);
+  for (const path of ["release/package_upload.py", "src/test-data/client.py"]) {
+    const hidden = [{ ...first, path }, { ...second, path }, third];
+    assert.deepEqual(send({ ...res, results: hidden }), [third]);
+  }
+  assert.deepEqual(send({ ...res, retrieval_risk: "medium" }), []);
+  assert.deepEqual(send({ ...res, pick_confidence: "low" }), []);
+  assert.deepEqual(send({ ...res, pick_confidence: "high" }), all);
+  assert.deepEqual(send({ ...res, results: [first, third, second] }), [first, third, second]);
+  assert.deepEqual(pointerBlock(searchBody(repo, query), res, query).pointers, all);
+  for (const source_picks of [undefined, 0, 1, 2.5, "2", 3, -1, 4]) {
+    assert.deepEqual(send({ ...res, retrieval_work: { source_picks } }), all);
   }
 });
 

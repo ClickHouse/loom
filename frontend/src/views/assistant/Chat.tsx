@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { CopyButton } from "../../components/CopyButton";
@@ -22,6 +22,7 @@ import {
   CITE_SOURCES,
   ask,
   cancelEdit,
+  choose,
   draftEdited,
   editLast,
   lastAskedOf,
@@ -35,6 +36,7 @@ import {
   type Turn,
 } from "./chatStore";
 import { AnswerSetPicker } from "./AnswerSetPicker";
+import { ChoiceButtons } from "./ChoiceButtons";
 import type { Sent } from "./FeedbackDialog";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
@@ -140,8 +142,8 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
   );
 }
 
-/** The run a label names and the characters its note may hold. */
-interface LabelledRun {
+/** The run a label would name and the characters its note may hold. */
+interface FeedbackTarget {
   runId: string;
   noteChars: number;
 }
@@ -150,7 +152,7 @@ interface LabelledRun {
  *  recorded. A turn from a server that predates labels, or whose record was not kept, has
  *  none, so no thumb is offered that can only fail. With the chat off a conversation is
  *  read-only and keeps no label, so none is offered there either. */
-function labelledRun(turn: Turn): LabelledRun | null {
+function feedbackTarget(turn: Turn): FeedbackTarget | null {
   const c = turn.completion;
   return !chatOff() && turn.state === "done" && c?.runId && c.feedbackRecorded === true
     ? { runId: c.runId, noteChars: c.feedbackNoteChars ?? 0 }
@@ -188,13 +190,13 @@ function sentWords(label: AnswerLabel | "retracted", drafts: number): string {
  *  question from being asked does not. */
 function AnswerThumbs({
   turn,
-  run,
+  target,
   org,
   namespace,
   answer,
 }: {
   turn: Turn;
-  run: LabelledRun;
+  target: FeedbackTarget;
   org: string;
   namespace: string;
   answer: number;
@@ -206,8 +208,8 @@ function AnswerThumbs({
   const send = async (label: AnswerLabel | "retracted", note = ""): Promise<Sent> => {
     setBusy(true);
     try {
-      const out = await submitAnswerFeedback({ org, run_id: run.runId, label, ...(note ? { note } : {}) });
-      setFeedback(run.runId, label === "retracted" ? null : label);
+      const out = await submitAnswerFeedback({ org, run_id: target.runId, label, ...(note ? { note } : {}) });
+      setFeedback(target.runId, label === "retracted" ? null : label);
       // A thumb pressed with no note says it was stored by staying pressed.
       if (note || (label !== "correct" && label !== "unsure")) toast(sentWords(label, out.drafts_opened ?? 0));
       return { ok: true };
@@ -248,7 +250,7 @@ function AnswerThumbs({
             turn={turn}
             org={org}
             namespace={namespace}
-            noteChars={run.noteChars}
+            noteChars={target.noteChars}
             reopened={dialog.reopened}
             onSend={async (label, note) => {
               const sent = await send(label, note);
@@ -293,8 +295,8 @@ function AnswerActions({
   const read = readSteps(turn).length;
   const steps = turn.state === "done" && read > 0;
   const ran = turn.state === "done" && !steps ? turn.completion : undefined;
-  const run = labelledRun(turn);
-  if (!steps && !ran && !canCopy && !askAgain && !run) return null;
+  const target = feedbackTarget(turn);
+  if (!steps && !ran && !canCopy && !askAgain) return null;
   return (
     <div className="mt-1">
       <div className="flex flex-wrap items-center gap-1">
@@ -312,7 +314,7 @@ function AnswerActions({
         )}
         {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}
         <span className="ml-auto inline-flex items-center gap-1">
-          {run && <AnswerThumbs turn={turn} run={run} org={org} namespace={namespace} answer={answer} />}
+          {target && <AnswerThumbs turn={turn} target={target} org={org} namespace={namespace} answer={answer} />}
           {canCopy && <CopyAnswer text={turn.answer} answer={answer} />}
           {askAgain && (
             <GatedIconButton
@@ -350,6 +352,7 @@ export function AssistantChat({
   const trimmed = useChat((s) => s.trimmed);
   const answering = useChat((s) => s.answering);
   const checkingSources = useChat((s) => s.checkingSources);
+  const choosing = useChat((s) => s.choosing);
   const editing = useChat((s) => s.editing);
   // Kept only for an owner, in a browser that lets it save.
   const saved = useChat((s) => !!s.owner && !s.storageOff);
@@ -385,6 +388,7 @@ export function AssistantChat({
   const edit = () => {
     if (editLast()) field.current?.focus();
   };
+  const choiceFocused = useCallback(() => useChat.setState({ choosing: null }), []);
 
   // The shell asks for the field's focus on an open the person started.
   useEffect(() => {
@@ -460,6 +464,10 @@ export function AssistantChat({
                 const numbers = citationNumbers(t.answer);
                 const rows = new Set(listed ? (t.citations ?? []).map((c) => citationKey(c.text)) : []);
                 const rowPrefix = `assistant-${t.id}-source`;
+                // A clarification shows its question as the answer and its choices as buttons,
+                // never the numbered list the answer's text holds for the history.
+                const asked = t.clarification;
+                const questionId = `assistant-${t.id}-clarification`;
                 return (
                   <li key={t.id} className="space-y-2">
                     <div className="rounded-lg bg-surface-2 p-3">
@@ -485,7 +493,23 @@ export function AssistantChat({
                     {t.state !== "card" && (
                       <div className="px-3" aria-busy={t.state === "answering" || undefined}>
                         <p className="section-label">Ask AI</p>
-                        {t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />}
+                        {asked ? (
+                          <>
+                            <p id={questionId} className="text-sm text-text whitespace-pre-wrap break-words">
+                              {asked.question}
+                            </p>
+                            <ChoiceButtons
+                              clarification={asked}
+                              labelledBy={questionId}
+                              disabled={!again || !!blocked}
+                              focus={choosing === t.id}
+                              focused={choiceFocused}
+                              onChoose={(value) => choose(t.id, value, namespace)}
+                            />
+                          </>
+                        ) : (
+                          t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />
+                        )}
                         {t.charts?.length ? (
                           <Suspense fallback={null}>
                             {t.charts.map((c, k) => (
@@ -526,6 +550,8 @@ export function AssistantChat({
                             numbers={numbers}
                             idPrefix={rowPrefix}
                             namespace={namespace}
+                            clarifying={!!asked}
+                            decisionHistory={t.decisionHistory}
                           />
                         )}
                         {/* What the answer's namespace set left unread, never named. */}

@@ -30,8 +30,8 @@ from server.code.app.search.shared import (
     _scope_of,
     page_plan,
 )
-from server.code.app.search.state import CodeSearchResult
-from server.code.app.search_cursor import ServedPool
+from server.code.app.search.state import _POOL_KEEP, CodeSearchResult
+from server.code.app.search_cursor import ServedPool, pool_cap
 from server.code.app.search_legs import MODEL_LEG_MIN_MS, resolve_deadline_ms
 from server.code.app.spans import (
     code_span,
@@ -131,6 +131,8 @@ async def _single_search(
     from server.code.app.search import search as run_search
 
     plan = page_plan(input)
+    offset = input._page_offset
+    depth = min(_POOL_KEEP, pool_cap(), offset + input.top_k) if offset else input.top_k
     token_budget, bodies, annotate, reserve = (
         plan.token_budget,
         plan.bodies,
@@ -177,7 +179,7 @@ async def _single_search(
             report=input.report,
             connectivity=input.connectivity,
             extra_terms=extra_terms,
-            top_k=input.top_k,
+            top_k=depth,
             token_budget=remaining_token_budget(token_budget, reserve),
             path_prefix=input.path_prefix,
             exclude_unit_ids=input.exclude_unit_ids or None,
@@ -185,6 +187,9 @@ async def _single_search(
             focus_paths=input.focus_paths or None,
             delivered_ranges=input.delivered_ranges if not input.fresh else None,
             rerank_endpoint=rerank,
+            allow_source_pick=input.allow_source_pick,
+            omit_pick_cause=input.omit_pick_cause,
+            page_offset=input._page_offset,
             embedder=embedder,
             abstain_threshold=abstain_threshold,
             kind_prior=input.kind_prior,
@@ -200,7 +205,7 @@ async def _single_search(
             track_path=input.track_path,
             vector_model=input.vector_model,
             vector_shortlist=input.vector_shortlist,
-            risk_prefetch=prefetch,
+            risk_prefetch=None if offset else prefetch,
             llm_legs=input.llm_legs,
             deadline_ms=input.deadline_ms,
             budget=budget,
@@ -220,13 +225,15 @@ async def _single_search(
         and res.units
         and _budget_allows(budget, "risk annotation", _LATE_READ_MS)
     ):
+        if offset:
+            prefetch.start(res.units)
         res.tokens_returned += await _annotate_served(res, prefetch, reserve=reserve)
 
     # Generous-budget escalation: when plenty of budget survives body-fill,
     # expand the TOP hit's body toward its whole indexed file (measured
     # optimum serving grows toward whole-file at large budgets). Auto mode
     # only; the ceiling still binds; disclosed via granularity="file".
-    if bodies == "auto" and res.units and not res.abstain:
+    if not offset and bodies == "auto" and res.units and not res.abstain:
         await _escalate_top_to_file(repo, org, ns, res, token_budget, embedder, embedding_model)
 
     return await _finish_search(
@@ -721,8 +728,9 @@ def _issue_search_cursor(
     from server.code.app import search_cursor as paging
 
     pool = list(getattr(res, "pool", []) or [])
-    served = len(res.units)
-    if not paging.enabled() or res.abstain or res.failure_reason or not pool:
+    offset = input._page_offset
+    served = offset + len(res.units)
+    if not paging.enabled() or res.abstain or res.failure_reason or not pool or not res.units:
         return "", None
     ph = _search_params_hash(input, embedding_model)
     # Older replicas carry the opaque pool id through to the next cursor.
@@ -746,12 +754,11 @@ def _issue_search_cursor(
         pool_id=pool_id,
         params=ph,
         indexed_commit=indexed_commit,
-        # The served units are the head of the pool, in its order.
-        at=list(range(served)),
+        at=list(range(offset, served)),
         route=res.route,
         row=payload,
     )
-    if len(pool) <= served:
+    if len(payload["pool"]) <= served:
         return "", held
     return held.cursor_from(served), held
 
@@ -990,39 +997,15 @@ def _page_pool(
 async def _page_by_research(
     input: CodeSearchInput, *, offset: int, reason: str
 ) -> CodeSearchOutput:
-    """The pool row is gone: compute the search again through the ordinary
-    path, deep enough to reach the requested offset (budget scaled with
-    the depth so the tail keeps its bodies), serve the slice past the
-    offset, and disclose why. The recomputed call issues its own cursor
-    for the page after this one."""
+    """Recompute the ranking with the requested page's budget and disclose the fallback."""
     from server.code.app import search_cursor as paging
-    from server.code.app.search import _POOL_KEEP
-    from server.code.domain.units import budget_units
 
-    size = input.top_k
-    want = max(size, min(_POOL_KEEP, offset + size))
-    plan = page_plan(input)
-    budget = plan.token_budget
+    # Delivery hints already bypass the memo. Their order and cursor depend on fresh.
     fresh = input.model_copy(
-        update={
-            "cursor": "",
-            "top_k": want,
-            "fresh": True,
-            "token_budget": budget * want // size,
-        }
+        update={"cursor": "", "fresh": input.fresh or not input.delivered_ranges}
     )
+    fresh._page_offset = offset
     out = await handle_code_search(fresh)
-    out.history = code_history.fit_section_budget(out.history, budget)
-    history_tokens = int(out.history.get("tokens", 0))
-    out.results, out.tokens_returned = budget_units(
-        out.results[offset : offset + size],
-        remaining_token_budget(budget, history_tokens),
-        bodies=plan.bodies,
-    )
-    if isinstance(out._pool, ServedPool):
-        # The slice served stands where the offset put it in the pool searched again.
-        out._pool.at = out._pool.at[offset : offset + len(out.results)]
-    out.tokens_returned += history_tokens
     if offset:
         # the pick's word and its cause sentence are of the first units, on the first page
         out.pick_confidence = out.pick_cause = ""
@@ -1145,6 +1128,8 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "vector_model",
         "deadline_ms",
         connectivity=input.connectivity if input.connectivity != "off" else None,
+        allow_source_pick=input.allow_source_pick or None,
+        omit_pick_cause=input.omit_pick_cause or None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

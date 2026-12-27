@@ -752,6 +752,7 @@ async def test_ask_knee_preserves_computed_precedence_before_token_trimming(
         target_k=5,
         window=5,
         recency_weight=0.0,
+        held_out=True,
         ranked=list(rows),
         synth_pool=list(rows),
     )
@@ -947,6 +948,7 @@ async def test_actual_code_grounding_preserves_definition_priority_before_token_
         target_k=len(rows),
         window=len(rows),
         recency_weight=0.0,
+        held_out=True,
         ranked=list(rows),
         synth_pool=list(rows),
     )

@@ -239,7 +239,7 @@ the operations reference.
 | `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).                                                                                                                                                     |
 | `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                                                                                                                                                                        |
 | `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                                                                                                                                                                     |
-| `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                                                                                                                                                                               |
+| `knowledge.citations.check`      | viewer | Whether each quote is in the revision it cites ([below](#checking-a-quote)), or the state of every citation of a draft ([below](#checking-a-draft)).                                                                                                                                                |
 | `knowledge.update_metadata`      | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context; `confirm` [clears a stale mark](./living-documents.md#confirming-a-section-still-holds); `check: false` keeps the document out of the [content checks](./living-documents.md#near-duplicates-and-size-budgets). |
 | `knowledge.delete`               | writer | Supersede a document and its chunks.                                                                                                                                                                                                                                                                |
 | `knowledge.bulk_delete`          | writer | The same for up to 500 `source_uris`.                                                                                                                                                                                                                                                               |
@@ -545,6 +545,15 @@ operation.
   requests are offered only on a restricted namespace; Edit items changes each team's
   data sets, and the source's details list its teams
   ([a tracker's teams](#syncing-a-trackers-teams)).
+- An issue's history: a `github` source and a tracker source of teams list each issue's
+  field changes after its comments under **History**, each with who made it and when,
+  for the fields `kind_options.issue_event_fields` names: status, resolution and
+  assignee where the kind reports them by default, and `[]` reads none.
+  `loom knowledge source update --namespace eng --name issues --kind-option 'issue_event_fields:=["status","labels"]'`
+  sets them; in the dashboard, the **History fields** checkboxes of Add a source and
+  Edit items. `loom knowledge source inspect` prints `History fields:`. A changed list
+  writes each issue again
+  ([issue history](../architecture/discussion-contract.md#issue-history)).
 - A tracker source read with an app's client credentials:
   `loom knowledge source add --kind linear --credential-file <file>` or
   `loom knowledge source rotate --credential-file <file>`, the file holding
@@ -3327,9 +3336,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   `integer`) refuses the call `param_invalid` with `rewrite.param`, `rewrite.schema`
   (null for an undeclared name), `rewrite.value` and `rewrite.text`, and no part runs.
   On the command line `n:=5` sends the number 5 and `n=5` the text 5. A parameter left
-  out takes its default. A composite call takes `id`, `op` and `params` alone: another
-  call field, such as `fields` or `max_rows`, refuses it `param_invalid` naming the
-  field, and `estimate_only` refuses it `estimate_unsupported`.
+  out takes its default, except a default the card leaves out, which binds nothing. A
+  composite call takes `id`, `op` and `params` alone: another call field, such as
+  `fields` or `max_rows`, refuses it `param_invalid` naming the field, and
+  `estimate_only` refuses it `estimate_unsupported`.
 - **A name that does not run**, with no approved version, removed, or in a namespace the
   caller does not read, answers as an operation that does not exist.
 - **Waves and the deadline.** The parts run in their waves, the parts of a wave at once,
@@ -3351,11 +3361,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   other parts still run. A part bound to one that did not answer is
   `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
   skipped for that, is `skipped`/`input_empty`, which narrows the call and leaves its
-  coverage complete. An op
-  limit below what a binding fills, such as `knowledge_fetch_max_items`, refuses the part
-  `limit_exceeded` with `rewrite.setting`, `rewrite.limit` and `rewrite.sent`. A list a
-  binding fills past the most its field takes is cut to it and named in the part's
-  `applied`.
+  coverage complete. An op limit below what a binding fills, such as
+  `knowledge_fetch_max_items`, refuses the part `limit_exceeded` with `rewrite.setting`,
+  `rewrite.limit` and `rewrite.sent`. A list a binding fills past the most its field
+  takes is cut to it and named in the part's `applied`.
 - **The answer.** The call is `ok` when every part answered whole, `unavailable` when
   none answered, else `partial`. Its entry holds `composite` (`name`, the `digest` that
   ran and `receipt`, the hash of the composite, the digest, the bound parameters and each
@@ -3373,8 +3382,9 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
   longer with every result left out is refused `reply_budget_too_small`, with
   `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its share answer with no
-  `next`. Only a part whose result the entry keeps records its read receipts.
+  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
+  share answer with no `next`. Only a part whose result the entry keeps records its read
+  receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 
@@ -3827,11 +3837,13 @@ A mirrored copy shared with a whole domain or with anyone who holds its link is 
 every reader its list admits, and found in search and listing only by a reader the list
 names: its owner, a verified email it lists or a member of a group it lists. A copy
 shared so anyone may find it is found by every reader the list admits. `knowledge.get`
-of the copy's address serves it either way, so a shared link keeps working. A source
-worker states how each document is shared in the upload's `access.discoverability`
-(`owner`, `named`, `group`, `org`, `link` or `public`); a list without it is classed by
-its widest entry, `anyone` reading as `link` on a source a worker uploads and as
-`public` on one Loom reads itself
+of the copy's address serves it either way, so a shared link keeps working. The links
+of another item, and a search's `expand.links`, list such a copy to the readers who
+find it in search; `knowledge.get` of the copy's own address with `links` reads its
+links for every reader its list admits. A source worker states how each document is
+shared in the upload's `access.discoverability` (`owner`, `named`, `group`, `org`,
+`link` or `public`); a list without it is classed by its widest entry, `anyone` reading
+as `link` on a source a worker uploads and as `public` on one Loom reads itself
 ([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
 
 A namespace admin shows a source's org-wide and link-shared copies in search and
@@ -4617,10 +4629,14 @@ of a scope's users goes on, a Notion workspace's pages as its traversal handles 
 first time in a generation, a Slack source's channel history as its walks read it a
 stretch further down, each channel's history once, as its newest walk counted it, even
 when a full sync or a due walk starts it again. What every pass lists again, a native
-kind's documents from its own stamp and a Slack source's recent days, counts once, as
-the most one pass listed. A Slack source's listing ends only once no walk of a channel it
-reads is open, a Notion workspace's once its traversal's generation is done, and a Linear
-team or workspace source's once every team it reads issues of has had them read whole.
+kind's documents from its own stamp and a Slack source's recent days, counts once, as the
+most one pass listed. A Linear or GitHub pass also reads again what changed in a team or
+repository the listing has already read, and the whole of a repository whose next full
+listing comes due within it: those documents count again, so `documents_done` can pass
+the source's size by what changed during the backfill. A Slack source's listing ends only
+once no walk of a channel it reads is open, a Notion workspace's once its traversal's
+generation is done, and a Linear team or workspace source's once every team it reads
+issues of has had them read whole.
 
 Only a pass that lists the source from its start begins a listing: a full pass, a pass
 that starts a Slack channel's walk or a Notion workspace's generation, the first pass of
@@ -4628,24 +4644,27 @@ a GitHub source or of a Linear team or workspace source, a source worker registr
 pass that reads every resource it selects, and a worker pass that starts from no
 checkpoint, as one after the assignment changed, or that is full. A full pass of a Linear
 team or workspace source lists ids alone, and one of a registration reads only the
-resources that are due, so neither begins a listing. A pass that starts reading a team a
-Linear source gained goes on with the listing that ended, which reads `so far` again
-until that team is read whole. Every other pass lists only what changed since: it leaves
-a record and counts toward the write rate, and a source past its backfill keeps showing
+resources that are due, so neither begins a listing, and a GitHub source lists each
+repository whole at its own times, so a full sync of it begins none either. A pass that
+starts reading a team a Linear source gained, or a repository a GitHub source gained,
+goes on with the listing that ended, which reads `so far` again until that team or
+repository is read whole. Every other pass lists only what changed since: it leaves a
+record and counts toward the write rate, and a source past its backfill keeps showing
 its last complete listing. A source synced before the build that keeps listings shows no
-listing until a pass lists it from its start. A native pass that listed nothing and did
+listing until a pass lists it from its start, which a GitHub source or a Linear team or
+workspace source does only at its first pass. A native pass that listed nothing and did
 not end `ok` leaves the listing as it was. `knowledge.source.list` and
 `knowledge.source.inspect` answer it as `progress`:
 
-| Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                               |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin whose request is not narrowed to an audience; otherwise `admitted`, with every other figure null                                                                                                                                                                      |
-| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                              |
-| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                      |
-| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                            |
-| `items_done`, `items_total`                  | Of `items_total` items, the `items_done` read whole, as the last pass left them: a Slack source's channels whose walk finished with none open since, of the channels its walks read; a Linear team or workspace source's teams whose issues were read whole, of the teams it reads issues of; a Notion source's listed pages and databases, and a Linear project source's projects, that its last pass read whole; null for any other kind |
-| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                                                                                                                                                                                                                                           |
+| Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin whose request is not narrowed to an audience; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                   |
+| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
+| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
+| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `items_done`, `items_total`                  | Of `items_total` items, the `items_done` read whole, as the last pass left them: a Slack source's channels whose walk finished with none open since, of the channels its walks read; a Linear team or workspace source's teams whose issues were read whole, of the teams it reads issues of; a Notion workspace source's one item, its workspace, done while no generation of its traversal runs; any other Notion source's listed pages and databases, and a Linear project source's projects, that its last pass read whole; null for any other kind |
+| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `last_good_pass` lists the source's newest pass of the last seven days that ended `ok`,
 one per engine, with its counts, to a caller shown the source's `sync`; where `progress`
@@ -4843,7 +4862,15 @@ document written by a turn that failed or was stopped is mined on a later pass, 
 one synced while no extraction ran. The rows go to the source's namespace, each citing
 its document in `source_resource_id`, written through `decision.record` as agent
 `loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
-transport would write.
+transport would write. A decision carries the removals its document's label passes on,
+and a document whose label names a namespace is not mined
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it waits as a
+document whose extraction fails. One whose label cannot be stored yet (a live build that
+does not keep a decision's removals) or read is tried again on a later pass, with no
+failed try counted. When the document carries no label of its own, every document of the
+namespace waits with it, so the source's turn stops there; otherwise the turn goes on.
+A document written again while the run read it waits the same way, alone: a later pass
+mines the new revision under its own label.
 
 A source added with a shared credential is mined unless its `mine_decisions` is off.
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
@@ -5004,9 +5031,10 @@ has since named its owner, gains them, while the rest of its row stays as it is.
 decision maker, or a stated owner and the due date it committed to, that a later run's
 reply leaves out is kept while that run restates the decision as stored; a run that
 finds the decision changed records only the people its own quotes state of it. An
-assignee lead is read from the issue's head as it is on each run. A decision whose
-outcome is recorded keeps the people it has, since recording it again would lose the
-outcome.
+assignee lead is read from the issue's head as it is on each run; a run that cannot read
+the thread's turns keeps the stored lead of the same name with its keys. A decision
+whose outcome is recorded keeps the people it has, since recording it again would lose
+the outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
@@ -5029,7 +5057,11 @@ asks to wait, for an embedding too (left for the time the gateway names), and ev
 while the switch cannot be read are left the same way, with no try counted. A deployment
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`,
-`held:<code>` or `pass_bound` (the pass had no time or document left for it).
+`held:<code>`, `pass_bound` (the pass had no time or document left for it) or
+`label:<reason>`, a document whose decisions cannot be labelled yet:
+`label:rollout_incomplete` waits until every live build stores the label and keeps a
+decision's removals on its record, `label:derivation_pending` until the label state can be
+read, and `label:document_revised` marks a document written again while the run read it.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks
@@ -5093,7 +5125,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `extracted`                        | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `flagged_pinned`                   | Decision rows it tagged `source-changed` rather than rewriting them: frozen (pinned, attested, edited, restored) or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `unextracted`                      | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `extract_error`                    | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `extract_error`                    | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`, `label:<reason>`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -6840,18 +6872,19 @@ only ask for the more exact method. `coverage.legs[].vector` names a scan as it 
 `codes_first` reads full precision, and is named `exact`, while the codes are switched
 off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts.
 
-| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                                     | In `degraded` |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                                                                                                    | no            |
-| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                   | no            |
-| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short           | no            |
-| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                                         | no            |
-| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                           | no            |
-| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                                       | no            |
-| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                          | no            |
-| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                            | yes           |
-| `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-after-a-restart)) | no            |
-| `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                             | yes           |
+| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                                  | In `degraded` |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model; or, past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, its graph waits for its coded copy's clusters to be verified (status reason `copy_not_clustered`)           | no            |
+| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                | no            |
+| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short        | no            |
+| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                                      | no            |
+| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                        | no            |
+| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                                    | no            |
+| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                       | no            |
+| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                         | yes           |
+| `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-and-fallback)) | no            |
+| `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                          | yes           |
+| `below_min_size`   | the namespace follows the documents default, `hnsw`, and holds fewer chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, so no graph is built for it ([document vector search method](document-vector-search.md))                                                           | no            |
 
 A filtered search reads the index when its filters keep at least
 `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
@@ -7270,18 +7303,23 @@ what it names:
   `reason` `limit_exceeded`, with `field` `linked_to`, the `setting` and its `limit`.
   Name relations or a direction, or ask a platform admin to raise the setting.
 - **Documents holding a link.** `not_linked` reads its candidates, the documents of the
-  namespaces searched and the mirrored copies of the sources registered there that pass
-  the search's sources, kinds, tags, `uri_prefix` and dates, and leaves out at most
-  `knowledge_links_traverse_max_nodes` of them. More answers `limit_exceeded` with
-  `field` `not_linked`: narrow the search by kinds, sources, tags, `uri_prefix` or
-  dates.
+  namespaces searched and the mirrored copies of the sources registered there that a
+  search shows you, that pass the search's sources, kinds, tags, `uri_prefix` and dates,
+  and leaves out at most `knowledge_links_traverse_max_nodes` of them. More answers
+  `limit_exceeded` with `field` `not_linked`: narrow the search by kinds, sources, tags,
+  `uri_prefix` or dates.
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
-  read.
+  read. Mirrored copies are read within the time one read may run, and a search whose
+  copies take longer answers the same reason.
 
 When the finding records cannot be read, a link with a finding at an end or owned by one
 counts for neither filter, and the answer's `degraded` names
-`knowledge: finding_records_unread`.
+`knowledge: finding_records_unread`. A link with a mined decision at an end, such as the
+`decided_in` link from a document to a decision mined from it, counts only where the
+decision is shown to you as a node of a links read (below); when the decisions cannot be
+read, such a link counts for neither filter and `degraded` names
+`knowledge: decisions_unread`.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -8182,13 +8220,17 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `snippet_truncated`, `text_range` and `next`.
 
 `knowledge.get` takes `fields` too: the answer keeps the named fields beside `found`,
-`source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
-`your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
-`history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
-with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+`source_uri`, `namespace`, `source_class` and the rest of the document's information-flow
+label (`audience_label`, `machine_authored`, `_meta`), on an item of a read of several
+its `deferred`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and
+on a read at another time `as_recorded`, `since` and `history_coverage`) and what says
+which span it holds and how the read continues (`range`, `complete`, `evidence`,
+`body_total`, `truncated`, `cut`, `set_changed`), a labelled document's `label`, with
+`fresh` what the source read now or why it was not read (`fresh`, `fresh_unavailable`),
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count` (a read
+at another time names in `ignored_args` what it does not read), and the `audience` the
+answer was served for. An answer whose `fields` leave out `content` covers the whole span
+in one page, and a `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -8363,8 +8405,10 @@ or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
 `suggested` or `unresolved`) and the `rule` that picked one record when one did
 ([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
 `address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
-of source that wrote it, `document`, an entity's kind, or `record` for an agent's finding,
-read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links)),
+of source that wrote it, `document`, an entity's kind, `record` for an agent's finding,
+read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links),
+or `decision` for a decision mined from documents, or one of its versions, read with
+`memory.record.query` of the `decision` schema),
 `namespace`, `source_class` (where its text came from, as a document read names it; left
 out for an entity) and `state`: `live`; `revised` when a link that found it names an
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
@@ -8379,6 +8423,21 @@ the links to one address find items in different namespaces, all of them name th
 live item a link finds in key order (below), else the first deleted one. When the finding
 records cannot be read, the answer leaves out every link that has a finding at an end or is
 owned by one, and `degraded` names `knowledge: finding_records_unread`.
+
+A mined decision is a node of kind `decision`, titled with the outcome of the version it
+names (at most 120 characters), linked from each document it was decided in
+(`decided_in`, `decided_from` from the decision), from each version to the one said
+before it (`supersedes`) and to a matching decision of another namespace when the default
+answer sets of the two namespaces list each other (`restates` or `revises`). A decision
+mined before the server kept these links gains them when a later mining of its document
+finds it still stated or revises it. It is shown only when you read its namespace whole,
+with a token not bounded to one user, and while the decision is served (not deleted or
+marked wrong); a version also needs that version kept. A decision marked `high` is shown
+with no title: read its words by id. A link to a decision you are not shown is left out
+before anything is counted, as any link you cannot read is. When the decisions cannot be
+read, the answer leaves out every link with a decision at an end and `degraded` names
+`knowledge: decisions_unread`
+([lineage links](../architecture/decision-lineage.md#lineage-links)).
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -9773,12 +9832,12 @@ document's record is parsed again
 
 `knowledge.citations.check` takes up to 50 citations, each a reference to a document and
 the words quoted from it, and answers for each one whether those words are in the
-revision it cites. It calls no model and no embedder, stores nothing and returns no
-document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
-over MCP through `loom_op`. In the dashboard, a document's preview on the Documents page has
-**Check a quote**, which sends one quote for the document shown and shows the sentence
-of the extracted text a found quote stands in. Citations of code go to
-`code.verify_citations`.
+revision it cites. It calls no model and no embedder and returns no document text; a
+`found` citation records a credit of its document, with no text. It is called by name:
+over HTTP, through the SDKs and `loom call`, and over MCP through `loom_op`. In the
+dashboard, a document's preview on the Documents page has **Check a quote**, which sends
+one quote for the document shown and shows the sentence of the extracted text a found
+quote stands in. Citations of code go to `code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -9795,7 +9854,8 @@ async with Agent("dev", "local", "docs-bot", base_url="http://localhost:7777") a
         {"citations": [{"ref": ref, "quote": "keeps every pinned row"}]}
     )
     answer = out["citations"][0]
-    # {"verdict": "found", "reason": "", "recheck": "29:22:6707…", "text_sha256": "c052…"}
+    # {"verdict": "found", "reason": "", "recheck": "29:22:6707…", "text_sha256": "c052…",
+    #  "state": "resolved"}
 
     # Later: the token and the text hash stand in for the quote and the revision.
     kept = {"namespace": ref["namespace"], "key": ref["key"], "sha256": answer["text_sha256"]}
@@ -9824,9 +9884,16 @@ characters are in the cited text and every place they stand starts or ends insid
 longer word: the quote was cut inside a word, and the same quote in whole words may be
 found. Its reason is empty when the characters are not there at all.
 
+Each answer also carries a `state`, the word a [draft's](#checking-a-draft) citations
+answer in: `resolved` for `found`, `quote_not_found` for `not_in_cited_revision`, `stale`
+for `unchecked` with the reason `superseded`, and `unresolved` for every other
+`unchecked` answer. A server a release behind sends no `state` and no `state_counts`, so
+during a rolling upgrade read the outcome from `verdict` and `reason`.
+
 `verdict_counts` holds the three verdicts as keys, a verdict that no citation got at 0,
 and sums to the number of citations. `reason_counts` counts each reason that occurred.
-`note` repeats in words what the verdicts do and do not mean.
+`state_counts` holds the four states as keys. `note` repeats in words what the verdicts
+do and do not mean.
 
 **The match is exact, on whole words.** Both the quote and the document go through one
 compared form, and the quote must then stand in the document, starting and ending on
@@ -9881,10 +9948,14 @@ is counted as an ingested file. From a checkout,
 `pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
 `-s` it prints them by format and write path.
 
-**What a verdict does.** The op stores nothing and changes nothing, and a record that
-acts on a verdict says so where it is described: the curator's
-[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`, and its
+**What a verdict does.** The op changes nothing. Each `found` citation records one
+citation credit of its document against the caller's run (the run bound to the request:
+the `X-Loom-Run-Id` header, or an MCP session's run; else `req:<request id>`): the
+document, the cited revision and the caller, never the quote
+([citation credits](../architecture/read-receipts.md#citation-credits)). No answer
+carries a credit. A record that acts on a verdict says so where it is described: the
+curator's [draft step](../architecture/curator.md#the-draft-step) writes a drafted
+answer only when each quote it rests on reads `found`, and its
 [correction step](../architecture/curator.md#prepared-corrections) submits a plan only
 when each quote of the plan does.
 
@@ -9931,20 +10002,144 @@ show a reviewer the passage, use the hit's `content` and, for an ingested file, 
 | `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys, which holds 100,000 bytes.                                                                           | Send this citation again in another call. A key that does not fit the list by itself stays unchecked.                                                       |
 | `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                                                                | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
 
-A request is refused whole only for its own shape or its own namespace: a citation that
-carries both `quote` and `recheck`, or neither, is a 422, and a request namespace the
-caller cannot read is a 403. A reference may name another namespace than the request's
-(`ref.namespace`; `@me` is the caller's personal namespace). Each namespace a request
-names is checked as a viewer read by the caller, and a citation into one the caller
-cannot read answers `unreadable` with no token and no text hash, whether the document
-exists or not. A check leaves one `namespace.restricted_access` audit row for each
+A request is refused whole only for its own shape or its own namespace: a request that
+sends both `citations` and `text`, or neither, is a 422 with the reason
+`citations_or_text`, a citation that carries both `quote` and `recheck`, or neither, is
+a 422, and a request namespace the caller cannot read is a 403. A reference may name
+another namespace than the request's (`ref.namespace`; `@me` is the caller's personal
+namespace). Each namespace a request names is checked as a viewer read by the caller,
+and a citation into one the caller cannot read answers `unreadable` with no token and
+no text hash, whether the document exists or not. A check leaves one
+`namespace.restricted_access` audit row for each
 [restricted](../architecture/security.md#restricted-namespaces) namespace it reads: the
 row of the request's own namespace is the one every request to it leaves, and the check
 writes the row of any other namespace its references name.
 
+### Checking a draft
+
+In place of `citations`, a request may send `text`: a draft of up to 100,000
+characters, such as an answer an agent is about to give. The check finds the draft's
+citations by their shape and answers each one in `text_citations`, in the order they
+stand in the draft:
+
+- `[doc:<address>]`, with an optional ` § <section>` and `, revision <n>` after the
+  address;
+- `[memory:<key>@v<version>]`, the key and the `version_text` a memory read returned;
+- `[live:<digest>]`, the start of a `live.query` receipt digest;
+- any of the three with `| "<quote>"` before its closing bracket;
+- a bare `http` or `https` link outside every marker, its trailing punctuation and
+  Markdown emphasis marks (`*`, `_`, `~`) left out unless it runs into a `(`; a link
+  written twice is answered once;
+- `[help:<page>]`, `[code:<path>:<line>]` and a fenced `sql` block, which are found and
+  not checked.
+
+A marker stays on one line. An address, a section, a memory key and a path hold no
+square bracket, so a marker left open is not a citation and the next marker is found on
+its own. An address or a section never runs on into a `| "` that opens a quote, so a
+marker whose quote holds a double quote or runs past 2,000 characters is not a citation,
+nor is a `[help:...]` marker with a quote; a link inside such a marker reads as a bare
+link. A bare link ends at the first space, quote, square or angle bracket,
+parenthesis or backtick, at a character no URL holds (`{`, `}`, `|`, `\`, `^`), and at a
+typographic quote or a full-width punctuation mark or bracket, such as `”` or `。`. So a
+link in a code span, in emphasis or before a full-width full stop reads as the bare
+address. A link runs to at most 2,048 characters after its scheme: a link whose path
+holds parentheses, such as `https://example.com/wiki/Retention_(policy)`, is read up to
+its `(` with nothing left out (`https://example.com/wiki/Retention_`), so it names no
+shorter address; cite that document by its address in a `[doc:...]` marker.
+
+Each entry holds `kind` (`doc`, `memory`, `live`, `link`, `help`, `code` or `sql`),
+`start` and `end` (the citation's place in `text`), `ref` (the address, memory key,
+link, live digest, or help or code path; empty for `sql`), `quoted`, `state` and
+`reason`. The offsets count characters as Python does, one per Unicode code point; a
+JavaScript string counts UTF-16 units, so a character such as an emoji counts two
+there. The first 50 citations are checked, and `text_citations_over_limit` counts the
+rest. `citations` is empty, `verdict_counts` holds zeros, and `reason_counts` and
+`state_counts` count the draft's citations. A server a release behind refuses a request
+that sends only `text` with a 422, as it needs `citations`, and names `text`, `user_id`
+and `session_id` in `ignored_args` beside them ([rolling
+upgrades](../architecture/rolling-upgrades.md)).
+
+| `state`           | Meaning                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `resolved`        | The namespace holds what the citation names, and the quote when it carries one.                                                 |
+| `stale`           | It holds a newer version than the one cited: `superseded` for a document revision, `changed` or `deleted` for a memory version. |
+| `quote_not_found` | It holds the cited source, and the source's text does not hold the quote.                                                       |
+| `unresolved`      | Nothing confirmed the citation; `reason` says why.                                                                              |
+
+| `reason`                                        | Why a citation is `unresolved`                                                                                                                                                                                                                                                                   |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `missing`                                       | The namespace holds no live document at the address, no live document carries the link, or the user's memory key held nothing at that version. An address the caller cannot read answers the same, and so does a revision or version written in digits other than ASCII ones or of 2^64 or more. |
+| `over_budget`                                   | A link that is no document's address, when the lookup by source link passed its row bound; or, as in the structured form, an address past what one check reads.                                                                                                                                  |
+| `quote_length`                                  | The quote is under 20 or over 600 characters once whitespace, case and markup are folded, as written and as the text it encodes. Nothing is read for it.                                                                                                                                         |
+| `kind_not_checked`                              | A help, code or sql citation, or a memory citation of a chunk (`chunk:` key), which keeps no version history.                                                                                                                                                                                    |
+| `live_not_retained`                             | A live citation: Loom keeps no live result to check it against.                                                                                                                                                                                                                                  |
+| `withheld`                                      | The memory version's text matches a deletion and is not served.                                                                                                                                                                                                                                  |
+| `policy`                                        | A [history policy](tasks-and-decisions.md#history-policies) refuses the `memory.get` read of the cited version, as it would refuse that call made directly. Nothing is read.                                                                                                                     |
+| `pending`                                       | The key's version history has not caught up with its newest write yet: check again later.                                                                                                                                                                                                        |
+| `redacted`, `withdrawn`, `not_retained`         | What `memory.get` answers for the cited version; any other verdict it answers is passed on the same way.                                                                                                                                                                                         |
+| `too_large`, `revision_not_recorded`, and so on | A quoted document citation, as the [structured form](#why-a-citation-is-unchecked) answers it.                                                                                                                                                                                                   |
+
+**Documents and links.** One read takes the head of every cited address and every link:
+a link that is a document's address resolves there. The links left are looked up by the
+`source_link` of the namespace's documents, at most 4 documents a link, and a link
+resolves when the head read confirms one of them is live; a document deleted since
+does not resolve it. Under the ClickHouse authority the lookup sees the caller's own
+acknowledged write, as the head read does. Under the
+[Postgres authority](../architecture/storage-authority.md) it finds
+links in ClickHouse alone, and a document's head newer than the row it found decides
+whether the document still carries the link: the link a write just replaced no longer
+resolves, and the new one reads `missing` until the ClickHouse replica that answers
+holds that write. A doc citation without a quote resolves on a live document, and one
+whose `revision` is not the live one reads `stale`. A doc citation with a quote is then
+compared with the live text as a structured citation is, with three differences: the
+comparison folds case and markup (Markdown emphasis, headings and table marks, HTML
+tags, a link's target) as well as whitespace and compatibility forms, the quote may
+stand anywhere in the text, not only on whole words, and a quote that reads as the body
+of a JSON string is also compared as the text it encodes (a line break copied as `\n` is
+a line break), as an assistant answer's quote is. A link whose target holds unbalanced
+parentheses, or parentheses nested inside parentheses, stays as written. A section in a
+doc citation is not checked, since the op keeps no index of sections.
+
+**Memory.** Each memory citation is read as `memory.get` reads one version of a key, for
+the request's `user_id` and `session_id` and under any agent of that user: send
+`user_id` for a memory written for a user. A history policy judges each read as it
+judges that `memory.get` call, and a read it refuses is not made and answers `policy`.
+The read leaves the read receipt, the sensitive-read audit row and the exposure-ledger
+row a `memory.get` leaves, and does not change the key's read counts. A version the key
+has moved past reads `stale` with `changed`, or `deleted` when the key is gone. A quote
+is looked for in the version's value, folded as a document's is; a value that is an
+object is compared as its JSON text.
+
+**Live.** A live citation always reads `unresolved` with `live_not_retained`.
+
+The draft check reads the request's namespace alone, since a marker names no namespace,
+and a citation of an address only another namespace holds answers `missing`. So does a
+document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
+out, whether it is cited or carries the cited link. The lookup by source link scans the
+namespace's document rows, because a source link is not part of the table's key; a
+bloom filter index on the source link skips the blocks that hold none of the links, and
+`knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it reads
+when the index skips few. Past the bound each link that is no document's address reads
+`over_budget`. No link, no lookup. A draft check that reads memory or looks a link up
+is priced as its own budget shape, `draft`, which `ops.capabilities` lists, so those
+reads do not count against the structured check's budget; one that does neither is
+priced as a structured check.
+
+```python
+draft = open("answer.md").read()
+out = await agent.client.knowledge.citations_check({"text": draft, "user_id": "ada"})
+for c in out["text_citations"]:
+    print(c["kind"], draft[c["start"] : c["end"]], c["state"], c["reason"])
+```
+
+```bash
+loom call knowledge.citations.check --namespace local text=@answer.md user_id=ada
+```
+
 ### Running the check
 
-There is nothing to turn on and no setting. The op is
+There is nothing to turn on. The one setting, `knowledge_citation_link_rows_read`,
+bounds a draft's lookup by source link. The op is
 [experimental](../reference/status.md): no MCP toolset lists it, and `loom_op` calls it
 by name. One call reads at most 2 MiB of document text, from at most 4 namespaces, and
 skips any document whose stored text is over 512 KiB; a citation past a bound answers
@@ -9964,10 +10159,14 @@ identifier read and a text read, and four under the
 the namespace's document heads. The text read is the one `knowledge.get` uses: under the
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
 confirms that with one more read and leaves the document out of its answer, as it does
-for every caller; it writes nothing to Postgres. A call leaves only its ledger row and
-the audit rows above. It leaves no
+for every caller; it writes nothing to Postgres. For its documents a call leaves only
+its ledger row, the audit rows above and one
+[citation credit](../architecture/read-receipts.md#citation-credits) per document a
+`found` citation cites (no text), and no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
-part of the document.
+part of the document. Each `memory.get` read a draft's memory citations ask for leaves
+the decision row of a history policy rule that judges it and, once admitted, the read
+receipt, the sensitive-read audit row and the exposure-ledger row a `memory.get` leaves.
 
 Those bounds are on the text Loom compares. ClickHouse reads a cited document together
 with the granule that holds its key, up to 64 documents, in each data part that covers
@@ -9975,9 +10174,10 @@ its key, as it does for `knowledge.get`. A call that cites 50 documents scattere
 large namespace therefore reads many times the text it compares; a call that cites one
 document, or neighbours, does not.
 
-Each call's row in `loom.agent_events` carries `out_verdict_counts` and
-`out_reason_counts` in `args`, as `name=count` pairs, and a digest of the citations in
-place of the quotes. No quote and no document text is stored. The share of
+Each call's row in `loom.agent_events` carries `out_verdict_counts`,
+`out_reason_counts` and `out_state_counts` in `args`, as `name=count` pairs, and a
+digest of the citations, or of the draft, in place of the quotes. No address a draft
+cites is on the row. No quote and no document text is stored. The share of
 `not_in_cited_revision` and of each reason shows whether the check is useful or noisy
 in a deployment:
 
@@ -10852,6 +11052,12 @@ document that moved the first time answers `not_found`. Under the Postgres autho
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
 
+A move is audited in both places: the op's own `knowledge.move` row where the documents
+were names where they went (`to_namespace`), and a row where they went names where they
+came from (`from_namespace`). Each name is answered only to a caller who reads that
+namespace, and blank to any other, by `audit.list`, `erasure.export` and the audit tail of
+`namespace.snapshot` ([reading the trail](./observability/audit.md#reading-the-trail)).
+
 ### Documents under legal hold
 
 A namespace admin can keep documents from being deleted or moved while a matter is open
@@ -11240,9 +11446,10 @@ extracted in the put and stored with the file as its original, an audio or video
 queued for transcription and its transcript stored as the copy once it is ready (the
 recording's `participants` fill the transcript's participant list and no labelled speaker
 is tied to one), and an upload whose size or SHA-256 differs answers `object_mismatch`,
-storing nothing. A document whose extraction failed leaves no job to remember the failure:
-each listing that names it uploads and extracts it again, and counts it again, until the
-file or its row is fixed. The put's `labels` and `derived_from_run` label the copy as a
+storing nothing. A document whose extraction failed, or whose extracted text is larger
+than a copy may hold (`too_large`), leaves no job to remember the outcome: each listing
+that names it uploads and extracts it again, and counts it again, until the file or its
+row is fixed. The put's `labels` and `derived_from_run` label the copy as a
 text put's: the probe that asks for the bytes refuses a declaration the put would refuse,
 and an audio or video file's copy is stored with the label computed when its put queued
 the transcription. Its `links` and `facets` are kept with the copy as a text put's are,

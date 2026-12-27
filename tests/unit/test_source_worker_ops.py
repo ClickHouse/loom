@@ -501,6 +501,43 @@ def test_a_claim_that_names_a_source_weighs_it_alone(world: _World) -> None:
     assert (theirs.source.namespace, theirs.source.name) == (DOCS, "guide")
 
 
+def test_a_claim_that_names_its_source_marks_a_writer_check_it_could_not_verify(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim that names its source (`name`, `namespace`) passes over a writer
+    check that could not be verified without marking the request the server's, or when a
+    claim that names none, over the sources Loom finds assigned to it, marks instead of
+    noting `identity: claim_writer_unverified`."""
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.observability import degradations
+
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+
+    async def _check(self: Any, auth: Any, namespace: str, role: Any, administers: bool) -> None:
+        fail_closed.note_unreadable()  # a read the check needed failed
+        raise PermissionError(namespace)
+
+    monkeypatch.setattr(authz.CachedGate, "_check", fail_closed.marks_unverified(_check))
+
+    def claim(**named: str) -> tuple[str, list[str], bool]:
+        body = {"org": ORG, "readers": ["pages"], "profile_digests": [DIGEST], **named}
+
+        async def call() -> tuple[str, list[str], bool]:
+            request_work.begin()
+            with acting_as(_service()), degradations.scoped():
+                answer = await turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(**body)
+                )
+                return answer.status, degradations.current(), fail_closed.answered_unverified()
+
+        return asyncio.run(call())
+
+    assert claim(namespace=OPS, name="manual") == ("none", [], True)
+    assert claim() == ("none", ["identity: claim_writer_unverified"], False)
+    assert world.leases == {}
+
+
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1514,10 +1551,13 @@ def test_a_stored_title_drops_line_and_paragraph_separators() -> None:
 
 def test_a_source_with_a_pending_retirement_is_not_claimed(world: _World) -> None:
     """Fails when a removal that queued its retirement entry before the row went
-    inactive still hands out a turn."""
+    inactive still hands out a turn, or a claim that names the source answers the short
+    wait of one another turn holds, though the source will not be claimable soon."""
     row = world.assign()
     world.retiring.add(row.source_id)
     assert _claim().status == "none" and world.leases == {}
+    named = _claim(namespace=HOME, name="notes")
+    assert (named.status, named.retry_after_s) == ("none", INTERVAL)
     world.retiring.clear()
     assert _claim().status == "claimed"
 
@@ -2296,6 +2336,13 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     monkeypatch.setattr(kh, "get_embedder", lambda: fake.embedder)
     monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", fake.bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", fake.emit)
+
+    async def no_reads(*a: Any, **kw: Any) -> Any:
+        # A write that stores content reads its writer's item reads; none were recorded.
+        return kh.write_labels._NO_READS
+
+    monkeypatch.setattr(kh.write_labels.run_reads, "label_reads", no_reads)
+    monkeypatch.setattr(kh.write_labels.run_reads, "marked_reads", no_reads)
     return fake
 
 

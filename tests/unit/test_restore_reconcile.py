@@ -94,6 +94,10 @@ async def _no_purged_head(*a: Any, **k: Any) -> knowledge_reconcile.PurgedHeads:
     return knowledge_reconcile.PurgedHeads(0, (), 0)
 
 
+async def _no_head_ahead(*a: Any, **k: Any) -> knowledge_reconcile.Ahead:
+    return knowledge_reconcile.Ahead(0, 0)
+
+
 @pytest.fixture(autouse=True)
 def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """No knowledge source held or dataset lost, no restored ClickHouse row and no write
@@ -125,7 +129,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # No head past the restore horizon, behind ClickHouse, or behind a newer row.
     monkeypatch.setattr(pg_documents, "head_page", no_rows)
     monkeypatch.setattr(knowledge_reconcile, "past_horizon", no_rows)
-    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", _no_head_ahead)
     # No document index state to reset.
     monkeypatch.setattr(index_state, "request_restore_reset", none)
     monkeypatch.setattr(index_state, "build_states", no_rows)
@@ -1426,36 +1430,45 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A user's label sets count by a person entry naming the user under any spelling, as
-    the step deletes them, so one written since under the user's address counts; a spelling
-    Postgres cannot store is left out. The rerun's check reads the spellings for the step."""
+    the step deletes them, so one written since under the user's address counts, its
+    capital beyond ASCII too; a spelling Postgres cannot store is left out. The rerun's
+    check reads the spellings for the step, on the count's one session."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
+    sessions: list[Any] = []
 
     class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            asked.append((sql, args))
+            return [{"v": "u1@exÄmple.com"}]
+
         async def fetchval(self, sql: str, *args: Any) -> int:
             asked.append((sql, args))
             return 1
 
     @contextlib.asynccontextmanager
     async def dedicated(**k: Any) -> Any:
+        sessions.append(k)
         yield _Conn()
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     after = _now()
     step = {"pg_label_state.delete"}
     assert step <= steps_pg.SPELLING_STEPS
-    spellings = ["u1@example.com", "u\x00"]
+    spellings = ["u1@exämple.com", "u\x00"]
     count = steps_pg.pg_written_after("o", "user_id", "U1", after, step, spellings=spellings)
     assert asyncio.run(count) == 1
     assert asked == [
+        (steps_pg._LABEL_SET_WIDE, ("o",)),
         (
             "SELECT count(*) FROM loom.label_sets WHERE org = $1 AND "
             f"{steps_pg._LABEL_SET_OF_SPELLINGS} AND first_at > $3",
-            ("o", ["u1", "u1@example.com"], after),
-        )
+            ("o", ["u1", "u1@exÄmple.com", "u1@exämple.com"], after),
+        ),
     ]
+    assert sessions == [{"session_class": "long"}]
 
 
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1757,6 +1770,68 @@ def test_a_clickhouse_reconcile_publishes_the_held_documents_only_when_every_era
     assert "republish" in order
     said = "  published: no knowledge document, since an erasure did not complete\n"
     assert (said in capsys.readouterr().out) is held_back
+
+
+def test_a_clickhouse_reconcile_counts_the_heads_past_the_horizon_it_settled(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Once the erasures ran, the reconcile prints how many of the deleted heads past the
+    restore horizon it held, and how many of the live ones it moved and dropped, each
+    against the heads of its kind."""
+    from server.knowledge.store import documents
+
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+    past = [pg_documents.Uncovered("o", "n", f"kb://{i}.md", 3, "u", i < 3) for i in range(9)]
+
+    async def listed(*a: Any, **k: Any) -> list[pg_documents.Uncovered]:
+        return past
+
+    async def hold_tombstones(org: str, namespace: str, gone: dict[str, int]) -> int:
+        return len(gone) - 1
+
+    async def follow_newest(
+        org: str, namespace: str, live: dict[str, int], ch: Any
+    ) -> tuple[set[str], set[str]]:
+        uris = sorted(live)
+        return set(uris[:4]), {uris[4]}
+
+    monkeypatch.setattr(knowledge_reconcile, "past_horizon", listed)
+    monkeypatch.setattr(pg_documents, "hold_tombstones", hold_tombstones)
+    monkeypatch.setattr(documents, "follow_newest", follow_newest)
+    steps: list[Any] = []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=steps))
+    assert rc == 0
+    said = (
+        "  past the restore horizon: 2 of 3 deleted heads published again without text; "
+        "of 6 live heads, 4 moved onto ClickHouse's row of their source and 1 deleted, "
+        "as ClickHouse holds no row of their source\n"
+    )
+    assert said in capsys.readouterr().out
+    assert [s.rows for s in steps if s.step == "past_horizon"] == [7]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_postgres_reconcile_prints_the_heads_it_moved_and_dropped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """The applied run prints the heads it moved onto ClickHouse's newer row and those it
+    dropped, as ClickHouse lost the row; the dry run, the heads it would move."""
+
+    async def ahead(*a: Any, **k: Any) -> knowledge_reconcile.Ahead:
+        return knowledge_reconcile.Ahead(followed=2, dropped=1 if apply else 0)
+
+    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", ahead)
+    steps: list[Any] = []
+    asyncio.run(cli_restore._documents_ahead(_now(), _CH(), steps, apply=apply))
+    said = (
+        "  document heads behind ClickHouse's row: 2 moved onto it, 1 deleted, as "
+        "ClickHouse holds no row of their source\n"
+        if apply
+        else "  document heads behind ClickHouse's row, to move onto it: 2\n"
+    )
+    assert capsys.readouterr().out == said
+    assert [s.rows for s in steps] == [3 if apply else 2]
 
 
 def test_refusals_not_copied_back_run_no_erasure(
@@ -2385,6 +2460,147 @@ def test_the_journal_replay_skips_the_erasure_a_clickhouse_reconcile_names_for_a
     assert report.recovery_target_met
 
 
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("made_again", [False, True])
+def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal_hold_was_not_made_again(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply: bool,
+    made_again: bool,
+) -> None:
+    """Under the Postgres authority after a ClickHouse restore, the journal holds a legal
+    hold's record of `org-a`, placed after the point, and the request record of `e2`, an
+    open erasure of that org. The ledger lists `e1` of `org-a` as completed after the hold,
+    and `e2` of `org-a` and `e3` of `org-b` as open. With the hold's row absent from the
+    restored store the replay lists the hold `re-issue`, and the run holds back `e1` and
+    `e2`: it prints each as held back, the completed one first, lists both in the
+    checklist, reads the journal's record of `e2` as `re-issue`, replays none and requeues
+    `e3` alone, which is the one its `open_erasures` step and its record count; a dry run
+    lists the same and requeues none; either exits 3. With the hold's row in the restored
+    store nothing is held back: an apply replays `e1`, requeues both open ones and counts
+    two."""
+    from server.cli import journal_replay
+    from server.core import governance_journal, governance_replay
+    from server.core import governance_journal_store as journal_store
+    from tests.fixtures.governance import (
+        MemoryJournalStore,
+        genesis_pending,
+        journal_env,
+        outbox_row,
+    )
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    point = _now() - timedelta(hours=1)
+    placed = point + timedelta(minutes=30)
+    key = {"org": "org-a", "namespace": "a", "hold_no": 1}
+    hold = outbox_row(
+        placed, body={"rows": [{"key": key, "fields": {"row": {"set": True}}}]}, kind="legal_holds"
+    )
+    request = outbox_row(
+        placed + timedelta(minutes=1),
+        body={"erasure_id": "e2", "scope_type": "namespace", "scope_value": "b"},
+        kind="erasure.request",
+        record_id=governance_journal.erasure_record_id("e2"),
+    )
+    st = MemoryJournalStore()
+    genesis = genesis_pending(
+        journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
+    )
+    rows = ({**hold, "org": "org-a", "namespace": "a"}, {**request, "org": "org-a"})
+    asyncio.run(st.append([genesis, *(journal_store.Pending.from_row(r) for r in rows)]))
+
+    restored = {**key, "state": "active", "version": 7}
+
+    async def heads(table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
+        return {governance_replay.key_of(table, restored): restored} if made_again else {}
+
+    open_ones = {"completed_at": None, "abandoned_at": None}
+    e1 = {"id": "e1", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+    # The hold names namespace `a` and `e2` is of namespace `b`: the hold-back is by org.
+    e2 = {"id": "e2", "org": "org-a", "scope_type": "namespace", "scope_value": "b"}
+    e3 = {"id": "e3", "org": "org-b", "scope_type": "user_id", "scope_value": "u2"}
+    replayed: list[str] = []
+    requeued: list[str] = []
+    recorded: list[dict[str, int] | None] = []
+
+    async def completed_since(store: str, since: datetime) -> list[dict[str, Any]]:
+        return [{**e1, "completed_at": placed + timedelta(minutes=2), "abandoned_at": None}]
+
+    async def still_open(store: str, since: datetime) -> list[dict[str, Any]]:
+        return [{**e2, **open_ones}, {**e3, **open_ones}]
+
+    async def run_again(entry: Any, store: str, at: datetime) -> str:
+        replayed.append(str(entry["id"]))
+        return "completed"
+
+    async def requeue(entry: Any, store: str, at: datetime) -> None:
+        requeued.append(str(entry["id"]))
+
+    async def restore_mark(store: str, at: datetime, tally: Any, **k: Any) -> int:
+        recorded.append(tally.listed)
+        return 0
+
+    monkeypatch.setattr(governance_replay, "heads", heads)
+    monkeypatch.setattr(governance_replay, "column_types", AsyncMock(return_value={}))
+    monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(replay, "still_open", still_open)
+    monkeypatch.setattr(replay, "replay", run_again)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    monkeypatch.setattr(cli_restore, "_restore_mark", restore_mark)
+    points = journal_replay.parse_points([point.isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=apply, store=st.kind)
+    journal = journal_replay.JournalRun(points, report, st)
+    steps: list[cli_restore.StepTime] = []
+    run = cli_restore.reconcile(
+        "clickhouse", point, apply=apply, ch=_CH(), steps=steps, journal=journal
+    )
+    code = asyncio.run(run)
+    out = capsys.readouterr().out
+    held_lines = [line for line in out.splitlines() if "held back" in line]
+    records = [(r.kind, r.status) for r in report.restrictive]
+    open_rows = [step.rows for step in steps if step.step == "open_erasures"]
+    # Printed before the journal's replay: every open one, held back or not.
+    assert (
+        "  erasures still open: 2, 0 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+    ) in out
+    if made_again:
+        assert code == 0
+        assert report.recovery_target_met
+        assert records == [("legal_holds", "held"), ("erasure.request", "skipped")]
+        assert held_lines == []
+        assert replayed == (["e1"] if apply else [])
+        assert requeued == (["e2", "e3"] if apply else [])
+        if apply:
+            assert open_rows == [2]
+            assert recorded == [{"erasures": 1, "open_erasures": 2, "redactions": 1}]
+        return
+    hold_id, erase_id = (r.record_id for r in report.restrictive)
+    assert (hold_id, erase_id) == (hold["record_id"], governance_journal.erasure_record_id("e2"))
+    why = (
+        f"legal hold record {hold_id} of its org was not made again: place the hold again, "
+        "then make this erasure again"
+    )
+    assert code == 3
+    assert not report.recovery_target_met
+    assert records == [("legal_holds", "re-issue"), ("erasure.request", "re-issue")]
+    assert report.restrictive[1].detail == why
+    # The completed one first, then the open one; none for the other org's.
+    assert held_lines == [
+        f"  erasure e1 (user_id): held back, {why}",
+        f"  erasure e2 (namespace): held back, {why}",
+    ]
+    listed = [line for line in report.checklist if line.startswith("  erasure e")]
+    assert listed == [f"  erasure e1: {why}", f"  erasure e2: {why}"]
+    assert replayed == []
+    assert requeued == (["e3"] if apply else [])
+    if apply:
+        assert open_rows == [1]
+        assert recorded == [{"erasures": 1, "open_erasures": 1, "redactions": 1}]
+
+
 def test_a_postgres_reconcile_hands_the_journal_replay_no_erasure_to_request_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2465,7 +2681,8 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(cli_restore.time, "monotonic", clock.monotonic)
     erasure = {"id": "e1", "org": "o", "scope_type": "user_id", "scope_value": "u"}
     monkeypatch.setattr(replay, "completed_since", taking(1, [erasure]))
-    monkeypatch.setattr(replay, "still_open", taking(0, [{"id": "e2", "scope_type": "user_id"}]))
+    still_open = {"id": "e2", "org": "o", "scope_type": "user_id"}
+    monkeypatch.setattr(replay, "still_open", taking(0, [still_open]))
     redaction = {"memory_id": "m", "version": 1}
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", taking(0, [redaction]))
     monkeypatch.setattr(knowledge_reconcile, "hold", taking(2, 1))

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { MyNamespaceEntry } from "../api";
+import { useNamespaceRoleRead, type NamespaceRoleRead } from "./namespaceRole";
+import { roleOnRepository } from "./namespaceUpdate";
 import { sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -24,4 +26,26 @@ export function useGrantRows(org: string, enabled: boolean): { rows: MyNamespace
   if (myNamespaces !== null) return { rows: myNamespaces, loading: false };
   if (read?.org !== org) return { rows: null, loading: enabled };
   return { rows: read.rows, loading: false };
+}
+
+/** The caller's role on a repository's `namespace` of `org` (`roleOnRepository`) and the rows
+ *  it is read from, as `useNamespaceRoleRead` answers a namespace's. The rows are read under
+ *  an admin claim too: an org or platform admin's own reach covers no repository, so they
+ *  decide its role there, beside a platform admin's read of one. Auth off checks nothing,
+ *  and reads none; nor does a caller that is not `enabled` (its namespace is no
+ *  repository). */
+export function useRepositoryRoleRead(org: string, namespace: string, enabled = true): NamespaceRoleRead {
+  const whoami = useStore((s) => s.whoami);
+  const read = useGrantRows(org, enabled && whoami?.authenticated !== false);
+  return { ...read, role: roleOnRepository(whoami, read.rows, namespace, org) };
+}
+
+/** The role read of a place that may be a repository: the repository's own
+ *  (`useRepositoryRoleRead`) when `repository`, else the namespace's
+ *  (`useNamespaceRoleRead`). Both are asked at every render, as hooks are, and the
+ *  repository's reads nothing for a namespace that is none. */
+export function useRoleRead(org: string, namespace: string, repository: boolean): NamespaceRoleRead {
+  const namespaceRead = useNamespaceRoleRead(namespace);
+  const repositoryRead = useRepositoryRoleRead(org, namespace, repository);
+  return repository ? repositoryRead : namespaceRead;
 }

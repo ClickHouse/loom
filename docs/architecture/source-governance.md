@@ -119,10 +119,11 @@ lists and fetches on its own host, so retention applies in three places:
 - **The floor.** `knowledge.source.worker.claim` answers the turn `item_floor`: the later
   of the retention cut-off and the window's start (`created_at` less `backfill_days`), as
   an ISO 8601 UTC time, or `""` when neither applies. The worker skips a listed item
-  changed before the floor that has no copy, without fetching it, and keeps it in what
-  it has seen, so it is not reported gone; its turn log counts it as `kept_out`. A
-  worker that does not know the field fetches every item, and the put keeps the item
-  out.
+  changed before the floor that has no copy, without fetching it, and one whose fetched
+  time is before the floor without sending it (a listing may give no time, or another
+  time than the upload's), and keeps it in what it has seen, so it is not reported gone;
+  its turn log counts it as `kept_out`. A worker that does not know the field fetches
+  every item, and the put keeps the item out.
 - **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
   nothing, for an upload whose item time is past retention, or before the window with no
   copy at its address, nor at the listed id a moved document's upload names
@@ -628,9 +629,10 @@ counts the current extractor versions below the precision floor
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
 the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
-is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
-waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
-advice failed is due again a day later. Five deployment-wide reads (the active sources,
+is noted and the other legs' counts stand. A pass whose only failures are the floor and
+advice legs' waits the worker's interval, not the sooner retry a failed pass gets: the
+floor's gauge keeps its last count until it ages out, and a namespace whose advice failed
+is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
 rule, the due changes) decide which sources a pass takes, and why:
 

@@ -97,7 +97,7 @@ async def pending_of(
 ) -> dict[str, list[Proposal]]:
     """The pending proposals of each decision key of `namespace`, by key, any writer's,
     the latest said first; a slice of keys holding more than `_PROPOSALS_MAX` raises."""
-    return await _of_keys(org, namespace, keys, " AND state = 'pending'", ch)
+    return await _of_keys(org, namespace, keys, pending_only=True, ch=ch)
 
 
 async def stored_of(
@@ -105,19 +105,46 @@ async def stored_of(
 ) -> dict[str, list[Proposal]]:
     """Every stored proposal of each decision key of `namespace`, in any state, by key, as
     `pending_of` orders and bounds them: a superseded one keeps its source's words too."""
-    return await _of_keys(org, namespace, keys, "", ch)
+    return await _of_keys(org, namespace, keys, pending_only=False, ch=ch)
 
 
-async def _of_keys(
-    org: str, namespace: str, keys: Sequence[str], state: str, ch: _CHClient | None
-) -> dict[str, list[Proposal]]:
+async def ids_of(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[MemoryKey, frozenset[str]]:
+    """The ids of every stored proposal of each decision key of `namespace`, in any state,
+    by the writer's key: the key columns alone, with no FINAL, since an id is the same in
+    every version of its row. A slice of keys holding more than `_PROPOSALS_MAX` raises."""
     if not keys:
         return {}
     rows = await query_all_sliced(
         ch or _default_client(),
+        """SELECT DISTINCT agent, user_id, session_id, memory_key, proposal_id
+        FROM loom.decision_proposals
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)}
+        LIMIT {lim:UInt32}""",
+        {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        "keys",
+        ceiling=_PROPOSALS_MAX,
+    )
+    out: dict[MemoryKey, set[str]] = defaultdict(set)
+    for r in rows:
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
+        out[(namespace, *writer, str(r["memory_key"]))].add(str(r["proposal_id"]))
+    return {k: frozenset(ids) for k, ids in out.items()}
+
+
+async def _of_keys(
+    org: str, namespace: str, keys: Sequence[str], *, pending_only: bool, ch: _CHClient | None
+) -> dict[str, list[Proposal]]:
+    if not keys:
+        return {}
+    pending = " AND state = 'pending'" if pending_only else ""
+    rows = await query_all_sliced(
+        ch or _default_client(),
         f"""SELECT {_SELECTED} FROM loom.decision_proposals FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}}{state}
+          AND memory_key IN {{keys:Array(String)}}{pending}
         ORDER BY memory_key, said_at DESC, proposal_id
         LIMIT {{lim:UInt32}}""",
         {"org": org, "ns": namespace, "keys": sorted(set(keys))},
@@ -182,8 +209,16 @@ async def insert(org: str, proposal: Proposal, *, ch: _CHClient | None = None) -
     await (ch or _default_client()).insert(TABLE, [row], settings=committed_insert_settings())
 
 
+# A reviewer's accept or decline (`decided` set) also stamps when it was decided. Who
+# decided is never stored here: a proposal is mined text, and the reviewer's act lives in
+# the decision's review record and the audit row, which an erasure of the reviewer reaches.
 _SET_COLUMNS: Final = ", ".join(
-    {"state": "{state:String}", "version": "version + 1"}.get(c, c) for c in COLUMNS
+    {
+        "state": "{state:String}",
+        "decided_at": "if({decided:UInt8}, now64(3, 'UTC'), decided_at)",
+        "version": "version + 1",
+    }.get(c, c)
+    for c in COLUMNS
 )
 _SET_STATE: Final = f"""INSERT INTO loom.decision_proposals ({_SELECTED})
     SELECT {_SET_COLUMNS}
@@ -192,6 +227,10 @@ _SET_STATE: Final = f"""INSERT INTO loom.decision_proposals ({_SELECTED})
       AND user_id = {{user_id:String}} AND session_id = {{session_id:String}}
       AND memory_key = {{key:String}} AND proposal_id = {{pid:String}}
       AND version = {{ver:UInt64}}"""
+_BY_ID: Final = f"""SELECT {_SELECTED} FROM loom.decision_proposals FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+      AND user_id = {{user_id:String}} AND session_id = {{session_id:String}}
+      AND memory_key = {{key:String}} AND proposal_id = {{pid:String}}"""
 _STATE_BACK: Final = """SELECT state, version FROM loom.decision_proposals FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
       AND user_id = {user_id:String} AND session_id = {session_id:String}
@@ -199,10 +238,11 @@ _STATE_BACK: Final = """SELECT state, version FROM loom.decision_proposals FINAL
 
 
 async def set_state(
-    org: str, proposal: Proposal, state: str, *, ch: _CHClient | None = None
+    org: str, proposal: Proposal, state: str, *, decided: bool = False, ch: _CHClient | None = None
 ) -> bool:
     """Rewrite the proposal's stored row with `state` at its read version + 1, only while
-    it is still at that version; whether it landed, read back."""
+    it is still at that version, with the time a reviewer `decided` it; whether it landed,
+    read back."""
     namespace, agent, user_id, session_id, memory_key = proposal.key
     params = {
         "org": org,
@@ -214,6 +254,7 @@ async def set_state(
         "pid": proposal.proposal_id,
         "ver": proposal.version,
         "state": state,
+        "decided": int(decided),
     }
     client = ch or _default_client()
     with own_write_reads():
@@ -223,3 +264,23 @@ async def set_state(
         state,
         proposal.version + 1,
     )
+
+
+async def by_id(
+    org: str, key: MemoryKey, proposal_id: str, *, ch: _CHClient | None = None
+) -> Proposal | None:
+    """The proposal `proposal_id` of the decision `key`, in any state, read where its last
+    write went; None when the key holds none by that id."""
+    namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "key": memory_key,
+        "pid": proposal_id,
+    }
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(_BY_ID, params)
+    return _decode(row) if row is not None else None

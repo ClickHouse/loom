@@ -94,6 +94,7 @@ Batched ingestion: many documents in one CH round-trip.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -112,8 +113,9 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
+| `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id`, chunk count and, for an entry drawn from per-item reads, how it was stored. |
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
@@ -185,7 +187,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 ## `knowledge.citations.check`
 
-Check, without a model, whether each quote is in the document revision it cites.
+Check, without a model, each quote against its cited revision, or every citation of a draft.
 
 `POST /v1/knowledge.citations.check` · MCP `loom_knowledge_citations_check` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -198,17 +200,23 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
-| `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
+| `citations` | `list[Citation]` | *(computed)* | The citations to check, up to 50; each answers at the same position. |
+| `text` | `str` | `''` | A draft of up to 100,000 characters whose doc, memory and live markers and bare links are checked; send this or `citations`. |
+| `user_id` | `str` | `'-'` | The user whose memory a memory citation in `text` names; default '-'. |
+| `session_id` | `str` | `'-'` | The session of a memory citation in `text`; default '-'. |
 | `include_turns` | `bool` | `False` | List every turn a found quote of a meeting or chat covers, up to 20, instead of the first and last; default false. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order. |
+| `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order; empty for a draft. |
 | `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
+| `state_counts` | `dict[str, int]` | How many citations, or citations of the draft, got each state: always the four states as keys. |
+| `text_citations` | `list[TextCitation]` | Each citation of `text` in the draft's order, up to 50; empty for `citations`. |
+| `text_citations_over_limit` | `int` | The citations of `text` found past the first 50, not checked. |
 
 ## `knowledge.composite.approve`
 
@@ -1835,7 +1843,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (a scan, exact or codes first), `hnsw` (a namespace's graph, approximate), `ivf` (its clusters, approximate), or more than one; empty for none. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each namespace ranked otherwise than by its method, as `{namespace, reason}`: `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified`, `cold` or `failed`. |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each namespace ranked otherwise than by its method, as `{namespace, reason}`: `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified`, `cold`, `failed` or `below_min_size`. |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -2137,7 +2145,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `progress` | `KnowledgeSourceProgress \| None` | How far the source's current listing has come, as the caller may see it; null from a build that does not report it. |
-| `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose copies live in a mirror, a platform admin gets the mirror's records in place of… |
+| `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose copies live in a mirror, a platform admin whose request is not narrowed to an… |
 | `unread` | `KnowledgeSourceUnread \| None` | What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or when it could not be read (`unread_failed` in `degraded`). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
 | `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
@@ -2642,7 +2650,7 @@ Ask for one turn of one document source assigned to the calling worker subject.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `status` | `str` | `claimed`: a turn is the caller's; `none`: nothing to do now. |
-| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most. |
+| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most; 15 to a claim that names a source another turn of it holds. |
 | `claim` | `str` | With `claimed`: the turn's proof, sent with every commit. |
 | `turn_ends_in_s` | `int` | With `claimed`: seconds until the turn ends by its age. |
 | `source` | `KnowledgeSourceWorkerTurn \| None` | With `claimed`: the source to sync. |
@@ -3285,7 +3293,7 @@ Draw, read, report on or close a namespace's measurement task of mined decisions
 | `action` | `Literal['draw', 'get', 'report', 'close']` | required | `draw` a new task (refused while one is open), `get` a task with its stored report, `report` to compute and store the task's figures, `close` it. |
 | `task_id` | `str` | `''` | With `get`, `report` or `close`, the task; '' names the open task, else the newest closed one. |
 | `rule` | `SampleRuleIn \| None` | `None` | With `draw` only: the rule the task is drawn by; unset takes every default. |
-| `include_items` | `bool` | `False` | With `get`: also list the sampled items your own read admits, a page at a time. |
+| `include_items` | `bool` | `False` | With any action: also list the sampled items your own read admits, a page at a time. |
 | `limit` | `int` | `50` | Items per page (1-100). |
 | `cursor` | `str` | `''` | The `next_cursor` of the page before. |
 
@@ -3554,6 +3562,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -3586,6 +3595,9 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
@@ -3616,7 +3628,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 
 ## `knowledge.vector_search_set`
 
-Set the vector search method of one class and scope of a namespace.
+Set the vector search method of one class and scope of a namespace, what a documents scope reads while its graph cannot serve, or both.
 
 `POST /v1/knowledge.vector_search_set` · MCP `loom_knowledge_vector_search_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -3626,7 +3638,8 @@ Set the vector search method of one class and scope of a namespace.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
 | `scope` | `str` | `''` | '' for the whole namespace; agent:&lt;agent> for one agent's conversations. |
-| `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default']` | required | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
+| `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default'] \| None` | `None` | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
+| `fallback` | `Literal['copy', 'exact'] \| None` | `None` | What a documents scope reads while its graph cannot serve a search: copy, its coded copy (through its clusters once they are verified), or exact, a full-precision scan. |
 | `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |
 
 | Output field | Type | Meaning |

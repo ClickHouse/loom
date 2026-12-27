@@ -21,6 +21,9 @@ Pure over the parse; no I/O. Imported by `edges_treesitter` at call time.
 
 from __future__ import annotations
 
+import posixpath
+from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,8 +33,9 @@ from server.code.domain.extract.lang_go import (
     go_import_aliases,
     go_struct_fields,
 )
+from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.tree_walk import named_descendants
-from server.code.domain.extract.treesitter import node_text
+from server.code.domain.extract.treesitter import ParsedFile, node_text
 
 _FUNC_NODES: frozenset[str] = frozenset(
     {
@@ -43,6 +47,9 @@ _FUNC_NODES: frozenset[str] = frozenset(
 _CALL_PREFIX = "call:"
 _CALL_NODES: frozenset[str] = frozenset({"call_expression", "type_conversion_expression"})
 _REF_PREFIX = "ref:"
+# A declared receiver with no reliable package must still rule out a
+# same-file namesake or the method of the container instead of its element.
+UNRESOLVED_RECEIVER = "<unresolved>"
 _CONTAINER_TYPES: frozenset[str] = frozenset(
     {
         "slice_type",
@@ -71,6 +78,190 @@ def _written(type_node: Any, source: bytes) -> str:
         return ""
     alias = _qualifier_of(type_node, source)
     return f"{alias}.{bare}" if alias else bare
+
+
+def _local_type(node: Any, source: bytes) -> str:
+    """Only T and *T. A slice's element or a generic argument cannot type a call."""
+    if node is not None and node.type == "pointer_type" and node.named_child_count == 1:
+        node = node.named_children[0]
+    return (
+        _bare_type_name(node, source) if node is not None and node.type == "type_identifier" else ""
+    )
+
+
+def _method_receiver(method: Any, source: bytes) -> tuple[str, str]:
+    receiver = method.child_by_field_name("receiver")
+    if receiver is None or receiver.named_child_count != 1:
+        return "", ""
+    param = receiver.named_children[0]
+    name = param.child_by_field_name("name")
+    owner = _local_type(param.child_by_field_name("type"), source)
+    return (node_text(name, source) if name else ""), owner
+
+
+def _factory_owner(call: Any, operand: Any, source: bytes) -> str:
+    """The caller's own receiver in a top-level chain such as return p.New().Text(s)."""
+    fn = operand.child_by_field_name("function")
+    args = operand.child_by_field_name("arguments")
+    head = fn.child_by_field_name("operand") if fn and fn.type == "selector_expression" else None
+    if head is None or head.type != "identifier" or args is None or args.named_child_count:
+        return ""
+    # A nested block or function may rebind the receiver. Only cross direct selectors
+    # and the outer statement, never a call argument or another block.
+    node = call.parent
+    for _ in range(2 * _MAX_REF_HOPS):
+        if node is None:
+            break
+        if node.type == "block":
+            method = node.parent
+            if method and method.type == "method_declaration" and not method.has_error:
+                name, owner = _method_receiver(method, source)
+                return owner if name == node_text(head, source) else ""
+            break
+        if node.type not in (
+            "selector_expression",
+            "call_expression",
+            "expression_list",
+            "return_statement",
+            "defer_statement",
+            "go_statement",
+            "expression_statement",
+            "statement_list",
+        ):
+            break
+        node = node.parent
+    return ""
+
+
+def _factory_receivers(
+    pf: ParsedFile, methods: dict[tuple[str, str], str]
+) -> dict[int, tuple[str, str, str]]:
+    """At most one direct chain per line. The resolver has no column to distinguish bindings."""
+    sites: dict[int, tuple[str, str, str]] = {}
+    for call in named_descendants(pf.tree.root_node, stop_at="type_declaration"):
+        if call.type == "dot":
+            return {}
+        if call.type != "call_expression":
+            continue
+        fn = call.child_by_field_name("function")
+        if fn is None or fn.type != "selector_expression":
+            continue
+        operand = fn.child_by_field_name("operand")
+        if operand is None:
+            continue
+        line = call.start_point[0] + 1
+        if operand.type in ("parenthesized_expression", "unary_expression"):
+            sites[line] = "", "", ""
+        if operand.type not in _CALL_NODES:
+            continue
+        callee = _callee_of(operand, pf.source)
+        if callee.count(".") != 1:
+            continue
+        owner = "" if line in sites else _factory_owner(call, operand, pf.source)
+        result = methods.get((owner, callee.rsplit(".", 1)[-1]), "")
+        sites[line] = callee, result, node_text(fn.child_by_field_name("field"), pf.source)
+    return sites
+
+
+def unique_local_method_at(pf: ParsedFile) -> Callable[[int, tuple[str, str]], bool]:
+    """The resolver skips the caller before binding a sole same-file function at 1.0."""
+    local = [s for s in pf.symbols if s.kind == "function"]
+    names = Counter(s.name for s in local)
+    functions = {(s.qualified_name, s.id): s.name for s in local}
+    caller_at = last_span_at([(s.start_line, s.end_line, s) for s in local])
+
+    def direct(line: int, key: tuple[str, str]) -> bool:
+        name = functions.get(key)
+        if not name:
+            return False
+        caller = caller_at(line)
+        if caller and caller.qualified_name == key[0]:
+            return False
+        return names[name] - int(caller is not None and caller.name == name) == 1
+
+    return direct
+
+
+def _package_path(path: str, caller: str) -> bool:
+    return (
+        path.isprintable()
+        and not posixpath.basename(path).startswith((".", "_"))
+        and path.endswith(".go")
+        and not path.endswith("_test.go")
+        and posixpath.dirname(path) == posixpath.dirname(caller)
+        and not path.startswith("/")
+        and "\\" not in path
+        and ".." not in path.split("/")
+    )
+
+
+def verified_method_keys(pf: ParsedFile, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """A qualified name alone cannot distinguish a dotted directory or another language."""
+    from server.code.domain.index.overlay_merge import build_constrained
+
+    local = [s for s in pf.symbols if s.kind == "function" and s.path == pf.path]
+    counts = Counter(s.qualified_name for s in local)
+    counts.update(r["qualified_name"] for r in rows)
+    keys = {(s.qualified_name, s.id) for s in local if counts[s.qualified_name] == 1}
+    for row in rows:
+        qn = row["qualified_name"]
+        path = str(row.get("path") or "")
+        if (
+            counts[qn] == 1
+            and row.get("tier") == "treesitter"
+            and row.get("kind") == "function"
+            and row.get("name") == qn.rpartition("::")[2]
+            and path != pf.path
+            and _package_path(path, pf.path)
+            and row.get("signature")
+            and not build_constrained(path, (row,))
+        ):
+            keys.add((qn, row["symbol_id"]))
+    return keys
+
+
+def factory_receivers(
+    pf: ParsedFile, table: dict[str, list[tuple[str, str, str]]]
+) -> dict[tuple[int, str], tuple[str, tuple[str, str]]]:
+    """A method on this receiver returns T. Require the next method on T itself.
+
+    Loading more bare type rows can change promotion for unrelated receivers.
+    A sibling alias may also use a different import for the same qualifier.
+    Return the direct method key so the caller can check its declaration path.
+    """
+    if not pf.tree or pf.tree.root_node.has_error or not pf.symbols:
+        return {}
+    methods: dict[tuple[str, str], str] = {}
+    for method in pf.tree.root_node.named_children:
+        if method.type != "method_declaration":
+            continue
+        _, owner = _method_receiver(method, pf.source)
+        name = method.child_by_field_name("name")
+        params = method.child_by_field_name("parameters")
+        if not owner or name is None:
+            continue
+        key = owner, node_text(name, pf.source)
+        if key in methods or method.has_error or params is None or params.named_child_count:
+            methods[key] = ""
+        else:
+            methods[key] = _local_type(method.child_by_field_name("result"), pf.source)
+    if not any(methods.values()):
+        return {}
+    sites = _factory_receivers(pf, methods)
+    own = pf.symbols[0].qualified_name.partition("::")[0]
+    targets: dict[str, str] = {}
+    for method in {name for _, t, name in sites.values() if t}:
+        for sid, qn, kind in table.get(method, ()):
+            targets[qn] = sid if kind == "function" and qn not in targets else ""
+    if not targets:
+        return {}
+    direct = unique_local_method_at(pf)
+    candidates = {}
+    for line, (callee, result, method) in sites.items():
+        qn = f"{own}::{result}::{method}"
+        if result and (found := targets.get(qn)) and not direct(line, (qn, found)):
+            candidates[line, callee + "()"] = result, (qn, found)
+    return candidates
 
 
 def _callee_of(call: Any, source: bytes) -> str:
@@ -330,7 +521,8 @@ class GoReceiverTyper:
         # this file's here, the repository's rows through `type_elems` (set by the
         # resolver from the lane context)
         self._elems: dict[str, str] = {}
-        self.type_elems: dict[str, str] = {}
+        # A tuple binds only one verified (line, receiver) in this file.
+        self.type_elems: dict[str | tuple[int, str], str] = {}
         self._receiver_calls: set[str] = set()
         self._import_aliases: set[str] = (
             set(go_import_aliases(pf)) if pf.tree is not None else set()
@@ -402,7 +594,9 @@ class GoReceiverTyper:
             return inner if all(p.isidentifier() for p in inner.split(".")) else ""
         if key.endswith("()"):
             # `Conn()` / `table.Block()`: the value a call returns
-            return self._resolve(_CALL_PREFIX + key[:-2], line, _hops + 1)
+            return self._resolve(_CALL_PREFIX + key[:-2], line, _hops + 1) or (
+                self.type_elems.get((line, key), "") if not _hops else ""
+            )
         if key.startswith("new(") and key.endswith(")"):
             # `new(proto.ColStr).LowCardinality()`: the receiver is the type
             inner = key[4:-1].strip().lstrip("*")
@@ -421,14 +615,17 @@ class GoReceiverTyper:
             return ""
         current = self._element_of(head) if indexed[0] and head else head
         for fld, idx in zip(names[1:], indexed[1:], strict=True):
+            if current == UNRESOLVED_RECEIVER:
+                return current
             if not current:
                 return ""
-            bare = current.rsplit(".", 1)[-1]
-            fields = self._fields.get(bare)
+            fields = self._fields.get(current)
             nxt = fields.get(fld, "") if fields else ""
             if not nxt and self.field_lookup is not None:
                 nxt = self.field_lookup(current, fld) or ""
             current = self._element_of(nxt) if idx and nxt else nxt
+        if not current and self.type_elems and not _hops and len(parts) == 1:
+            return self.type_elems.get((line, key), "")
         return current
 
     def _element_of(self, tname: str) -> str:
@@ -437,18 +634,17 @@ class GoReceiverTyper:
         container is its own element — a binding already carries a slice's or map's
         element."""
         alias, _, bare = tname.rpartition(".")
-        elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(bare, "")
-        if not elem:
-            return tname
-        if alias and "." not in elem and elem[:1].isupper():
-            return f"{alias}.{elem}"  # the element is spelled in the type's own package
-        return elem
+        elem = (self._elems.get(bare, "") if not alias else "") or self.type_elems.get(tname, "")
+        return elem or tname
 
     def bind_values(self, values: dict[str, str]) -> None:
         """Package-level consts and vars declared in OTHER files of this package, typed
         from their rows (`const KindA Kind`); this file's own declarations win."""
         for name, tname in values.items():
-            if tname:
+            owner, _, member = name.rpartition(".")
+            if owner:
+                self._fields.setdefault(owner, {}).setdefault(member, tname)
+            elif tname:
                 self._module.bindings.setdefault(name, tname)
 
     def chain_fields(self) -> set[tuple[str, str]]:
@@ -461,11 +657,18 @@ class GoReceiverTyper:
                 out.add((parts[0], parts[i]))
         return out
 
-    def _lookup(self, line: int, name: str, hops: int = 0) -> str:
+    def _binding(self, line: int, name: str) -> str:
         for scope in self._scopes:  # innermost first
             if scope.start <= line <= scope.end and name in scope.bindings:
-                return self._resolve(scope.bindings[name], line, hops)
-        return self._resolve(self._module.bindings.get(name, ""), line, hops)
+                return scope.bindings[name]
+        return self._module.bindings.get(name, "")
+
+    def _lookup(self, line: int, name: str, hops: int = 0) -> str:
+        return self._resolve(self._binding(line, name), line, hops)
+
+    def package_receiver(self, line: int, name: str) -> bool:
+        """A local value can shadow an import even before its type is resolved."""
+        return name in self._import_aliases and not self._binding(line, name)
 
     def _resolve(self, binding: str, line: int = 0, hops: int = 0) -> str:
         if binding.startswith(_REF_PREFIX):
@@ -499,18 +702,21 @@ class GoReceiverTyper:
             return found
         return ""
 
+    def type_spellings(self) -> Iterator[str]:
+        """Keep qualifiers until the declaring packages have been checked."""
+        for scope in (*self._scopes, self._module):
+            for v in scope.bindings.values():
+                if not v.startswith(_REF_PREFIX):
+                    yield self._resolve(v)
+        for fields in self._fields.values():
+            yield from fields.values()
+
     def type_names(self) -> set[str]:
         """Every bare type name a binding in this file is written as (`Store` of `s
         *st.Store`, `box` of `&box{}`) — the struct rows the ingest reads so a method
         the type does not define can be looked up on the types it embeds in ANOTHER file
         (cross-file promotion)."""
-        out: set[str] = set()
-        for scope in (*self._scopes, self._module):
-            for v in scope.bindings.values():
-                if not v.startswith(_REF_PREFIX):
-                    out.add(self._resolve(v).rsplit(".", 1)[-1])
-        for fields in self._fields.values():
-            out.update(t.rsplit(".", 1)[-1] for t in fields.values())
+        out = {t.rsplit(".", 1)[-1] for t in self.type_spellings()}
         return {t for t in out if t.isidentifier()}
 
     def callees(self) -> set[str]:
@@ -546,6 +752,26 @@ def go_receiver_chain(node: Any, source: bytes) -> str:
         head = go_receiver_chain(operand, source)
         return f"{head}[]" if head else ""
     return ""
+
+
+def receiver_types(pf: ParsedFile, typer: GoReceiverTyper) -> set[str]:
+    """Include inline literals, assertions and new(T). An empty spelling
+    means that a later return or field lookup can still change the owner."""
+    out = set()
+    if pf.tree is not None:
+        for call in named_descendants(pf.tree.root_node):
+            if call.type != "call_expression":
+                continue
+            fn = call.child_by_field_name("function")
+            if fn is None or fn.type != "selector_expression":
+                continue
+            value = fn.child_by_field_name("operand")
+            if value is not None:
+                written = go_value_spelling(value, pf.source)
+                line = call.start_point[0] + 1
+                if not typer.package_receiver(line, written):
+                    out.add(typer.type_of(line, written))
+    return out
 
 
 def unbound_receiver_heads(pf: Any, typer: GoReceiverTyper) -> set[str]:

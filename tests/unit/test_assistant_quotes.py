@@ -6,6 +6,8 @@ of one live call in any format it answered in."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from server.assistant.domain.citation_fields import read_text
@@ -14,10 +16,13 @@ from server.core.quotes import (
     QUOTE_MAX_CHARS,
     QUOTE_MIN_CHARS,
     fold,
+    held_form,
     quote_forms,
+    quote_held,
     quote_in,
     unescaped,
 )
+from server.knowledge.api.models_citations import MAX_DOCUMENT_BYTES
 
 
 def test_fold_removes_markup_keeps_a_link_label_collapses_whitespace_and_casefolds() -> None:
@@ -29,6 +34,31 @@ def test_fold_removes_markup_keeps_a_link_label_collapses_whitespace_and_casefol
 
 def test_fold_reads_compatibility_forms_as_their_plain_letters() -> None:
     assert fold("ﬁnal  SALE") == "final sale"
+
+
+def test_a_link_whose_target_holds_parentheses_folds_to_its_label() -> None:
+    text = "the [Foo article](https://example.com/wiki/Foo_(bar)) is"
+    assert fold(text) == "the foo article is"
+    assert quote_in("the Foo article is", text)
+
+
+def test_a_link_with_a_long_target_folds_to_its_label() -> None:
+    assert fold("see [chart](data:image/png;base64," + "A" * 5000 + ") here") == "see chart here"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["<", "[", "[](", "[a](", "[](()", "[](x(x", "[](()(", "[" + "x" * 500, "[](" + "x" * 2000],
+)
+def test_a_stored_document_of_unclosed_markup_folds_quickly(unit: str) -> None:
+    """A document at its stored bound that repeats one markup opener on one line: a scan
+    from each opener stops at the next, and a target's parenthesized group is scanned
+    again at most once, so it folds in linear time, not in the minutes a scan to the end
+    of the line from every opener would take."""
+    text = (unit * (MAX_DOCUMENT_BYTES // len(unit) + 1))[:MAX_DOCUMENT_BYTES]
+    began = time.perf_counter()
+    fold(text)
+    assert time.perf_counter() - began < 0.5
 
 
 @pytest.mark.parametrize("quote", ["", "   ", "**", "<b></b>"])
@@ -69,6 +99,21 @@ def test_a_quote_has_its_written_and_its_json_decoded_forms_each_kept_when_it_fi
     assert quote_forms("Saved under the new table") == {"saved under the new table"}
     # Decoded, the four escapes are four letters: only the written form fits.
     assert quote_forms(r"\u0041" * 4) == {r"\u0041" * 4}
+
+
+def test_a_quote_is_held_by_a_folded_text_that_holds_either_of_its_forms() -> None:
+    text = fold("Saved under\nC:\\new tables, every night.")
+    assert quote_held(quote_forms(r"saved under C:\new tables"), text)
+    assert quote_held(quote_forms(r"Saved under\nC:\\new tables"), text)
+    assert not quote_held(quote_forms("saved under the old tables"), text)
+    # A quote outside the folded length bounds has no form, so no text holds it.
+    assert not quote_held(quote_forms("saved under"), text)
+
+
+def test_a_held_quote_takes_the_form_the_text_holds() -> None:
+    text = fold("Saved under\nC:\\new tables, every night.")
+    assert held_form(r"saved under C:\new tables", text) == r"saved under C:\new tables"
+    assert held_form(r"Saved under\nC:\\new tables", text) == "Saved under\nC:\\new tables"
 
 
 @pytest.mark.parametrize(

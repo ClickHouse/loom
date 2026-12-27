@@ -835,6 +835,73 @@ def test_the_callers_own_fanout_error_in_another_org_answers_as_a_tool_error(
     assert rows == [raised.code]
 
 
+@pytest.mark.parametrize("error", ["unread", "driver"])
+def test_a_failed_fanout_in_another_org_answers_the_error_a_gates_503_gets(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """A fan-out that cannot be read in an org the search names is the server's failure,
+    whatever raised it: the tool call answers a JSON-RPC error with the code its row has,
+    never an unframed exception that loses a batch's other answers, and never the text of
+    an error that is not Loom's."""
+    import dataclasses
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+    from tests.unit.ch_fake import RecordingCH
+
+    raised: Exception = (
+        BackendUnavailableError("grants could not be read", operation="grant_map")
+        if error == "unread"
+        else RuntimeError("Code: 241. Memory limit exceeded")
+    )
+    ran: list[Any] = []
+    rows: list[tuple[str, str]] = []
+
+    async def _down(org: str, *a: Any, **k: Any) -> Any:
+        raise raised
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _down)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append((op, error_code)),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(7, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    assert "result" not in answer and not ran, answer
+    failure = answer["error"]
+    assert (answer["id"], failure["code"]) == (7, TOOL_EXEC_FAILED)
+    assert failure["message"].startswith("search.query did not run. BACKEND_UNAVAILABLE")
+    data = failure["data"]
+    assert (data["code"], data["status"], data["op"]) == (
+        "BACKEND_UNAVAILABLE",
+        503,
+        "search.query",
+    )
+    assert "Memory limit" not in str(answer)
+    assert rows == [("search.query", "BACKEND_UNAVAILABLE")]
+
+
 def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

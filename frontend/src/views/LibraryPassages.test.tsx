@@ -1116,6 +1116,8 @@ describe("LibraryPassages", () => {
     ["requested", "brute force requested"],
     ["unverified", "index not verified"],
     ["failed", "index failed"],
+    ["cold", "index not loaded"],
+    ["below_min_size", "below graph minimum"],
   ])("shows why a namespace was scanned: %s", async (reason, words) => {
     vi.mocked(searchKnowledge).mockResolvedValue({
       results: [HIT],
@@ -1292,7 +1294,7 @@ describe("LibraryPassages", () => {
     await within(dialog).findByText("Problem report filed");
     // Read and filed where the hit is, at the revision the hit cites.
     expect(sent).toEqual([
-      ["knowledge.get", { org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
+      ["knowledge.get", { include_per_item: true, org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
       [
         "knowledge.reports.submit",
         {

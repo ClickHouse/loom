@@ -1,6 +1,7 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
-link reads, a writer's read-back of its own rows at an end and a source's board state,
-the reads of field-class masking, and the one-column card reads."""
+link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
+and a source's board state, the decisions holding a lineage link to a purged one, the
+reads of field-class masking, and the one-column card reads."""
 
 from __future__ import annotations
 
@@ -12,11 +13,15 @@ from unittest.mock import patch
 
 from server.auth.context import collections_where
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
+from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
+from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LinkPosition, OwnedKey
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
@@ -192,14 +197,19 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A walk's end read: live now or as of a time, holding then or not, by relation or
-    # direction, from a key's start and past a position, under the downgrade rule.
+    # direction, from a key's start and past a position, under the authority rule every
+    # read sends (the decision relations' term, then the downgrade rule).
     at = _DATED if c["as_of"] else None
-    terms = AuthorityTerms(
-        "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:') AND NOT "
-        "((namespace, asserter) IN {strong:Array(Tuple(String, String))}))",
-        "toString(authority)",
-        {"strong": [(NS, "extractor:a")]},
+    scope = LinkScope(
+        ORG,
+        (NS,),
+        0,
+        ReadPlan(ORG),
+        (),
+        LabelScope(targets=(NS,)),
+        StrongOnly(frozenset({(NS, "extractor:a")})),
     )
+    terms = authority_terms(scope, "strong")
     await item_links.end_rows(
         ORG,
         [1, 2],
@@ -215,9 +225,18 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await item_links.alias_rows(ORG, [1], [NS], ch=ch)
     await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
+    # a decision's lineage erase deletes every version of the keys its set no longer keeps
+    decision = decision_address(NS, "decision:" + "a" * 32)
+    await item_links.delete_owned_keys(
+        ORG, NS, decision, [OwnedKey(LINEAGE_ASSERTER, "revises", 1, 2)], ch=ch
+    )
     # a writer outside the derive reads its own owners' derivation records back, and counts them
     await item_links.derivations_by_prefix(ORG, NS, "code:closing/", ch=ch)
     await item_links.derivation_totals(ORG, NS, "code:closing/", ["closing=0f"], ch=ch)
+    # a document relabelled in place writes its record again under the new label
+    await item_links.relabel_record(
+        ORG, NS, _PUBLIC_URI, label_set_id=7, reach_removed=["ops#5:public"], now_ns=1, ch=ch
+    )
 
 
 async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -242,9 +261,23 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
 
 
+async def _holders(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A decision purge's read of the decisions in every namespace whose lineage holds a
+    # scope link to the decision it removes.
+    await item_links.holders_at(
+        ORG,
+        decision_address(NS, "decision:" + "a" * 32),
+        relations=("restates", "revises"),
+        asserter=LINEAGE_ASSERTER,
+        limit=100,
+        ch=ch,
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
+        Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(
             "item_link_reads",
             item_links.__name__,

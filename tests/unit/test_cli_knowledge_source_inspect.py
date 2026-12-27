@@ -1241,6 +1241,25 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert not any(line.startswith("optout_reaction") for line in unset)
 
 
+def test_an_issue_source_prints_its_history_fields_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when inspect leaves out the fields a source shows as History turns, prints no
+    word for a source that reads no history, or prints the line for an answer without
+    the list."""
+
+    def history(options: dict[str, Any] | None) -> list[str]:
+        shown = _shown(monkeypatch, capsys, _plain(kind="github", kind_options=options))
+        return [line for line in shown if line.startswith("History fields")]
+
+    assert history({"issue_event_fields": ["status", "assignee"]}) == [
+        "History fields: status, assignee"
+    ]
+    assert history({"issue_event_fields": []}) == ["History fields: none"]
+    assert history({"private_repositories_attested": True}) == []
+    assert history(None) == []
+
+
 def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

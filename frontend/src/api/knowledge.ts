@@ -7,6 +7,7 @@ import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Finding } from "../lib/findings";
 import type { Locator } from "../lib/locator";
+import { isOpAbsent } from "../lib/opAbsent";
 import type { HitLifecycle } from "../lib/sourceArchive";
 import type { LabelView } from "./labels";
 
@@ -1182,6 +1183,10 @@ export interface DiscussionTurn {
   /** Who wrote the turn: "bot" for an integration or app account; "" when the store does not
    *  say (absent from an older server). */
   author_kind?: "" | "person" | "bot" | "agent";
+  /** "event" for a change of an issue's field (its text "<actor> changed <field> at <time>:
+   *  <from> → <to>"), which an issue thread lists after its comments; "message" otherwise
+   *  (absent from an older server). */
+  turn_kind?: "message" | "event";
   /** From the start of the turn's own recording file; null for chat and section precision. */
   offset_start_ms: number | null;
   offset_end_ms: number | null;
@@ -1270,6 +1275,8 @@ export async function getKnowledge(
     replyChars?: number;
     /** `facets`: also where each facet value came from, in `facet_explain`. */
     explain?: "facets";
+    /** Only these answer fields, beside those every answer keeps; unset, every field. */
+    fields?: string[];
   } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
@@ -1286,6 +1293,7 @@ export async function getKnowledge(
       ...(opts.turnsCursor ? { turns_cursor: opts.turnsCursor } : {}),
       ...(opts.replyChars ? { reply_chars: opts.replyChars } : {}),
       ...(opts.explain ? { explain: opts.explain } : {}),
+      ...(opts.fields ? { fields: opts.fields } : {}),
     },
     opts.signal,
   );
@@ -1560,7 +1568,8 @@ export interface KnowledgeHit {
 export interface VectorIndexSkip {
   namespace: string;
   /** Why, in the server's word: `building`, `merging`, `filtered`, `permission`,
-   *  `page_size`, `version_resolved`, `requested`, `unverified` or `failed`. */
+   *  `page_size`, `version_resolved`, `requested`, `unverified`, `cold`, `failed` or
+   *  `below_min_size`. */
   reason: string;
 }
 
@@ -1792,6 +1801,10 @@ export type VectorSearchMethod = "exact" | "codes_first" | "hnsw" | "ivf";
 /** What a set may ask for besides a method: `brute_force`, the class's scan, and
  *  `default`, which clears the scope's override so it follows the class default. */
 export type VectorSearchRequest = VectorSearchMethod | "brute_force" | "default";
+/** What a documents scope whose method is `hnsw`, set or the class default, reads while
+ *  its graph cannot serve a search: its coded copy (through its clusters once they are
+ *  verified), or a full-precision scan. */
+export type VectorGraphFallback = "copy" | "exact";
 /** The kinds of vectors a namespace holds, each with its own default method. */
 export type VectorClass = "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
 
@@ -1844,6 +1857,9 @@ export interface VectorScopeStatus {
   progress?: number | null;
   /** recall@10 the build checked on the scope's own vectors; null before a check. */
   recall?: number | null;
+  /** documents: what a search reads while the scope's graph cannot serve it; null for
+   *  another class, and absent from an older server. */
+  fallback?: VectorGraphFallback | null;
   clusters?: number | null;
   generation?: number | null;
   fresh_rows?: number | null;
@@ -1900,6 +1916,18 @@ export interface VectorDryRunWarning {
   text: string;
 }
 
+/** What the searches a graph cannot serve cost through the fallback a set names. */
+export interface VectorFallbackCost {
+  /** The share of the namespace's searches of the last day its fallback answered. */
+  share: number;
+  searches_per_second: number;
+  cpu_seconds_per_search: number;
+  /** share × searches a second × CPU seconds a search. */
+  cpu_seconds_per_second: number;
+  /** `estimated` while the last day holds fewer than 100 searches. */
+  source: "measured" | "estimated";
+}
+
 /** What a set would cost, as its dry run states it. */
 export interface VectorDryRun {
   method: VectorSearchMethod;
@@ -1918,6 +1946,8 @@ export interface VectorDryRun {
   org_share?: number | null;
   deployment_share?: number | null;
   clusters?: number | null;
+  /** What the fallback the set names costs; null for a set that names none. */
+  fallback_cost?: VectorFallbackCost | null;
   warnings: VectorDryRunWarning[];
 }
 
@@ -1968,23 +1998,27 @@ export async function vectorSearchStatus(
   return { ...out, classes: out.classes ?? [] };
 }
 
-/** Set the method of one class and scope (`knowledge.vector_search_set`); the documents
- *  whole namespace unless `vectorClass` or `scope` say otherwise, which the body names
- *  only away from those defaults. A dry run changes nothing and states what the change
- *  would cost; the answer is the status after the call. */
+/** Set the method of one class and scope (`knowledge.vector_search_set`), what a documents
+ *  scope reads while its graph cannot serve (`fallback`), or both: a null method leaves
+ *  it as it is. The documents whole namespace unless `vectorClass` or `scope` say
+ *  otherwise, which the body names only away from those defaults. A dry run changes
+ *  nothing and states what the change would cost; the answer is the status after the
+ *  call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
-  method: VectorSearchRequest,
+  method: VectorSearchRequest | null,
   {
     dryRun = false,
     vectorClass = "documents",
     scope = "",
-  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string } = {},
+    fallback = null,
+  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string; fallback?: VectorGraphFallback | null } = {},
 ): Promise<VectorSearchSetAnswer> {
   const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
     org: id.org,
     namespace: id.namespace,
-    method,
+    ...(method === null ? {} : { method }),
+    ...(fallback === null ? {} : { fallback }),
     ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
     ...(scope ? { scope } : {}),
     dry_run: dryRun,
@@ -2010,7 +2044,7 @@ export interface KnowledgeFormats {
 }
 
 /** The formats this deployment's extractors read; null from a server that predates the
- *  op (a 404), whose answer the page then does not guess. */
+ *  op (`isOpAbsent`), whose answer the page then does not guess. */
 export async function knowledgeFormats(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},
@@ -2018,7 +2052,7 @@ export async function knowledgeFormats(
   try {
     return await post<KnowledgeFormats>("/v1/knowledge.formats", { org: id.org, namespace: id.namespace }, opts.signal);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return null;
+    if (isOpAbsent(e)) return null;
     throw e;
   }
 }

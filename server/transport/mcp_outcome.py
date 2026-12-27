@@ -62,7 +62,7 @@ _REFUSAL_NEXT: Places = {"next": {}}
 
 
 def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
-    """Phase 9 of `_call_tool` (success path), once the reply is fitted: span scope and
+    """The success telemetry of `_call_tool`, once the reply is fitted: span scope and
     retrieval-quality metrics (the request tick is the ledger row's). Never raises —
     telemetry must not break a tool call."""
     op, input_obj, auth, request_id = call.op, call.input_obj, call.auth, call.request_id
@@ -233,6 +233,10 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
+    if mcp_tools.recall_connection(call.toolset):
+        # Cases need current evidence. Keep the fenced hits, but omit the rule to
+        # answer from memory alone before fitting either channel or marking the session.
+        full["memory"].pop("reader_instructions", None)
     asked = call.input_obj
     narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)
@@ -464,7 +468,7 @@ async def _success_response(
     idem: tuple[Scope | None, str | None],
     mentor_hint: tuple[str, str] | None,
 ) -> dict[str, Any]:
-    """Phase 8 of `_call_tool` (success path): the wire-safe full result,
+    """The response of `_call_tool` (success path): the wire-safe full result,
     the post-handler rows (budget, audit, idempotency — they keep the full
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments

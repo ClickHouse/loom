@@ -3,7 +3,8 @@
 The facts ride the answer's request work bag (`RequestWork.answer_facts`), which the
 ledger flattens onto the row as `out_<key>` (`event_args.request_work_columns`): the op
 transport's row and the chat route's row each write with that bag current, so both carry
-them, whatever the request body held. A mirrored answer's row is marked and keeps none of
+them, whatever the request body held. The answer's quality trail joins them once its
+checks ran (`runtime._note_trail`). A mirrored answer's row is marked and keeps none of
 them (`event_args.marked_request_args`).
 """
 
@@ -23,6 +24,7 @@ from server.core.read_envelope import Coverage
 from server.core.request_work import RequestWork
 from server.live.api.models import CallStatus
 from server.observability.event_args import RESULT_PREFIX, coverage_columns
+from server.observability.ledger import composite_part_states
 
 if TYPE_CHECKING:
     from server.assistant.app.agent import State
@@ -73,10 +75,13 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
       order), never a row, a parameter or an operation; `quote_checks`, each result its
       citations' quote checks ended in over every check of its texts and how often
       (`result:n`, comma-joined in result order; '' when it checked no quote), never a
-      quote; `correction_turns`, `1` when it ran a correction turn, else `0`; and
+      quote; `correction_turns`, `1` when it ran a correction turn, else `0`;
       `correction_ended`, why that turn ended on the first text: the reason it would have
       refused the answer with (such as `tool_outside_plan` or `model_failed`), or
-      `cannot_finish` ('' when it ran none or its text was checked).
+      `cannot_finish` ('' when it ran none or its text was checked); and, once it ran a
+      composite read, `composite_part_states`, each status its parts answered and how
+      often, as a `live.query` row counts them (`ledger.composite_part_states`), never
+      a part's id or result.
     - With `searched`: `searched_count`, how many distinct sets of search filters it used.
     - With a coverage block: `coverage_complete` and `coverage_legs` as a search's own
       row has them (`event_args.coverage_columns`): leg states and reasons, never a
@@ -117,6 +122,9 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         out["quote_checks"] = ",".join(f"{result}:{n}" for result, n in checks)
         out["correction_turns"] = str(state.corrections)
         out["correction_ended"] = state.correction_ended
+        live = (r.result for r in state.receipts if r.op == live_cites.LIVE_OP)
+        if states := composite_part_states(live):
+            out["composite_part_states"] = states
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
     if (coverage := answer.get("coverage")) is not None:

@@ -16,6 +16,7 @@ analyzer do not evaluate it."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -37,14 +38,9 @@ from server.memory.api.models_decision import (
 )
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
-from server.memory.domain.lineage import (
-    DISCUSSION_ORIGINS,
-    EXTRACTOR_AGENT,
-    LineageEdge,
-    MemoryKey,
-    Quote,
-)
-from server.memory.domain.review_state import ReviewRecord
+from server.memory.app.decision_trust import CallerIds
+from server.memory.domain.lineage import EXTRACTOR_AGENT, CheckFlag, LineageEdge, MemoryKey, Quote
+from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
 from server.memory.store import review_queue as store
@@ -183,6 +179,7 @@ class _Queue:
         self.records: list[ReviewRecord] = []
         self.over_cap: set[str] = set()
         self.decisions: list[DecisionRecord] = []
+        self.proposals: dict[MemoryKey, list[str]] = {}  # key -> its stored proposals' ids
         self.facts: dict[tuple[str, str], ItemFacts] = {}
         self.maps: dict[tuple[str, str, int], TurnMap] = {}
         self.texts: dict[tuple[str, str, int], str] = {}
@@ -190,12 +187,16 @@ class _Queue:
         self.writer: bool | None = False
         self.admin: bool | None = False
         self.aliases: list[str] = [ANA]
+        self.person_keys: tuple[str, ...] = ()  # the person keys of the caller's spellings
+        self.people_tags: list[Any] = []  # the people tags each page statement was sent
+        self.person_keys_sent: list[Any] = []  # the person keys each page statement was sent
         self.fail: dict[str, Exception] = {}  # read name -> what it raises
         self.fail_facts: set[str] = set()  # namespaces whose item facts read raises
         self.calls: list[str] = []
         self.events: list[str] = []
         self.round: set[str] = set()  # reads that each wait for the others to start
         self.queue_calls: list[tuple[store.QueueFilters, Any, int]] = []
+        self.proposals: dict[str, list[Any]] = {}  # memory_key -> its pending proposals
         q = self
 
         def raising(name: str) -> None:
@@ -216,23 +217,29 @@ class _Queue:
         async def fleet() -> bool:
             return q.fleet
 
-        async def queue_keys(org: str, ns: str, f: Any, *, aliases: Any, after: Any, limit: int):
+        async def queue_keys(
+            org: str, ns: str, f: Any, *, aliases: Any, after: Any, limit: int, **kw: Any
+        ):
             raising("queue_keys")
             q.queue_calls.append((f, after, limit))
+            q.people_tags.append(kw.get("people_tags"))
+            q.person_keys_sent.append(kw.get("person_keys"))
             rows = [
                 k
                 for k in q.keys
                 if (f.since is None or k.item_time >= f.since)
                 and (not f.participant_mine or k.caller_item)
+                and f.has_check_flags in (None, k.has_flags)
+                and set(k.kinds) & set(f.kinds)
             ]
-            rows.sort(key=lambda k: (-k.item_time.timestamp(), k.memory_key))
+            rows.sort(key=lambda k: (-k.item_time.timestamp(), k.memory_key, k.memory_id))
             total, mine = len(rows), sum(k.caller_item for k in rows)
             if after is not None:
                 rows = [
                     k
                     for k in rows
                     if k.item_time < after[0]
-                    or (k.item_time == after[0] and k.memory_key > after[1])
+                    or (k.item_time == after[0] and (k.memory_key, k.memory_id) > after[1:])
                 ]
             page = rows[: limit + 1]
             return store.KeyPage(page, total if page else 0, mine if page else 0)
@@ -275,6 +282,14 @@ class _Queue:
             await done("decision_records")
             return [d for d in q.decisions if d.memory_key in keys]
 
+        async def ids_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
+            raising("proposals")
+            return {
+                key: frozenset(ids)
+                for key, ids in q.proposals.items()
+                if key[0] == ns and key[4] in keys
+            }
+
         async def viewer_reach(org: str, ns: str, role: Any) -> bool | None:
             raising(f"reads {ns}")
             return ns in q.readable
@@ -301,9 +316,13 @@ class _Queue:
             await done(f"turn_texts {ns}")
             return {(u, r): q.texts[(ns, u, r)] for u, r in pairs if (ns, u, r) in q.texts}
 
-        async def caller_aliases(org: str, actor: str) -> list[str]:
-            raising("aliases")
-            return list(q.aliases)
+        async def caller_ids(org: str, actor: str) -> CallerIds:
+            raising("ids")
+            keys = q.person_keys if actor == f"human:{ANA}" else ()
+            return CallerIds(tuple(q.aliases), frozenset(keys))
+
+        async def pending_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
+            return {k: list(q.proposals[k]) for k in keys if k in q.proposals}
 
         monkeypatch.setattr(rq, "review_fleet_ready", fleet)
         monkeypatch.setattr(rq.store, "queue_keys", queue_keys)
@@ -312,12 +331,14 @@ class _Queue:
         monkeypatch.setattr(rq.decision_reviews, "records_of", records_of)
         monkeypatch.setattr(rq.decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(rq, "active_decision_records", active_decision_records)
+        monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
         monkeypatch.setattr(decision_trust, "row_reach", viewer_reach)
         monkeypatch.setattr(rq, "row_reach", writer_reach)
         monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
         monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
-        monkeypatch.setattr(rq, "caller_aliases", caller_aliases)
+        monkeypatch.setattr(rq, "caller_ids", caller_ids)
+        monkeypatch.setattr(rq.decision_proposals, "pending_of", pending_of)
         monkeypatch.setattr(rq, "utc_now", lambda: NOW)
 
         # The use-guidance reads of a page's rows: no code link, no tracked source, no
@@ -351,6 +372,8 @@ class _Queue:
                 item_time=e.item_time,
                 has_flags=bool(e.check_flags),
                 caller_item=caller_item,
+                kinds=("unconfirmed",),
+                agent=EXTRACTOR_AGENT,
             )
         )
         emails = (ANA,) if caller_item else ()
@@ -385,6 +408,7 @@ def _filters(**over: Any) -> store.QueueFilters:
     base: dict[str, Any] = {
         "origins": ("meeting", "chat"),
         "since": None,
+        "kinds": ("unconfirmed",),
         "source": "",
         "source_uri": "",
         "memory_key": "",
@@ -420,6 +444,11 @@ def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
     assert "FROM n" in _cte(sql, "m", "mine") and "FROM n" in _cte(sql, "mine", "k")
     mine = _cte(sql, "mine", "k")
     assert "source_uri IN (SELECT source_uri FROM n" in mine
+    # The unconfirmed kind alone reads none of the other kinds' tables: of the proposals,
+    # only the key columns that tell a proposal's edge from the decision's own.
+    for table in ("decision_proposals FINAL", "memory_records", "xe AS ("):
+        assert table not in sql, table
+    assert "proposal_id FROM loom.decision_proposals WHERE" in _cte(sql, "e", "m")
     outer = sql[sql.rindex("SELECT memory_key, mid") :]
     for wide in ("value", "quotes", "check_flags"):
         assert wide not in outer, wide
@@ -431,15 +460,61 @@ def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
     assert "QUALIFY 1\n" in sql  # no cursor condition on a first page
     assert "count() OVER () AS total" in outer
     assert "countIf(caller_item) OVER () AS participant_items" in outer
-    assert sql.endswith("\nSETTINGS ignore_data_skipping_indices = 'memory_key_ngram'")
+    assert sql.endswith(
+        "\nSETTINGS ignore_data_skipping_indices = 'memory_key_ngram', join_use_nulls = 0"
+    )
+
+
+def test_the_page_statement_groups_every_kind_by_decision() -> None:
+    """Each kind of the default view is one arm of `x`, read with no FINAL-free shortcut,
+    and each decision is one row naming its kinds in their order."""
+    f = _filters(kinds=("proposed_revision", "unconfirmed", "people_lead"))
+    sql = store.queue_keys_sql(f, _NAMES, after=False)
+    x = _cte(sql, "x", "xe")
+    assert "FROM loom.decision_proposals FINAL" in x and "state = 'pending'" in x
+    assert "FROM loom.memory_records FINAL" in x and "owner_basis" in x
+    assert "value_string IN ('field', 'asserted')" in x and "owner_inactive" not in x
+    xk = _cte(sql, "xk", "u")
+    assert "LEFT JOIN xe" in xk and "'recorded'" in xk
+    g = sql[sql.index("g AS (") :]
+    assert "GROUP BY mid, memory_key, agent" in g and "groupUniqArray(kind)" in g
+    assert "source_uri IN (SELECT source_uri FROM n" in _cte(sql, "mine", "k")
+    assert "UNION ALL SELECT source_uri FROM xe" in _cte(sql, "mine", "k")
+    owner = store.queue_keys_sql(_filters(kinds=("owner_inactive",)), _NAMES, after=False)
+    assert "hasAny(tags, {owner_tags:Array(String)})" in owner and "n AS (" not in owner
+    assert "/*owned*/" not in owner
+    # The departed owners' tags are bound by the statement; none binds an empty list,
+    # which matches no decision.
+    bound: dict[str, object] = {}
+    store.queue_keys_sql(
+        _filters(kinds=("owner_inactive",)),
+        _NAMES,
+        after=False,
+        params=bound,
+        owner_tags=["decision:owner:k1"],
+    )
+    assert bound["owner_tags"] == ["decision:owner:k1"]
+    none: dict[str, object] = {}
+    store.queue_keys_sql(
+        _filters(kinds=("owner_inactive",)),
+        _NAMES,
+        after=False,
+        params=none,
+    )
+    assert none["owner_tags"] == []
+    assert "owner_tags" not in store.queue_keys_params(
+        "o", NS, _filters(kinds=("owner_inactive",)), aliases=(), caller="", after=None, limit=1
+    )
 
 
 def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
-    p = store.queue_keys_params("o", NS, _filters(), aliases=(), after=None, limit=20)
+    p = store.queue_keys_params("o", NS, _filters(), aliases=(), caller="", after=None, limit=20)
     assert p["privacy"] == list(PRIVACY_CAUSES)
     assert (p["all"], p["aliases"], p["limit_plus_one"]) == (1, [""], 21)
     since = NOW - timedelta(days=30)
-    p = store.queue_keys_params("o", NS, _filters(since=since), aliases=(ANA,), after=None, limit=1)
+    p = store.queue_keys_params(
+        "o", NS, _filters(since=since), aliases=(ANA,), caller="", after=None, limit=1
+    )
     assert (p["all"], p["since"], p["aliases"]) == (0, since, [ANA])
 
 
@@ -448,11 +523,11 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
     [
         ({"source_uri": "zoom://m1"}, "source_uri = {source_uri:String}", 2),
         ({"memory_key": "decision:1"}, "memory_key = {memory_key:String}", 3),
-        ({"has_check_flags": True}, "AND e.has_flags", 1),
-        ({"has_check_flags": False}, "AND NOT e.has_flags", 1),
+        ({"has_check_flags": True}, "AND has_flags", 1),
+        ({"has_check_flags": False}, "AND NOT has_flags", 1),
         ({"needs_evidence": True}, "action = 'needs_evidence'", 1),
         ({"participant_mine": True}, "AND caller_item", 1),
-        ({"source": "zoom"}, "e.source_name = {source:String}", 1),
+        ({"source": "zoom"}, "source_name = {source:String}", 1),
     ],
 )
 def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, times: int) -> None:
@@ -460,7 +535,7 @@ def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, ti
     sql = store.queue_keys_sql(f, _NAMES, after=False)
     assert sql.count(fragment) == times, sql
     assert fragment not in store.queue_keys_sql(_filters(), _NAMES, after=False)
-    params = store.queue_keys_params("o", NS, f, aliases=(), after=None, limit=20)
+    params = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     for name in ("source_uri", "memory_key", "source"):
         assert (name in params) == bool(over.get(name)), name
 
@@ -468,11 +543,12 @@ def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, ti
 def test_a_later_page_reads_after_its_position() -> None:
     sql = store.queue_keys_sql(_filters(), _NAMES, after=True)
     assert "item_time < {ct:DateTime64(3, 'UTC')}" in sql and "memory_key > {ck:String}" in sql
+    assert "mid > {cm:String}" in sql
     at = NOW - timedelta(days=2)
     params = store.queue_keys_params(
-        "o", NS, _filters(), aliases=(), after=(at, "decision:2"), limit=20
+        "o", NS, _filters(), aliases=(), caller="", after=(at, "decision:2", "m2"), limit=20
     )
-    assert (params["ct"], params["ck"]) == (at, "decision:2")
+    assert (params["ct"], params["ck"], params["cm"]) == (at, "decision:2", "m2")
 
 
 @pytest.mark.parametrize(("key", "after"), [(False, False), (True, False), (False, True)])
@@ -501,7 +577,8 @@ async def test_a_page_lists_the_waiting_rows_newest_first_with_its_counts(queue:
     assert (out.total, out.participant_items, out.older_total, out.next_cursor) == (2, 1, 0, "")
     (f, after, limit), *more = queue.queue_calls
     assert (after, limit, more) == (None, 20, [])
-    assert f.since == NOW - timedelta(days=30) and f.origins == DISCUSSION_ORIGINS
+    assert f.since == NOW - timedelta(days=30)
+    assert f.origins == (*MINED_ORIGINS, "recorded") and f.kinds == DEFAULT_KINDS
 
 
 @pytest.mark.parametrize("origin", ["email", "issue"])
@@ -529,7 +606,11 @@ async def test_the_cursor_names_the_next_position_and_its_filters(queue: _Queue)
     assert _ids(one) == [str(rows[0].memory_id)] and one.next_cursor
     two = await _list(limit=1, cursor=one.next_cursor)
     assert _ids(two) == [str(rows[1].memory_id)]
-    assert queue.queue_calls[-1][1] == (NOW - timedelta(days=1), rows[0].memory_key)
+    assert queue.queue_calls[-1][1] == (
+        NOW - timedelta(days=1),
+        rows[0].memory_key,
+        str(rows[0].memory_id),
+    )
     three = await _list(limit=1, cursor=two.next_cursor)
     assert _ids(three) == [str(rows[2].memory_id)] and three.next_cursor == ""
 
@@ -629,8 +710,9 @@ async def test_older_total_costs_no_statement_on_any_other_page(queue: _Queue) -
     later = await _list(limit=2, cursor=one.next_cursor)
     assert (later.rows, later.total, later.older_total) == ([], 2, 0)
     # The empty later page reads its counts again without the cursor, in the window.
+    second = next(m for m, h in queue.heads.items() if h.memory_key == "decision:2")
     assert [(after, limit) for _, after, limit in queue.queue_calls] == [
-        ((NOW - timedelta(days=2), "decision:2"), 2),
+        ((NOW - timedelta(days=2), "decision:2", second), 2),
         (None, 0),
     ]
     assert all(f.since is not None for f, _, _ in queue.queue_calls)
@@ -664,6 +746,7 @@ async def test_the_fleet_gate_answers_503_before_any_read(queue: _Queue) -> None
         {"needs_evidence": False},
         {"participant_mine": True},
         {"source_uri": "zoom://m1"},
+        {"kind": "proposed_revision"},
     ],
 )
 async def test_marked_wrong_refuses_a_waiting_filter(
@@ -686,6 +769,205 @@ async def test_marked_wrong_reads_heads_and_records_before_the_edges(queue: _Que
     assert _ids(out) == [mid]
     reads = [c for c in queue.calls if c in ("heads", "records", "edges")]
     assert reads[-1] == "edges" and set(reads[:2]) == {"heads", "records"}
+
+
+async def test_a_marked_row_shows_the_document_its_speaking_edge_quotes(queue: _Queue) -> None:
+    """A later meeting restated the decision, so its edge speaks: the row's quote and item
+    show that meeting's facts, read after the cited one's, never the cited meeting's."""
+    row = queue.add(1)
+    mid = str(row.memory_id)
+    queue.heads[mid] = row.model_copy(update={"status": "rejected"})
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(mid, "reject", f"human:{CY}", 1, sha))
+    queue.marks.append(store.MarkedKey(mid, NOW - timedelta(hours=1)))
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    link = "https://zoom.us/rec/share/later"
+    queue.facts[(NS, "zoom://later")] = _facts(
+        "zoom://later", title="Export review", recording_link=link
+    )
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert served.quote is not None and (served.quote.turn_id, served.quote.link) == (7, link)
+    assert (served.item.title, served.item.source_uri) == ("Export review", "zoom://later")
+    assert queue.calls.count(f"facts {NS}") == 2, "the cited meeting, then the quoted one"
+
+
+@pytest.mark.parametrize(
+    ("origin", "attended", "actions"),
+    [
+        ("meeting", True, ["confirm"]),
+        ("meeting", False, []),
+        ("document", True, ["confirm"]),
+        ("document", False, []),
+    ],
+)
+async def test_a_waiting_row_is_served_and_judged_as_the_edge_that_speaks(
+    queue: _Queue, origin: str, attended: bool, actions: list[str]
+) -> None:
+    """The page lists a meeting decision Ana attended by that meeting, and a later source
+    restated it and speaks for it: the row serves that source's origin and quote, read
+    after the page's meeting, and offers her a confirm only when that source names her,
+    as decision.review judges it."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, origin=origin, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later", *([ANA] if attended else []))
+    (served,) = (await _list()).rows
+    assert served.origin == origin
+    assert served.quote is not None and served.quote.turn_id == 7
+    assert (served.review_actions, served.caller_participant) == (actions, bool(actions))
+    if not actions:
+        assert served.review_refusals["confirm"] == "no_participant_emails"
+    assert queue.calls.count(f"facts {NS}") == 2, "the page's meeting, then the quoted one"
+
+
+async def test_a_waiting_row_is_filtered_by_the_origin_of_the_edge_that_speaks(
+    queue: _Queue,
+) -> None:
+    """The page lists a meeting decision by its meeting, and a later chat restated it and
+    speaks for it: a list of meeting decisions leaves the row out rather than serve it as
+    a chat decision, as the marked view filters."""
+    row = queue.add(1)
+    later = _edge(row, origin="chat", source_uri="slack://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    assert (await _list(origin="meeting")).rows == []
+    (served,) = (await _list(origin="chat")).rows
+    assert served.origin == "chat"
+
+
+async def test_a_waiting_row_is_kept_as_mine_by_the_attendees_of_the_edge_that_speaks(
+    queue: _Queue,
+) -> None:
+    """Fails when the caller's own list keeps a row by the meeting that lists it while a
+    later meeting the caller did not attend speaks for it: the row would say she is no
+    participant and offer her no confirm."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later")
+    assert (await _list(participant_mine=True)).rows == []
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later", ANA)
+    (served,) = (await _list(participant_mine=True)).rows
+    assert (served.caller_participant, served.review_actions) == (True, ["confirm"])
+
+
+async def test_a_participant_known_by_a_person_key_alone_takes_part(queue: _Queue) -> None:
+    """Fails when a caller whose email no item records is no participant while a person
+    key of theirs is a participant's or the speaker's of the edge that speaks: a chat
+    speaker linked by an upstream id would be refused confirm."""
+    queue.person_keys = ("k-ana",)
+    queue.add(1)
+    queue.facts[(NS, "zoom://m1")] = _facts("zoom://m1", participant_keys=frozenset({"k-ana"}))
+    queue.add(2, speaker_keys=("k-ana",))
+    queue.add(3, speaker_keys=("k-ben",))
+    served = {r.memory_key: r for r in (await _list()).rows}
+    for key in ("decision:1", "decision:2"):
+        assert (served[key].caller_participant, served[key].review_actions) == (
+            True,
+            ["confirm"],
+        ), key
+    # A speaker's key is a participant to match: the item names someone, not the caller.
+    assert served["decision:3"].caller_participant is False
+    assert served["decision:3"].review_refusals["confirm"] == "not_participant"
+
+
+async def test_a_waiting_row_is_kept_as_mine_by_its_owner_whatever_edge_speaks(
+    queue: _Queue,
+) -> None:
+    """Fails when the caller's own list drops a decision she owns or decided because a
+    later meeting she did not attend speaks for it, or when the page is asked for her
+    decisions without the people tags of her verified spellings."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later")
+    queue.person_keys = ("k-ana",)
+    assert (await _list(participant_mine=True)).rows == []
+    assert queue.people_tags[-1] == ("decision:owner:k-ana", "decision:maker:k-ana")
+    for tag in ("decision:owner:k-ana", "decision:maker:k-ana"):
+        queue.heads[str(row.memory_id)] = row.model_copy(update={"tags": [tag]})
+        (served,) = (await _list(participant_mine=True)).rows
+        assert served.memory_id == str(row.memory_id), tag
+
+
+async def test_a_directory_that_fails_names_the_caller_in_no_people_tag(queue: _Queue) -> None:
+    """Fails when a failed read of the caller's spellings fails the page, or matches them
+    to any decision's owner or decision maker without saying so."""
+    queue.add(1)
+    queue.person_keys = ("k-ana",)
+    queue.fail["ids"] = RuntimeError("directory unreachable")
+    out = await _list()
+    assert queue.people_tags[-1] == () and len(out.rows) == 1
+    assert [d for d in out.degraded if d.startswith("decision_people: person_unread")]
+
+
+async def test_the_caller_is_read_once_for_their_items_and_people_tags(queue: _Queue) -> None:
+    """Fails when a page reads the caller's tie more than once, or does not send the page
+    statement the person keys it matches the items' participants and speakers by beside
+    the people tags they name."""
+    queue.add(1)
+    queue.person_keys = ("k-ana",)
+    await _list(participant_mine=True)
+    assert queue.calls.count("ids") == 1
+    assert queue.person_keys_sent[-1] == frozenset({"k-ana"})
+    assert queue.people_tags[-1] == ("decision:owner:k-ana", "decision:maker:k-ana")
+
+
+async def test_a_waiting_row_is_kept_by_the_check_flags_it_serves(queue: _Queue) -> None:
+    """Fails when `has_check_flags` keeps a row by the flags on the quote of the meeting
+    that lists it while a later meeting speaks for it and serves none: the row would be
+    listed as flagged and served with no flag."""
+    flag = CheckFlag("number", "Friday", "quote", 0, 0, 6, 1_000, None, "")
+    row = queue.add(1, check_flags=(flag,))
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later")
+    assert (await _list(has_check_flags=True)).rows == []
+    (served,) = (await _list()).rows
+    assert served.check_flags == [] and served.quote is not None and served.quote.turn_id == 7
+
+
+async def test_a_waiting_row_never_speaks_by_the_edge_of_a_proposal(queue: _Queue) -> None:
+    """A later chat proposed a change that waits for a reviewer: the row is served by the
+    meeting that stated its text, and its proposals are read once for the page."""
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    proposed = _edge(
+        row,
+        origin="chat",
+        source_uri="slack://later",
+        quotes=(_quote(turn_id=7),),
+        record_ids=("p-1",),
+        stance="changes",
+        said_at=NOW - timedelta(hours=2),
+    )
+    queue.edges[_key(row)].append(proposed)
+    queue.proposals[_key(row)] = ["p-1"]
+    (served,) = (await _list()).rows
+    assert served.origin == "meeting"
+    assert served.quote is not None and served.quote.turn_id == 1
+    assert queue.calls.count("proposals") == 1
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])
@@ -719,7 +1001,7 @@ async def test_a_failed_role_read_serves_every_row_without_actions(queue: _Queue
 
 async def test_unread_spellings_serve_every_row_without_actions(queue: _Queue) -> None:
     queue.add(1, caller_item=True)
-    queue.fail["aliases"] = RuntimeError("directory unread")
+    queue.fail["ids"] = RuntimeError("directory unread")
     with degradations.scoped():
         out = await _list()
     assert out.rows[0].review_actions == [] and out.rows[0].caller_participant is False

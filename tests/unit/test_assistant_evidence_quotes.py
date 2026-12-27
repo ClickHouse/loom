@@ -26,7 +26,7 @@ def _receipt(op: str, result: dict[str, Any], **arguments: Any) -> Receipt:
 
 def _match(text: str, receipts: list[Receipt], *, require_quotes: bool = False) -> evidence.Match:
     (citation,) = parse(text)
-    return evidence.match(citation, receipts, require_quotes=require_quotes)
+    return evidence.match(citation, evidence.Pool.of(receipts), require_quotes=require_quotes)
 
 
 def _search(*hits: dict[str, Any]) -> Receipt:
@@ -53,13 +53,16 @@ def test_a_quote_copied_across_a_line_break_of_a_json_result_verifies():
     r"""A tool result reaches the model as JSON, so a line break it copies is `\n`, and a
     backslash `\\`; a backslash that starts no JSON escape is read as written."""
     receipt = _search(_hit("Policy", "Refunds take five business\ndays at C:\\parcels once back."))
-    for quote in (
-        r"Refunds take five business\ndays",
-        r"business\ndays at C:\\parcels",
-        r"days at C:\parcels once back",
+    for quote, held in (
+        (r"Refunds take five business\ndays", "Refunds take five business\ndays"),
+        (r"business\ndays at C:\\parcels", "business\ndays at C:\\parcels"),
+        (r"days at C:\parcels once back", r"days at C:\parcels once back"),
     ):
         cited = f'[doc:guides/refunds.md § Policy | "{quote}"]'
         assert _match(cited, [receipt]).failure is None, quote
+        # The citation carries the quote as the text holds it, never its escapes.
+        (verified,) = citations_of(cited, [receipt])
+        assert (verified.verified, verified.quote) == (True, held), quote
     changed = r"Refunds take six business\ndays"
     assert _match(f'[doc:guides/refunds.md § Policy | "{changed}"]', [receipt]).failure == (
         "quote_not_found"
@@ -72,6 +75,8 @@ def test_a_quote_copied_from_plain_text_keeps_backslashes_that_read_as_json_esca
     receipt = _search(_hit("Policy", r"Returns are logged under C:\new\table every night."))
     quoted = r'[doc:guides/refunds.md § Policy | "logged under C:\new\table every night"]'
     assert _match(quoted, [receipt]).failure is None
+    (verified,) = citations_of(quoted, [receipt])
+    assert verified.quote == r"logged under C:\new\table every night"
     changed = quoted.replace("every", "each")
     assert _match(changed, [receipt]).failure == "quote_not_found"
 
@@ -160,6 +165,17 @@ def test_a_live_quote_matches_the_rows_of_the_call_it_names():
     assert missed.failure == "quote_not_found"
 
 
+def test_a_live_quote_copied_across_a_line_break_carries_the_form_the_rows_hold() -> None:
+    r"""A live citation's quote that verifies only as the text its `\n` encodes carries
+    that text, as a doc citation's does."""
+    rows = [{"ticket": "T-1", "state": "waiting on the courier\npickup"}]
+    call = _ticket_call("T-1", receipt={"digest": DIGEST}, rows=rows)
+    receipt = _receipt("live.query", live_cites.annotate({"calls": [call]}))
+    cited = r'[live:0123456789ab | "T-1 waiting on the courier\npickup"]'
+    (verified,) = citations_of(cited, [receipt])
+    assert (verified.verified, verified.quote) == (True, "T-1 waiting on the courier\npickup")
+
+
 def test_a_live_quote_matches_a_csv_call_and_a_table_call_with_its_constants():
     csv = _ticket_call(
         "T-1", receipt={"digest": DIGEST}, rows="ticket,state\nT-1,waiting on the courier pickup\n"
@@ -224,6 +240,12 @@ def test_a_read_of_an_earlier_revision_holds_a_quote_of_its_passages():
     assert _match(f'[doc:guides/refunds.md, revision 2 | "{changed}"]', [receipt]).failure == (
         "quote_not_found"
     )
+    # A section is returned by a passage under it.
+    found = _match(f'[doc:guides/refunds.md § Policy, revision 2 | "{REFUND}"]', [receipt])
+    assert (found.failure, found.node) == (None, read)
+    assert _match("[doc:guides/refunds.md § Exchanges, revision 2]", [receipt]).failure == (
+        "section_not_returned"
+    )
 
 
 def test_the_matched_item_is_the_one_holding_the_quote_not_the_first_hit():
@@ -262,7 +284,9 @@ def test_cited_items_read_the_version_and_the_node_of_a_quoted_marker():
         holding.result["results"][0],
     ]
     (doc,) = [c for c in parse(text) if c.kind == "doc"]
-    assert evidence.match(doc, [other], require_quotes=False).failure == "quote_not_found"
+    assert evidence.match(doc, evidence.Pool.of([other]), require_quotes=False).failure == (
+        "quote_not_found"
+    )
 
 
 def test_a_check_lists_failures_and_counts_each_quote_by_result(monkeypatch):

@@ -672,6 +672,26 @@ async def test_a_model_failure_after_its_retries_is_a_judge_failure(
     ]
 
 
+async def test_a_reply_that_is_not_json_fails_its_request_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway's error page answered with 200, to a verifier turn and to an extraction:
+    each is that answer's judge failure, and the run still writes its judgments."""
+    page = "<html>bad gateway</html>"
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50)}, {"50 requests": [httpx.Response(200, text=page)]}
+    )
+    code, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
+    assert (code, row["label"], row["reason"]) == (0, "ERROR", "judge_failure")
+    assert row["claims"][0]["detail"].startswith("loop: model request failed: DecodingError")
+    models.extract_failures = [httpx.Response(200, text=page)]
+    _, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
+    assert (row["reason"], row["errors"][0]["detail"]) == (
+        "judge_failure",
+        "extract: JSONDecodeError",
+    )
+
+
 async def test_a_refused_model_request_breaks_its_claim_and_the_next_claim_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1300,6 +1320,31 @@ async def test_an_extraction_that_cannot_be_read_is_a_judge_failure(
         "judge_failure",
         "extract: ValidationError",
     )
+    spec = cv.load_spec(tmp_path / "spec.json")
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract, abs=1e-6), "the reply read was billed"
+
+
+async def test_an_extraction_whose_send_fails_after_a_billed_reply_pays_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed extraction costs nothing: a reply billed before the send fails
+    (a re-send refused, say) is spent all the same, and the spending cap has to see it."""
+
+    async def achat(*args: Any, usage: dict[str, Any], **kwargs: Any) -> str:
+        usage["tin"], usage["tout"] = 100, 10
+        request = httpx.Request("POST", "https://models.invalid/v1/messages")
+        response = httpx.Response(400, request=request)
+        raise httpx.HTTPStatusError("bad request", request=request, response=response)
+
+    monkeypatch.setattr(cv, "achat", achat)
+    _, [row] = await _run(tmp_path, monkeypatch, _Models({}, {}), _Loom())
+    assert (row["reason"], row["errors"][0]["detail"]) == ("judge_failure", "extract: http 400")
+    spec = cv.load_spec(tmp_path / "spec.json")
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract, abs=1e-6)
+    spend = json.loads((tmp_path / "out" / "run.json").read_text())["spend"]
+    assert spend["spent_usd"] == pytest.approx(row["usd"], abs=1e-6)
 
 
 async def test_an_extraction_is_sent_again_after_a_rate_limit_or_an_overload(
@@ -1414,6 +1459,35 @@ def test_every_judge_input_moves_the_fingerprint(
     assert len(seen) == (
         1 + len(cv.PROMPT_FILES) + 1 + 1 + budgets + len(updates) + len(scorings) + logic
     )
+
+
+def test_a_scoring_default_the_file_leaves_out_moves_the_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scoring = json.loads((cv.ROOT / cv.SCORING_PATH).read_text())
+    del scoring["checker"]
+    path = tmp_path / "scoring.json"
+    path.write_text(json.dumps(scoring))
+    before = fingerprint(cv.judge_config(_example(), path)[0])
+
+    class Moved(cv.Scoring):
+        checker: cv.CheckerScoring = cv.CheckerScoring(support_min=0.8)
+
+    monkeypatch.setattr(cv, "Scoring", Moved)
+    assert fingerprint(cv.judge_config(_example(), path)[0]) != before
+
+
+def test_the_fingerprint_hashes_the_prompt_texts_a_run_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fingerprint reads the prompt files apart from `load_prompts`: a run
+    that reads other texts, from another directory or by another decoding, would keep the
+    pinned fingerprint."""
+    before = fingerprint(cv.pinned_config())
+    texts = cv._prompt_files(_example())
+    read = {**texts, "verify.md": texts["verify.md"] + "\n"}
+    monkeypatch.setattr(cv, "_prompt_files", lambda spec: read)
+    assert fingerprint(cv.pinned_config()) != before
 
 
 def test_the_pinned_fingerprint_is_the_example_specs() -> None:
@@ -1550,6 +1624,15 @@ def test_the_gate_reads_advisory_without_a_trust_snapshot_and_prints_length_and_
     assert "verifier refusals: tool=0 write=0 sql=20" in printed
 
 
+def test_the_gate_reads_only_the_two_arms_it_compares(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _rows(20)
+    other = rows[0] | {"answer_id": "arm-c.0", "arm": "arm-c", "item_id": "it-99"}
+    assert cv.gate(_gate_args(tmp_path, [*rows, other])) == 3
+    assert "VERDICT ADVISORY" in capsys.readouterr().out
+
+
 def test_the_gate_refuses_results_of_two_judges_or_of_another_spec(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1670,6 +1753,17 @@ def test_a_suite_body_names_a_document_or_one_arm(tmp_path: Path) -> None:
     assert body["config"]["trials"] == "majority of 1"
 
 
+def test_a_suite_body_refuses_an_item_and_trial_judged_twice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A joined file's repeated row would vote twice: 1-1, a tie, would read 2-1."""
+    rows = _answers(("it-00", "CORRECT"), ("it-00", "WRONG"))
+    rows.append(rows[0] | {"answer_id": "arm-b.again"})
+    assert _suite_body(tmp_path, rows, "--memory-key", "k") == 2
+    assert "judged twice: arm arm-b item it-00 trial 0" in capsys.readouterr().err
+    assert not (tmp_path / "results.json").exists()
+
+
 def test_a_suite_body_refuses_rows_of_two_judges_or_of_no_arm(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1744,6 +1838,33 @@ async def test_a_claim_the_checker_supports_is_verified_with_no_verifier_request
     printed = capsys.readouterr().out
     assert "coverage 1.0000 (checker 1.0000, verifier 0.0000" in printed
     assert "no abstention" in printed
+
+
+async def test_the_checker_reads_a_gold_document_whose_uri_reads_as_sql(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SQL refusal guards what the verifier sends: a gold source URI is the operator's."""
+    items = [json.loads(line) for line in (FIXTURES / "items.jsonl").read_text().splitlines()]
+    items[0]["gold"]["evidence"] = [{"namespace": "docs", "source_uri": "create-table.md"}]
+    loom = _Loom({"loom_fetch": _fetched(LIMITS_DOC)})
+    code, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        _Models({ANSWER_40: _extraction(CLAIM_40)}, {}),
+        loom,
+        answers=[_answer("a1", "cv-01", "arm-a", ANSWER_40)],
+        items=items,
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL),
+        hosts={CHECKER_HOST: _Checker().handle},
+    )
+    assert code == 0 and row["label"] == "CORRECT"
+    [claim] = row["claims"]
+    assert claim["tier"] == "checker"
+    assert claim["citations"] == [{"ref": "create-table.md", "excerpt": LIMITS_DOC}]
+    assert loom.calls == [
+        {"name": "loom_fetch", "arguments": {"namespace": "docs", "source_uri": "create-table.md"}}
+    ]
 
 
 @pytest.mark.parametrize("fail", ["", "status", "missing", "range", "transport", "renamed"])

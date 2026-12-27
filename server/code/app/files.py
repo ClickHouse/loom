@@ -100,7 +100,7 @@ async def handle_code_files(input: Any) -> Any:
     enriched = None
     if before and files and len(files) == total:
         enriched = await file_declarations.listing(
-            repo, org, ns, files, before, include_links=input.include_links
+            repo, org, ns, files, before, include_links=input.include_links, started=started
         )
     trace_run_id = new_trace_run_id()
     out = CodeFilesOutput(
@@ -113,17 +113,15 @@ async def handle_code_files(input: Any) -> Any:
     paths = [str(f["path"]) for f in files]
     tokens = sum(len(p) for p in paths) // 4
     if enriched:
-        rows, head = enriched
-        candidate = out.model_copy(update={"files": rows})
-        fits = file_declarations.complete(candidate, head)
-        if not fits and "links" in rows[0]:
-            # Indices refer to the whole response. Drop the links before cutting any rows.
-            for row in rows:
-                del row["links"]
-            fits = file_declarations.complete(candidate, head)
-        if fits:
-            out = candidate
-            tokens = estimate_json_tokens(rows)
+        # If the links do not fit, restore the original declaration choices too.
+        for rows in (enriched.scoped, enriched.linked, enriched.plain):
+            if rows is None:
+                continue
+            candidate = out.model_copy(update={"files": rows})
+            if file_declarations.complete(candidate, enriched.head):
+                out = candidate
+                tokens = estimate_json_tokens(rows)
+                break
     schedule_code_trace(
         org=org,
         ns=ns,

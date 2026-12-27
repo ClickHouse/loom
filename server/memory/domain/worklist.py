@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.knowledge.domain.drafts import OpenDraft
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND
 
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
 # not above its own.
@@ -62,10 +62,13 @@ DOCUMENT_DRAFT = "document_draft"
 # The kind of the decisions of meetings and threads no person confirmed yet, listed as
 # `decision.review_queue` lists them by default.
 DISCUSSION_DECISION = "discussion_decision"
+# The kind of the open decisions whose owner's account was deactivated or removed
+# (`server.memory.app.decision_owners`): one entry a person and namespace.
+DECISION_OWNER_INACTIVE = "decision_owner_inactive"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
-# answers, which are a kind of their own.
+# answers and the proposed live operations, which are kinds of their own.
 LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
@@ -272,16 +275,36 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DISCUSSION_DECISION,
         reason=(
-            "A decision mined from a meeting or a chat conversation in the last 30 days waits "
-            "for a person: readers are served it as unconfirmed. A writer of the namespace "
-            "confirms it, corrects it or marks it wrong, and a person who took part in the "
-            "conversation confirms it with read access. The count can hold a decision a "
-            "review confirmed moments ago."
+            "A decision of the last 30 days waits for a person: a later statement proposed a "
+            "revision of it, it was mined from a source and no person confirmed it (readers "
+            "are served it as unconfirmed), or no person confirmed its owner or decision "
+            "maker. A writer of the namespace confirms it, corrects it, marks it wrong or "
+            "accepts or declines its revision, and a person who took part in the item it "
+            "was mined from confirms it with read access. The count can hold a decision a "
+            "review settled moments ago."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=DECISION_OWNER_INACTIVE,
+        reason=(
+            "Open decisions whose owner's account was deactivated or removed wait for a new "
+            "owner: one entry per person and namespace, with the count, whatever the "
+            "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
+            "each one with decision.review. A decision stops counting once its own row "
+            "names another owner, or once it is superseded, rejected, deleted, expired or "
+            "past its stated validity, or its outcome is known; a decision of the same key "
+            "another writer records is a row of its own and leaves it counted."
+        ),
+        settle_op="decision.review",
+        # Above the op's viewer role, which admits a participant for its own conversations.
+        settle_role="writer",
+        row=False,
+        # Listed to the role that settles it: a reader below it is not shown who left.
+        listing_role="writer",
     ),
     Kind(
         kind="proposal",
@@ -358,6 +381,19 @@ KINDS: tuple[Kind, ...] = (
             "The curator drafted an answer to a repeated question or to a missing-knowledge "
             "report from a shared document. It is a candidate, not a fact, and no reader "
             "is served it until an admin accepts or rejects it."
+        ),
+        settle_op="learnings.review",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=LIVE_OPERATION_DRAFT_KIND,
+        reason=(
+            "People ran one statement shape on a live source often enough that Loom "
+            "proposes it as a named operation of the source. No reader can call it until "
+            "an admin approves it into the source's spec, which runs its golden check, or "
+            "rejects it."
         ),
         settle_op="learnings.review",
         settle_role="admin",
@@ -647,15 +683,17 @@ class Listed:
 @dataclass(frozen=True)
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
-    thing it names, and no count but an entity kind's open suggestions."""
+    thing it names, and no count but an entity kind's open suggestions or a decision
+    kind's open decisions, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
-    # version; its key is `<source>/<id>@<version>`), `entity_kind` (its key is the
-    # kind), `answer` (an assistant answer; its key is the run id), or `labelled_rows` or
-    # `declared_complete` (its key is the target).
+    # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
+    # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
+    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
+    # target).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -696,7 +734,8 @@ class Entry:
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
-    # Under `ENTITY_SUGGESTION`, the kind's open suggestions; None under every other kind.
+    # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
+    # `DECISION_OWNER_INACTIVE`, the person's open decisions; None under every other kind.
     open_count: int | None = None
 
 

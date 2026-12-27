@@ -1,0 +1,33 @@
+# The conformance suite's server scenarios Loom fails at 2026-07-28, each with its reason.
+# An entry is a scenario, or `scenario:check-id` for one check. The suite fails a run on
+# a failure not listed here and on a listed entry that now passes.
+# tests/unit/test_mcp_conformance_baseline.py checks this file.
+server:
+  - server-stateless:sep-2575-server-rejects-undeclared-capability # needs the suite's fixture tool; Loom answers a tool it does not serve with a tool error
+  - server-stateless:sep-2575-missing-capability-http-400 # needs the suite's fixture tool; Loom answers a tool it does not serve with a tool error
+  - completion-complete # Loom serves no argument completion
+  - tools-call-image # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-audio # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-embedded-resource # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-mixed-content # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-with-progress # needs the suite's fixture tool; Loom sends no progress notifications
+  - resources-read-text # needs the suite's fixture resource
+  - resources-read-binary # needs the suite's fixture resource
+  - resources-templates-read # Loom serves no resource template
+  - prompts-get-simple # needs the suite's fixture prompt
+  - prompts-get-with-args # needs the suite's fixture prompt
+  - prompts-get-embedded-resource # needs the suite's fixture prompt
+  - prompts-get-with-image # needs the suite's fixture prompt
+  - input-required-result-basic-elicitation # Loom asks the client for no input mid-request
+  - input-required-result-basic-sampling # Loom asks the client for no input mid-request
+  - input-required-result-basic-list-roots # Loom asks the client for no input mid-request
+  - input-required-result-request-state # Loom asks the client for no input mid-request
+  - input-required-result-multiple-input-requests # Loom asks the client for no input mid-request
+  - input-required-result-multi-round # Loom asks the client for no input mid-request
+  - input-required-result-missing-input-response # Loom asks the client for no input mid-request
+  - input-required-result-non-tool-request # Loom asks the client for no input mid-request
+  - input-required-result-result-type # Loom asks the client for no input mid-request
+  - input-required-result-tampered-state # Loom asks the client for no input mid-request
+  - input-required-result-capability-check # Loom asks the client for no input mid-request
+  - input-required-result-ignore-extra-params # Loom asks the client for no input mid-request
+  - input-required-result-validate-input # Loom asks the client for no input mid-request

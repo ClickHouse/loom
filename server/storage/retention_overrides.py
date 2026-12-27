@@ -25,8 +25,9 @@ lengthened and whose rows still carry the shorter stamp.
 `loom.memory_usage_events` takes one global window and no namespace's: its readers sum
 credits across namespaces under one bound (`server/memory/store/usage.py::USAGE_WINDOW`),
 so its clause is `ts + INTERVAL N DAY DELETE` whatever the overrides, and it carries no
-stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) take one
-window the same way: `retention_read_receipts_days`, the same for every namespace.
+stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) and the
+citation credits read against them (`loom.citation_credits`) take one window the same way:
+`retention_read_receipts_days`, the same for every namespace.
 
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
@@ -34,7 +35,9 @@ time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier. The search documents' window reaches their vector copies
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
 warm tier either. It reaches the index build's staging table the same way: the parts a
-build moves into `loom.memory_vectors` keep the TTL they were written under. The
+build moves into `loom.memory_vectors` keep the TTL they were written under. It reaches
+`loom.memory_ivf`, the coded copy of the vectors of `ivf` memory scopes, the same way;
+`loom.memory_chunk_ivf` keeps no window, as `loom.memory_chunks` keeps none. The
 chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
 way, with no warm tier, and their copies in `loom.chunk_vectors` and its staging table
 (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive their expiry
@@ -142,6 +145,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_memory_embeddings_days,
         lambda s: 0,
     ),
+    # The coded copy of the vectors of the namespace's `ivf` memory scopes, as the index
+    # table's: its source row's `created_at`, the same window and namespace overrides, no
+    # warm tier.
+    RetentionTarget(
+        "loom.memory_ivf",
+        "created_at",
+        lambda s: s.retention_memory_embeddings_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.conversations",
         "ts",
@@ -208,6 +220,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: 0,
         per_namespace=False,
     ),
+    # Citation credits are read against the receipts, so they leave with them: the same
+    # window, by the same monthly partition key.
+    RetentionTarget(
+        "loom.citation_credits",
+        "ts",
+        lambda s: s.retention_read_receipts_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
 )
 
 # Tables whose one window covers every namespace.
@@ -221,6 +242,7 @@ _NO_WARM_TIER = (
     "loom.memory_versions",
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
+    "loom.memory_ivf",
     "loom.chunk_ivf",
     "loom.chunk_vectors",
     "loom.chunk_vectors_staging",
@@ -234,6 +256,7 @@ _PG_HELD = (
     "loom.memory_embeddings",
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
+    "loom.memory_ivf",
     "loom.documents",
 )
 # The chunks and their vector copies, whose clauses delete a row at the same instant (a

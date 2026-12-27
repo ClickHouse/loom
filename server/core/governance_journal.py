@@ -847,18 +847,23 @@ _PATHS: dict[str, PathRule] = {
             "that deleted the namespace's index state"
         ),
     ),
-    # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
+    # The deletes of a namespace's `ivf` builds, its documents'
+    # (`server/knowledge/app/vector_ivf_build.py`) and its memories'
+    # (`server/memory/app/vector_ivf_build.py`): their rewrites', prunes' and memory's
+    # upkeep.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
-        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        frozenset(
+            {"loom.chunk_ivf", "loom.memory_ivf", "loom.memory_chunk_ivf", "loom.vector_centroids"}
+        ),
         "worker",
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; both are copies or means of "
-            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
-            "path"
+            "the namespace serves, once no read routes by them; and a memory copy's rows of "
+            "versions no longer their key's head and of namespaces no longer `ivf`, which no "
+            "read serves; all are copies or means of vectors, and a removal of their source "
+            "rows deletes those on its own path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -925,10 +930,13 @@ _PATHS: dict[str, PathRule] = {
         _MEMORY
         | {
             # A memory index build's staging copies leave with its index's at the rebuild,
-            # and the chunk index's copies of the purged chunks the same way.
+            # and the chunk index's copies of the purged chunks the same way; the memory
+            # copies' rows go at the `ivf` build's purge.
             "loom.memory_vectors_staging",
             "loom.memory_chunk_vectors",
             "loom.memory_chunk_vectors_staging",
+            "loom.memory_ivf",
+            "loom.memory_chunk_ivf",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",
@@ -1853,19 +1861,29 @@ async def governed_write[T](
         else:
             result = await write()
     if widening and (wrote is None or wrote(result)):
-        try:
-            if pg_conn is None:
-                await record(widening)
-            else:
-                # Under a savepoint: a refused insert would otherwise abort the caller's
-                # transaction, and the change with it.
-                async with pg_conn.transaction():
-                    await record(widening, pg_conn=pg_conn)
-        # ValueError: a body `canonical` refuses, which the change must not answer for now
-        except (GovernanceOutboxUnavailable, ValueError) as e:
-            FAILED["widening_after_write"] += 1
-            log.error("governance widening record not written for %s: %s", table, type(e).__name__)
+        await record_widening(widening, what=table, pg_conn=pg_conn)
     return result
+
+
+async def record_widening(
+    changes: Change | Sequence[Change], *, what: str, pg_conn: Any = None
+) -> None:
+    """The records of a widening change once its write returned, or inside `pg_conn`'s
+    transaction under a savepoint. One that fails leaves the change in place: it is logged
+    under `what` and counted (`FAILED["widening_after_write"]`), since the record it misses
+    is a restore's audit event of a widening and the change is already made."""
+    try:
+        if pg_conn is None:
+            await record(changes)
+        else:
+            # Under a savepoint: a refused insert would otherwise abort the caller's
+            # transaction, and the change with it.
+            async with pg_conn.transaction():
+                await record(changes, pg_conn=pg_conn)
+    # ValueError: a body `canonical` refuses, which the change must not answer for now
+    except (GovernanceOutboxUnavailable, ValueError) as e:
+        FAILED["widening_after_write"] += 1
+        log.error("governance widening record not written for %s: %s", what, type(e).__name__)
 
 
 # -- the guard -----------------------------------------------------------------------------
@@ -1960,14 +1978,16 @@ def _check(table: str) -> None:
         raise GovernanceBypass(table, site)
 
 
-def _qualified(table: str) -> str:
+def _qualified(table: str, database: str) -> str:
     table = table.strip("`")
-    return table if "." in table else f"loom.{table}"
+    return table if "." in table else f"{database}.{table}"
 
 
-def observe_insert(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """`CHClient.insert`: a governance table's rows, or a content table's removal rows."""
-    t = _qualified(table)
+def observe_insert(table: str, rows: Sequence[Mapping[str, Any]], database: str = "loom") -> None:
+    """`CHClient.insert`: a governance table's rows, or a content table's removal rows. An
+    unqualified table is `database`'s: `content` for a content shard's client, whose tables
+    the census names `content.<table>`."""
+    t = _qualified(table, database)
     if t in GOVERNANCE_TABLES or ((tomb := TOMBSTONES.get(t)) and any(tomb(r) for r in rows)):
         _check(t)
 
@@ -1983,9 +2003,10 @@ _CH_WRITE = re.compile(
 
 
 @functools.lru_cache(maxsize=4096)
-def _ch_target(sql: str) -> tuple[str, bool] | None:
-    """The table a ClickHouse write statement writes and whether it removes rows; None for
-    any other statement (a read, DDL, an ALTER that changes no row)."""
+def _ch_target(sql: str, database: str) -> tuple[str, bool] | None:
+    """The table a ClickHouse write statement writes, an unqualified one in `database`, and
+    whether it removes rows; None for any other statement (a read, DDL, an ALTER that
+    changes no row)."""
     m = _CH_WRITE.match(sql)
     if m is None:
         return None
@@ -1994,12 +2015,13 @@ def _ch_target(sql: str) -> tuple[str, bool] | None:
     if is_alter and not alter:
         return None
     removes = bool(m["delete"] or m["truncate"]) or alter.startswith(("DELETE", "DROP"))
-    return _qualified(m["t"]), removes
+    return _qualified(m["t"], database), removes
 
 
-def observe_statement(sql: str) -> None:
-    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update."""
-    found = _ch_target(sql)
+def observe_statement(sql: str, database: str = "loom") -> None:
+    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update,
+    an unqualified table in `database` (`observe_insert`)."""
+    found = _ch_target(sql, database)
     if found is not None:
         table, removes = found
         if table in GOVERNANCE_TABLES or (removes and table in _census):

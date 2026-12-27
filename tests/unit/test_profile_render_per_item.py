@@ -1,0 +1,431 @@
+"""`profile.render` serves the sections that carry per-item content as the request's
+per-item scope says.
+
+The statement reads every section the caller's per-item check admits, and the scope's rows
+mode decides which of them it serves: under `own` a section whose label set carries items
+only when the caller wrote it, under `none` none of them. The sections it leaves out are
+counted in the scope's `include_per_item` entry, from the same read, which names the
+caller's own such sections it served, and every served section is noted for the run's
+record of its reads. The profile layer of `memory.stack` and the profile section of
+`context.pack` run the same render. The session primer renders the profile under the
+scope the connection's `?include_per_item=` resolves to, so it inlines a section labelled
+with another writer's per-item content, and the caller's own kept one, as the connection
+asks, and ends with a line counting what it left out and one naming the caller's own
+inlined sections that carry items.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
+import pytest
+
+from server.auth import namespace_labels
+from server.auth.namespace_labels import ShadowSet, ShadowSets
+from server.core import label_scope, per_item_scope, request_work
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
+from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.memory.api.models_context import ContextPackInput
+from server.memory.api.models_lifecycle import MemoryStackInput
+from server.memory.api.models_profile import ProfileRenderInput, ProfileRenderOutput
+from server.memory.app import context_pack, run_reads, stack
+from server.memory.app.profile import handle_profile_render
+from server.memory.app.provenance import writer_actor
+from server.transport import mcp_primer
+from tests.unit.ch_fake import Answer, RecordingCH
+from tests.unit.principals import acting_as, principal
+
+ORG, NS = "acme", "team"
+SHADOW = shadow_of(NS)
+CALLER = principal(org=ORG, namespaces=(NS,), subject="sa:reader")
+OTHER = "agent:other"
+# Set 7 names a namespace alone. Set 8 carries items every one of whose lists admits the
+# caller, on a row another writer labelled; set 9 carries them too, on the caller's own row
+# kept for them. Set 10 is one a collection limit lets the caller read on their own rows
+# alone.
+PLAIN, LABELLED, KEPT, OWN_ONLY = 7, 8, 9, 10
+
+
+def _me() -> str:
+    """The caller's writer actor, which their own rows carry."""
+    with acting_as(CALLER):
+        return writer_actor()
+
+
+ME = _me()
+SCOPE = LabelScope(
+    targets=(NS,),
+    shadows={SHADOW: (PLAIN, LABELLED, KEPT)},
+    per_item={SHADOW: frozenset({LABELLED, KEPT})},
+)
+
+
+def _row(key: str, namespace: str, label_set_id: int, actor: str) -> dict[str, Any]:
+    return {
+        "memory_key": key,
+        "agent": "bot",
+        "value": f'"{key} text"',
+        "memory_id": f"id-{key}",
+        "namespace": namespace,
+        "actor": actor,
+        "label_set_id": label_set_id,
+        "reach_removed": [],
+    }
+
+
+ROWS = [
+    _row("launch", SHADOW, LABELLED, OTHER),
+    _row("notes", SHADOW, KEPT, ME),
+    _row("persona", NS, 0, OTHER),
+    _row("style", SHADOW, PLAIN, OTHER),
+]
+
+
+def _store(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Answer,
+    scope: LabelScope = SCOPE,
+    sets: Iterable[int] = (PLAIN, LABELLED, KEPT),
+    carried: Iterable[int] = (LABELLED, KEPT, OWN_ONLY),
+) -> RecordingCH:
+    """A loader that answers `scope` and a store whose profile read answers `answer`, and
+    whose read of the label sets the shadow's sections carry answers `sets`; of the
+    shadow's sets the loader holds, `carried` carry items."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        held = tuple(ShadowSet(i, (f"n{i}#1",), 10 * i, 1) for i in carried)
+        return {s: ShadowSets((ShadowSet(PLAIN, ("ops#1",)), *held)) for s in shadows}
+
+    client = (
+        RecordingCH(strict=False)
+        .on("DISTINCT label_set_id", [{"label_set_id": i} for i in sets])
+        .on("memory_type = 'profile'", answer)
+    )
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    return client
+
+
+def _statement(client: RecordingCH) -> Any:
+    """The render's one read of the sections."""
+    (render,) = [s for s in client.calls if "FROM loom.memory FINAL" in s.sql]
+    return render
+
+
+@pytest.fixture
+def ch(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+    return _store(monkeypatch, lambda *_: list(ROWS))
+
+
+def _counting(rows: Rows) -> PerItemScope:
+    return PerItemScope(Items.NONE, rows, own_actor=ME, counts=True)
+
+
+async def _render(
+    scope: PerItemScope, labels: list[str] | None = None
+) -> tuple[ProfileRenderOutput, Any]:
+    """The render under `scope`, and its `include_per_item` entry."""
+    with per_item_scope.bound(scope):
+        out = await handle_profile_render(
+            ProfileRenderInput(org=ORG, namespace=NS, agent="bot", labels=labels)
+        )
+        return out, per_item_scope.applied_entry()
+
+
+@pytest.mark.parametrize(
+    ("rows", "labels", "left_out", "own"),
+    [
+        (Rows.OWN, ["notes", "persona", "style"], 1, ["notes"]),
+        (Rows.NONE, ["persona", "style"], 2, []),
+        (Rows.ADMITTED, ["launch", "notes", "persona", "style"], 0, ["notes"]),
+    ],
+)
+async def test_the_rows_mode_decides_which_sections_that_carry_items_are_served(
+    ch: RecordingCH, rows: Rows, labels: list[str], left_out: int, own: list[str]
+) -> None:
+    out, entry = await _render(_counting(rows))
+    assert out.labels == labels and out.section_count == len(labels)
+    assert entry is not None and entry.left_out == left_out
+    assert entry.served == {
+        "items": "none",
+        "rows": rows.value,
+        **({"own_sections": own} if own else {}),
+    }
+
+
+async def test_the_statement_reads_every_section_the_check_admits(ch: RecordingCH) -> None:
+    """Whatever the mode, so what it leaves out is counted from the same read."""
+    await _render(_counting(Rows.NONE))
+    render = _statement(ch)
+    assert {LABELLED, KEPT} <= set(render.params["ls_l0"]) and SHADOW in render.params["lk_n"]
+    assert "label_set_id" in render.sql.split("FROM", 1)[0]
+
+
+# The label sets the shadow's sections carry, as the render checks them.
+SECTION_SETS = (PLAIN, LABELLED, KEPT)
+CHECKED = frozenset((SHADOW, i) for i in SECTION_SETS)
+# More sets than one shadow's term binds: the read is cut, so none is named.
+PAST_BOUND = range(1, label_scope.SHADOW_IDS_BOUND_MAX + 1)
+Loaded = tuple[Items, Rows, bool, bool, frozenset[tuple[str, int]] | None]
+
+
+@pytest.mark.parametrize(
+    ("scope", "sets", "carried", "loaded"),
+    [
+        (_counting(Rows.OWN), SECTION_SETS, True, (Items.ADMITTED, Rows.OWN, False, True, CHECKED)),
+        (
+            _counting(Rows.NONE),
+            SECTION_SETS,
+            True,
+            (Items.ADMITTED, Rows.NONE, False, True, CHECKED),
+        ),
+        (_counting(Rows.OWN), PAST_BOUND, True, (Items.ADMITTED, Rows.OWN, False, True, None)),
+        (_counting(Rows.OWN), (), True, (Items.NONE, Rows.OWN, True, False, None)),
+        (_counting(Rows.OWN), SECTION_SETS, False, (Items.NONE, Rows.OWN, True, False, None)),
+        (
+            PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME, counts=True),
+            SECTION_SETS,
+            True,
+            (Items.ADMITTED, Rows.ADMITTED, True, False, None),
+        ),
+        (per_item_scope.UNBOUND, SECTION_SETS, True, (Items.NONE, Rows.NONE, False, False, None)),
+    ],
+    ids=[
+        "own",
+        "none",
+        "own, sets past the bound",
+        "own, no labelled section",
+        "own, no set that carries items",
+        "true",
+        "unbound",
+    ],
+)
+async def test_a_scope_that_serves_no_document_checks_the_sections_items_alone(
+    scope: PerItemScope,
+    sets: Iterable[int],
+    carried: bool,
+    loaded: Loaded,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under `own` and `none` a check under the request's scope would admit no item, so
+    the label scope is loaded under one bound to check the items of the label sets the
+    shadow's sections carry alone, or of every set when they carry more than a term binds,
+    which counts nothing and marks nothing; a scope that serves documents, one whose
+    shadow holds no labelled section, or no set that carries items, which reads no
+    section's sets, or no bound request loads it as bound."""
+    seen: list[Loaded] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = per_item_scope.current()
+        seen.append((held.items, held.rows, held.counts, held.checks_rows, held.checked_sets))
+        return SCOPE
+
+    client = _store(
+        monkeypatch,
+        lambda *_: list(ROWS),
+        sets=sets,
+        carried=(LABELLED, KEPT) if carried else (),
+    )
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _render(scope)
+    assert seen == [loaded]
+    read = [s for s in client.calls if "DISTINCT label_set_id" in s.sql]
+    reads_sets = scope.counts and scope.items is Items.NONE and carried
+    assert [s.params["shadow"] for s in read] == ([SHADOW] if reads_sets else [])
+
+
+async def test_label_state_that_cannot_be_read_leaves_the_check_to_the_load(
+    ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The load reads the shadow's sets again and reports the failure itself, so the
+    render reads its sections' sets as when one carries items."""
+
+    async def unread(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        raise RuntimeError("the label store is down")
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", unread)
+    await _render(_counting(Rows.OWN))
+    assert [s for s in ch.calls if "DISTINCT label_set_id" in s.sql]
+
+
+async def test_a_render_that_checks_its_sections_records_no_set_it_did_not_serve(
+    ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The render at `none` loads its label scope to check the items of the shadow's
+    sections, which lets in the sets that carry them, and leaves those sections out. A
+    stack row of the same reply noted without its label set records every set the request
+    reads there: none that carries items, so the record holds no item and no entry of a
+    section left out."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        # As the loader answers: the sets that carry items only under a check of them.
+        checked = per_item_scope.current().items is Items.ADMITTED
+        found = SCOPE if checked else LabelScope(targets=(NS,), shadows={SHADOW: (PLAIN,)})
+        namespace_labels._note_taken(found)
+        return found
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        held = (
+            ShadowSet(PLAIN, ("ops#1",)),
+            ShadowSet(LABELLED, ("launch#1",), 81, 1),
+            ShadowSet(KEPT, ("notes#1",), 91, 1),
+        )
+        return {s: ShadowSets(held) for s in shadows}
+
+    async def removal_holders(org: str, targets: Any) -> set[tuple[str, int]]:
+        return set()
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "removal_holders", removal_holders)
+    with request_work.collect_served() as served:
+        out, _entry = await _render(_counting(Rows.NONE))
+        # A pinned row of the pack's memory stack, whose statement selects no label set.
+        request_work.note_served_row(SHADOW, label_set_id=None, reach_removed=[])
+    assert out.labels == ["persona", "style"]
+    entries, item_sets = await run_reads.label_entries(ORG, served)
+    assert item_sets == set()
+    assert {e.namespace for e in entries} == {"ops"}
+
+
+async def test_a_set_read_on_the_callers_own_rows_alone_is_read_on_theirs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under `true`, a set a collection limit refuses to every row but the reader's is read
+    on the rows the caller wrote; under `none` such a row is left out and counted."""
+    scope = LabelScope(targets=(NS,), own_only={SHADOW: frozenset({OWN_ONLY})}, own_actor=ME)
+    client = _store(monkeypatch, lambda *_: [_row("clamped", SHADOW, OWN_ONLY, ME)], scope)
+    out, _entry = await _render(_counting(Rows.ADMITTED))
+    assert _statement(client).params["ls_o"] == ME and out.labels == ["clamped"]
+    out, entry = await _render(_counting(Rows.NONE))
+    assert out.labels == [] and entry is not None and entry.left_out == 1
+
+
+async def test_only_the_asked_sections_are_counted(ch: RecordingCH) -> None:
+    out, entry = await _render(_counting(Rows.NONE), labels=["launch", "persona"])
+    assert out.labels == ["persona"] and entry is not None and entry.left_out == 1
+    _out, entry = await _render(_counting(Rows.NONE), labels=["persona"])
+    assert entry is not None and entry.left_out == 0
+
+
+async def test_outside_a_bound_request_no_section_that_carries_items_is_served(
+    ch: RecordingCH,
+) -> None:
+    out, entry = await _render(per_item_scope.UNBOUND)
+    assert out.labels == ["persona", "style"] and entry is None
+
+
+async def test_each_served_section_is_noted_for_the_runs_record(ch: RecordingCH) -> None:
+    with request_work.collect_served() as served:
+        await _render(_counting(Rows.OWN))
+    assert served.label_sets == {(SHADOW, PLAIN), (SHADOW, KEPT)} and served.namespaces == {NS}
+    with request_work.collect_served() as served:
+        await _render(_counting(Rows.NONE))
+    assert served.label_sets == {(SHADOW, PLAIN)}
+
+
+async def test_a_caller_without_a_writer_names_no_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under `admitted` a served section that carries items and has no writer is not the
+    own section of a caller that has none either."""
+    _store(monkeypatch, lambda *_: [_row("unsigned", SHADOW, LABELLED, "")])
+    out, entry = await _render(PerItemScope(Items.NONE, Rows.ADMITTED, own_actor="", counts=True))
+    assert out.labels == ["unsigned"]
+    assert entry is not None and "own_sections" not in entry.served
+
+
+async def test_the_stack_and_the_pack_leave_out_a_section_and_count_it_once(
+    ch: RecordingCH,
+) -> None:
+    """`memory.stack`'s profile layer runs the render: under `none` it leaves out the
+    sections that carry items, and a pack whose profile section and memory stack both
+    render the profile counts each of them once."""
+    fill = stack._StackFill(budget=10_000)
+    pack = context_pack._PackState(ContextPackInput(org=ORG, namespace=NS, agent="bot"), {})
+    with per_item_scope.bound(_counting(Rows.NONE)):
+        await stack._stack_profile(MemoryStackInput(org=ORG, namespace=NS, agent="bot"), fill)
+        by_stack = per_item_scope.applied_entry()
+        await context_pack._pack_profile(pack)
+        entry = per_item_scope.applied_entry()
+    (layer,) = fill.entries
+    assert "## persona" in layer.value and "## notes" not in layer.value
+    assert fill.section_counts["profile"] == 2
+    assert 'label="notes"' not in pack.sections["profile"]
+    assert by_stack is not None and by_stack.left_out == 2
+    assert entry is not None and entry.left_out == 2
+
+
+async def test_a_statement_that_fails_names_no_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("the store is down")
+
+    _store(monkeypatch, fail)
+    with per_item_scope.bound(_counting(Rows.OWN)):
+        with pytest.raises(RuntimeError):
+            await handle_profile_render(ProfileRenderInput(org=ORG, namespace=NS, agent="bot"))
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out is None
+
+
+def _section(key: str) -> str:
+    return f'<section label="{key}">{key} text</section>'
+
+
+ONE_LEFT_OUT = (
+    "1 profile section was left out because it carries per-item content; "
+    "`profile.render` (via loom_op) serves it."
+)
+TWO_LEFT_OUT = (
+    "2 profile sections were left out because they carry per-item content; "
+    "`profile.render` (via loom_op) serves them."
+)
+OWN_NOTES = (
+    "Your profile section 'notes' carries restricted items: inlining it is a per-item read, "
+    "so this session's writes carry those items too, and readers the items' access lists "
+    "leave out cannot read those writes. To end that, reconnect with `include_per_item=false` "
+    "in the connection URL, or delete the section and reconnect; the writes of a session that "
+    "does not inline it stop carrying those items once 8h have passed since it was last "
+    "inlined."
+)
+
+
+@pytest.mark.parametrize(
+    ("sent", "inlined", "ending"),
+    [
+        (None, ["notes", "persona", "style"], f"{ONE_LEFT_OUT}\n\n{OWN_NOTES}"),
+        ("own", ["notes", "persona", "style"], f"{ONE_LEFT_OUT}\n\n{OWN_NOTES}"),
+        (False, ["persona", "style"], TWO_LEFT_OUT),
+        (True, ["launch", "notes", "persona", "style"], f"delivered.\n\n{OWN_NOTES}"),
+    ],
+    ids=["nothing", "own", "false", "true"],
+)
+async def test_the_primer_inlines_a_labelled_and_a_kept_section_as_the_connection_asks(
+    sent: per_item_scope.Sent,
+    inlined: list[str],
+    ending: str,
+    ch: RecordingCH,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another writer's labelled section only at `true`; the caller's own kept section
+    unless the connection asks for none; a line counting what was left out, and one naming
+    the caller's own inlined section that carries items."""
+    import server.identity.app.namespace_classification as classification
+
+    async def standard(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(classification, "is_restricted", standard)
+    per_item_scope.bind_connection(sent)
+    with acting_as(CALLER):
+        text = await mcp_primer._profile_section(
+            CALLER, {"org": ORG, "namespace": NS, "agent": "bot"}, toolset="core"
+        )
+    assert [k for k in ("launch", "notes", "persona", "style") if _section(k) in text] == inlined
+    assert text.endswith(ending)

@@ -12,6 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict } from "../api/knowledgeSources";
@@ -1070,6 +1071,11 @@ export interface KnowledgeSourceKindOptions {
   /** github: title patterns whose open boards of the repositories' owners are proposed for
    *  approval, at most BOARD_RULES_MAX; absent from an older server. */
   board_rules?: string[] | null;
+  /** github, and linear team or workspace items: the fields of each issue's history shown as
+   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the stored
+   *  list, the kind's default when none is stored, and an older server none. [] reads no
+   *  history. */
+  issue_event_fields?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -3550,6 +3556,10 @@ export function sharedOnlyKind(kind: string): boolean {
   return kind === "github" || kind === "recording" || kind === "slack";
 }
 
+/** The opening of a recording source's description, whatever its scope. */
+const RECORDING_CREDENTIAL =
+  "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
+
 /** What the form says about each kind: the dialog's description, what a passed check
  *  read, and what to ask for when no credential is typed. */
 export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCredential: string }> = {
@@ -3578,8 +3588,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     noCredential: "Paste the integration token.",
   },
   recording: {
-    about:
-      "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes; Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.",
+    about: `${RECORDING_CREDENTIAL} Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.`,
     reads: "The credential reads the meetings",
     noCredential: "Paste the read-only credential.",
   },
@@ -3881,6 +3890,9 @@ export interface SourceForm {
   privateTeamsAttested: boolean;
   /** linear, teams or workspace: whether an archived issue is kept or retired. */
   archived: ArchivedChoice;
+  /** github and linear, teams or workspace: the history fields ticked; null keeps the kind's
+   *  default, which the add then leaves out. */
+  historyFields: string[] | null;
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -4104,6 +4116,7 @@ export function emptySourceForm(): SourceForm {
     privateTeams: "",
     privateTeamsAttested: false,
     archived: "keep",
+    historyFields: null,
     pages: "",
     databases: "",
     notionWorkspace: false,
@@ -4624,12 +4637,10 @@ export function needsParticipantsNotice(f: Pick<SourceForm, "kind" | "recordingS
 
 /** What the add form says of a recording source before anything is typed, by scope. */
 export function recordingAbout(scope: RecordingScope): string {
-  const credential =
-    "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
   if (scope === "users")
-    return `${credential} Loom checks the credential and the first 20 people before anything is stored.`;
+    return `${RECORDING_CREDENTIAL} Loom checks the credential and the first 20 people before anything is stored.`;
   if (scope === "account")
-    return `${credential} Loom checks the credential and counts the account's active users before anything is stored.`;
+    return `${RECORDING_CREDENTIAL} Loom checks the credential and counts the account's active users before anything is stored.`;
   return KIND_FORM.recording.about;
 }
 
@@ -5221,6 +5232,43 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
+/** The tracker kind whose issue history a shared add's source reads: a github source, or a
+ *  linear one of teams or the workspace; null for any other. */
+export function historyKind(f: SourceForm): EventKind | null {
+  if (f.credentialMode !== "shared") return null;
+  return f.kind === "github" ? "github" : linearTeams(f) ? "linear" : null;
+}
+
+/** `fields` in the kind's order, each once. */
+export function orderedFields(kind: EventKind, fields: readonly string[]): string[] {
+  return EVENT_FIELDS[kind].filter((f) => fields.includes(f));
+}
+
+/** Whether two lists of history fields name the same fields. */
+export function sameFields(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((f) => b.includes(f));
+}
+
+/** `issue_event_fields` as an add sends it: only when the ticked fields differ from the
+ *  kind's default, so an add that keeps it waits for no rolling upgrade. */
+export function historyFieldsBody(
+  kind: EventKind | null,
+  fields: readonly string[] | null,
+): { issue_event_fields?: string[] } {
+  if (kind === null || fields === null || sameFields(fields, DEFAULT_EVENT_FIELDS[kind])) return {};
+  return { issue_event_fields: orderedFields(kind, fields) };
+}
+
+/** A stored source's history fields as its entry answers them, and its kind; null for a
+ *  source that reads no issue history, or from a server that does not answer them. */
+export function storedHistoryFields(
+  s: Pick<KnowledgeSource, "kind" | "kind_options">,
+): { kind: EventKind; fields: string[] } | null {
+  const fields = s.kind_options?.issue_event_fields;
+  if (!Array.isArray(fields) || (s.kind !== "github" && s.kind !== "linear")) return null;
+  return { kind: s.kind, fields: orderedFields(s.kind, fields) };
+}
+
 /** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked, on
  *  github the private repositories' statement, and on a tracker source of teams the
  *  archived issues retired and who reads the private teams, with the attestation for
@@ -5232,6 +5280,7 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
     ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
     ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
+    ...historyFieldsBody(historyKind(f), f.historyFields),
     ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
     ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };

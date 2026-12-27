@@ -59,23 +59,12 @@ from server.memory.domain.trust import subject_of
 from server.memory.store import change_requests, pg_record_schemas, stewardship
 from server.settings import settings
 
-# SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
-_SCIM = SCIM_PREFIX.replace("\x00", "\\0")
-# The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
-# case (grants fold case), read through `revoked_among`.
+# Every unexpired outright revocation, each key as stored, as each replica holds them
+# (`revocation.refresh`): `revoked_among` and `org_revoked` fold the keys in Python, as the
+# server's check does, since lowerUTF8 may know other letters than `str.lower`.
 REVOKED = (
-    f"SELECT lowerUTF8(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
-    "FROM loom.revoked_tokens FINAL "
-    f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
-    "AND issued_before IS NULL AND expires_at > now()"
-)
-# The revocations in one org whose key lower-cased is among {keys} (`revocation.in_org_key`
-# of an org and a subject, lower-cased), revoked outright, each with its key as stored, for
-# `org_revoked`.
-_REVOKED_IN_ORG = (
-    "SELECT jti AS key, reason FROM loom.revoked_tokens FINAL "
-    "WHERE lowerUTF8(jti) IN {keys:Array(String)} "
-    "AND issued_before IS NULL AND expires_at > now()"
+    "SELECT jti, reason FROM loom.revoked_tokens FINAL "
+    "WHERE issued_before IS NULL AND expires_at > now()"
 )
 # The registry rows naming one of {emails} (lower-cased) as their contact, in any org
 # and any state (a deleted row keeps it), each with its org, for `revocations`.
@@ -362,12 +351,13 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
     a revocation there of the key in any case or by the org's own SCIM token
     (`revocation.scim_org`, under the Postgres authority alone), each with its reason, the
     least of two: from Postgres under the Postgres authority, `PG_PAGE` pairs a statement;
-    else `_REVOKED_IN_ORG`, in parts one form field carries."""
-    from server.auth.revocation import in_org_key, in_org_parts
-    from server.core.ch_params import chunks
+    else from `REVOKED`."""
+    from server.auth.revocation import IN_ORG_PREFIX, in_org_parts
 
     wanted = set(named)
     pairs = sorted(wanted)
+    if not pairs:
+        return {}
     if pg.enabled():
         rows = [
             r
@@ -375,14 +365,15 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
             for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
         ]
     else:
-        keys = sorted({in_org_key(org, k).lower() for org, k in pairs})
         rows = []
-        for part in chunks(keys):
-            for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part}):
-                org, subject = in_org_parts(str(r["key"]))
+        for r in await ch.query_all(REVOKED):
+            key = str(r["jti"])
+            if key.startswith(IN_ORG_PREFIX):
+                org, subject = in_org_parts(key)
                 rows.append({"org": org, "subject": subject.lower(), "reason": r["reason"]})
-    # Both stores match the key lower-cased whole, so a row may be of another org spelt with
-    # other capitals: each row names its org as stored, and only an asked pair is kept.
+    # Postgres matches the key lower-cased whole and ClickHouse returns every revocation, so
+    # a row may be of another org, or of one spelt with other capitals: each row names its
+    # org as stored, and only an asked pair is kept.
     found: dict[tuple[str, str], str] = {}
     for r in rows:
         pair, why = (str(r["org"]), str(r["subject"])), str(r["reason"])
@@ -412,19 +403,24 @@ async def _deactivated(ch: Any, users: Sequence[tuple[str, str]]) -> list[tuple[
 
 
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
-    """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`); from
-    Postgres under the Postgres authority, `PG_PAGE` subjects a statement."""
-    from server.core.ch_params import chunks
-
+    """The subjects among `lowered` (lower-cased by Python) revoked outright, on their own
+    key or SCIM's and under any case, each with its reason: from Postgres under the Postgres
+    authority, `PG_PAGE` subjects a statement; else from `REVOKED`."""
+    if not lowered:
+        return []
     if pg.enabled():
         return [
             r
             for start in range(0, len(lowered), PG_PAGE)
             for r in await pg_revocation.outright_among(lowered[start : start + PG_PAGE])
         ]
-    return [
-        r for part in chunks(lowered) for r in await ch.query_all(REVOKED, params={"lowered": part})
-    ]
+    asked = set(lowered)
+    found: list[dict[str, Any]] = []
+    for r in await ch.query_all(REVOKED):
+        subject = str(r["jti"]).removeprefix(SCIM_PREFIX).lower()
+        if subject in asked:
+            found.append({"subject": subject, "reason": r["reason"]})
+    return found
 
 
 async def _identity_sections(
@@ -569,7 +565,7 @@ def _revocation_keys(
     actors: Iterable[tuple[str, str]],
 ) -> list[tuple[str, str]]:
     """The (org, key) pairs the source may have revoked a subject the bundle brings under in
-    its org, keys lower-cased as `REVOKED` compares them: each namespace's name (an
+    its org, keys lower-cased as `revoked_among` compares them: each namespace's name (an
     account's) and owner, each grant's subject and each end user of the rows, an end user's
     under its org (`end_user_revocation_subject`), as no token's is revoked bare."""
     from server.core.principals import USER, end_user_revocation_subject
@@ -1181,7 +1177,13 @@ _LEFT_BEHIND = (
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
-    ("namespace_ontology", "loom.namespace_ontology FINAL", "true"),
+    # The org layer's terms (namespace '_org') are the org's own settings (namespace '').
+    (
+        "namespace_ontology",
+        "(SELECT org, if(namespace = '_org', '', namespace) AS namespace FROM "
+        "loom.namespace_ontology FINAL WHERE org IN {orgs:Array(String)})",
+        "true",
+    ),
     ("ontology_code_refs", "loom.ontology_code_refs FINAL", "tombstoned_at IS NULL"),
     ("profile_schemas", "loom.profile_schemas FINAL", "tombstoned_at IS NULL"),
     ("memory_webhooks", "loom.memory_webhooks FINAL", "is_deleted = 0"),

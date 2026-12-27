@@ -119,10 +119,10 @@ async def rebuild_snapshot_page(
 
 async def _vectors_in_copy(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     """The page's chunk rows as a live write stores them once every live replica runs
-    the migration from which a chunk stores no vector of its own
-    (`chunk_writes.vectors_dropped`): the vector emptied beside its width wherever the
-    page's copy row holds it (`vector_copy.drops_vector`). None while the fleet is older,
-    or when no row of the page has such a vector."""
+    `vector_copy.VECTORS_IN_COPY_MIGRATION` (`chunk_writes.vectors_dropped`): the vector
+    emptied beside its width wherever the page's copy row holds it
+    (`vector_copy.drops_vector`). None while the fleet is older, or when no row of the page
+    has such a vector."""
     if not any(_in_copy(r) for r in rows) or not await chunk_writes.vectors_dropped():
         return None
     return [{**r, "embedding": []} if _in_copy(r) else r for r in rows]

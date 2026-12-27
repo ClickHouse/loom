@@ -141,7 +141,9 @@ completed records when it ended (`first_full_at`), each once, in the sync state.
 that lists in full over many turns, a Slack source walking its channels or a `recording`
 source read by scope walking its users, dates the start from the first turn that began a
 walk and the end from the first turn whose walks recorded a full listing
-(`full_listed_at`).
+(`full_listed_at`). A GitHub source dates the start from its first turn and the end from
+the first complete turn that ends a repository's full listing once every repository has
+had one.
 
 **A pass a dependency outage holds.** While the process holds the embedder or a store
 ([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
@@ -271,23 +273,29 @@ team or workspace source's first issue streams and a registration's read of ever
 resource it selects, and a worker turn whose claim handed out no checkpoint, or that is
 full. A full turn of a Linear team or workspace source lists ids alone, and one of a
 worker source whose owner's copy the sync keeps reads only the resources that are due,
-so neither begins one. A turn that starts a team's own issue stream once the source
-gained the team (`TurnResult.item_began`) goes on with the listing that ended, which
-then runs until that team is read whole. Any other turn lists only what changed since,
-from the source's stamp or the worker's checkpoint: it leaves its pass record and counts
-toward the write rate, and the listing keeps its own count, so a source past its
-backfill shows what its last complete listing read rather than what its last turn
-changed, and a source synced before the build that keeps listings shows none until a
-turn lists it from its start. A native turn that listed nothing and did not end `ok`
-leaves the listing as it was. A native turn adds only the documents it read where the
-last turn stopped (`source_passes.documents_carried`): every one of a source whose turns
-go on from there, a worker source whose owner's copy the sync keeps, a Linear team or
-workspace source, whose streams read on from the page each was reading, a GitHub
-source, each repository's listing from its stamp, and a recording source read by
+so neither begins one, and a GitHub turn is never full: each repository is listed whole
+at its own times, so a full sync begins none either. A turn that starts a team's own
+issue stream once the source gained the team, or reads a repository the source gained
+from its first issue (`TurnResult.item_began`), goes on with the listing that ended,
+which then runs until that team or repository is read whole. Any other turn lists only
+what changed since, from the source's stamp or the worker's checkpoint: it leaves its
+pass record and counts toward the write rate, and the listing keeps its own count, so a
+source past its backfill shows what its last complete listing read rather than what its
+last turn changed, and a source synced before the build that keeps listings shows none
+until a turn lists it from its start, which a GitHub source or a Linear team or
+workspace source does only at its first turn. A native turn that listed nothing and did
+not end `ok` leaves the listing as it was. A native turn adds only the documents it read
+where the last turn stopped (`source_passes.documents_carried`): every one of a source
+whose turns go on from there, a worker source whose owner's copy the sync keeps, a
+Linear team or workspace source, whose streams read on from the page each was reading, a
+GitHub source, each repository's listing from its stamp, and a recording source read by
 scope, whose walk goes on from the last user it wrote; a stream cut inside a page, or
-whose run failed and starts over, reads those issues again, and they count again. A
-Notion workspace adds the pages its traversal handled the first time in their
-generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
+whose run failed and starts over, reads those issues again, and they count again, and so
+do the changes a Linear source's shared stream or a GitHub repository's listing reads in
+a team or repository the listing already read, and a repository whose next full listing
+comes due within it, so the documents can pass the source's size by what changed during
+the backfill. A Notion workspace adds the pages its traversal handled the first time in
+their generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
 channels' walks counted, each channel's newest walk once (`walk_documents` in the
 channel's entry, counted afresh when its walk starts again,
 `source_passes.walked_documents`), and never less than it held: a full request, or a
@@ -1436,79 +1444,79 @@ source is removed is retired by the queue, which waits out a turn's bound
 ([removing an assigned source](#removing-an-assigned-source)).
 
 **A batch of uploads.** `knowledge.source.worker.put_batch` (experimental) carries 1 to
-500 documents of a turn, each with a put's fields, and every claim lists `put_batch`
-in `server_features`. While an upgrade rolls, a replica of the build before answers the
-op 404 as one it does not serve, and a worker uploads those documents with `put`, which
-both builds serve. A text type carries its text as a
-`put` does. A document type the deployment's extractor converts, such as
-`application/pdf`, carries base64 of the file's bytes with `payload_encoding: base64`
-and the bytes' SHA-256 as `text_sha256`, at most four of them a call. Its payload has
-a `put`'s bound of 8,000,000 characters, so a file holds at most 6,000,000 bytes, and a
-longer payload refuses the call with 422. When the file bound a source's sync reads
-(`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) is lower, a file past it answers
-`too_large`. Its copy stores the extractor's Markdown and the bytes' hash as
-`source_bytes_sha256`, and an
-entry whose copy holds the same bytes, revision, title and list answers `unchanged`
-without an extraction, so a batch sent again costs the extractor nothing. A document id
-appears once a call, and the call is refused with 422 otherwise.
+500 documents of a turn, each with a put's fields, and every claim lists `put_batch` in
+`server_features`. While an upgrade rolls, a replica of the build before answers the op
+404 as one it does not serve, and a worker uploads those documents with `put`, which
+both builds serve. A text type carries its text as a `put` does. A document type the
+deployment's extractor converts, such as `application/pdf`, carries base64 of the file's
+bytes with `payload_encoding: base64` and the bytes' SHA-256 as `text_sha256`, at most
+four of them a call. Its payload has a `put`'s bound of 8,000,000 characters, so a file
+holds at most 6,000,000 bytes, and a longer payload refuses the call with 422. When the
+file bound a source's sync reads (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) is lower,
+a file past it answers `too_large`. Its copy stores the extractor's Markdown and the
+bytes' hash as `source_bytes_sha256`, and an entry whose copy holds the same bytes,
+revision, title and list answers `unchanged` without an extraction, so a batch sent
+again costs the extractor nothing. A document id appears once a call, and the call is
+refused with 422 otherwise.
 
 Each entry answers one of `put`'s statuses, `stored`, `unchanged`, `too_large`,
 `over_cap`, `over_budget` or `access_missing`, and for a document type `no_extractor`
 (no extractor of the deployment converts it, or the one it goes to refuses the server's
-credential) or `extraction_failed` (the extractor's code is the `reason`). It is
-decided as a `put` of it alone would be, with one difference: a batch never rewrites a
-copy's row alone. A new revision of a copy's text,
-or a list due a refresh at the same revision, is written whole and answers `stored`,
-where `put` rewrites the row and answers `unchanged`; its vectors are reused from the
-copy's chunks, so it costs no embedding call. The entries are taken in order and the
-call stops at the first that fails: that entry answers `failed` with the `error_code`,
-`reason` and `retry_after_s` a `put` of it would have been refused with
-(`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
-`secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. The failed entry's `category` and `retryable` are the class the HTTP body of a
-`put_batch` call refused with that error carries
-([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
-a dependency that cannot answer now is `dependency` and retryable whatever its code, and
-that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no class. An entry is
-written whole or not at all. On a mirrored source whose namespace has no mirror yet, the
-first entry whose list the call accepts makes the mirror, as a `put` of it would; a
-batch with no such entry, or one that ends before it, makes none.
+credential) or `extraction_failed` (the extractor's code is the `reason`). It is decided
+as a `put` of it alone would be, with one difference: a batch never rewrites a copy's
+row alone. A new revision of a copy's text, or a list due a refresh at the same
+revision, is written whole and answers `stored`, where `put` rewrites the row and
+answers `unchanged`; its vectors are reused from the copy's chunks, so it costs no
+embedding call. The entries are taken in order and the call stops at the first that
+fails: that entry answers `failed` with the `error_code`, `reason` and `retry_after_s` a
+`put` of it would have been refused with (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`,
+`VALIDATION_FAILED` with the reason `secret_refused`, and so on), and every later entry
+answers `not_attempted` and is not written. The failed entry's `category` and
+`retryable` are the class the HTTP body of a `put_batch` call refused with that error
+carries ([the error envelope](../reference/errors.md#the-error-envelope-over-http)),
+except that a dependency that cannot answer now is `dependency` and retryable whatever
+its code, and that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no
+class. An entry is written whole or not at all. On a mirrored source whose namespace has
+no mirror yet, the first entry whose list the call accepts makes the mirror, as a `put`
+of it would; a batch with no such entry, or one that ends before it, makes none.
 
 The call decides the whole batch before it writes: one keyed read of the copies at the
 entries' addresses, the exclusion list and the card's tags once, each entry's access
-list, fields and payload, one read of the person erasures' keep-out entries, one screen
-of every text, and then, entry by entry, the address another writer holds, the
-source's cap (each new copy of the call counted, the turn's access probe never, as for
-`put`), the `unchanged` rule and the entry's label. A copy a person erasure's keep-out
-holds is retired when the keep-out entries are read, as a `put` retires it before its
-screen, and stays retired when an earlier entry
-then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
-sends it again. The call holds its texts until its write, and inflating a text costs
-it the same whether or not it is written, so the texts of its entries, inflated or
-extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
-included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
-`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
-entries left are written on the bulk write path: one embedding pass, one chunks insert
-and one documents commit under the turn's proof, as `put` writes its copy. A failure of
-that write as a whole (the turn ended, a store, the provider) writes none of them and
-ends the batch at its first. When the provider refuses a window of several entries as
-too long without naming it, the first answers `failed` with `BATCH_SPLIT`, and the
-worker sends them again in smaller batches. When the model gateway refuses the
-embedding call, nothing is written and each entry to write answers `over_budget`, as its
-`put` would, up to an entry the write's own checks refused, such as one a required suite
-holds, which answers its own `failed` code and ends the batch. An embedding call not
-sent for its endpoint writes nothing and ends the batch at its first entry to write,
-which answers `failed` with `MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer
-now, the extractor, the embedding provider or a store, answers its code, such as
-`EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE`, with the wait it asked for in
-`retry_after_s`, or 30 seconds. A claim that does not hold before any entry is
-answered refuses the call (409 `CLAIM_LOST`); after that it is the `failed` code of the
-entry it stopped at. The worker sends each call with an
-[idempotency key](../reference/http-api.md#idempotency) that names one batch of one
-turn, so a batch sent again answers what the first answered and writes nothing. One
-audit row records the call: the source, the number of copies stored, the writer rule,
-and by the hash of its address the label of each of the first 200 copies whose label is
-not computed from the writer's reads alone.
+list, a text's payload before its fields and a document type's bytes after them, a
+document type extracted once no other writer holds its address and the source's cap
+admits its copy, or may once the keep-out read retires a copy of the batch (a `put` of
+the original checks both before its extraction), one read of the person erasures'
+keep-out entries, one screen of every text, and then, entry by entry, the address
+another writer holds, the source's cap (each new copy of the call counted, the turn's
+access probe never, as for `put`), the `unchanged` rule and the entry's label. A copy
+a person erasure's keep-out holds is retired when the keep-out entries are read, as a
+`put` retires it before its screen, and stays retired when an earlier entry then ends
+the batch: its entry answers `not_attempted`, and `unchanged` when the worker sends it
+again. The call holds its texts until its write, and inflating a text costs it the same
+whether or not it is written, so the texts of its entries, inflated or extracted, an
+entry's answered without a write (such as `unchanged` or `too_large`) included, hold at
+most 32,000,000 bytes: the entry past that answers `failed` with `BATCH_SPLIT`, and the
+worker sends it and the rest in smaller batches. The entries left are written on the
+bulk write path: one embedding pass, one chunks insert and one documents commit under
+the turn's proof, as `put` writes its copy. A failure of that write as a whole (the turn
+ended, a store, the provider) writes none of them and ends the batch at its first. When
+the provider refuses a window of several entries as too long without naming it, the
+first answers `failed` with `BATCH_SPLIT`, and the worker sends them again in smaller
+batches. When the model gateway refuses the embedding call, nothing is written and each
+entry to write answers `over_budget`, as its `put` would, up to an entry the write's own
+checks refused, such as one a required suite holds, which answers its own `failed` code
+and ends the batch. An embedding call not sent for its endpoint writes nothing and ends
+the batch at its first entry to write, which answers `failed` with
+`MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer now, the extractor, the
+embedding provider or a store, answers its code, such as `EXTRACTOR_UNAVAILABLE` or
+`PROVIDER_UNAVAILABLE`, with the wait it asked for in `retry_after_s`, or 30 seconds. A
+claim that does not hold before any entry is answered refuses the call (409
+`CLAIM_LOST`); after that it is the `failed` code of the entry it stopped at. The worker
+sends each call with an [idempotency key](../reference/http-api.md#idempotency) that
+names one batch of one turn, so a batch sent again answers what the first answered and
+writes nothing. One audit row records the call: the source, the number of copies stored,
+the writer rule, and by the hash of its address the label of each of the first 200
+copies whose label is not computed from the writer's reads alone.
 
 **How the worker batches.** The sync engine of the source worker, run as the
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
@@ -1523,23 +1531,24 @@ partway through a turn can still cost up to a batch of fetches more. When the qu
 uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
 mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
 listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
-half its reading time when that is less, so the batch its deadline cuts lands before the
-last commit's 30 s when it is answered at its first try; the absence check after a
-completed listing reads until those 30 s. A reader failure that ends the turn sends the
-queue too, except `reconnect_required` and `access_revoked`, whose last commit retires
-every copy of the source. A call's key is the first 32 hex digits of the claim's SHA-256
-and the call's number in the turn, so a key names no claim. The service waits
-180 s for a batch's answer, the op's own bound. A call whose connection failed goes
-again once under its key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy
-still runs asks again at doubling waits for 180 s in all. A call refused whole with 413
-or 422, or an entry answered `BATCH_SPLIT`, is sent again in halves until the entry at
-fault goes alone and is counted as its `put` would be. An entry answered `failed` with a
-code that names its own document is counted `failed` and the rest go in the next call;
-one with `retry_after_s` is waited for once, and a second such wait, or one that would
-end after the turn stops reading, ends the turn as a rate limit does. A 404 for the op
-sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A
-batch of up to 500 uploads spends one token of the `source.worker.write` bucket, as one
-`put` does.
+half its reading time when that is less, the time the batch its deadline cuts has to
+answer before the last commit's 30 s: a claim of 390 s or more keeps the whole 180 s,
+so an answer at its first try lands before them, and a shorter one half its reading
+time, which a slower answer can outlast. The absence check after a completed listing
+reads until those 30 s. A reader failure that ends the turn sends the queue too, except
+`reconnect_required` and `access_revoked`, whose last commit retires every copy of the
+source. A call's key is the first 32 hex digits of the claim's SHA-256 and the call's
+number in the turn, so a key names no claim. The service waits 180 s for a batch's
+answer, the op's own bound. A call whose connection failed goes again once under its
+key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy still runs asks
+again at doubling waits for 180 s in all. A call refused whole with 413 or 422, or an
+entry answered `BATCH_SPLIT`, is sent again in halves until the entry at fault goes
+alone and is counted as its `put` would be. An entry answered `failed` with a code that
+names its own document is counted `failed` and the rest go in the next call; one with
+`retry_after_s` is waited for once, and a second such wait, or one that would end after
+the turn stops reading, ends the turn as a rate limit does. A 404 for the op sends the
+queue, and the rest of the turn, by `put`, none past the turn's deadline. A batch of up
+to 500 uploads spends one token of the `source.worker.write` bucket, as one `put` does.
 
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
@@ -1808,7 +1817,9 @@ registration change makes an incremental session's turn full
 ([documents an owner's service pushes](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)).
 The source that waited longest is claimed first; a claim that names a source (`name` and
 `namespace`, the name read as `sync_now` reads it) is offered that source alone. `claim`
-answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due.
+answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due,
+and 15 seconds to a claim that names a source another turn holds, since that turn may end
+at any moment.
 
 | How the turn ended                                                         | `status`            | `reason` | Next turn                                                                                  |
 | -------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
@@ -3378,6 +3389,9 @@ the public fallback. No reranking provider receives the provisional pools.
   event or its response's first field) is marked and flagged, since its answer is model
   text written from tool results and need not carry the field the tools answered. An
   answer under a narrowed audience reads no mirror, so it is neither marked nor flagged.
+  A memory read that serves a kept or labelled row another principal drew from such
+  documents is marked and flagged as well, at the head of its answer only ([which
+  reads](access-lists.md#which-reads-serve-per-item-content)).
   While the session refusal holds, from the first time
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, whether or
   not the setting is on, both transports refuse every session-content op of a client
@@ -4902,10 +4916,12 @@ channel's walk is its own and resumes across turns. It writes `full_listed_at` a
 oldest finished walk's start of the channels its walks read (`slack.walks_read`: a
 channel item or one the follow item reads, whose last check read it `ok`), and the turn
 that moves it dates the source's last complete listing (`last_full_at`) at its own end,
-as a full turn that completes dates it for any other kind. `complete` says whether it
-served the request: a plain request once leg 1 ran, a full one (`sync_now(full=true)`)
-once every readable channel's walk started after it. A generic `complete` would never
-settle while one channel lacks the app.
+as a full turn that completes dates it for most other kinds, and a complete turn that
+ends a repository's full listing once every repository has had one dates it for a
+[GitHub source](#a-github-source). `complete` says whether it served the request: a
+plain request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable
+channel's walk started after it. A generic `complete` would never settle while one
+channel lacks the app.
 
 ### Governance on a Slack turn
 
@@ -5603,10 +5619,15 @@ deployment's operator creates and installs:
   issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
   of the lists' SHA-256), and the turn, which records the digest of the lists by
   repository (`ignore_digest`), then lists that repository whole, so each issue is
-  written again. An update that changes items asks for a plain sync, not a full one: an
-  added repository is listed from its first issue, and one whose lists changed is listed
-  whole, by the turn itself. The probe checks every repository: it reads the
-  installation's list as a turn does, three pages at most, since each waits for the one
+  written again. An issue's digest also takes the source's `issue_event_fields` once
+  they differ from the kind's default (`kinds.github.revision_digest`), so a changed list
+  of history fields lists each repository whole too and writes every issue again; a pull
+  request's takes the ignore lists alone (`kinds.github.pull_digest`), since its document
+  holds no History, so that listing passes over the pull requests unread. An update that
+  changes items asks for a plain sync, not a full one: an added repository is listed
+  from its first issue, and one whose lists changed is listed whole, by the turn itself.
+  The probe checks every repository: it reads the installation's list as a turn does,
+  three pages at most, since each waits for the one
   before at GitHub's documented rate, and one those pages name is read. The others are
   looked up together, as one request's checks, so the probe answers within its bound
   however many there are: one GitHub answers to the token is read, a private one as the
@@ -5620,27 +5641,31 @@ deployment's operator creates and installs:
   `repositories` (how many answer), `private_repositories` (none private, `Attested`,
   or `attention` naming each private one no attestation covers), `issues` (how many the
   sample's first page listed) and `mode`, the mode the source reads at as its kind's
-  proven words and its terms allow, `index` for a read-only installation. Each line is
-  `passed`, `refused` or `attention` with a short detail that names no key, token,
-  title or issue text. A refusal carries the lines it reached in its `detail.checks`.
-  One a step refuses ends at the refused line: `permissions` for `permission_refused`
-  and `permission_missing`, `repositories` for `repository_unreadable`,
-  `private_repositories` for `private_not_attested` (an add or update without the
-  attestation, where a dry run answers `attention`), and `credential` for a credential
-  in another form or one GitHub refuses. A rate limit, or a GitHub failure that is no
-  refusal, carries only the lines that passed before it, none when it met the token's
-  mint. A check answers the reached lines with `reachable: false`.
+  proven words, its terms and, on a check, its card's terms and rung allow, `index` for
+  a read-only installation. Each line is `passed`, `refused` or `attention` with a short
+  detail that names no key, token, title or issue text. A refusal carries the lines it
+  reached in its `detail.checks`. One a step refuses ends at the refused line:
+  `permissions` for `permission_refused` and `permission_missing`, `repositories` for
+  `repository_unreadable`, `private_repositories` for `private_not_attested` (an add or
+  update without the attestation, where a dry run answers `attention`), and `credential`
+  for a credential in another form or one GitHub refuses. A rate limit, or a GitHub
+  failure that is no refusal, carries only the lines that passed before it, none when it
+  met the token's mint. A check answers the reached lines with `reachable: false`.
 - **Documents.** Each issue is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
-  issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
+  issue's page, with its comments as turns (`kinds.issues.compose_issue`) and, after
+  them, the changes of the fields its source's `issue_event_fields` names as History
+  turns ([issue history](discussion-contract.md#issue-history)). Its
   `source_created_at` is the issue's own `created_at` and its revision its
   `updated_at`, to the second. Its tags are `repository:<owner>/<repo>`,
   `state:<open|closed>` and `label:<name>` for each label, beside the managed
   `created:` and `author:` tags; `author_tags` covers issue threads while it is unset.
-  Comments are read only for an issue whose listing counts some, newest first in pages
-  of 100, until the bodies read reach the document's byte bound or after 50 pages;
-  the ones not read are counted as cut. A page of issues or comments over the client's
-  8 MiB bound is asked again in pages of 25, then 5 (`github_issues.PAGE_SIZES`), and
+  Comments are read only for an issue whose listing counts some, or for any changed
+  issue while history fields are set, since its first comment page asks its history too,
+  newest first in pages of 100, until the bodies read reach the document's byte bound or
+  after 50 pages; the ones not read are counted as cut. A page of issues or comments over
+  the client's 8 MiB bound is asked again in pages of 25, then 5
+  (`github_issues.PAGE_SIZES`), and
   the listing's page after it in one of 100: only a page of 5 over it fails, the
   comments' issue given up as `too_large` and the listing's repository `no_access` with
   reason `too_large`. An issue's revision is its
@@ -5695,8 +5720,11 @@ deployment's operator creates and installs:
   its latest 20 duplicate marks and unmarks while its REST `state_reason` is `duplicate`,
   and, in a repository whose pull requests the turn reads, the first 25 pull requests
   that close it; an installation that does not read pull requests is never asked them,
-  since GitHub then refuses the whole query. So an issue with no comment costs a query
-  when it has one of these to ask. GitHub answers an item that these facts, or a pull
+  since GitHub then refuses the whole query. With history fields set, that page also asks
+  the first timeline item of their types and the newest 100
+  ([issue history](discussion-contract.md#issue-history)). So an issue with no comment
+  costs a query when it has one of these to ask, and with history fields set every
+  changed issue costs one. GitHub answers an item that these facts, or a pull
   request's closing references, name in a repository the installation may not read as
   null, with a `FORBIDDEN` or `NOT_FOUND` error at its path beside the rest of the
   answer. That item is left out and the rest is read (`github_issues._elsewhere`); an
@@ -5720,17 +5748,17 @@ deployment's operator creates and installs:
   nothing: no later rule is tried, and the stored `field:backports` link is kept as
   stored, as an extractor's links are when this build does not run it. A read of the
   pull request's own links takes at most 64 of the addresses it is aliased by
-  (`store.item_links.ALIASES_READ_MAX`),
-  its own lookup alias among them, in key order, so with the commit bound raised past
-  63 a link toward one of its commits, the merge and head commits included, may show
-  on the linking item alone. While the fleet the kind's gate reads cannot be read
-  (`source_profile.kind_gate`), a derive of a github item writes nothing and its record
-  reads `pending`, since a derive under either answer would retract the links and
-  aliases the other asserts. An issue's facts, and so the links of its own, are read
-  again only when its listing names it again, once its `updated_at` moves, as its
-  closing does; a mark taken back that does not move it leaves its link until the
-  issue's next change. A revalidation of an open pull request reads its commits past
-  the detail's own page only when its text changed and it is written again.
+  (`store.item_links.ALIASES_READ_MAX`), its own lookup alias among them, in key order,
+  so with the commit bound raised past 63 a link toward one of its commits, the merge
+  and head commits included, may show on the linking item alone. While the fleet the
+  kind's gate reads cannot be read (`source_profile.kind_gate`), a derive of a github
+  item writes nothing and its record reads `pending`, since a derive under either answer
+  would retract the links and aliases the other asserts. An issue's facts, and so the
+  links of its own, are read again only when its listing names it again, once its
+  `updated_at` moves, as its closing does; a mark taken back that does not move it
+  leaves its link until the issue's next change. A revalidation of an open pull request
+  reads its commits past the detail's own page only when its text changed and it is
+  written again.
 - **Turning pull requests on and off.** The first turn that reads a repository's pull
   requests, after `pulls` is set or the installation gains the permission, lists the
   repository whole from its first issue (`phase: list`), since its listing of changes
@@ -5835,10 +5863,11 @@ deployment's operator creates and installs:
   try (`retry_granted_for`), so a failure that passed is not left in place until the
   issue changes. A listing from no stamp, as a repository's first, is a full one once it
   reaches its end, from its start (`first_listing_at`), however many turns it takes; a
-  full sync asked for after that start lists the repository whole after it. A complete,
-  `ok` turn that ends a repository's full listing, once every repository has had one,
-  reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
-  listing of another kind does.
+  full sync asked for after that start lists the repository whole after it. A complete
+  turn that ends a repository's full listing, once every repository has had one
+  (`TurnResult.listed_whole`), ends the source's full listing, as a complete full turn of
+  another kind does: it dates `last_full_at`, and `first_full_at` the first time, and an
+  `ok` one reads the copies' fields for the card's examples.
 - **A page that fails.** A page of issues, of an issue's or a pull request's comments
   (its detail query included) or of the installation's list that GitHub answers with a
   500, 502, 503 or 504, or does not answer (no connection, a cut body, the request's
@@ -5900,9 +5929,10 @@ deployment's operator creates and installs:
   cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
   last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
   whether the installation listed it (`in_installation`) and how many complete whole
-  lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, the
-  stored issues they leave out that no turn retired yet, by number with the revision of
-  each one's copy (`ruled`), where a page of its listing is stuck (`stuck`), its stored
+  lists lacked it since (`withdrawn_listings`), the digest of its ignore lists and its
+  source's history fields (`ignore_digest`), the stored issues they leave out that no
+  turn retired yet, by number with the revision of each one's copy (`ruled`), where a
+  page of its listing is stuck (`stuck`), its stored
   copies and the pull requests among them (`pull_documents`), and how its pull requests'
   and its node ids' backfills stand (`pulls_status`, `ids_status`); keys this build does
   not write are kept. The entry of a repository that is no longer an item stays while a
@@ -6009,18 +6039,20 @@ deployment's operator creates and installs:
   address of one of the source's repositories reads `unknown` with nothing sent: its turn
   and the revalidation of the open ones read it again. A present issue
   answers its state, `#<number> <title>`, its link and its revision as the turn stamps
-  the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
-  text (body and comments composed as a turn composes them) is read only when asked for
-  and when the issue's revision differs from the copy's. A 404 or 410 reads `gone` and a transfer
-  `moved`, which ask the source's sync to run; only the sync's own lookup retires a
-  copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
-  `fresh_unavailable: rate_limited`; a refused credential, an installation that holds
-  more than reads and any other failure answer `unavailable`, and the copy is served as
-  stored. A read costs the lookup, and the comment query when the text is read; the
-  installation's token is minted at most once every 30 minutes for each org and
-  credential in a process and kept only in its memory, and a refused credential drops
-  it, so the next read mints the token again and checks the permissions again. Nothing
-  is written. A build with no `github` reader answers `no_binding`.
+  the copy, the digest of the ignore lists and history fields included, so an unchanged
+  issue reads unchanged; its text (body and comments composed as a turn composes them,
+  the comments read up to 200 KB where a turn reads up to the document's bound) is read
+  only when it is asked for, which a fresh read does only for a copy written without a
+  revision. A 404 or 410 reads `gone` and a transfer `moved`, which ask the source's sync
+  to run; only the sync's own lookup retires a copy. A 403 that is no rate limit reads
+  `no_access`. A rate limit answers `fresh_unavailable: rate_limited`; a refused
+  credential, an installation that holds more than reads and any other failure answer
+  `unavailable`, and the copy is served as stored. A read costs the lookup, and the
+  comment query when the text is read; the installation's token is minted at most once
+  every 30 minutes for each org and credential in a process, concurrent reads that find
+  none joining one mint, and kept only in its memory. A refused credential drops the
+  token it refused, so the next read mints the token again and checks the permissions
+  again. Nothing is written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An
@@ -6245,7 +6277,9 @@ projects only. The turn is `source_sync_linear_teams`.
   reads none and keeps what it holds.
 - **Documents.** Each issue is one `issue_thread` document at
   `linear://<organization>/issue/<id>`, titled `<identifier> <title>`, linked to its
-  page, with its comments as turns (`kinds.issues.compose_issue`), each author a
+  page, with its comments as turns (`kinds.issues.compose_issue`) and, after them, the
+  changes of the fields its source's `issue_event_fields` names as History turns
+  ([issue history](discussion-contract.md#issue-history)), each author or actor a
   participant keyed by the tracker's user id (`uid:linear:<id>`, an integration marked
   non-human), which a person preview matches by the id given as `linear:<user id>`. Its
   tags are `team:`, `project:`, `state:`, `label:` and `priority:`. A project, a project
@@ -6288,9 +6322,11 @@ projects only. The turn is `source_sync_linear_teams`.
   own stream has not ended, so the copy of an issue moved into such a private team goes
   to the privacy removal as well, and that team's streams write it back; a copy whose
   issue is still in its own team is left to that team's stream.
-- **The full listing.** A full turn (`source_sync.full_due`, or a full sync request)
-  lists every id of each team read whole and of each data set the turn read, the team
-  listed longest ago first while the pass lasts. Each team or data set listed whole is
+- **The full listing.** A full turn (`source_sync.full_due`, a full sync request, or any
+  turn after a change of the source's history fields until a full listing lists every
+  team and data set whole, `history_digest`) lists every id of each team read whole and
+  of each data set the turn read, the team listed longest ago first while the pass lasts.
+  Each team or data set listed whole is
   settled before the next is listed, and its listing time moves only then, so a listing
   the pass cuts settles what it reached and starts the next turn at the teams it did not.
   `source_sync.retire_absent` retires a copy only when its team's or data set's whole
@@ -6304,8 +6340,11 @@ projects only. The turn is `source_sync_linear_teams`.
   find: a tracker answers so for an issue moved into a team the key cannot open as for a
   deleted one, which loses nothing by it, and no restorable record is left of what may
   now be private. A data set's lookups read ids and states alone. A listed id with no
-  copy, or changed after its copy, is fetched again. A lookup by id reads its answer to
-  the last page before anything is decided from it.
+  copy, changed after its copy, or an issue whose copy's revision carries another
+  history digest (that of the source's `issue_event_fields` once they differ from the
+  kind's default) is fetched again, so a changed list of history fields writes each
+  stored issue again. A lookup by id reads its answer to the last page before anything
+  is decided from it.
 - **Trashed and archived issues.** An issue a stream or a fetch by id shows in the trash
   is retired at once, restorably, its removal record's mechanism `lookup` (the full
   listing's lookup records `listing`, as above), and written again at the same address
@@ -6340,9 +6379,11 @@ projects only. The turn is `source_sync_linear_teams`.
   turn judges the copy. Its revision is the one a turn would stamp the copy with
   (`kinds.linear.issue_revision`): the copy's own, until the issue's own change is later
   than it or a comment's change is later than the copy's `source_commented_at`, as the
-  comment stream would move it. A turn reads a comment's time only off its comment stream,
-  so a copy a team's first turn stamped with the issue's own change, under a comment
-  changed later, reads unchanged; a comment posted since reads changed and asks the
+  comment stream would move it, followed by the digest of the source's history fields
+  once they differ from the kind's default, so a copy written under another list reads
+  changed. A turn reads a comment's time only off its comment stream, so a copy a team's
+  first turn stamped with the issue's own change, under a comment changed later, reads
+  unchanged; a comment posted since reads changed and asks the
   source's sync. A copy without `source_commented_at`, written before the turn recorded
   it or by a build that does not, compares the issue's own change alone, until its next
   write records it. A deleted comment shows only to the comment reconcile. An issue in

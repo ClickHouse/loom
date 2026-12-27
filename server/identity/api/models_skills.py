@@ -302,7 +302,7 @@ class SkillGetInput(ReplyResume, PerItemInput, AudienceInput):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
     # Fill `history` with every act recorded on a namespace's skill; default false.
     history: bool = False
-    # Include the approvals of this revision in a writer's history read.
+    # A writer can request the approvals of this revision without requesting its history.
     include_reviews: bool = False
     # A record time: read the revision of a namespace's skill that was published at
     # that time. Its text is under `content` only while it is still the published
@@ -506,7 +506,7 @@ class SkillGetOutput(AudienceEcho):
     # its note; empty for a caller who may not write to the namespace. With
     # `known_as_of`, the acts recorded by that time.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
-    # With history and include_reviews, the approvals of this revision alone.
+    # With include_reviews, the approvals of this revision alone for a writer.
     approvals: list[SkillApproval] = Field(default_factory=list)
     # Whether this caller can approve another person's draft.
     can_approve: bool = False

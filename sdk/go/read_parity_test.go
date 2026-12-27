@@ -110,7 +110,7 @@ var parityCalls = map[string]parityCall{
 		return c.Knowledge.Catalog(ctx, WithInput(in))
 	}),
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
-		return c.Knowledge.CitationsCheck(ctx, in)
+		return c.Knowledge.CitationsCheck(ctx, WithInput(in))
 	}),
 	"knowledge.composite.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeCompositeListInput) (*KnowledgeCompositeListOutput, error) {
 		return c.Knowledge.CompositeList(ctx, WithInput(in))
@@ -147,6 +147,12 @@ var parityCalls = map[string]parityCall{
 	}),
 	"live.source.list": typedCall(func(ctx context.Context, c *Client, in LiveSourceListInput) (*LiveSourceListOutput, error) {
 		return c.Live.SourceList(ctx, WithInput(in))
+	}),
+	"memory.chain": typedCall(func(ctx context.Context, c *Client, in MemoryChainInput) (*MemoryChainOutput, error) {
+		return c.Memory.Chain(ctx, in.MemoryKey, WithInput(in))
+	}),
+	"memory.history": typedCall(func(ctx context.Context, c *Client, in MemoryHistoryInput) (*MemoryHistoryOutput, error) {
+		return c.Memory.History(ctx, in.MemoryKey, WithInput(in))
 	}),
 	"memory.search": typedCall(func(ctx context.Context, c *Client, in MemorySearchInput) (*MemorySearchOutput, error) {
 		return c.Memory.Search(ctx, in.Query, WithInput(in))

@@ -363,16 +363,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
         ),
-        "knowledge.suites.decision_label": (
-            f"{NOT_YET_IN_DASHBOARD}: Regression suites → Decision labelling; `loom suites "
-            "decisions label` claims, labels and adjudicates sampled items meanwhile"
-        ),
-        "knowledge.suites.decision_sample": (
-            f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom suites "
-            "decisions sample` draws, reads and closes a sample meanwhile, and `loom suites "
-            "decisions report` reports on it"
-        ),
     },
+    {"code.repo.update": f"{NOT_YET_IN_DASHBOARD}: the Repositories page's settings"},
     {"live.query": AGENT_READ},
     # ---- a bot reading as a person
     {

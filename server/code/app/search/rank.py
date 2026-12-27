@@ -7,9 +7,10 @@ import logging
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
-from server.code.app.search.connectivity import rank_connected
+from server.code.app.search.connectivity import directed_request, rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
+from server.code.app.search.navigation import source_picks
 from server.code.app.search.preview import preview_source_path
 from server.code.app.search.priors import (
     _apply_fusion_signals,
@@ -111,11 +112,14 @@ async def _rank_units(
     sort_by: str,
     kind_prior: str | None,
     connectivity: str,
+    allow_directed: bool,
+    exclude_unit_ids: list[str] | None,
     path_prefix: str,
     risk_prefetch: Any,
     rerank_endpoint: str,
     user_recent_dirs: list[str] | None,
     preview: bool,
+    allow_source_pick: bool,
 ) -> list[CodeUnit]:
     """Turn the fused rows into units and apply the relevance priors in
     order: provenance, fan-in, fusion signals, kind prior, outcome boost, the personal
@@ -124,8 +128,7 @@ async def _rank_units(
     the outcome boost. The priors read `query`, the text the legs searched with; a
     reranker reads `rerank_query`, the query as sent, pasted code included. Their
     explanation parts land on `st`."""
-    work, constrained, shape = st.work, st.constrained, st.shape
-    history_units = st.history_units
+    work, constrained, shape, history_units = st.work, st.constrained, st.shape, st.history_units
     prose = not constrained and shape != "symbol"
     ranked = _fused_units(st, fused)
     # the named definitions no other leg found: annotated with the pool, placed last
@@ -182,7 +185,22 @@ async def _rank_units(
         ranked, kind_explain = _apply_kind_prior(
             ranked, query, kind_table, reranked=bool(rerank_plan[0])
         )
-    if risk_prefetch is not None:  # The path reads run beside what follows
+    connected = connectivity != "off" and sort_by == "score" and not min_fan_in
+    request = (
+        directed_request(query, ranked + held)
+        if connected
+        and allow_directed
+        and prose
+        and not (
+            rerank_plan[0]
+            or history_units
+            or st.history_section
+            or st.result.abstain
+            or st.result.partial
+        )
+        else None
+    )
+    if risk_prefetch is not None and not request:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
         risk_prefetch.start(_diversify(head, top_k) + history_units)
@@ -223,12 +241,20 @@ async def _rank_units(
     # service (builtin:openai / builtin:cohere / builtin:local / operator endpoint).
     # Fail-open: any error keeps the fused order. Under a request budget it is skipped or
     # cut at what is left (rerank.py). The named definitions take their place with it.
-    ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st, org=org)
+    ranked = await _rerank_and_place(
+        rerank_plan,
+        rerank_query,
+        ranked,
+        held,
+        st,
+        org=org,
+        allow_source_pick=allow_source_pick and not constrained and not history_units,
+    )
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
-    if connectivity != "off" and sort_by == "score" and not min_fan_in:
-        return await rank_connected(
+    if connected:
+        ranked = await rank_connected(
             repo,
             org,
             ns,
@@ -238,7 +264,12 @@ async def _rank_units(
             query=query,
             method=connectivity,
             path_prefix=path_prefix,
+            request=request,
+            exclude_unit_ids=exclude_unit_ids,
         )
+        if risk_prefetch is not None and request:
+            # A route can bring several new paths. Read the final head in one batch.
+            risk_prefetch.start(_diversify(ranked, top_k))
     return ranked
 
 
@@ -250,6 +281,7 @@ async def _rerank_and_place(
     st: _SearchState,
     *,
     org: str,
+    allow_source_pick: bool,
 ) -> list[CodeUnit]:
     """The rerank stage and the named definitions' place. The definitions go in after
     every stage that orders the ranking: the priors and the tie-break decide on a score
@@ -260,6 +292,21 @@ async def _rerank_and_place(
     pick = plan[0] == BUILTIN_PICK
     if pick:
         ranked = _place_definitions(ranked, held, st.definition_rows)
+        result = st.result
+        if (
+            allow_source_pick
+            and not result.abstain
+            and not result.partial
+            and result.retrieval_risk == "low"
+            and not st.definition_rows
+            and (picks := source_picks(query, ranked))
+        ):
+            st.reranked = frozenset(u.unit_id for u in picks)
+            st.work["source_picks"] = len(picks)
+            prior = result.score_explanation_extra
+            extra = f"source_picks={len(picks)}"
+            result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
+            return picks + [u for u in ranked if u.unit_id not in st.reranked]
     ranked, st.reranked = await _rerank_stage(plan, query, ranked, st.work, st.result, org=org)
     st.picker = plan[3]
     return ranked if pick else _place_definitions(ranked, held, st.definition_rows)

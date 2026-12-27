@@ -533,6 +533,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
     "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
+    "server/core/secrets_at_rest.py::_mac_key": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
     "server/core/vectors/index/class_store.py::_statements": (
         "none: a vector class the code declares"
@@ -561,8 +562,14 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
     "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
+    "server/identity/domain/ontology_starters.py::document": (
+        "none: a starter vocabulary this build ships"
+    ),
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
+    ),
+    "server/identity/domain/vocabulary_fold.py::stored_key": (
+        "none: a term spelling an admin's ontology register names"
     ),
     "server/knowledge/app/composite_run.py::_input_schema": "none: a model class",
     "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",

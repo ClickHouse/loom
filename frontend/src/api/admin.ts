@@ -370,6 +370,11 @@ export interface NamespaceInfo {
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
   label_settings?: LabelSettings | null;
+  /** A collection's limits on the per-item content agents, bots, tokens and the CLI are
+   *  served from it, "" for the deployment's default; absent from a server that does not
+   *  serve them. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
   created_at: string;
   updated_at: string;
   /** What the answer could not read; absent from a complete answer. */
@@ -443,6 +448,10 @@ export interface AttributionPreview {
 
 /** Whether reads may count or group by a namespace's person facets. */
 export type PersonGrouping = "allow" | "deny";
+
+/** A collection's limit on the per-item content a clamped read serves: any caller, people's
+ *  own calls only, or none; "" leaves it to the deployment's default. */
+export type PerItemLimit = "" | "any" | "people" | "off";
 
 /** The settings a namespace (`namespace.register`) and a collection
  *  (`collection.settings_set`) both take, each sent only when set, and the dry run and
@@ -949,6 +958,10 @@ export interface AdminBotRow {
   flags?: BotFlags;
   label?: string;
   audience_groups?: string[];
+  /** A client on a person's device that holds no key, named by `client_id_url`. */
+  public_client?: boolean;
+  /** The public client's metadata document URL: shown as text, never requested. */
+  client_id_url?: string;
   reads_as?: BotMapping[];
   /** False when more sources map its labels than the answer lists. */
   reads_as_complete?: boolean;
@@ -1256,8 +1269,11 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
-  /** Held derived documents still waiting for their hold's release, where you administer. */
+  /** Held derived documents still waiting for their hold's release, where you administer:
+   *  the first 500 by namespace and address. */
   held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** Every one of them, listed or not. */
+  held_derived_total?: number | null;
   /** The same words on every person receipt. */
   held_sentence?: string | null;
   derived_line?: string | null;
@@ -1906,6 +1922,50 @@ export interface MemoryHistoryEntry {
   amend?: boolean;
 }
 
+/** One document that said a decision version (`LineageOut`). Its title, address and link
+ *  are '' when the caller cannot read the document's namespace. */
+export interface DecisionVersionSource {
+  origin: string;
+  source_title: string;
+  /** Who said it, as the document labels the speaker; '' when unknown or removed. */
+  speaker: string;
+  said_at: string | null;
+  link: string;
+  /** Milliseconds into the recording; null when the quote has no turn in one. */
+  offset_ms: number | null;
+  address: string;
+  stance: string;
+}
+
+/** One version of a decision, as its sources said it (`DecisionVersionOut`). */
+export interface DecisionVersion {
+  version_id: string;
+  said_at: string | null;
+  current: boolean;
+  superseded: boolean;
+  /** The outcome and its reason; '' where the text is not returned. */
+  statement: string;
+  /** The writer of its first memory version; '' for a version found after a later one. */
+  changed_by: string;
+  /** The documents that said it, by said time. */
+  lineage: DecisionVersionSource[];
+  /** The `rows` versions that hold its text, as `version_text`; [] for a version found
+   *  after a later one. */
+  memory_versions: string[];
+  /** A person stood behind it and its only source was removed. */
+  source_gone: boolean;
+}
+
+/** A page of memory.history. A decision's first page with no period also lists its
+ *  versions by said time (`decision_versions`), absent otherwise and from a server a release
+ *  behind. */
+export interface MemoryHistoryPage {
+  rows: MemoryHistoryEntry[];
+  next_cursor?: string | null;
+  decision_versions?: DecisionVersion[];
+  degraded?: string[];
+}
+
 /** Version-by-version timeline for a single memory key, newest first. `since` and `until`
  *  are record times that keep the versions recorded after the one and by the other, and
  *  `cursor` is the `next_cursor` of the page before, sent with the same period. A server
@@ -1917,9 +1977,9 @@ export async function memoryHistory(
   limit: number = 10,
   period: { since?: string; until?: string; cursor?: string } = {},
   opts: RequestOpts = {},
-): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
+): Promise<MemoryHistoryPage> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
-  const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
+  const out = await post<MemoryHistoryPage & { ignored_args?: string[] }>(
     "/v1/memory.history",
     { ...id, memory_key: memoryKey, limit, ...sent },
     opts.signal,
