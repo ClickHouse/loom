@@ -1,0 +1,247 @@
+"""A generic default connects two declarations only through a checked import."""
+
+from typing import Any
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+
+_SHA = "a" * 40
+_FIRST, _SECOND = "lib/process.ts", "lib/events.ts"
+_GATE = """import type { Event, Packet } from './events'
+
+export interface Relay<E extends Event = Packet> {
+  <R extends E>(message: R): R
+}
+"""
+_PACKET = """export type Event = { code: string }
+
+export interface Packet extends Event {
+  [key: string]: number
+}
+"""
+_QUERY = (
+    "How does the Relay signature keep the exact message type? "
+    "Trace its default type argument to the declaration that allows extra fields of type number."
+)
+
+
+def _file(path: str, text: str, *rows: tuple[str, str, int, int]) -> dict[str, Any]:
+    return {
+        "path": path,
+        "loc": text.count("\n") + 1,
+        "indexed_commit": _SHA,
+        "size_bytes": len(text.encode()),
+        "declarations": [
+            {
+                "name": name,
+                "qualified_name": path[:-3].replace("/", ".") + "::" + name,
+                "kind": kind,
+                "tier": "treesitter",
+                "start_line": start,
+                "end_line": end,
+            }
+            for name, kind, start, end in rows
+        ],
+    }
+
+
+def _listing(files: list[dict[str, Any]]) -> FileCatalog:
+    catalog = from_files(
+        "org",
+        "code-demo",
+        {
+            "files": files,
+            "total": len(files),
+            "truncated": False,
+            "as_of": {"status": "fresh", "commit": _SHA},
+        },
+        extension=".ts",
+    )
+    assert catalog is not None
+    return catalog
+
+
+def _rows(first: str = _GATE, second: str = _PACKET) -> list[dict[str, Any]]:
+    return [
+        _file(_FIRST, first, ("Relay", "interface", 3, 5)),
+        _file(_SECOND, second, ("Event", "type", 1, 1), ("Packet", "interface", 3, 5)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        "In TypeScript, why does the Relay signature return the same input type? "
+        "Follow its default type argument to the definition.",
+        "Trace Relay's default type argument to its declaration.",
+        "Where are the Relay interface and its default type argument declared?",
+    ],
+)
+def test_follow_the_default_from_the_call_signature_to_its_export(query: str) -> None:
+    texts = {_FIRST: _GATE, _SECOND: _PACKET}
+    catalog = _listing(_rows())
+    assert not catalog.shortlist(query, expected_commit=_SHA)
+    assert catalog.source_paths_for(query, expected_commit=_SHA) == tuple(texts)
+    calls = []
+
+    def read(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        calls.append((commit, paths))
+        return texts
+
+    local = catalog.defer_sources(read, expected_commit=_SHA)
+    assert local is not None
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    assert not calls
+    for _ in range(2):
+        assert local.shortlist(query, expected_commit=_SHA) == (_FIRST, _SECOND)
+    assert calls == [(_SHA, tuple(texts))]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("message", "response"),
+        _QUERY.replace("number", "unknown"),
+        _QUERY.replace("extra fields", "required properties"),
+        _QUERY.replace("Relay", "relay"),
+        _QUERY.replace("Relay", "Router"),
+        _QUERY.replace("Relay", "Relay and Router"),
+        _QUERY.replace("type argument", "constraint"),
+        _QUERY.replace("type argument", "type parameter"),
+        _QUERY.replace("type argument", "return type"),
+        _QUERY.replace("its default", "its second default"),
+        _QUERY.replace("its default type argument", "its default type argument Packet"),
+        _QUERY.replace("its default", "its custom"),
+        _QUERY.replace("the declaration", "the test"),
+        _QUERY + " Then show the initializer.",
+        "Where is the default type argument for Relay declared?",
+    ],
+)
+def test_the_entire_request_must_describe_the_same_pair(query: str) -> None:
+    texts = {_FIRST: _GATE, _SECOND: _PACKET}
+    source = _listing(_rows()).with_sources(texts, expected_commit=_SHA)
+    assert source is not None
+    assert not source.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("./events", "./backup"),
+        ("./events", "./events/index"),
+        ("./events", "../events"),
+        ("./events", "events"),
+        ("./events", "./Events"),
+        ("Event, Packet", "Event"),
+        ("Event, Packet", "Event, Body as Packet"),
+        ("import type", "// import type"),
+        ("import type", "/* import type"),
+        ("export interface Relay", "interface Relay"),
+        ("= Packet", "= Event"),
+        ("= Packet", "= Packet | null"),
+        ("extends Event =", "extends Other ="),
+        ("extends Event =", "extends Packet ="),
+        ("E extends", "E, F extends"),
+        ("R extends E", "R extends Event"),
+        ("message: R", "message: Event"),
+        ("): R", "): E"),
+        ("export interface Packet", "interface Packet"),
+        ("Packet extends Event", "Packet extends Other"),
+        ("export type Event", "type Event"),
+        ("[key: string]", "[key: number]"),
+        ("[key: string]: number", "// [key: string]: number"),
+    ],
+)
+def test_a_constraint_or_text_match_does_not_establish_the_default(old: str, new: str) -> None:
+    a, b = _GATE.replace(old, new), _PACKET.replace(old, new)
+    assert a != _GATE or b != _PACKET
+    catalog = _listing(_rows(a, b))
+    source = catalog.with_sources({_FIRST: a, _SECOND: b}, expected_commit=_SHA)
+    assert source is not None
+    assert not source.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("name", ["Event", "Packet", "Relay"])
+def test_duplicate_declaration_withholds_the_pair(name: str) -> None:
+    path = "lib/alternate.ts"
+    text = f"export interface {name} {{}}"
+    rows = [*_rows(), _file(path, text, (name, "interface", 1, 1))]
+    source = _listing(rows).with_sources(
+        {_FIRST: _GATE, _SECOND: _PACKET, path: text}, expected_commit=_SHA
+    )
+    assert source is not None
+    assert not source.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        {"start_line": 2},
+        {"end_line": 6},
+        {"qualified_name": "lib.nested::Relay"},
+        {"tier": "scip"},
+        {"kind": "type"},
+    ],
+)
+def test_the_parser_must_place_both_exported_interfaces(
+    index: int, mismatch: dict[str, Any]
+) -> None:
+    rows = _rows()
+    rows[index]["declarations"][-1].update(mismatch)
+    catalog = _listing(rows)
+    if not ("start_line" in mismatch or "end_line" in mismatch):
+        assert not catalog.source_paths_for(_QUERY, expected_commit=_SHA)
+    local = catalog.with_sources({_FIRST: _GATE, _SECOND: _PACKET}, expected_commit=_SHA)
+    assert local is not None
+    assert not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("/*/", "/**/"),
+        ("namespace Nested {", "}"),
+        ("const text = \x60", "\x60;"),
+        ("import type { Packet } from './elsewhere'", ""),
+    ],
+)
+def test_only_a_real_unambiguous_module_import_binds_the_default(start: str, end: str) -> None:
+    first = start + "\n" + _GATE.replace("\n\n", f"\n{end}\n")
+    rows = _rows(first)
+    rows[0]["declarations"][0].update(start_line=4, end_line=6)
+    local = _listing(rows).with_sources({_FIRST: first, _SECOND: _PACKET}, expected_commit=_SHA)
+    assert local is not None
+    assert not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_the_default_can_be_a_different_import_than_the_other_properties() -> None:
+    origin = """import type { Message } from './events'
+import { Receipt } from './audit'
+export interface Mailbox<Content = Receipt> {
+  input: Message
+  output: Content
+}
+"""
+    audit = "lib/audit.ts"
+    texts = {
+        _FIRST: origin,
+        _SECOND: "export interface Message {}",
+        audit: "export interface Receipt {}",
+    }
+    rows = [
+        _file(_FIRST, origin, ("Mailbox", "interface", 3, 6)),
+        _file(_SECOND, texts[_SECOND], ("Message", "interface", 1, 1)),
+        _file(audit, texts[audit], ("Receipt", "interface", 1, 1)),
+    ]
+    local = _listing(rows).with_sources(texts, expected_commit=_SHA)
+    assert local is not None
+    assert local.shortlist(
+        "Trace Mailbox's default type argument to its definition.", expected_commit=_SHA
+    ) == (_FIRST, audit)
+    assert not local.shortlist(
+        "How does the Mailbox signature preserve the same input type? "
+        "Trace its default type argument to the declaration.",
+        expected_commit=_SHA,
+    )

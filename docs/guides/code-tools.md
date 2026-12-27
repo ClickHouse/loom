@@ -285,8 +285,11 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. When a pair of files needs a live
-preview, the client waits for the preview before it reads the checkout.
+The catalog checks declarations first. In TypeScript, local `shortlist`
+can follow an exported interface's default type argument through a
+named import and suggest both the interface file and the sibling file
+that declares the type. For pairs inferred from search, the client
+waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
@@ -306,7 +309,7 @@ question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
-source index can suggest one file for a question of up to 256 ASCII
+source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.

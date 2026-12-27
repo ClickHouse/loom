@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_branches import copy_setting, returned_copies
+from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -346,6 +347,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
+        return True
     return _can_use_single(query, paths, catalog) or delegated_error(catalog, query) is not None
 
 
@@ -502,6 +505,7 @@ def source_catalog(
     verified: dict[str, str] = {}
     python_only = all(p.endswith(".py") for p in paths)
     pending = _guard_candidates(catalog)
+    interfaces: dict[str, Interface] = {}
     errors: dict[str, tuple[str, frozenset[bytes]]] = {}
     sites: dict[str, list[OrderSite]] = defaultdict(list)
     for site in catalog._orders:
@@ -513,6 +517,7 @@ def source_catalog(
         doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
         if doc is None:
             return None
+        interfaces.update(read_interfaces(catalog, module.path, source, names[module.path]))
         if module.path in sites:
             for site, operands in order_operands(source, sites[module.path]):
                 orders[site] = frozenset(_terms(operands))
@@ -535,17 +540,18 @@ def source_catalog(
     unique = frozenset(w for w, n in frequency.items() if n == 1)
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     return SourceCatalog(
-        catalog,
-        tuple(documents),
-        MappingProxyType(weights),
-        unique,
-        max(1, total / count),
-        owners,
-        MappingProxyType(errors),
-        MappingProxyType(orders),
-        MappingProxyType(returned_copies(verified if python_only else {}, names)),
-        MappingProxyType(error_operations(catalog, scripts, _digest)),
-        _limit_terms(catalog, verified),
+        catalog=catalog,
+        _documents=tuple(documents),
+        _weights=MappingProxyType(weights),
+        _unique=unique,
+        _average=max(1, total / count),
+        _owners=owners,
+        _errors=MappingProxyType(errors),
+        _interfaces=MappingProxyType(interfaces),
+        _orders=MappingProxyType(orders),
+        _copies=MappingProxyType(returned_copies(verified if python_only else {}, names)),
+        _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
+        _limits=_limit_terms(catalog, verified),
     )
 
 
@@ -694,7 +700,7 @@ class DeferredSources:
         pending.set_result(result)
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Read locally for a single file. A pair must first pass the live checks."""
+        """Read for a local match. A pair inferred from search needs a live preview."""
         if self._local is not None:
             return self._local.shortlist(query, expected_commit=expected_commit)
         if type(query) is not str or expected_commit != self._catalog.commit:
@@ -734,6 +740,7 @@ class SourceCatalog:
     _owners: Mapping[tuple[bytes, ...], frozenset[str]] = field(repr=False)
 
     _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
+    _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
 
     _copies: Mapping[bytes, str] = field(repr=False)
@@ -1012,13 +1019,15 @@ class SourceCatalog:
         return paths
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Check the original catalog, then a witnessed delegation or one source path."""
+        """Use the original catalog first, then check the local source evidence."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
+        if self._interfaces and (default := default_request(query, self.catalog)):
+            return _locations(query, default_paths(default, self._interfaces))
         if self._limits and (limit := _limit_request(self.catalog, query)):
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
