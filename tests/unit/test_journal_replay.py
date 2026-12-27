@@ -1888,6 +1888,9 @@ def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_r
     assert run.exit_code(0) == 3
     # An open one alone: no replay is owed, so a run publishes the documents it holds.
     assert run.held == {("acme", "e-1"): ("user_id", None)} and not run.replay_owed
+    # Nor is one owed for a completed session erasure held back beside it.
+    session = {"id": "s-1", "org": "acme", "scope_type": "session", "completed_at": at}
+    assert run.hold_back([session]) == [] and not run.replay_owed
 
 
 def test_a_ledger_erasure_held_back_lists_its_journal_record_held_back_too(

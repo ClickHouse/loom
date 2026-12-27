@@ -2691,12 +2691,17 @@ ends the run before any other write.
 leaves to the recovery worker: after a ClickHouse restore those are the erasures with no
 terminal state, or abandoned since the point, that were requested in the last 88 days, the
 last five for a session erasure (a day inside the days the recovery worker resumes), and an
-older one of either kind is printed for a new request, its ledger row left as it is. The
-row of an open one of an org whose legal hold the journal's replay did not make again,
-which the reconcile holds back and lists `re-issue`, is marked abandoned by that run, a
-session erasure's apart, so the fences that leave abandoned sagas out no longer read it; a
-run after the hold is placed again lists it as abandoned since the point, and its requeue
-clears the mark ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
+older one of either kind is printed for a new request, its ledger row left as it is and,
+unless the run also holds it back for a legal hold, its restored ClickHouse row too. The
+reconcile writes nothing to Postgres for an erasure of an org whose legal hold the
+journal's replay did not make again, which it holds back and lists `re-issue`: it writes
+the restored ClickHouse row, a session erasure's apart, as waiting for a reconcile where
+that row would still run. While the erasure waits, the policy read of a memory write
+refuses the intake it may reach, of its org for a user erasure and of its namespace for a
+namespace erasure: that read lists the open ledger row, or under the ClickHouse authority
+the waiting row. The refusal ends when the erasure completes, once the run after the hold
+is placed again has replayed or requeued it
+([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read

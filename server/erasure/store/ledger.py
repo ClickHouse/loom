@@ -620,27 +620,31 @@ async def stamp_storage_clear(
     )
 
 
-async def leave_to_reconcile(ids: Sequence[str], *, ch: _CHClient | None = None) -> None:
-    """Write the row of each saga of `ids` that would still run (`WILL_RUN`) as waiting
-    for `loom reconcile`: `failed` with REPLAY_PENDING_REASON, which no read that resumes
-    or requeues returns. Every other column is the stored one: `trusted_row` trusts a row
-    by its checkpoint time and its actor, and a later replay skips the steps it names. The
-    row's version goes up by one, so the checkpoint a later replay or requeue writes,
-    which a later clock stamps, wins. A session saga's row is left as it is: its steps
-    delete no document and read no hold, and a delete of its session returns a saga that
-    waits. A decision statement, read with sequential consistency: it decides whether an
-    erasure runs, over a row written on any replica."""
+async def leave_to_reconcile(
+    sagas: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> None:
+    """Write the row of each saga of `sagas`, an org and an id, that would still run
+    (`WILL_RUN`) as waiting for `loom reconcile`: `failed` with REPLAY_PENDING_REASON,
+    which no read that resumes or requeues returns. The row of an id is written only
+    under the org handed with it. Every other column is the stored one: `trusted_row`
+    trusts a row by its checkpoint time and its actor, and a later replay skips the steps
+    it names. The row's version goes up by one, so the checkpoint a later replay or
+    requeue writes, which a later clock stamps, wins. A session saga's row is left as it
+    is: its steps delete no document and read no hold, and a delete of its session
+    returns a saga that waits. A decision statement, read with sequential consistency: it
+    decides whether an erasure runs, over a row written on any replica."""
     ch = ch or _default_client()
-    for part in chunks(list(ids)):
+    for part in chunks(list(sagas)):
         with sequential_reads(), decision_reads():
             await ch.execute(
                 "INSERT INTO loom.erasure_requests "
                 "SELECT * REPLACE ('failed' AS status, {pending:String} AS failure_reason, "
                 "version + 1 AS version) FROM ("
-                "SELECT * FROM loom.erasure_requests FINAL WHERE id IN {ids:Array(UUID)} "
+                "SELECT * FROM loom.erasure_requests FINAL "
+                "WHERE (org, id) IN {pairs:Array(Tuple(String, UUID))} "
                 "AND scope_type != 'session' AND " + LIVE_LEDGER + " AND " + WILL_RUN + ")",
                 params={
-                    "ids": part,
+                    "pairs": part,
                     "abandoned": ABANDONED_REASON_PREFIX,
                     "pending": REPLAY_PENDING_REASON,
                 },

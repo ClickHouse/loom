@@ -55,9 +55,10 @@ steps keep only the documents the holds they read name: every erasure of the hol
 that completed after the hold, by its receipt or the erasure ledger's entry, or that holds
 no completion time, one with no receipt or one the reconcile counts as still open, is
 listed for the operator instead of run or requeued (`held`). An applied run writes the
-restored ledger row of each, a session erasure's apart, as waiting for a reconcile
-(`server/cli/restore.py`, `_leave_held_back`), and the run after the hold is placed again
-runs it. A hold covers documents alone, so a redaction or a clear runs.
+restored ledger row of each that would still run, a session erasure's apart, as waiting
+for a reconcile (`server/cli/restore.py`, `_leave_held_back`), and the run after the hold
+is placed again replays each completed one and leaves each open one to the recovery
+worker. A hold covers documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
@@ -610,10 +611,11 @@ class JournalRun:
 
     @property
     def replay_owed(self) -> bool:
-        """Whether the run held back an erasure that completed: a later run replays it, and
-        its record of held documents reads which addresses ClickHouse lists, so no knowledge
-        document held for publication is published before it."""
-        return any(at is not None for _, at in self.held.values())
+        """Whether the run held back an erasure that completed, a session erasure apart: a
+        later run replays it, and its record of held documents reads which addresses
+        ClickHouse lists, so no knowledge document held for publication is published
+        before it. The replay of a session erasure records no held document."""
+        return any(at is not None and scope != "session" for scope, at in self.held.values())
 
     @property
     def census_due(self) -> bool:

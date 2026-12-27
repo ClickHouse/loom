@@ -1299,11 +1299,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   restore undid reopened; after a ClickHouse restore, one whose restored row shows it
   completed or abandoned has its Postgres ledger row marked so instead. One of an org
   with a legal hold the journal's replay did not make again is held back instead: the
-  run prints it as held back and lists it `re-issue` and, unless it is a session
-  erasure, writes its restored row, where that row would still run, as `failed` with
-  "replay after a restore pending", and marks its Postgres ledger row abandoned, until
-  a run after the hold is placed again leaves the erasure to the recovery worker and
-  the row reads open again
+  run prints it as held back and lists it `re-issue`, leaves its Postgres ledger row as
+  it is and, unless it is a session erasure, writes its restored row, where that row
+  would still run, as `failed` with "replay after a restore pending", until a run after
+  the hold is placed again leaves the erasure to the recovery worker
   ([replaying the governance journal](#replaying-the-governance-journal)). After a
   ClickHouse restore the open ones are the erasures the Postgres ledger records with no
   terminal state, or as abandoned since the point, that were requested in the last 88
@@ -1351,11 +1350,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
   ([republication](#republication)), and publishes the held knowledge deliveries only
   when every erasure it ran again completed, every open one it left to the recovery
-  worker was requeued and it held back no completed one for a legal hold (after any
-  other run they stay held, so the replay of the next run reads the addresses the
-  restored ClickHouse lists, and records no document published since); then runs again
-  every redaction Postgres records after the point, which scrubs what ClickHouse
-  restored and the cached answers and precedents quoting it;
+  worker was requeued and it held back no completed one for a legal hold, a session
+  erasure apart (after any other run they stay held, so the replay of the next run
+  reads the addresses the restored ClickHouse lists, and records no document published
+  since); then runs again every redaction Postgres records after the point, which
+  scrubs what ClickHouse restored and the cached answers and precedents quoting it;
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
@@ -1589,9 +1588,9 @@ A replay that did not finish leaves its ClickHouse row `failed` with "replay aft
 restore pending"; run `loom reconcile` again until it exits 0 before starting the
 deployment, and before rolling back to a build that predates the reconcile, whose
 recovery worker would resume that row with a census. The row a run writes for an
-erasure held back for a legal hold reads the same, and the run that wrote it exits
-3: place the hold again and run `loom reconcile` again before starting the
-deployment, or before such a rollback.
+erasure held back for a legal hold reads the same, and the run that wrote it exits 3
+when nothing else failed: place the hold again and run `loom reconcile` again before
+starting the deployment, or before such a rollback.
 
 It refuses before writing anything when the point is later than now, when a worker reported
 a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default;
@@ -1986,19 +1985,22 @@ The run lists for the operator (`re-issue`):
   such an erasure that would still run, an applied run writes it as `failed` with "replay
   after a restore pending", every other column kept, a row neither the recovery worker nor
   `loom erasure-re-verify --resume` runs; a session erasure's row is left as it is, since
-  its steps delete no document. Under the Postgres authority the run also marks abandoned
-  the Postgres ledger row of each open one that is not a session's, so that row holds back
-  no memory write and no source add of its scope while the erasure waits. While one that
-  completed waits, the run publishes no knowledge document it held for publication, and
-  says so. Place the hold again, then run `loom reconcile` again: once the hold's record
-  reads `held`, the run runs each completed one again, publishes the held documents, and
-  leaves each open one to the recovery worker, its Postgres ledger row open again. The
-  record reads `held` when its namespace holds a hold of its number, so place a
-  namespace's holds again in the order the run lists them, before any other hold of that
+  its steps delete no document. The run writes nothing to Postgres for an erasure it holds
+  back. While the erasure waits, the memory intake it may reach is refused, of its org for
+  a user erasure and of its namespace for a namespace erasure: with no Postgres authority
+  the policy read of a memory write lists the waiting row as an unfinished erasure, and
+  under the Postgres authority the open Postgres ledger row. The refusal ends when the
+  erasure completes, once the run after the hold is placed again has replayed or requeued
+  it. While one that completed waits, the run publishes no knowledge document it held for
+  publication, and says so. Place the hold again, then run `loom reconcile` again before
+  the deployment starts: once the hold's record reads `held`, the run runs each completed
+  one again, publishes the held documents, and leaves each open one to the recovery
+  worker. The record reads `held` when its namespace holds a hold of its number, so place
+  a namespace's holds again in the order the run lists them, before any other hold of that
   namespace. An erasure a later run still lists is requested again (`erasure.request` with
   the same scope) once the deployment runs, and the row of the first request stays
-  `failed` until the ledger drops it. A hold covers documents alone, so a redaction or a
-  clear runs;
+  `failed`, and keeps that refusal, until the ledger drops it. A hold covers documents
+  alone, so a redaction or a clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

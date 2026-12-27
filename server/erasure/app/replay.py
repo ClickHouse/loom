@@ -72,13 +72,14 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   Postgres ledger records with no terminal state, or as abandoned since the point, that
   were requested within the days the recovery worker resumes (`pg_ledger.still_open`);
   one of either kind requested before those days is named by the reconcile for a new
-  request (`left_to_the_operator`), and nothing is written for it. The ledger row of a
-  requeued erasure reads open: `requeue` clears an abandonment of it after the
-  checkpoint. The reconcile requeues no open erasure of an org whose legal hold its
-  journal replay did not make again: unless it is a session erasure, it writes the
-  restored row, where that row would still run, as `failed` with REPLAY_PENDING_REASON
-  (`ledger.leave_to_reconcile`) and marks the ledger row abandoned, and the run after
-  the hold is placed again requeues it from that row.
+  request (`left_to_the_operator`), and nothing is written for it unless the run also
+  holds it back for a legal hold. The ledger row of a requeued erasure reads open:
+  `requeue` clears an abandonment of it after the checkpoint. The reconcile requeues no
+  open erasure of an org whose legal hold its journal replay did not make again: unless
+  it is a session erasure, it writes the restored row, where that row would still run,
+  as `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`), and it writes
+  nothing to Postgres, where the ledger row stays open; the run after the hold is
+  placed again requeues the erasure.
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's

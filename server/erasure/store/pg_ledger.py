@@ -252,10 +252,7 @@ async def abandon(org: str, erasure_id: str, at: datetime) -> None:
     restored to before the abandonment leaves it to the recovery worker (`still_open`), or
     names it for a new request once it was requested before the days the worker resumes
     (`past_recovery`). Its list of the shared heads it removed is emptied, as a completion
-    empties it. A reconcile of a restored ClickHouse marks so the row of an open erasure it
-    holds back for a legal hold too, a session erasure's apart, at the run's time: the row
-    then holds back no intake, and a later run lists it as abandoned since the point and
-    requeues it."""
+    empties it."""
     await pg.execute(
         "UPDATE loom.erasure_ledger SET abandoned_at = $3, shared_erased = '{}' "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
