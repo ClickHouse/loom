@@ -370,6 +370,11 @@ export interface NamespaceInfo {
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
   label_settings?: LabelSettings | null;
+  /** A collection's limits on the per-item content agents, bots, tokens and the CLI are
+   *  served from it, "" for the deployment's default; absent from a server that does not
+   *  serve them. */
+  recall_per_item?: PerItemLimit | null;
+  bulk_per_item?: PerItemLimit | null;
   created_at: string;
   updated_at: string;
   /** What the answer could not read; absent from a complete answer. */
@@ -443,6 +448,10 @@ export interface AttributionPreview {
 
 /** Whether reads may count or group by a namespace's person facets. */
 export type PersonGrouping = "allow" | "deny";
+
+/** A collection's limit on the per-item content a clamped read serves: any caller, people's
+ *  own calls only, or none; "" leaves it to the deployment's default. */
+export type PerItemLimit = "" | "any" | "people" | "off";
 
 /** The settings a namespace (`namespace.register`) and a collection
  *  (`collection.settings_set`) both take, each sent only when set, and the dry run and

@@ -3327,9 +3327,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   `integer`) refuses the call `param_invalid` with `rewrite.param`, `rewrite.schema`
   (null for an undeclared name), `rewrite.value` and `rewrite.text`, and no part runs.
   On the command line `n:=5` sends the number 5 and `n=5` the text 5. A parameter left
-  out takes its default. A composite call takes `id`, `op` and `params` alone: another
-  call field, such as `fields` or `max_rows`, refuses it `param_invalid` naming the
-  field, and `estimate_only` refuses it `estimate_unsupported`.
+  out takes its default, except a default the card leaves out, which binds nothing. A
+  composite call takes `id`, `op` and `params` alone: another call field, such as
+  `fields` or `max_rows`, refuses it `param_invalid` naming the field, and
+  `estimate_only` refuses it `estimate_unsupported`.
 - **A name that does not run**, with no approved version, removed, or in a namespace the
   caller does not read, answers as an operation that does not exist.
 - **Waves and the deadline.** The parts run in their waves, the parts of a wave at once,
@@ -3351,11 +3352,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   other parts still run. A part bound to one that did not answer is
   `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
   skipped for that, is `skipped`/`input_empty`, which narrows the call and leaves its
-  coverage complete. An op
-  limit below what a binding fills, such as `knowledge_fetch_max_items`, refuses the part
-  `limit_exceeded` with `rewrite.setting`, `rewrite.limit` and `rewrite.sent`. A list a
-  binding fills past the most its field takes is cut to it and named in the part's
-  `applied`.
+  coverage complete. An op limit below what a binding fills, such as
+  `knowledge_fetch_max_items`, refuses the part `limit_exceeded` with `rewrite.setting`,
+  `rewrite.limit` and `rewrite.sent`. A list a binding fills past the most its field
+  takes is cut to it and named in the part's `applied`.
 - **The answer.** The call is `ok` when every part answered whole, `unavailable` when
   none answered, else `partial`. Its entry holds `composite` (`name`, the `digest` that
   ran and `receipt`, the hash of the composite, the digest, the bound parameters and each
@@ -3373,8 +3373,9 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
   longer with every result left out is refused `reply_budget_too_small`, with
   `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its share answer with no
-  `next`. Only a part whose result the entry keeps records its read receipts.
+  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
+  share answer with no `next`. Only a part whose result the entry keeps records its read
+  receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 

@@ -955,10 +955,12 @@ kept decisions a statement.
 A preview record without the `preview_person_keys` row was written by an earlier build,
 and the upstream ids' keys can no longer be computed: the confirmation refuses it
 `preview_stale`, before any rollout wait. A run whose scope has no `person_keys`, which an
-earlier build stored during the rollout, fails `preview_stale` ("This erasure was
-confirmed during an upgrade. Preview again and confirm.") before `speaker.decisions`
-reads anything, unless a replay after a restore started it: that erasure judged its
-decisions on the earlier build, and the replay takes the emails' keys alone.
+earlier build stored during the rollout, or for a saga that failed before the upgrade and
+that `loom erasure-re-verify --resume` runs again, fails `preview_stale` ("An earlier
+Loom build confirmed this erasure without the person keys its decisions step needs.
+Preview again and confirm.") before `speaker.decisions` reads anything, unless a replay
+after a restore started it: that erasure judged its decisions on the earlier build, and
+the replay takes the emails' keys alone.
 
 ## Derived rows
 

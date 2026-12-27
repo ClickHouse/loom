@@ -903,8 +903,11 @@ one it refuses. The 404 names no reason, but an unknown name's erasure is admitt
 does tell a hidden name from a missing one. Only the names sent are read, and a name
 refused for sure is refused whatever else could not be read. Otherwise a restricted
 namespace's direct grant that could not be read (`authz.grant_role_for` answers no grant
-and notes the failure) or an unread restricted set answers a retryable 403
-`AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does. An
+and notes the failure), an unread restricted set or a repository's check that could not
+be verified because a read it needed failed (a bot's inheriting creator, a directory read;
+`CachedGate.verdict_without_reach` answers None) answers a retryable 403
+`AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does, and
+counts as the server's failure. An
 unread repository registry answers a 503, which a namespace or session erasure outside
 the caller's claim already meets in its admin check, and so does a repository's cached
 grant map that could not be read (`grant_cache` raises once no copy within the stale

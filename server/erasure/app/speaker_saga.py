@@ -206,7 +206,10 @@ _RECORD_GONE = (
     "This preview can no longer be confirmed: it is more than 89 days old, Loom no longer "
     "holds it, or an earlier release made it. Preview again; your choices are kept."
 )
-_CONFIRMED_IN_UPGRADE = "This erasure was confirmed during an upgrade. Preview again and confirm."
+_CONFIRMED_ON_EARLIER_BUILD = (
+    "An earlier Loom build confirmed this erasure without the person keys its decisions "
+    "step needs. Preview again and confirm."
+)
 _NO_PREVIEW_ID = (
     "This request carries no preview_id: the client that built it is older than this "
     "server. Reload the dashboard, or upgrade the Loom CLI or SDK, then preview again."
@@ -338,7 +341,7 @@ class SpeakerRun:
     code_logins: tuple[str, ...] | None = None
     # The keys a decision's owner and decision maker are matched by, drawn once a run
     # (`person_keys`).
-    _person_keys: frozenset[str] | None = field(default=None, repr=False)
+    owner_keys: frozenset[str] | None = field(default=None, repr=False)
     # Each address's `aliases.held_by_loom_principal` answer, read once per run: the step
     # and the census share it. Kept in memory only, as the scope stores hashes.
     principals: dict[str, bool] = field(default_factory=dict)
@@ -411,18 +414,18 @@ class SpeakerRun:
         return self.code_logins
 
     async def person_keys(self) -> frozenset[str]:
-        """The keys a decision's owner and decision maker are matched by (`_person_keys`):
+        """The keys a decision's owner and decision maker are matched by (`owner_keys`):
         the entity person keys of the stored scope's emails (`scope_entity_keys`), and the
         person keys of the records the upstream ids name, as the preview recorded them
         (none in a scope a build before PERSON_DECISION_MIGRATION stored).
         EntityKeyUnavailable while the entity hash key cannot be loaded: the step fails,
         and the saga runs it again."""
-        if self._person_keys is None:
+        if self.owner_keys is None:
             from server.erasure.app.saga_steps import scope_entity_keys  # it imports this module
 
             emails = await scope_entity_keys(self.scope.emails) if self.scope.emails else ()
-            self._person_keys = frozenset((*emails, *(self.scope.person_keys or ())))
-        return self._person_keys
+            self.owner_keys = frozenset((*emails, *(self.scope.person_keys or ())))
+        return self.owner_keys
 
     async def selection(self, ns: str) -> Mapping[str, tuple[str, ...]]:
         """address -> the labels (name hashes) the erasure removes in each document of `ns`
@@ -1889,7 +1892,7 @@ async def step_decisions(run: SpeakerRun) -> int:
     `preview_stale` before it reads anything, unless `replay_steps` started it, whose
     erasure judged its decisions on that build."""
     if run.scope.person_keys is None and not run.restored:
-        raise PreconditionFailedError(_CONFIRMED_IN_UPGRADE, reason="preview_stale")
+        raise PreconditionFailedError(_CONFIRMED_ON_EARLIER_BUILD, reason="preview_stale")
     pkeys = await run.person_keys()
     if "decisions_started_at" not in run.detail:
         # On the clock that stamps an edge's `changed_at`, to its millisecond: an edge
