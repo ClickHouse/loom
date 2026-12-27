@@ -1280,6 +1280,17 @@ async def test_a_date_on_a_change_survives_a_followup(
         "on March 12th",
         "in March",
         "on 3/12",
+        "for March 12",
+        "for Monday",
+        "for the first week",
+        "for two weeks",
+        "for the next 30 minutes",
+        "for Q2",
+        "for next year",
+        "for tomorrow",
+        "for a second",
+        "for three hours in production",
+        "in production for March 12",
     ],
 )
 @pytest.mark.parametrize("peer", ["is 1ms", "changed from 4ms to 1ms", "was 4ms, now 1ms"])

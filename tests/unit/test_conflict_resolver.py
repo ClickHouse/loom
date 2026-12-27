@@ -2904,6 +2904,14 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay changed from 4ms on node 2 to 1ms on node 2 on March 12.",
         ),
         (
+            "The retry delay is 1ms. It was 2ms for March 12.",
+            "The retry delay changed from 4ms to 1ms for March 12.",
+        ),
+        (
+            "The retry delay is 1ms, previously 2ms for two weeks.",
+            "The retry delay was 4ms, now 1ms for two weeks.",
+        ),
+        (
             "The retry delay is 1ms, previously 2ms at 10 am.",
             "The retry delay changed from 4ms to 1ms at 10 am.",
         ),
@@ -3243,6 +3251,26 @@ async def test_a_date_on_a_repeated_site_qualifies_the_current_amount(
         f"The retry delay is {amount}ms {site} on {day}.",
         f"The retry delay changed from 2ms {site} to 1ms {site} on {day}.",
     )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("day", ["2025-03-12", "March 12 2025", "12 March 2025"])
+@pytest.mark.parametrize("service", ["billing", "shipping"])
+@pytest.mark.parametrize("site", ["", " in production"])
+async def test_a_date_on_a_service_does_not_change_its_name(
+    row_env: NS, reverse: bool, day: str, service: str, site: str
+) -> None:
+    target = f"for billing{site}"
+    change = f"The retry delay changed from 2ms {target} to 1ms {target} on March 12, 2025."
+    peer = f"The retry delay is 2ms for {service}{site} on {day}."
+    _pair_values(row_env, *((change, peer) if reverse else (peer, change)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    if service == "billing":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
 
 
 @pytest.mark.parametrize("other", ["in staging", "on node 2", "in production for billing"])

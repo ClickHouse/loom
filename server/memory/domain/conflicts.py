@@ -296,7 +296,15 @@ _MONTH = (
 _CALENDAR_DAY = (
     rf"(?:\d{{4}}-\d\d-\d\d|(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?:,?\s+\d{{4}})?)"
 )
+_HISTORY_PERIOD = re.compile(
+    rf"\b(?:{_MONTH}|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"today|yesterday|tomorrow|tonight|noon|midnight|now|q[1-4]|"
+    r"(?:morning|afternoon|evening|night|millisecond|second|minute|hour|day|"
+    r"weekend|week|month|quarter|year)s?)\b",
+    re.I,
+)
 _ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
+_SERVICE_DAY = re.compile(rf"\s+{_ON_DAY.pattern}", re.I)
 _CHANGE_PREFIX = (
     r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
     r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
@@ -804,10 +812,17 @@ def _qualified_history(text: str) -> bool:
         ):
             continue
         if service := _FOR_TARGET.fullmatch(context):
-            if not (site := _TRAILING_SITE.search(service["scope"])):
-                continue
-        elif not (site := _SITE_WITH_SERVICE.fullmatch(context)):
+            site = _TRAILING_SITE.search(service["scope"])
+            scope = service["scope"][: site.start()] if site else service["scope"]
+        elif site := _SITE_WITH_SERVICE.fullmatch(context):
+            scope = site["scope"]
+        else:
             return True
+        # In “was 2ms for two weeks”, only the earlier reading has a duration.
+        if scope and _HISTORY_PERIOD.search(scope):
+            return True
+        if not site:
+            continue
         place = site["site"]
         if _DEPLOYMENT.fullmatch(place) or _PLACE_NUMBER.fullmatch(place.strip()):
             continue
@@ -1675,6 +1690,10 @@ def _after_intro(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
     a, b = _after_intro(a, b, for_review=True)
+    # The day belongs to the claim. A different spelling of it cannot
+    # establish that the services differ.
+    if _FOR_WORD.search(a) or _FOR_WORD.search(b):
+        a, b = _SERVICE_DAY.sub("", a), _SERVICE_DAY.sub("", b)
     left, old = _split_target(a)
     right, new = _split_target(b)
     # A change from MB to Mb can need review on the same service.
