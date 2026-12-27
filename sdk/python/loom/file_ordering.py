@@ -84,7 +84,8 @@ _DETAIL = re.compile(
     r"(?:[Ww]hen )?[Ss]orting ([a-zA-Z0-9 ]+?)(?: values)?"
     rf"(?: (?:puts|places|orders|ranks) {_RELATION}(?: and {_RELATION})*)?[,.] "
     r"[Ww]here (?:is|are) (?:an? |the )?([a-z]+)(?: [a-z]+){0,2} (?:ordered|compared|ranked)"
-    r"(?: (?:before|after|above|below|with|against|as)(?: [a-z]+){1,6})?[?.]?"
+    r"(?: (?:before|after|above|below|against) (?:(?:an?|the) )?[a-z]+(?: ones?)?"
+    r"| with (?:the )?(?:original )?([a-z]+) (?:breaking ties|as (?:a |the )?tie ?breaker))?[?.]?"
 )
 _ALTERNATE = re.compile(
     r"\b(?:by|custom|reverse|descending|keys?|comparator|using|via|instead|alternate|alternative"
@@ -92,7 +93,9 @@ _ALTERNATE = re.compile(
 )
 
 
-def order_request(query: str, sites: tuple[OrderSite, ...]) -> tuple[OrderSite, str] | None:
+def order_request(
+    query: str, sites: tuple[OrderSite, ...]
+) -> tuple[OrderSite, tuple[str, ...]] | None:
     """Require the whole type name and a single comparison question."""
     match = _DEFAULT.fullmatch(query) or _DETAIL.fullmatch(query)
     if (
@@ -108,12 +111,26 @@ def order_request(query: str, sites: tuple[OrderSite, ...]) -> tuple[OrderSite, 
             matches.append(site)
     if len(matches) != 1:
         return None
-    return matches[0], match[2] if match.re is _DETAIL else ""
+    operands = tuple(word for word in match.groups()[1:] if word)
+    return matches[0], operands
 
 
 _USE = re.compile(r"use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});")
 _CMP = re.compile(r"fn cmp\(&self, \w+: &Self\) -> Ordering \{")
 _PARTIAL = re.compile(r"fn partial_cmp\(&self, (\w+): &Self\) -> Option<Ordering> \{")
+
+
+def _bounded_body(body: str) -> bool:
+    # The closing brace on the indexed end line must belong to this method.
+    # Strings, block comments and macros have already ruled out this lookup.
+    if re.search(r"'[{}]'", body):
+        return False
+    depth = 0
+    for brace in re.findall(r"[{}]", body):
+        depth += 1 if brace == "{" else -1
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def order_operands(source: str, sites: list[OrderSite]) -> Iterator[tuple[OrderSite, str]]:
@@ -160,4 +177,8 @@ def order_operands(source: str, sites: list[OrderSite]) -> Iterator[tuple[OrderS
             continue
         # A detail must occur on an operand in this method, not in comments or nearby code.
         body = "\n".join(lines[start : end - 1])
-        yield site, " ".join(re.findall(r"\.(\w+)", body))
+        if _bounded_body(body):
+            operands = re.findall(r"\.(\w+)", body)
+            if "len" in operands:
+                operands.append("length")
+            yield site, " ".join(operands)

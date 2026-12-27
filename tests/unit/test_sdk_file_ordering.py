@@ -228,3 +228,62 @@ def test_unsupported_order_or_missing_operand_yields_to_live_search(query: str) 
     local = catalog.with_sources(texts, expected_commit=_COMMIT)
     assert local is not None
     assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_an_overlong_span_cannot_take_an_operand_from_the_next_method() -> None:
+    source = (
+        _SOURCE
+        + """impl TaskRank {
+    fn archived(&self) -> bool {
+        self.archived
+    }
+}
+"""
+    )
+    rows, texts = _rows(source)
+    texts["src/lib.rs"] = _TYPE.replace("urgent: bool", "urgent: bool, archived: bool")
+    rows[0]["size_bytes"] = len(texts["src/lib.rs"].encode())
+    decls = rows[1]["declarations"]
+    decls.append(
+        dict(
+            decls[1],
+            name="archived",
+            qualified_name="crate::ranks::TaskRank::archived",
+            start_line=21,
+            end_line=23,
+        )
+    )
+    for end in (18, 23):
+        decls[1]["end_line"] = end
+        local = _listing(rows).with_sources(texts, expected_commit=_COMMIT)
+        assert local is not None
+        assert not local.shortlist(_REQUEST.replace("urgent", "archived"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "with a sorting hook",
+        "with an override",
+        "with a worker thread",
+        "with the timestamp breaking ties",
+        "after loading the entire table",
+    ],
+)
+def test_an_unverified_comparison_or_feature_does_not_identify_the_default(suffix: str) -> None:
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(_REQUEST.replace("before others", suffix), expected_commit=_COMMIT)
+
+
+def test_a_secondary_comparison_requires_its_own_operand() -> None:
+    source = _SOURCE.replace("_ => Ordering::Equal,", "_ => self.priority.cmp(&other.priority),")
+    rows, texts = _rows(source)
+    texts["src/lib.rs"] = _TYPE.replace("urgent: bool", "urgent: bool, priority: i32")
+    rows[0]["size_bytes"] = len(texts["src/lib.rs"].encode())
+    local = _listing(rows).with_sources(texts, expected_commit=_COMMIT)
+    assert local
+    query = _REQUEST.replace("before others", "with priority breaking ties")
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_PATH,)
+    assert not local.shortlist(query.replace("priority", "hours"), expected_commit=_COMMIT)

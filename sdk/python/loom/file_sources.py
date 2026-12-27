@@ -255,7 +255,7 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
-def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, str] | None:
+def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
     if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
         return request if _question(query) else None
     return None
@@ -891,9 +891,9 @@ class SourceCatalog:
             if paths := self._single(query, request):
                 return paths
         if order := _ordering(query, self.catalog):
-            site, operand = order
-            if site in self._orders and (
-                not operand or self._orders[site].intersection(_terms(operand))
+            site, operands = order
+            if site in self._orders and all(
+                self._orders[site].intersection(_terms(operand)) for operand in operands
             ):
                 return _locations(query, (site.path,))
         return ()
