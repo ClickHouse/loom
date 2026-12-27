@@ -1,7 +1,9 @@
 """In-process steps of the decision version tests: the fleet gates opened, a design
 document of one section whose outcome each test words, written with an item time, the
-key's decision records and memory row as ClickHouse holds them, and a model that finds
-chosen stored decisions no longer stated.
+key's decision records, memory row and lineage links as ClickHouse holds them, a
+document resting on the decision and the state a decision-link pass gives its link, and
+a model that finds chosen stored decisions no longer stated and gives each decision it
+reads from a conversation the fields a test chose.
 
 The fake model mines one decision from the section, named by its heading path
 (`Storage > Retries`), and the placement call reads a recorded decision `same` when its
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import OrderedDict
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -30,6 +33,7 @@ FIVE = "Writes retry five times with backoff."
 SEVEN = "Writes retry seven times with backoff."
 # A document holding only this section no longer states the retries decision.
 BACKUPS = "# Storage\n\n## Backups\n\nBackups run every hour. A daily backup would lose a day of writes.\n"
+RESTING = "kb/uploads.md"  # a document resting on the retries decision
 
 
 def doc(outcome: str) -> str:
@@ -46,8 +50,9 @@ def key() -> str:
 
 def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every live server keeps the lineage and people fields and one record per mined
-    decision: the extractor writes them and places each candidate among the decisions it
-    holds."""
+    decision, and sends its lineage links: the extractor writes them, places each
+    candidate among the decisions it holds and, once the link writers run, sends its
+    link sets."""
     from server.memory.app import decision_gates
 
     async def ready() -> bool:
@@ -56,6 +61,7 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(decision_gates, "lineage_ready", ready)
     monkeypatch.setattr(decision_gates, "people_ready", ready)
     monkeypatch.setattr(decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(decision_gates, "links_ready", ready)
 
 
 async def add(
@@ -192,13 +198,96 @@ async def as_of(
     return row
 
 
+async def links_of(org: str, namespace: str, key: str) -> dict[str, list[tuple[str, str]]]:
+    """relation -> (from, to) of each live lineage link the decision owns, sorted."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.addresses import decision_address
+    from server.knowledge.domain.item_links import LINEAGE_ASSERTER
+
+    rows = await get_client().query_all(
+        "SELECT relation, from_address, to_address FROM loom.item_links FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {owner:String}"
+        " AND asserter = {asserter:String} AND removed = 0"
+        " ORDER BY relation, from_address, to_address",
+        {
+            "org": org,
+            "ns": namespace,
+            "owner": decision_address(namespace, key),
+            "asserter": LINEAGE_ASSERTER,
+        },
+    )
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in rows:
+        out.setdefault(str(r["relation"]), []).append(
+            (str(r["from_address"]), str(r["to_address"]))
+        )
+    return out
+
+
+def links_open(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
+    """Every live server writes and checks a document's `decisions:` links, and the
+    decision-link pass reads this org alone, from fresh state."""
+    from server.core import org_registry
+    from server.knowledge.app import anchor_reconcile, decision_gate, decision_link_pass
+    from server.settings import settings
+
+    async def opened() -> bool:
+        return True
+
+    async def this_org(*_refused: Any) -> list[str]:
+        return [org]  # a pass checks no other test's org
+
+    async def none_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(decision_gate, "links_open", opened)
+    monkeypatch.setattr(decision_link_pass, "_orgs", this_org)
+    monkeypatch.setattr(anchor_reconcile, "_orgs", this_org)
+    for name, fresh in (
+        ("_SEEN", OrderedDict()),
+        ("_THROUGH", {}),
+        ("_FAILS", {}),
+        ("_FAILED_NOW", set()),
+        ("_LAST_CURSOR", None),
+    ):
+        monkeypatch.setattr(decision_link_pass, name, fresh)
+    monkeypatch.setattr(org_registry, "work_refused", none_refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
+
+
+async def rest_on(org: str, namespace: str, memory_key: str) -> None:
+    """Write RESTING, which names the decision `memory_key` in its `decisions:` list."""
+    body = f"---\ndecisions:\n  - {memory_key}\n---\n# Uploads\n\nWrites retry.\n"
+    await add(org, namespace, RESTING, body)
+
+
+async def link_state(org: str, namespace: str) -> str:
+    """The state of RESTING's `rests_on` edge once a decision-link pass ran (`links_open`)."""
+    from server.core.ch import get_client
+    from server.knowledge.app import decision_link_pass
+
+    out = await decision_link_pass.run()
+    assert "idle" not in out, out
+    (row,) = await get_client().query_all(
+        "SELECT toString(state) AS state FROM loom.document_links FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        " AND kind = 'rests_on' AND tombstoned_at IS NULL",
+        {"org": org, "ns": namespace, "uri": RESTING},
+    )
+    return str(row["state"])
+
+
 class Model:
     """The fake model, except that the support check finds each stored decision whose key
-    is in `gone` no longer stated; it counts the placement calls."""
+    is in `gone` no longer stated, and each decision it reads from a conversation takes
+    `fields` (what a model proposes, which the server checks); it counts the placement
+    calls."""
 
     def __init__(self, fake: Any) -> None:
         self.fake = fake
         self.gone: set[str] = set()
+        self.fields: dict[str, Any] = {}
         self.placements = 0
 
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
@@ -207,6 +296,11 @@ class Model:
         if system.startswith(dx.LINEAGE_SYSTEM):
             self.placements += 1
         out = await self.fake.complete(system, user, **kw)
+        if self.fields and system.startswith(dx.DISCUSSION_SYSTEM[:60]):
+            reply = json.loads(out.text)
+            for decision in reply["decisions"]:
+                decision.update(self.fields)
+            return replace(out, text=json.dumps(reply))
         try:
             verdicts = json.loads(out.text)
         except ValueError:

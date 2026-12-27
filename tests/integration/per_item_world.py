@@ -32,6 +32,7 @@ from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import label_sets
 from tests.integration import _mirrored_copy
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads  # noqa: F401 — fixture reuse
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     _read,
     served,

@@ -28,6 +28,9 @@ from server.memory.domain.provenance import cli_actor
 EXTRACTOR_AGENT: Final = "loom-decisions"
 # The writer identity (agent, user_id, session_id) of every row the extractor writes.
 EXTRACTOR_WRITER: Final = (EXTRACTOR_AGENT, "-", "-")
+# The extractor's rows, as a statement's condition on a bare identity: team rows of its
+# one identity.
+EXTRACTOR_ROWS_SQL: Final = f"agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'"
 # The actor read-back of merged pull request descriptions writes as.
 PR_DECISIONS_ACTOR: Final = "worker:code-pr-decisions"
 # The actors whose versions never freeze a row (frozen rule 3): the sync worker, the
@@ -92,7 +95,9 @@ REMOVAL_CAUSES: Final = (
     "excluded_author",
     "unknown",
 )
-KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")
+# The frozen reason of a row a person restored while one of its documents is gone (R7).
+RESTORED: Final = "restored"
+KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 CASCADE_ACTIONS: Final = ("retired", "deleted", "kept", "restored")
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
@@ -107,6 +112,12 @@ DECIDABLE_STATUSES: Final = ("active", "conflicted", "proposed")
 
 _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
+
+
+def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
+    """Whether a decision row is served: not tombstoned, and in a status the cascade
+    judges (DECIDABLE_STATUSES), so neither deleted nor marked wrong."""
+    return tombstoned_at is None and status in DECIDABLE_STATUSES
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,7 +346,7 @@ def frozen_reason(
         return "edited"
     if OUTCOME_KNOWN_TAG in tags:
         return "outcome"
-    return "restored" if edge_kept_by == "restored" else ""
+    return RESTORED if edge_kept_by == RESTORED else ""
 
 
 class _HasMemoryId(Protocol):
@@ -696,8 +707,8 @@ def _served(
     document is gone: once every one is live the row answers to them again, so R11
     releases its edges, or under the mark R9 purges it."""
     if gone and any(e.state == "retired" for e in own):
-        return Verdict("keep", cause, "restored")  # R7: a person restored the row
-    if frozen == "restored" and live:
+        return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
+    if frozen == RESTORED and live:
         frozen = ""
     if frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8

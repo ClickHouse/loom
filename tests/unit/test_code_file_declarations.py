@@ -488,6 +488,80 @@ async def test_file_links_use_only_positions_in_the_returned_declarations(connec
     )
 
 
+@pytest.mark.parametrize("compiler_first", [True, False])
+async def test_equal_compiler_spans_leave_a_verified_parser_link_usable(connected, compiler_first):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    for path in (ROOT, MODULE):
+        parser = rows[path][0]
+        compiler = {**parser, "tier": "scip", "symbol_id": "compiler-" + path}
+        rows[path].insert(0 if compiler_first else 1, compiler)
+    plain = await _call(include_declarations=True)
+    assert [file["declarations"][0]["tier"] for file in plain.files] == ["scip", "scip"]
+    linked = await _call(include_declarations=True, include_links=True)
+    assert [file["links"] for file in linked.files] == [[[0, 1, 0, "calls"]], []]
+    assert [file["declarations"][0]["tier"] for file in linked.files] == [
+        "treesitter",
+        "treesitter",
+    ]
+    assert repo.edges_for_symbols.await_args.args == (*SCOPE, ["start", "run"])
+    assert "symbol_id" not in linked.model_dump_json() and "hidden" not in linked.model_dump_json()
+    assert (await _call(include_declarations=True)).files == plain.files
+
+
+@pytest.mark.parametrize("case", ["weak", "compiler", "unowned", "budget"])
+async def test_tied_compiler_spans_stay_visible_without_the_parser_link(connected, case):
+    from server.core.read_envelope import ReplyBudget, bind_budget
+
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[ROOT].append({**rows[ROOT][0], "tier": "scip"})
+    plain = await _call(include_declarations=True)
+    if case == "weak":
+        edge["confidence"] = 0.6
+    if case == "compiler":
+        edge["tier"] = "scip"
+    if case == "unowned":
+        repo.chunk_tag_owners.return_value = []
+    size = reply_chars(plain.model_dump(mode="json")) if case == "budget" else 100_000
+    with bind_budget(ReplyBudget(chars=size)):
+        out = await _call(include_declarations=True, include_links=True)
+    assert out.files[0]["declarations"] == plain.files[0]["declarations"]
+    assert out.files[0]["declarations"][0]["tier"] == "scip"
+    assert not any(row.get("links") for row in out.files)
+    if case == "budget":
+        assert out.files == plain.files
+
+
+async def test_longer_compiler_span_cannot_stand_in_for_the_parser_body(connected):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[MODULE][0]["end_line"] = 1
+    rows[MODULE].append({**rows[MODULE][0], "end_line": 3, "tier": "scip"})
+    out = await _call(include_declarations=True, include_links=True)
+    assert out.files[1]["declarations"][0]["tier"] == "scip"
+    assert all("links" not in row for row in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+
+
+@pytest.mark.parametrize("limit", [2, 3])
+async def test_a_tied_declaration_cannot_evict_a_parser_link(connected, monkeypatch, limit):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    other = {
+        **rows[ROOT][0],
+        "qualified_name": "entry::other",
+        "name": "other",
+        "symbol_id": "other",
+    }
+    rows[ROOT].extend([other, {**other, "tier": "scip"}])
+    monkeypatch.setattr(file_links, "_MAX_SYMBOLS", limit)
+    out = await _call(include_declarations=True, include_links=True)
+    assert [file["links"] for file in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert out.files[0]["declarations"][1]["tier"] == "scip"
+    assert len(repo.edges_for_symbols.await_args.args[2]) == limit
+
+
 async def test_file_links_follow_file_order_and_collapsed_declarations(connected):
     repo, edge = connected
     rows, _ = repo.outline_rows_for_paths.return_value
