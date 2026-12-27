@@ -1795,19 +1795,19 @@ holding its event loop for tens of milliseconds once the heap is a few GB.
 
 The web processes share small files (rate-limit table, runtime overrides, graph marks) in
 `/run/loom`, which the compose files mount as a tmpfs owned by the image's user. Keep the
-rate-limit table on a tmpfs (a memory-backed filesystem), `LOOM_RATELIMIT_SHARED_PATH`
-included: every request writes it, and on a disk filesystem such a write can wait on the
-journal and stall the process's event loop. With a plain `docker run`, mount `/run/loom`
-the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare `--tmpfs /run/loom`
-is root's and open to everyone, so the server passes it over for `/tmp/loom-<uid>` in the
-container's writable layer. There, as without a tmpfs, the files stay in the writable
-layer, and a restarted container does not remove an earlier one's; remove the container
-(`docker run --rm`) rather than restarting it. With a read-only root filesystem and no
-tmpfs, several web processes have nowhere to share: with `LOOM_WEB_WORKERS` unset
-`scripts/serve.sh` starts one and says so, and with it set above 1, or with
-`LOOM_RUNTIME_DIR` pinned to a directory it cannot use, it stops and says why. Mount the
-tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable directory only the server's user can enter
-(mode 0700: a looser one is refused, not changed).
+rate-limit table on a tmpfs (a memory-backed filesystem), including a path set with
+`LOOM_RATELIMIT_SHARED_PATH`: every request writes it, and on a disk filesystem such a write
+can wait on the journal and stall the process's event loop. With a plain `docker run`, mount
+`/run/loom` the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare
+`--tmpfs /run/loom` is root's and open to everyone, so the server passes it over for
+`/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the files
+stay in the writable layer, and a restarted container does not remove an earlier one's;
+remove the container (`docker run --rm`) rather than restarting it. With a read-only root
+filesystem and no tmpfs, several web processes have nowhere to share: with
+`LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says so, and with it set above 1,
+or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot use, it stops and says why. Mount
+the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable directory only the server's user can
+enter (mode 0700: a looser one is refused, not changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.

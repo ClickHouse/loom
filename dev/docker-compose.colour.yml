@@ -13,7 +13,8 @@
 # `redeploy.sh` does this. Two projects (`loom-blue`, `loom-green`) share
 # `.env`, the code mirrors, and one `loom-ratelimit` volume that carries the
 # rate-limit table (keyed by path so both colours draw from one cap during the
-# overlap). That volume is a tmpfs: every request writes the memory-mapped
+# overlap) once a colour runs more than one web worker (`LOOM_WEB_WORKERS` in
+# `.env`). That volume is a tmpfs: every request then writes the memory-mapped
 # table, and on a disk filesystem such a write can wait on the journal and
 # stall the event loop. The supervisor lease lives in ClickHouse: the new
 # colour takes it when the old one exits. Volumes are named explicitly so
