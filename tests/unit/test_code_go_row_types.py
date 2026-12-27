@@ -370,19 +370,21 @@ async def test_a_merged_sibling_cannot_replace_the_local_build_variant(monkeypat
 
 @pytest.mark.parametrize("container", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-async def test_a_tagged_foreign_namesake_cannot_supply_a_local_type(
-    monkeypatch, container, reverse
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("header", [b"//go:build linux\n\n", b"// +build linux\n\n"])
+async def test_a_tagged_namesake_cannot_replace_the_local_type(
+    monkeypatch, container, reverse, local, header
 ):
     files = {
-        "other/other.go": b"""//go:build linux
-
-package other
+        "other/other.go": b"""package other
 type Clock struct{Timer}
 type Timer struct{}
 func (Timer) Tick() {}
 """,
         **_CLOCKS,
     }
+    key = "proto/clock.go" if local else "other/other.go"
+    files[key] = header + files[key]
     if container:
         files = {
             path: src.replace(b"struct{Wall}", b"[]Wall")
@@ -481,3 +483,29 @@ async def test_an_empty_module_index_is_not_cached(monkeypatch) -> None:
     paths.clear()  # now cached: the index outlives a transient empty listing
     assert await ingest_resolve._go_module_index(Repo(), "o", "ns-11140") == index
     ingest_resolve._GO_MODULE_INDEX_CACHE.pop(("o", "ns-11140"))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_tagged_local_type_cannot_lend_its_embed_to_an_import(monkeypatch, reverse):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "other/other.go": b"package other\ntype Clock struct{Timer}\ntype Wall struct{}\nfunc (Wall) Tick(){}\ntype Timer struct{}\nfunc (Timer) Tick(){}\n",
+        "proto/use_test.go": b"""package proto
+import "example.com/m/other"
+type Wall struct{}
+func (Wall) Tick() {}
+type Timer struct{}
+func (Timer) Tick() {}
+func Read(c Clock) { c.Tick() }
+func Imported(c other.Clock) { c.Tick() }
+""",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert {
+        (e.from_qualified_name, e.to_qualified_name) for e in edges if e.edge_kind == "calls"
+    } <= {
+        ("proto.proto::Read", "proto.proto::Wall::Tick"),
+        ("proto.proto::Imported", "other.other::Timer::Tick"),
+    }

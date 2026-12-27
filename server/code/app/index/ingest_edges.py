@@ -633,6 +633,7 @@ def _go_receiver_rows(
     name_table: dict[str, list[tuple[str, str, str]]],
     rows: list[dict[str, Any]],
     own: str,
+    imported: set[str],
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Keep signatures by ID and only unambiguous receiver declarations by name."""
     from server.code.domain.extract.go_implementors import declaration_signature
@@ -649,12 +650,12 @@ def _go_receiver_rows(
         if kind != "function" and declaration != signature:
             # The sibling's signature carries neither its imports nor the package
             # of a type in the bare-name embedding and element maps.
+            if kind in ("struct", "type") and qn.partition("::")[0] == own:
+                tagged.add(row["name"])
             if qn.partition("::")[0] != own or "." in declaration:
                 if kind == "field":
                     by_id[symbol_id] = ""
                 continue
-            if kind in ("struct", "type"):
-                tagged.add(row["name"])
         if kind in ("struct", "type", "const", "var"):
             named[qn] = row
     # Package documentation shares the qualified name of a declaration
@@ -664,13 +665,18 @@ def _go_receiver_rows(
             named.pop(symbol.qualified_name, None)
     # The full candidate list includes other kinds and variants outside the
     # bounded read. One joined compiler row can account for both tier IDs.
-    for name in {row["name"] for row in named.values()}:
+    for name in tagged | {row["name"] for row in named.values()}:
         local = f"{own}::{name}"
         for sid, qn, kind in name_table.get(name, []):
             if kind == "module":
                 continue
             if name in tagged and kind in ("struct", "type", "interface") and qn != local:
-                named.pop(local, None)
+                # The bare-name maps cannot serve two packages. Only the local
+                # type is reachable unless this file also imports the other one.
+                named.pop(qn, None)
+                if qn.partition("::")[0].rpartition(".")[0] in imported:
+                    named.pop(local, None)
+                continue
             candidate = named.get(qn)
             if candidate is None or sid == candidate["symbol_id"]:
                 continue
@@ -787,7 +793,9 @@ async def _go_lane_context(
         lane_context["go_range_reads"] = reads
     if wanted:
         own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-        lane_context["go_method_sigs"], rows = _go_receiver_rows(pf, name_table, rows, own)
+        lane_context["go_method_sigs"], rows = _go_receiver_rows(
+            pf, name_table, rows, own, set(lane_context["go_packages"].values())
+        )
         # The types each bound struct embeds, from its row
         embeds = {
             str(r["qualified_name"]): struct_embeds(str(r.get("signature") or ""))
