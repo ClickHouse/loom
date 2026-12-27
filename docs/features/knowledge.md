@@ -4116,13 +4116,13 @@ present. Only a person's own sign-in session over HTTP calls it: the dashboard, 
 token or a call acting for someone else is refused 403, `reason:
 sign_in_session_required`. With `present: true` it needs:
 
-| Condition                                                                         | Refusal                                                                                 |
-| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `notice_version`                                                                  | 422 naming `notice_version`                                                             |
-| the version the list names now                                                    | 409 `PRECONDITION_FAILED`, `reason: preview_changed`, with the current `notice_version` |
-| an active observed source on a collection where the person's own grants give view | 404 `SOURCE_NOT_FOUND`, as for a source that does not exist                             |
-| their own active connected account of the source's kind                           | 409 `PRECONDITION_FAILED`, `reason: connection_missing`                                 |
-| fewer presenters than `LOOM_KNOWLEDGE_OBSERVED_PRESENTERS_MAX` (default 10,000)   | 422 `VALIDATION_FAILED`, `reason: limit_reached`, naming the setting                    |
+| Condition                                                                                   | Refusal                                                                                 |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `notice_version`                                                                            | 422 naming `notice_version`                                                             |
+| the version the list names now                                                              | 409 `PRECONDITION_FAILED`, `reason: preview_changed`, with the current `notice_version` |
+| an active observed source on a collection the session and the person's own grants both read | 404 `SOURCE_NOT_FOUND`, as for a source that does not exist                             |
+| their own active connected account of the source's kind                                     | 409 `PRECONDITION_FAILED`, `reason: connection_missing`                                 |
+| fewer presenters than `LOOM_KNOWLEDGE_OBSERVED_PRESENTERS_MAX` (default 10,000)             | 422 `VALIDATION_FAILED`, `reason: limit_reached`, naming the setting                    |
 
 `single_presenter_opt_in` and `opt_in_spaces` say whether an item only the presenter can
 open is stored, read by them alone; by default it is not. A present answers the row's

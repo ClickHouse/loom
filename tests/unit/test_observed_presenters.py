@@ -5,13 +5,14 @@ account of its kind, within the presenter cap; a stop needs none of it.
 `knowledge.source.list` with `presentable` lists the observed sources the caller reads.
 
 A defect these fail on: a bot, a minted token or an MCP call presenting for someone; a
-present under an old notice, from a person who lost the collection or with no account of
-the kind; a present past the cap; a failed grant read taken as no access, or as access; a
-present through a new account keeping the old account's listing; a stop refused for an
-old tab or a lost collection, or written after the source's removal; a present or stop
-that reads the source outside the lease or from a lagging replica; a list that shows a
-source on a collection the caller does not read or another person's state, or drops a
-sent `unresolved` without naming it; and a present the op does not route to the person.
+present under an old notice, from a person who lost the collection or whose token does
+not reach it, or with no account of the kind; a present past the cap; a failed grant read
+taken as no access, or as access; a present through a new account keeping the old
+account's listing; a stop refused for an old tab or a lost collection, or written after
+the source's removal; a present or stop that reads the source outside the lease or from a
+lagging replica; a list that shows a source on a collection the caller does not read or
+another person's state, or drops a sent `unresolved` without naming it; and a present the
+op does not route to the person.
 """
 
 from __future__ import annotations
@@ -71,7 +72,9 @@ class World:
     )
     rows: dict[str, store.PresenterRow] = dataclasses.field(default_factory=dict)
     joined: int = 0
+    # The namespaces the caller's token reaches at viewer.
     readable: set[str] = dataclasses.field(default_factory=lambda: {"support"})
+    scope_checks: list[tuple[str, Role]] = dataclasses.field(default_factory=list)
     written: list[store.PresenterRow] = dataclasses.field(default_factory=list)
     leases: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     role_reads: int = 0
@@ -134,6 +137,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def _readable(org: str, namespaces: Any, **_: Any) -> list[str]:
         return sorted(set(namespaces) & w.readable)
 
+    async def _in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        w.scope_checks.append((namespace, role))
+        return namespace in w.readable
+
     async def _handle(org: str, subject: str) -> str:
         return subject
 
@@ -148,6 +155,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(store, "write", _write)
     monkeypatch.setattr(app, "sources_lease", _lease)
     monkeypatch.setattr(authz, "readable_among", _readable)
+    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
     monkeypatch.setattr(reach, "login_handle", _handle)
     return w
 
@@ -228,6 +236,18 @@ def test_a_person_who_does_not_read_the_collection_gets_the_missing_row_answer(
     assert world.written == []
 
 
+def test_a_token_that_does_not_reach_the_collection_gets_the_missing_row_answer(
+    world: World,
+) -> None:
+    """Fails when a present is admitted on the person's own grants alone, without the
+    token's reach on the source's collection."""
+    world.readable = set()
+    refused = _refusal(_set())
+    assert (refused["status"], refused["code"]) == (404, "SOURCE_NOT_FOUND")
+    assert world.scope_checks == [("support", Role.VIEWER)]
+    assert world.role_reads == 0 and world.written == []
+
+
 def test_a_failed_grant_read_refuses_retryably(world: World) -> None:
     world.role = RuntimeError("directory down")
     refused = _refusal(_set())
@@ -304,9 +324,11 @@ def test_a_present_through_a_new_account_starts_with_no_listing(world: World) ->
 def test_a_stop_reads_no_notice_and_no_grant(world: World) -> None:
     world.rows[SID] = _row()
     world.role = None
+    world.readable = set()
     out = asyncio.run(_set(present=False, notice_version=0))
     assert (out.presenter_state, out.changed) == ("stopped", True)
     assert world.written[-1].state == "stopped" and world.role_reads == 0
+    assert world.scope_checks == []
     again = asyncio.run(_set(present=False))
     assert (again.presenter_state, again.changed) == ("stopped", False)
     assert len(world.written) == 1
@@ -349,7 +371,7 @@ def test_the_audit_row_records_the_act_and_the_spaces_by_count(world: World) -> 
         "opt_in_spaces": 2,
     }
     out = asyncio.run(_set())
-    assert app.presenter_set_audit_namespace(sent, out) == "support"
+    assert app.presenter_set_audit_namespace(sent, out.model_dump()) == "support"
 
 
 def _list(**kw: Any) -> Any:

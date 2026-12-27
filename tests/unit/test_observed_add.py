@@ -56,23 +56,26 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(("fleet", migration))
         return migration <= state["at"]
 
-    async def _serving() -> bool:
+    def _serving_now() -> bool:
         state["asked"].append(("readiness",))
         return bool(state["serving"])
 
-    async def _state() -> mirror_readiness.Readiness:
+    async def _refresh() -> mirror_readiness.Readiness:
+        """A fresh evaluation, kept as the answer a later reader reads, as the real one."""
+        state["asked"].append(("evaluated",))
         results = tuple(
             mirror_readiness.Result(name, mirror_readiness.State.RED, f"{name} holds")
             for name in state["red"]
         )
         overall = mirror_readiness.State.RED if results else mirror_readiness.State.GREEN
+        state["serving"] = overall is mirror_readiness.State.GREEN
         return mirror_readiness.Readiness(overall, results)
 
     monkeypatch.setattr(conformance, "kind_person_listing", _proof)
     monkeypatch.setattr(machines, "fleet_at", _fleet_at)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
-    monkeypatch.setattr(mirror_readiness, "serving", _serving)
-    monkeypatch.setattr(mirror_readiness, "state", _state)
+    monkeypatch.setattr(mirror_readiness, "serving_now", _serving_now)
+    monkeypatch.setattr(mirror_readiness, "refresh", _refresh)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     return state
@@ -99,6 +102,8 @@ def test_an_observed_add_is_stored_observed_and_read_by_its_presenters(
         ("readiness",),
         ("fleet", observed.OBSERVED_MIGRATION),
     ]
+    # The answer kept for the call admits: readiness is not evaluated again.
+    assert ("evaluated",) not in world["asked"]
 
 
 def test_a_kind_whose_listing_is_not_proven_is_refused_first(
@@ -152,7 +157,22 @@ def test_an_observed_add_is_refused_while_readiness_is_red(
     assert refused["red"] == ["sinks_checked", "fleet_mark"]
     assert refused["setting"] == mirror_readiness.SWITCH
     assert "mirror readiness" in refused["next_step"]
+    assert world["asked"].count(("evaluated",)) == 1
     assert fake.rows == {} and fake.probes == []
+
+
+def test_an_observed_add_after_readiness_turned_green_answers_what_it_stored(
+    fake: _Store, world: dict[str, Any]
+) -> None:
+    """Fails when an add that the fresh evaluation admits leaves the kept answer red, so
+    the stored source answers `reader_policy: unavailable` beside the add that stored it,
+    or when readiness is evaluated more than once."""
+    world["serving"] = False
+    out = asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    assert fake.rows[KEY].access == domain.OBSERVED_ACCESS
+    assert out.access_rule is not None
+    assert out.access_rule.reader_policy == domain.POLICY_PRESENTERS_LISTED
+    assert world["asked"].count(("evaluated",)) == 1
 
 
 @pytest.mark.parametrize("off", ["switch", "auth"])

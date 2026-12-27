@@ -325,9 +325,10 @@ knowledge_source_set_rules = Operation(
 )
 # A person presents their own connected account to an observed source, or stops: only
 # from their own sign-in session over HTTP, never over MCP. Addressed by the source's id;
-# the handler reads the person's own role on the source's collection and answers a source
-# they may not present to as missing. Not idempotent: each call writes a new version of the
-# person's row; no stored answer, since a present is decided under the person's access now.
+# the handler checks the session's reach and the person's own role on the source's
+# collection and answers a source they may not present to as missing. Not idempotent: each
+# call writes a new version of the person's row; no stored answer, since a present is
+# decided under the person's access now.
 knowledge_source_presenter_set = Operation(
     name="knowledge.source.presenter_set",
     maturity="experimental",

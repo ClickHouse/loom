@@ -4920,16 +4920,21 @@ fails or goes stale admits nothing until the next complete one.
 A presenter is a person who reads the source's collection, connected their own account
 of the source's kind and presented it to the source by their own act
 (`knowledge.source.presenter_set`), from their primary sign-in session after reading the
-notice. The notice says that Loom lists and fetches with their account on the source's
-schedule, so the upstream's logs show those reads under their name, and who reads what
-it stores. A present echoes the notice's version (`observed.NOTICE_VERSION`), and an old
-version is refused `preview_changed`, so a person consents to the text they were shown.
-The act stays a person's: MCP never offers the op, and a bot, a service token, a minted
-token or a call acting for someone else is refused. A stop reads no notice and no grant,
-so it always lands while the source exists; a stopped presenter admits nothing at once,
-before any pass runs. A present and a stop write under the namespace's sources lease and
-read the source again there with sequential consistency, so neither writes a row after a
-removal deleted the source's rows.
+notice. A present is admitted only where the session reaches the source's collection at
+viewer (`authz.row_in_scope`), as any op addressed by an org-wide id is, and where the
+person's own grants give them viewer there (`sharing.person_role`): the listing pass
+reads those grants again for each presenter, so a present it would stop is refused at
+once. Either refusal answers as for a source that does not exist. The notice says that
+Loom lists and fetches with their account on the source's schedule, so the upstream's
+logs show those reads under their name, and who reads what it stores. A present echoes
+the notice's version (`observed.NOTICE_VERSION`), and an old version is refused
+`preview_changed`, so a person consents to the text they were shown. The act stays a
+person's: MCP never offers the op, and a bot, a service token, a minted token or a call
+acting for someone else is refused. A stop reads no notice and no grant, so it always
+lands while the source exists; a stopped presenter admits nothing at once, before any
+pass runs. A present and a stop write under the namespace's sources lease and read the
+source again there with sequential consistency, so neither writes a row after a removal
+deleted the source's rows.
 
 `loom.knowledge_source_presenters` holds one row per source and person
 (`ReplacingMergeTree(version)`, ordered by org, source and person): the person's login
@@ -4939,11 +4944,11 @@ under the source's collection, which a namespace erasure deletes, and a user era
 deletes every row of the user (`knowledge_source_presenters.delete`). Removing the
 source, or deleting its namespace, deletes its rows (`presenters.delete_of_source`): a
 source added again gets a new id, so no row of the removed one would ever match it. A
-present, under
-the namespace's sources lease, counts the source's presenters against
+present, under the namespace's sources lease, counts the source's presenters against
 `knowledge_observed_presenters_max`, so a source's reader set has a known ceiling. A
-present through a new connection starts with no listing: the reader set never carries a
-listing from an account the person replaced.
+present from someone still presenting, through the same connection, keeps their listing
+columns; any other present starts with none, so the reader set never carries a listing
+from an account the person replaced or from before a stop.
 
 Registration refuses in this order: a kind with no passed `person_listing` (422
 `BAD_CONFIG`, `capability_missing`, naming the word and its probe); a live process

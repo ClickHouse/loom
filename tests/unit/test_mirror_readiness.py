@@ -202,6 +202,23 @@ async def test_a_registered_prerequisite_outside_the_required_ones_counts(
 
 
 @pytest.mark.usefixtures("switch_on")
+async def test_a_refresh_is_kept_as_the_answer_serving_gives(
+    held: dict[str, bool | None], clock: _Clock
+) -> None:
+    """Fails when a check that evaluates readiness itself leaves the kept answer as it
+    was, so a reader later in the same call reads the opposite of what the check found."""
+    held["fleet_mark"] = False
+    assert await mirror_readiness.serving() is False
+    held["fleet_mark"] = True
+    assert (await mirror_readiness.refresh()).state is State.GREEN
+    assert mirror_readiness.serving_now() is True
+    # Kept for the TTL from the refresh, as an answer `serving()` evaluated.
+    held["fleet_mark"] = False
+    clock.now += mirror_readiness.MIRROR_READINESS_TTL_S - 1
+    assert await mirror_readiness.serving() is True
+
+
+@pytest.mark.usefixtures("switch_on")
 async def test_serving_now_is_false_before_the_first_evaluation(
     held: dict[str, bool | None], clock: _Clock
 ) -> None:

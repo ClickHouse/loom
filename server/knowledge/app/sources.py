@@ -3703,7 +3703,9 @@ async def _require_observed_mirror() -> None:
     source keeps every copy in the namespace's mirror, each read by a signed-in person.
     `mirrored_sources_off` without sign-in or with the switch off, worded as
     `mirror_refusal` words them, else `mirror_readiness_red` naming each prerequisite that
-    is not green."""
+    is not green. The answer the transport kept for this call admits; otherwise readiness
+    is evaluated once and kept (`mirror_readiness.refresh`), so the add's access rule,
+    which reads the kept answer, agrees with this check."""
     if refused := mirror_refusal(
         "access: observed",
         without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF,
@@ -3711,11 +3713,11 @@ async def _require_observed_mirror() -> None:
         switch_only=True,
     ):
         raise refused
-    if await mirror_readiness.serving():
+    if mirror_readiness.serving_now():
         return
-    readiness = await mirror_readiness.state()
-    if not readiness.not_green:
-        return  # turned green since this replica last asked
+    readiness = await mirror_readiness.refresh()
+    if readiness.state is mirror_readiness.State.GREEN:
+        return
     raise PreconditionFailedError(
         f"access: observed waits for mirror readiness, which is {readiness.state} "
         f"({', '.join(readiness.not_green)})",

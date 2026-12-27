@@ -10,11 +10,11 @@ loses a race to another write leaves the decision to the document's next write.
 
 On a mirrored or observed source the namespace is an access mirror: the list, a release
 and a purge admit only the documents the admin may read, and a check that cannot run
-refuses. A purge
-of a document a legal hold covers is refused, as `knowledge.delete` refuses its delete.
-A decision is stored only once every live replica's purge of older versions keeps it.
-The list, and a release or a purge sent without its confirm, are refused where a field
-class of the namespace is hidden from the request: they mask no title and no preview."""
+refuses. A purge of a document a legal hold covers is refused, as `knowledge.delete`
+refuses its delete. A decision is stored only once every live replica's purge of older
+versions keeps it. The list, and a release or a purge sent without its confirm, are
+refused where a field class of the namespace is hidden from the request: they mask no
+title and no preview."""
 
 from __future__ import annotations
 

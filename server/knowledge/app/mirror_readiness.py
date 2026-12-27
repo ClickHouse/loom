@@ -34,8 +34,9 @@ last answer `serving()` kept, False before the first. One evaluation runs at a t
 process, started shortly before the kept answer expires, so a call waits for one only once
 the kept answer has expired, as after a quiet spell. The fleet's answer is kept
 `instances.FLEET_CACHE_S`, so a replica turns green within the sum of that and the TTL after
-the fleet mark. The transports refresh it once per call and the source sync once per pass.
-Startup only logs the state. Session admission reads the switch itself
+the fleet mark. The transports refresh it once per call and the source sync once per pass;
+a check that names what is not green evaluates it again with `refresh()`, which keeps its
+answer. Startup only logs the state. Session admission reads the switch itself
 (`session_admission`), so session protection follows the operator's setting while
 readiness is not green.
 
@@ -178,10 +179,17 @@ def asked() -> bool:
     return bool(settings.knowledge_mirrored_sources_enabled)
 
 
-async def _evaluate() -> None:
+async def refresh() -> Readiness:
+    """`state()` now, kept as `serving()`'s answer for `MIRROR_READINESS_TTL_S`: for a
+    check that names what is not green, so a reader later in the same call agrees."""
     global _kept
-    green = (await state()).state is State.GREEN
-    _kept = (time.monotonic() + MIRROR_READINESS_TTL_S, green)
+    readiness = await state()
+    _kept = (time.monotonic() + MIRROR_READINESS_TTL_S, readiness.state is State.GREEN)
+    return readiness
+
+
+async def _evaluate() -> None:
+    await refresh()
 
 
 def _evaluation() -> asyncio.Task[None]:

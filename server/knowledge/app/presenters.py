@@ -2,13 +2,15 @@
 access): `knowledge.source.presenter_set`, a person's own act, and the observed sources a
 person may present to, which `knowledge.source.list` answers with `presentable`.
 
-A present is taken only from a person's own primary sign-in session (`sessions.
-is_primary_session`); MCP never reaches the op. It needs the current notice's version,
-the person's own role on the source's collection (`sharing.person_role`, at least viewer,
-the read the listing pass repeats), and their active connected account of the source's
-kind, whose connection the row records. A stop takes no notice and reads no role, so a
-person with an old tab, or one who lost the collection, can always stop. A source the
-caller may not present to answers as one that does not exist."""
+A present is taken only from a person's own primary sign-in session
+(`sessions.is_primary_session`); MCP never reaches the op. It needs the current notice's
+version; the session's reach on the source's collection at viewer (`authz.row_in_scope`),
+as any op addressed by an org-wide id needs, and the person's own role there
+(`sharing.person_role`, at least viewer, the read the listing pass repeats); and their
+active connected account of the source's kind, whose connection the row records. A stop
+takes no notice and reads no role, so a person with an old tab, or one who lost the
+collection, can always stop. A source the caller may not present to answers as one that
+does not exist."""
 
 from __future__ import annotations
 
@@ -85,8 +87,11 @@ async def _observed_source(org: str, source_id: str) -> KnowledgeSource:
 
 
 async def _reads_collection(org: str, person: str, namespace: str) -> bool:
-    """Whether `person`'s own grants give them at least viewer on `namespace`, the read
-    the listing pass repeats; 503 when the grants could not be read."""
+    """Whether the caller's session reaches `namespace` at viewer (`authz.row_in_scope`)
+    and `person`'s own grants give them at least viewer there, the read the listing pass
+    repeats; 503 when the grants could not be read."""
+    if not await authz.row_in_scope(org, namespace, Role.VIEWER):
+        return False
     try:
         role = await sharing.person_role(org, person, namespace)
     except Exception as e:  # an unread role records nothing: 503
@@ -255,11 +260,9 @@ def presenter_set_audit_subject(
     return subject
 
 
-def presenter_set_audit_namespace(_input: Any, output: Any) -> str:
+def presenter_set_audit_namespace(_input: Any, response: Any) -> str:
     """The collection the source is registered in, which the audit row is filed under."""
-    if isinstance(output, KnowledgeSourcePresenterSetOutput):
-        return output.namespace
-    return str((output or {}).get("namespace") or "") if isinstance(output, dict) else ""
+    return str(response["namespace"])
 
 
 async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceListOutput:
