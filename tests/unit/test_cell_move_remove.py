@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.cli import cell_move as move
-from server.cli import cell_move_copy
+from server.cli import cell_move_copy, cell_restore
 from server.cli import cell_move_inventory as inventory
 from server.cli import cell_move_recover as recover
 from server.cli import cell_move_remove as remove
@@ -677,7 +677,7 @@ async def test_a_restore_of_a_cell_a_move_names_records_then_seals_the_row(monke
     conn = FakeConn({"state": "incoming", "move_id": "m" * 32, "owner": "a" * 32})
     points = {"postgres_point": None, "clickhouse_point": T.isoformat()}
     stopped = await restore_moves.stop(conn, directory, "c2", points)
-    assert stopped == {"org": "acme", "move_id": "m" * 32, "state": "flipped"}
+    assert stopped == {"org": "acme", "move_id": "m" * 32, "state": "flipped", "to_cell": "c2"}
     org, move_id, owner, peer = writes[0]
     assert (org, move_id, peer) == ("acme", "m" * 32, "c1")
     path, body = directory.calls[-1]
@@ -702,6 +702,23 @@ async def test_a_restore_of_a_cell_a_move_names_records_then_seals_the_row(monke
     await restore_moves.stop(conn, directory, "c2", points)
     path, body = directory.calls[-1]
     assert path.endswith("/restored") and body["row"]["owner"] == owner
+
+
+async def test_a_restore_that_stops_a_move_prints_the_recover_command(monkeypatch, capsys):
+    found = {"org": "acme", "move_id": "m" * 32, "state": "open"}
+    found |= {"from_cell": "c1", "to_cell": "c2"}
+    directory = FakeDirectory({"/recovery": {"move": found}, f"/{'m' * 32}/restored": {}})
+
+    async def write(conn, sql, *args):
+        return "INSERT 0 1"
+
+    monkeypatch.setattr(move, "write_tenancy", write)
+    points = {"postgres_point": T.isoformat(), "clickhouse_point": None}
+    # Restored at the source, the command still names the move's target.
+    stopped = await restore_moves.stop(FakeConn(), directory, "c1", points)
+    result = {"configuration_recovery_required": False, "org_rows_loaded": True}
+    cell_restore._report({**result, "stopped_move": stopped})
+    assert "`loom cell move recover --org acme --to c2`" in capsys.readouterr().err
 
 
 async def test_a_restore_of_a_cell_a_move_names_needs_a_point():

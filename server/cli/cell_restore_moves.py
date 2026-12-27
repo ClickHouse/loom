@@ -70,10 +70,10 @@ async def stop(
     conn: Any, directory: move.Directory, cell: str, points: dict[str, str | None]
 ) -> dict[str, Any] | None:
     """Stop the move that names `cell`, if one does, record what the restore found and
-    seal the org's row here under a restore's owner; the move's org and id, or None when
-    no move names the cell. The record comes first, so a sealed row always has one: a rerun
-    records again, and `recover` reads the row it finds sealed through to the row the
-    earlier run found."""
+    seal the org's row here under a restore's owner; the move's org, id, state and target
+    cell, or None when no move names the cell. The record comes first, so a sealed row
+    always has one: a rerun records again, and `recover` reads the row it finds sealed
+    through to the row the earlier run found."""
     owner = move.new_owner(RESTORE)
     found = (await directory.call("POST", "/recovery", {"cell": cell, "owner": owner}))["move"]
     if found is None:
@@ -105,7 +105,7 @@ async def stop(
         owner["owner"],
         peer,
     )
-    return {"org": org, "move_id": move_id, "state": found["state"]}
+    return {"org": org, "move_id": move_id, "state": found["state"], "to_cell": found["to_cell"]}
 
 
 def _earliest(points: dict[str, str | None]) -> datetime | None:
