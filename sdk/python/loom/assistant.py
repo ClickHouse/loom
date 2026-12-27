@@ -645,6 +645,7 @@ def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> lis
 
 
 def _options(
+    *,
     answer_chars: int | None,
     turn_key: str | None,
     history_budget_chars: int | None,
@@ -771,17 +772,17 @@ class AssistantClient:
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
         options = _options(
-            answer_chars,
-            turn_key,
-            history_budget_chars,
-            effort,
-            namespaces,
-            audience,
-            live,
-            charts,
-            citation_retry,
-            require_quotes,
-            clarify,
+            answer_chars=answer_chars,
+            turn_key=turn_key,
+            history_budget_chars=history_budget_chars,
+            effort=effort,
+            namespaces=namespaces,
+            audience=audience,
+            live=live,
+            charts=charts,
+            citation_retry=citation_retry,
+            require_quotes=require_quotes,
+            clarify=clarify,
         )
         if options:
             body["loom"] = options

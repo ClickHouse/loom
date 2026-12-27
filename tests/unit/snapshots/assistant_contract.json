@@ -907,7 +907,7 @@
           "type": "object"
         },
         "CitationDecision": {
-          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "description": "The decision a verified memory citation names, read off every read that holds its version.",
           "properties": {
             "decision_maker": {
               "default": "",

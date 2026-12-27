@@ -1534,7 +1534,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.answers{outcome,reason}`               | counter   | settled turns by outcome and reason                                                               |
 | `loom.chat_app.loom_duplicates{reason}`               | counter   | questions Loom refused because another request has the turn key                                   |
 | `loom.chat_app.misconfigured_turns{reason}`           | counter   | turns Loom refused as misconfigured: what to alert on                                             |
-| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person or a limit                                     |
+| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person, their question or a limit                     |
 | `loom.chat_app.requeued{reason}`                      | counter   | turns Loom had no room for that went back to wait                                                 |
 | `loom.chat_app.ready`                                 | gauge     | 1 while every readiness check passes, else 0                                                      |
 | `loom.chat_app.not_ready{check}`                      | gauge     | 1 for each check failing at the last pass, 0 for each passing one                                 |
