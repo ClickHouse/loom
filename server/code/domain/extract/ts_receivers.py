@@ -87,10 +87,12 @@ def _called(value: Any, source: bytes, calls: ScriptCalls) -> str | None:
     fn = node.child_by_field_name("function")
     if fn is None or fn.type not in {"identifier", "member_expression"}:
         return ""
+    text = node_text(fn, source)
+    if not all(p.isidentifier() for p in text.split(".")):
+        return ""  # there is no return key for a literal or a subscript
     if calls.local_or_builtin(node):
         return None  # a namesake's return type would misdirect the next call
-    text = node_text(fn, source)
-    return text if all(p.isidentifier() for p in text.split(".")) else ""
+    return text
 
 
 @dataclass

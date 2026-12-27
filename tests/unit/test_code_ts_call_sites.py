@@ -276,3 +276,20 @@ def test_callback_aliases_can_name_an_export(params: str, assignment: str, suffi
 def test_dynamic_scope_does_not_prove_a_builtin() -> None:
     code = "function run(custom) { with(custom) { Object.create(null) } }"
     assert _calls(code, "create", suffix="js")[0] == ["create"]
+
+
+@pytest.mark.parametrize("operand", ["'x'", "strings[1]"])
+def test_a_non_key_expression_does_not_clear_an_outer_type(operand: str) -> None:
+    pf = parse_typescript(
+        "src/run.ts",
+        f"""function run(flag: boolean, strings: string[]) {{
+            const r = new Reader()
+            if (flag) {{ const r = {operand}.repeat(2); return r }}
+            return r.read()
+        }}""".encode(),
+    )
+    table = {
+        "read": [("a", "src.a::Reader::read", "method"), ("b", "src.b::Writer::read", "method")]
+    }
+    edges, _ = extract_edges_and_misses(pf, table)
+    assert [(e.to_symbol_id, e.confidence) for e in edges if e.line == 4] == [("a", 0.9)]

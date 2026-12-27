@@ -670,8 +670,11 @@ repository-wide guesses and unresolved calls against the syntax at each call
 site. A callback parameter, a nested function or a known built-in method
 can rule out a name match. An import, an alias or a shadowed global can
 leave the target uncertain. The check preserves stronger edges and keeps
-a mixed group of unresolved calls together for a fresh parse. A local
-callback cannot supply a receiver type from a namesake in another file.
+a mixed group of unresolved calls together for a fresh parse. When the
+receiver walk recognizes a local callback, it also rejects the return
+type of a namesake in another file. Each walk checks assignments for up
+to 32 names and inspects up to 128 occurrences per name. Beyond those
+limits a name match or an inferred type can still be wrong.
 
 The script call check belongs to the edge stage. A change to it also
 refreshes chunks and guards. With recorded language stamps, that work
