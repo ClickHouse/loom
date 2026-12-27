@@ -249,10 +249,10 @@ run of an entity decision and a link audit's sample. A link whose asserter or ot
 the filter leaves out is not read at that node: no `degree`, `cut`, `remaining` or cursor
 of the node counts it, and a walk does not go on through the copy. A copy the call names
 is under the filter too where it is another item's other end: that link is not read at the
-other item's node, and the copy's own node reads it where the read's `direction` covers
-the copy's end and the link names the copy by its address or by an alias the copy asserts.
-The proof an answer retains renews the read check before the answer is sent, not this
-filter.
+other item's node, and the copy's own node reads it only where the read's `direction`
+covers the copy's end and the link names the copy by its address or by an alias the copy
+asserts. The proof an answer retains renews the read check before the answer is sent, not
+this filter.
 
 A report names the address of the copy it is about. `knowledge.reports.list` and
 `knowledge.reports.get` show that address to a caller whom the copy's list admits now,
