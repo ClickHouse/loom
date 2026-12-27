@@ -349,7 +349,8 @@ def _static_imports(pf: ParsedFile, owners: set[str]) -> dict[str, StaticOwner]:
     blocked: set[str] = set()
     includes = set(pf.includes)
     for dotted, static, wildcard in _import_decls(pf):
-        if static and wildcard:
+        # A comment inside the dotted text can hide a field that shadows the class.
+        if (static and wildcard) or not re.fullmatch(r"[\w$.]+", dotted, re.ASCII):
             return {}
         if wildcard:
             continue
