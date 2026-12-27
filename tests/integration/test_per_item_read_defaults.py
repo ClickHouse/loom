@@ -71,7 +71,7 @@ NOTE = "The list price rises four percent next quarter."
 LONG = " ".join(f"Supplier {n} holds the list price through the quarter." for n in range(60))
 # The rows the cases read, by key, with the user each is stored under.
 KEYS = {"pricing": "-", "roadmap": "-", "kept-note": "x"}
-# A line of `P`'s text, which a pack that serves `P` renders.
+# A line of `P`'s text, which any read that serves `P` holds.
 PRICE = "The price list."
 QUESTION = "Do we hold the list price next quarter?"
 # The file x's kept row and w's decision name.
@@ -602,25 +602,29 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
     body = {"namespace": ENG, "agent": AGENT, "memory_key": "open-note", "value": NOTE}
     held = (await w.ok("wr", "memory.set", body, **sent))["withheld"]
     assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
-    rows = {*KEYS, "open-note"}
+    stored = {**KEYS, "open-note": "-"}
+    rows = set(stored)
 
     async def bulk() -> tuple[list[set[str]], list[dict[str, Any] | None]]:
         """The rows of `rows` each of b's three bulk reads sent `true` serves, and each
-        answer's entry."""
+        answer's entry. Each read reaches every user's rows: `memory.list` with every
+        identity at `*`, `memory.bulk_get` in one call for the keys of each user they are
+        stored under."""
         asked = {"namespace": ENG, "include_per_item": True}
-        keys = ["pricing", "roadmap", "open-note"]
-        answers = [
-            await w.ok("b", "memory.list", {**asked, "agent": AGENT}),
-            await w.ok("b", "memory.keys", asked),
-            await w.ok("b", "memory.bulk_get", {**asked, "agent": AGENT, "memory_keys": keys}),
-        ]
-        listed, keyed, got = answers
+        every = {**asked, "agent": "*", "user_id": "*", "session_id": "*"}
+        listed = await w.ok("b", "memory.list", every)
+        keyed = await w.ok("b", "memory.keys", asked)
+        got: list[dict[str, Any]] = []
+        for user in sorted(set(stored.values())):
+            keys = [k for k, u in stored.items() if u == user]
+            body = {**asked, "agent": AGENT, "user_id": user, "memory_keys": keys}
+            got.append(await w.ok("b", "memory.bulk_get", body))
         found = [
             {e["memory_key"] for e in listed.get("entries", [])} & rows,
             {k["memory_key"] for k in keyed.get("keys", [])} & rows,
-            set(got.get("results", {})) & rows,
+            {key for answer in got for key in answer.get("results", {})} & rows,
         ]
-        return found, [_per_item(answer) for answer in answers]
+        return found, [_per_item(answer) for answer in (listed, keyed, *got)]
 
     set_limits(monkeypatch, recall="any", bulk="any")
     found, _ = await bulk()
@@ -628,13 +632,14 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
     set_limits(monkeypatch, recall="any", bulk="people")
     found, entries = await bulk()
     assert found == [set()] * 3
-    # Each counts `O`, the one copy b's check admits.
+    # Each counts `O`, the one copy b's check admits: the list, the keys and each user's
+    # `memory.bulk_get`.
     clamped = {
         **_entry(True, "admitted", "admitted", 1),
         "setting": "bulk_per_item",
         "reason": "clamped",
     }
-    assert entries == [clamped] * 3, entries
+    assert entries == [clamped] * 4, entries
 
 
 async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
