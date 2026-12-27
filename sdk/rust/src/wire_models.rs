@@ -3821,8 +3821,24 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("value", ""),
         ],
     ),
-    ("memory.update", &[("entity_types", "")]),
-    ("memory.update_by_id", &[("entity_types", "")]),
+    (
+        "memory.update",
+        &[
+            ("clear_valid_to", "span"),
+            ("entity_types", ""),
+            ("valid_at", "span"),
+            ("valid_to", "span"),
+        ],
+    ),
+    (
+        "memory.update_by_id",
+        &[
+            ("clear_valid_to", "span"),
+            ("entity_types", ""),
+            ("valid_at", "span"),
+            ("valid_to", "span"),
+        ],
+    ),
     (
         "memory.bulk_set",
         &[
@@ -124367,6 +124383,15 @@ pub struct MemoryUpdateCandidate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryValiditySpan {
+    #[serde(default = "default_memory_validity_span_valid_at")]
+    pub valid_at: Option<String>,
+    #[serde(default = "default_memory_validity_span_valid_to")]
+    pub valid_to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryUpdateOutput {
     pub updated: bool,
     #[serde(default = "default_memory_update_output_memory_id")]
@@ -124389,6 +124414,8 @@ pub struct MemoryUpdateOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_output_span")]
+    pub span: Option<MemoryValiditySpan>,
     #[serde(default = "default_memory_update_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
 }
@@ -124499,6 +124526,24 @@ pub struct MemoryUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub entity_types: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_valid_to: Option<bool>,
 }
 impl MemoryUpdateInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -124521,6 +124566,9 @@ impl MemoryUpdateInput {
             entities: None,
             relations: None,
             entity_types: None,
+            valid_at: None,
+            valid_to: None,
+            clear_valid_to: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -124615,6 +124663,26 @@ impl MemoryUpdateInput {
         self.entity_types = Some(None);
         self
     }
+    pub fn valid_at(mut self, valid_at: impl Into<String>) -> Self {
+        self.valid_at = Some(Some(valid_at.into()));
+        self
+    }
+    pub fn valid_at_null(mut self) -> Self {
+        self.valid_at = Some(None);
+        self
+    }
+    pub fn valid_to(mut self, valid_to: impl Into<String>) -> Self {
+        self.valid_to = Some(Some(valid_to.into()));
+        self
+    }
+    pub fn valid_to_null(mut self) -> Self {
+        self.valid_to = Some(None);
+        self
+    }
+    pub fn clear_valid_to(mut self, clear_valid_to: bool) -> Self {
+        self.clear_valid_to = Some(clear_valid_to);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -124640,6 +124708,8 @@ pub struct MemoryUpdateByIdOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_by_id_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_by_id_output_span")]
+    pub span: Option<MemoryValiditySpan>,
     #[serde(default = "default_memory_update_by_id_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
 }
@@ -124727,6 +124797,24 @@ pub struct MemoryUpdateByIdInput {
         deserialize_with = "present_nullable"
     )]
     pub evidence_class: Option<Option<MemoryUpdateByIdInputEvidenceClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_valid_to: Option<bool>,
 }
 impl MemoryUpdateByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -124743,6 +124831,9 @@ impl MemoryUpdateByIdInput {
             relations: None,
             entity_types: None,
             evidence_class: None,
+            valid_at: None,
+            valid_to: None,
+            clear_valid_to: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -124811,6 +124902,26 @@ impl MemoryUpdateByIdInput {
     }
     pub fn evidence_class_null(mut self) -> Self {
         self.evidence_class = Some(None);
+        self
+    }
+    pub fn valid_at(mut self, valid_at: impl Into<String>) -> Self {
+        self.valid_at = Some(Some(valid_at.into()));
+        self
+    }
+    pub fn valid_at_null(mut self) -> Self {
+        self.valid_at = Some(None);
+        self
+    }
+    pub fn valid_to(mut self, valid_to: impl Into<String>) -> Self {
+        self.valid_to = Some(Some(valid_to.into()));
+        self
+    }
+    pub fn valid_to_null(mut self) -> Self {
+        self.valid_to = Some(None);
+        self
+    }
+    pub fn clear_valid_to(mut self, clear_valid_to: bool) -> Self {
+        self.clear_valid_to = Some(clear_valid_to);
         self
     }
     pub async fn send(
@@ -185505,6 +185616,15 @@ fn default_memory_update_output_duplicate_of() -> String {
 fn default_memory_update_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_validity_span_valid_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_validity_span_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_update_output_span() -> Option<MemoryValiditySpan> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -185525,6 +185645,9 @@ fn default_memory_update_by_id_output_duplicate_of() -> String {
 }
 fn default_memory_update_by_id_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_update_by_id_output_span() -> Option<MemoryValiditySpan> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_update_by_id_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")

@@ -804,6 +804,7 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
         "SELECT DISTINCT ON (j.seq, j.org, j.namespace) j.namespace, j.seq, "
         "j.memory_id::text AS memory_id, "
         "j.version, j.content_sha256, j.memory_key, "
+        "j.payload->'row'->>'valid_at' AS valid_at, j.payload->'row'->>'valid_to' AS valid_to, "
         "jsonb_typeof(j.payload->'row') IS NOT DISTINCT FROM 'object' AS has_row, "
         "j.payload->'row'->'label_set_id' AS label_set_id, "
         "j.payload->'row'->'reach_removed' AS reach_removed FROM loom.memory_journal j "
@@ -842,6 +843,9 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
             "updated": True,
             "new_version": first["version"],
             "content_sha256": first["content_sha256"],
+            # The bounds the revision holds: what shows a caller its validity fields
+            # were applied. The journal's row omits an unset bound.
+            "span": {"valid_at": revs[0]["valid_at"], "valid_to": revs[0]["valid_to"]},
         }
         if operation == "memory.update":
             body |= {"memory_id": first["memory_id"], "memory_key": first["memory_key"]}

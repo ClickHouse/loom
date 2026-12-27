@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core.hashing import sha256_value
@@ -74,6 +74,20 @@ def later_copies(history: Sequence[Version], version: int, *, live: int | None) 
             break  # other text
         copies.append(v.version)
     return copies
+
+
+def copy_texts_to_scrub(
+    texts: Iterable[str], text_sha256: str, head_shas: Iterable[str]
+) -> set[str]:
+    """Of `texts`, the hashes of the forms a promoted copy of the redacted version can
+    have, those whose copies are scrubbed while the live head holds the text of
+    `head_shas` (none for no head). A head of the same stored text (`text_sha256`) holds
+    every form of it; one of another text keeps only a copy that is of its own: two texts
+    can have one rendering, and the head then lacks what the rendering drops."""
+    held = {h for h in head_shas if is_content_hash(h)}
+    if text_sha256 in held:
+        return set()
+    return {h for h in texts if is_content_hash(h)} - held
 
 
 class RecordStamp(NamedTuple):

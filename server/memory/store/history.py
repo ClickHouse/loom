@@ -6,16 +6,24 @@ The in-place redaction of a version lives in `redaction`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
-from server.core.hashing import hash_text
+from server.core.datetimes import to_naive_utc_second
+from server.core.hashing import (
+    clickhouse_row_value,
+    hash_text,
+    served_content_sha256,
+    stored_text_sha256,
+)
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.protection import protected_sql
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
 from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
@@ -143,6 +151,12 @@ class HistoryTarget:
     org: str
     memory_id: str
     content_sha256: str  # the hash of the version's text, which its search rows carry too
+    # The hashes a promoted copy of the text can have beside `content_sha256`: the stored
+    # text's, which Postgres serves and a verification made on ClickHouse does not record,
+    # and that of the value as ClickHouse renders it. Empty for a redacted version, whose
+    # value is gone.
+    copy_sha256s: frozenset[str] = frozenset()
+    text_sha256: str = ""  # the first of them, empty for a redacted version too
     tags: tuple[str, ...] = ()
     redacted_at: str | None = None
     expires_at: str | None = None
@@ -157,6 +171,12 @@ class HistoryTarget:
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
+        text = rendered = ""
+        if not r.get("redacted_at"):
+            text, rendered = (
+                stored_text_sha256(r.get("value")),
+                served_content_sha256(clickhouse_row_value(r)),
+            )
         return cls(
             org=str(r.get("org") or ""),
             memory_id=str(r.get("memory_id") or ""),
@@ -167,6 +187,8 @@ class HistoryTarget:
             memory_key=str(r.get("memory_key") or ""),
             version=int(r.get("version") or 0),
             content_sha256=str(r.get("content_sha256") or ""),
+            copy_sha256s=frozenset({text, rendered}) - {""},
+            text_sha256=text,
             tags=tuple(r.get("tags") or ()),
             redacted_at=str(r["redacted_at"]) if r.get("redacted_at") else None,
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
@@ -417,7 +439,11 @@ async def find_history_target(
     if pg.enabled():
         row = await pg_memory.history_target(org, memory_id, version)
         if row is not None:
-            return HistoryTarget.from_row(row)
+            target = HistoryTarget.from_row(row)
+            if target.redacted_at:
+                return target
+            rendered = await _rendered_sha256s(target, ch)
+            return replace(target, copy_sha256s=target.copy_sha256s | rendered)
         return await _delivered_target(org, memory_id, version, ch)
     with sequential_reads():
         return await _delivered_target(org, memory_id, version, ch)
@@ -473,6 +499,31 @@ async def _delivered_traces(
     return {str(r["source_trace"] or "") for r in rows}
 
 
+async def _rendered_sha256s(target: HistoryTarget, ch: _CHClient) -> frozenset[str]:
+    """The renderings of the key's versions in ClickHouse with the target's content hash:
+    the journal's row holds the JSON column as it was written, not as ClickHouse renders it,
+    and a copy promoted while ClickHouse held live memory came from one of these versions.
+    None for a target with no hash, which names no text."""
+    if not is_content_hash(target.content_sha256):
+        return frozenset()
+    rows = await ch.query_all(
+        "SELECT DISTINCT value, toString(value_json) AS value_json FROM loom.memory_versions "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+        "AND content_sha256 = {sha:String} AND isNull(redacted_at)",
+        params={
+            "org": target.org,
+            "ns": target.namespace,
+            "agent": target.agent,
+            "u": target.user_id,
+            "sid": target.session_id,
+            "key": target.memory_key,
+            "sha": target.content_sha256,
+        },
+    )
+    return frozenset(served_content_sha256(clickhouse_row_value(r)) for r in rows) - {""}
+
+
 async def _delivered_target(
     org: str, memory_id: str, version: int, ch: _CHClient
 ) -> HistoryTarget | None:
@@ -480,14 +531,16 @@ async def _delivered_target(
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
         "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
+        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed, "
+        "value, toString(value_json) AS value_json"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
     r = await ch.query_one(
         f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
-               source_trace, memory_type, input_namespaces, label_set_id, reach_removed
+               source_trace, memory_type, input_namespaces, label_set_id, reach_removed,
+               value, value_json
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL
@@ -675,19 +728,20 @@ async def _status_before(
 
 async def revision_by_client_op(
     head: MemoryRow, key: str, *, since: int, ch: _CHClient | None = None
-) -> tuple[int, str, str] | None:
+) -> tuple[int, str, str, dict[str, datetime | None]] | None:
     """The first revision of `head`'s memory from version `since` on that a keyed write
     recorded under idempotency key `key` (`client_op_id` "<key>.<body hash>",
-    `idempotency.client_op_id`): its version, content hash and the body hash it recorded;
-    None when there is none. A decision statement read with sequential consistency:
-    missing the revision would apply the write twice."""
+    `idempotency.client_op_id`): its version, content hash, the body hash it recorded and
+    its `valid_at` and `valid_to`; None when there is none. A decision statement read with
+    sequential consistency: missing the revision would apply the write twice."""
     org, namespace, agent, user_id, session_id, memory_key = identity_key(head)
     prefix = f"{key}."
     ch = ch or _default_client()
     with own_write_reads(), decision_reads():
         found = await ch.query_one(
             """
-            SELECT version, content_sha256, client_op_id FROM loom.memory_versions
+            SELECT version, content_sha256, client_op_id, valid_at, valid_to
+            FROM loom.memory_versions
             WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String}
               AND user_id = {u:String} AND session_id = {s:String}
               AND memory_key = {k:String} AND memory_id = {id:UUID}
@@ -709,7 +763,11 @@ async def revision_by_client_op(
     if not found:
         return None
     recorded_hash = str(found["client_op_id"])[len(prefix) :]
-    return int(found["version"]), hash_text(found["content_sha256"]), recorded_hash
+    bounds = {
+        name: None if found[name] is None else to_naive_utc_second(found[name])
+        for name in ("valid_at", "valid_to")
+    }
+    return int(found["version"]), hash_text(found["content_sha256"]), recorded_hash, bounds
 
 
 async def earliest_version_in_namespace(

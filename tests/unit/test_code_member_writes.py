@@ -551,6 +551,7 @@ async def test_memory_update_by_key_checks_the_author(monkeypatch: pytest.Monkey
             conflict_peers=0,
             duplicate_of="",
             idempotent_replay="",
+            span=None,
         )
 
     monkeypatch.setattr(mem_handlers, "get_client", lambda: _CH())

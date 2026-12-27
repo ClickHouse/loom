@@ -9500,8 +9500,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "valid_to": "",
         "value": "",
     },
-    "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": ""},
+    "memory.update": {
+        "clear_valid_to": "span",
+        "entity_types": "",
+        "valid_at": "span",
+        "valid_to": "span",
+    },
+    "memory.update_by_id": {
+        "clear_valid_to": "span",
+        "entity_types": "",
+        "valid_at": "span",
+        "valid_to": "span",
+    },
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -42023,6 +42033,9 @@ class MemoryUpdateInput(TypedDict, total=False):
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateBody(TypedDict, total=False):
@@ -42046,6 +42059,9 @@ class MemoryUpdateBody(TypedDict, total=False):
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateOutput(TypedDict, total=False):
@@ -42060,6 +42076,7 @@ class MemoryUpdateOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    span: NotRequired[Optional["MemoryValiditySpan"]]
     ontology_notes: NotRequired[list["OntologyNote"]]
 
 
@@ -42070,6 +42087,13 @@ class MemoryUpdateCandidate(TypedDict, total=False):
     session_id: NotRequired[str]
     version: NotRequired[int]
     status: NotRequired[str]
+
+
+class MemoryValiditySpan(TypedDict, total=False):
+    "The `valid_at` and `valid_to` a version holds; None for a bound it does not have."
+
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
 
 
 class MemoryUpdateByIdInput(TypedDict, total=False):
@@ -42087,6 +42111,9 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -42104,6 +42131,9 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
@@ -42114,6 +42144,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    span: NotRequired[Optional["MemoryValiditySpan"]]
     ontology_notes: NotRequired[list["OntologyNote"]]
 
 

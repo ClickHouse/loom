@@ -988,6 +988,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "of it — 'the deploy day moved to Thursday', 'the budget is actually "
         "40k'. It keeps the row's tags, confidence, expiry, lock and history; "
         "memory.set would write a new version blind. " + revision_policy("memory.update") + " "
+        "Send only `valid_to` to end a fact when its successor takes effect. "
         "Do NOT use it for a genuinely new fact — call memory.set.\n\n"
         "Resolves the key across the namespace; pass agent/user_id/session_id "
         "only to narrow when the key is live under several writers (409 "
@@ -999,7 +1000,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.update_by_id": (
         "Update a memory by UUID with an optimistic concurrency check. "
         "Use after memory.get_by_id when you need to amend a specific "
-        "version of a memory without racing concurrent writers."
+        "version of a memory without racing concurrent writers. `valid_to` alone ends it "
+        "when its successor takes effect; `clear_valid_to` reopens it."
     ),
     "memory.apply_everywhere": (
         "Make a memory that applies only to one session, branch or person apply "

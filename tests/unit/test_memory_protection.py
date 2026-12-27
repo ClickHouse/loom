@@ -12,8 +12,12 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput
-from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import bulk_set, provenance
+from server.memory.api.models_crud import (
+    MemorySetInput,
+    MemoryUpdateByIdInput,
+    MemoryUpdateInput,
+)
+from server.memory.app import bulk_set, provenance, update
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import admission
 from server.memory.domain import protection as p
@@ -336,6 +340,57 @@ async def test_an_agents_restatement_and_the_end_of_a_protected_memory(
     row = await write(own=False, valid_to=sent)
     assert row["version"] > held["version"] and row["valid_to"] == stored
     assert served_now(row) and (row["pinned"], row["pinned_by"]) == (1, "")
+
+
+@pytest.mark.usefixtures("guarded")
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.parametrize(
+    ("end", "sent", "refused"),
+    [
+        (LATER, {"valid_to": SOON}, True),
+        (None, {"valid_to": LATER}, True),
+        (SOON, {"valid_to": LATER}, False),
+        (SOON, {"clear_valid_to": True}, False),
+    ],
+    ids=["earlier", "first-end", "later", "reopened"],
+)
+async def test_an_agents_update_and_the_end_of_a_protected_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    by_id: bool,
+    end: datetime | None,
+    sent: dict[str, Any],
+    refused: bool,
+) -> None:
+    """Fails when an agent's `memory.update` or `memory.update_by_id` ends a memory a
+    person pinned sooner than it ends now, or is refused for ending it later."""
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+    where = {"org": "acme", "namespace": "team"}
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: True)
+    said = {"agent": "a", "memory_key": "refunds", "value": TEXT, "classify": False}
+    await handle_memory_set(MemorySetInput(**where, **said, pinned=True, valid_to=end))
+    held = store.head(memory_key="refunds")
+    assert held is not None
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: False)
+
+    async def revise() -> Any:
+        if by_id:
+            given = MemoryUpdateByIdInput(org="acme", memory_id=held["memory_id"], **sent)
+            return await update.handle_memory_update_by_id(given)
+        given = MemoryUpdateInput(**where, memory_key="refunds", **sent)
+        return await update.handle_memory_update(given)
+
+    if refused:
+        with pytest.raises(p.MemoryProtectedError) as raised:
+            await revise()
+        assert raised.value.extra["refused_action"] == "expire"
+        assert store.head(memory_key="refunds") == held
+        return
+    assert (await revise()).updated
+    row = store.head(memory_key="refunds")
+    assert row is not None
+    assert row["version"] > held["version"] and row["valid_to"] == sent.get("valid_to")
+    assert (row["pinned"], row["pinned_by"]) == (1, "")
 
 
 @pytest.mark.usefixtures("guarded")

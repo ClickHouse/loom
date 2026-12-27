@@ -60,7 +60,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.hashing import hash_text, served_row_value
+from server.core.hashing import hash_text, served_content_sha256, served_row_value
 from server.core.label_scope import LabelScope
 from server.core.naming import key_names, named, target_of
 from server.core.numbers import FLOAT32_MAX, float32
@@ -86,6 +86,7 @@ from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
+    copy_texts_to_scrub,
     is_content_hash,
     later_copies,
 )
@@ -4299,9 +4300,9 @@ def _mark_sql() -> str:
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:
     """The journal's revision `(memory_id, version)`, or None when the journal does not
     hold it (`history.find_history_target` then reads ClickHouse's): the key a redaction of
-    it acts on and its label columns, delivered to ClickHouse or not. A namespace restored
-    from another, or into itself under another agent, keeps the id under other keys and
-    fresh versions, so the version names one row."""
+    it acts on, its value and its label columns, delivered to ClickHouse or not. A namespace
+    restored from another, or into itself under another agent, keeps the id under other keys
+    and fresh versions, so the version names one row."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -4316,15 +4317,21 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
         f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type, "
         f"{_PAYLOAD_ROW}->'input_namespaces' AS input_namespaces, "
         f"{_PAYLOAD_ROW}->'reach_removed' AS reach_removed, "
-        f"({_PAYLOAD_ROW}->>'label_set_id')::numeric AS label_set_id "
-        "FROM loom.memory_journal WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
+        f"({_PAYLOAD_ROW}->>'label_set_id')::numeric AS label_set_id, "
+        f"{_PAYLOAD_ROW} AS row, {key_sql('j')} AS content_key "
+        "FROM loom.memory_journal j WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,
         version,
     )
     if r is None:
         return None
-    return dict(r)
+    out = dict(r)
+    stored, content_key = out.pop("row"), out.pop("content_key")
+    if stored:  # None once the payload was cleared
+        opened = open_row(stored, content_key)
+        out |= {c: opened.get(c) for c in ("value", "value_json")}
+    return out
 
 
 async def copy_traces(key: IdentityKey, memory_id: str, first: int, last: int) -> set[str]:
@@ -5338,6 +5345,8 @@ async def redact(
     head: tuple[str, int] | None,
     delivered: Sequence[Version],
     profiles: Sequence[tuple[str, str]],
+    copy_sha256s: frozenset[str] = frozenset(),
+    text_sha256: str = "",
 ) -> tuple[list[float], list[int]]:
     """`memory.redact` on the authority: the same rows' text, in the heads and
     `loom.memory_journal`, their staged vectors, and the memory's content in the jobs that
@@ -5348,10 +5357,12 @@ async def redact(
     there since answers 503, and the retry checks it again. `delivered` are the key's
     versions of the memory from the redacted one on and `profiles` the (session_id,
     memory_key) of the user's profile keys built from the memory, both as ClickHouse holds
-    them: the journal holds only its horizon's. Returns the seconds left on the leases of
-    the scrubbed revisions' deliveries and jobs, whose holders may still be sending the old
-    text (`pg.wait_out`), and the later copies of the version on the key, redacted now or
-    before."""
+    them: the journal holds only its horizon's. `copy_sha256s` are the other hashes a
+    copy promoted from the version can have (`HistoryTarget.copy_sha256s`), and
+    `text_sha256` that of its stored text: a live head of it keeps every copy. Returns
+    the seconds left on the leases of the scrubbed revisions' deliveries and jobs, whose
+    holders may still be sending the old text (`pg.wait_out`), and the later copies of the
+    version on the key, redacted now or before."""
     org, namespace, agent, user_id, session_id, memory_key = key
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
@@ -5376,13 +5387,16 @@ async def redact(
         )
         heads = await _with_keys(conn, locked)
         live = None
-        live_sha = ""
+        live_shas: set[str] = set()
         for stored in heads:
             row = decode_head(stored)
             _lock.assert_unlocked(_hydrate(row), "delete", op="memory.redact")
             if identity_key(row) == key and row.get("tombstoned_at") is None:
                 live = (UUID(str(row["memory_id"])), int(row["version"]))
-                live_sha = str(row.get("content_sha256") or "")
+                live_shas = {
+                    str(row.get("content_sha256") or ""),
+                    served_content_sha256(served_row_value(row)),
+                }
         if live != checked:
             raise AdmissionContendedError("the memory was written while it was redacted")
         # Then the namespace's generation, before the deliveries, in a commit's lock order:
@@ -5490,25 +5504,23 @@ async def redact(
         # its versions included; their runs may still send the old text until their leases
         # end.
         job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
-        await _redact_shared(conn, key, [*history, *delivered], int(version), live_sha)
+        redacted = next(
+            (v.content_sha256 for v in (*history, *delivered) if v.version == int(version)), ""
+        )
+        texts = copy_texts_to_scrub((str(redacted), *copy_sha256s), text_sha256, live_shas)
+        await _redact_shared(conn, key, texts)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 
-async def _redact_shared(
-    conn: Any, key: IdentityKey, versions: Sequence[Version], version: int, live_sha: str
-) -> None:
+async def _redact_shared(conn: Any, key: IdentityKey, texts: set[str]) -> None:
     """The shared heads promoted from the redacted key: those whose row is the redacted
-    version's copy (its text read from `versions`, the journal's and ClickHouse's) are
-    scrubbed, unless the key's live head still holds the text (as ClickHouse's scrub of the
-    copies spares them then), and every head the key's entry names gets a job built from it
-    as it now stands (`pg_shared.redact`)."""
+    version's copy (`texts`, the hashes `copy_texts_to_scrub` names) are scrubbed, and
+    every head the key's entry names gets a job built from it as it now stands
+    (`pg_shared.redact`)."""
     from server.memory.domain.promotion_source import promotion_source
     from server.memory.store import pg_shared
 
-    redacted = next((str(v.content_sha256) for v in versions if v.version == version), "")
-    if redacted == live_sha:
-        redacted = ""  # the text is still live: no copy is scrubbed
-    await pg_shared.redact(conn, key[0], promotion_source(*key), redacted, REDACTED_VALUE)
+    await pg_shared.redact(conn, key[0], promotion_source(*key), sorted(texts), REDACTED_VALUE)
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

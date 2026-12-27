@@ -15,6 +15,7 @@ Covered:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import uuid
@@ -32,6 +33,9 @@ from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("history-redact")
 _SECRET = {"note": "the vault code is 4417"}
+# ClickHouse serves an object without its null members, and promotion copies the served
+# value: the copy's text is not the version's stored text.
+_SECRET_WITH_NULL = {**_SECRET, "owner": None}
 
 # No flaky-rerun marker. CH Cloud's default async_insert can buffer rows for ~1s
 # before they're visible to subsequent SELECTs; memory.set fires fast and
@@ -242,10 +246,16 @@ async def _shared_value(ns: str, key: str) -> str:
 
 
 async def _promote_then_redact(
-    control_plane_url: str, mint_test_token: Any, *, reverted: bool
+    control_plane_url: str,
+    mint_test_token: Any,
+    *,
+    reverted: bool,
+    secret: dict[str, Any] = _SECRET,
+    retagged: bool = False,
 ) -> tuple[str, set[str]]:
-    """Promote a secret, overwrite it (and write it again when `reverted`), redact the
-    first version; the copy's value and the keys a shared search then finds."""
+    """Promote a secret (after an update of its tags alone when `retagged`), overwrite it
+    (and write it again when `reverted`), redact the promoted version; the copy's value and
+    the keys a shared search then finds."""
     from loom import Agent
 
     ns = f"redact-shared-{uuid.uuid4().hex[:6]}"
@@ -253,7 +263,7 @@ async def _promote_then_redact(
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        versions_written = 3 if reverted else 2
+        versions_written = 2 + reverted + retagged
 
         async def shared_keys() -> set[str]:
             hits = await a.memory.search("vault code", scope="shared", top_k=5)
@@ -266,46 +276,202 @@ async def _promote_then_redact(
             r = await a.memory.history("k")
             return r if len(r) >= versions_written else None
 
-        first = await a.memory.set("k", _SECRET, memory_type="semantic")
+        first = await a.memory.set("k", secret, memory_type="semantic")
+        if retagged:
+            await a.memory.update("k", tags=["vault"])
         await a.memory.promote("k")
 
         await a.memory.set("k", {"note": "the code was rotated"}, memory_type="semantic")
         # The edit alone leaves the copy served.
         await eventually(copy_found, description="the shared copy is found")
         if reverted:
-            await a.memory.set("k", _SECRET, memory_type="semantic")
+            await a.memory.set("k", secret, memory_type="semantic")
 
         # The redact finds its version in history: wait until every write is there.
-        await eventually(all_versions, description="the versions visible before redact")
+        history = await eventually(all_versions, description="the versions visible before redact")
+        promoted = history[versions_written - 1 - retagged]  # newest first
         result = await a.memory.redact(
-            first["memory_id"], first["version"], reason="leak", redacted_by="t"
+            first["memory_id"], promoted["version"], reason="leak", redacted_by="t"
         )
         assert result["redacted"] is True
         return await _shared_value(ns, "k"), await shared_keys()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retagged", [False, True])
+@pytest.mark.parametrize("secret", [_SECRET, _SECRET_WITH_NULL])
 async def test_a_redact_scrubs_the_shared_copy_of_its_text(
-    control_plane_url, mint_test_token
+    control_plane_url, mint_test_token, secret, retagged
 ) -> None:
     """A version promoted to the shared layer and then redacted leaves it: the copy's text
     is scrubbed and a shared search no longer finds it."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
 
-    value, keys = await _promote_then_redact(control_plane_url, mint_test_token, reverted=False)
+    value, keys = await _promote_then_redact(
+        control_plane_url, mint_test_token, reverted=False, secret=secret, retagged=retagged
+    )
     assert value == REDACTED_VALUE
     assert "k" not in keys
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retagged", [False, True])
+@pytest.mark.parametrize("secret", [_SECRET, _SECRET_WITH_NULL])
 async def test_the_shared_copy_stays_while_the_live_head_holds_the_text(
+    control_plane_url, mint_test_token, secret, retagged
+) -> None:
+    """An edit reverted to the promoted text holds it again: the copy stays, as the head
+    does. ClickHouse serves the copy without the null member, Postgres with it."""
+    value, keys = await _promote_then_redact(
+        control_plane_url, mint_test_token, reverted=True, secret=secret, retagged=retagged
+    )
+    assert {k: v for k, v in json.loads(value).items() if v is not None} == _SECRET
+    assert "k" in keys
+
+
+@pytest.mark.asyncio
+async def test_a_redact_that_fails_part_way_leaves_no_shared_copy_a_retry_misses(
+    control_plane_url, mint_test_token, monkeypatch
+) -> None:
+    """The copy is matched by the value the version serves, which its scrub removes: a
+    failure after that scrub finds the copy scrubbed already."""
+    from server.core import pg
+
+    if pg.enabled():
+        pytest.skip("under Postgres the shared head is scrubbed in the version's transaction")
+    from loom import Agent
+
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    ns = f"redact-shared-fail-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        first = await a.memory.set("k", _SECRET_WITH_NULL, memory_type="semantic")
+        await a.memory.promote("k")
+        await a.memory.set("k", {"note": "the code was rotated"}, memory_type="semantic")
+
+    async def unreachable(*_a: Any, **_k: Any) -> int:
+        raise ConnectionError("ClickHouse is unreachable")
+
+    monkeypatch.setattr(curation, "_purge_kind_records", unreachable)
+    target = await memory_repo.find_history_target(ORG, first["memory_id"], first["version"])
+    assert target is not None
+    with pytest.raises(ConnectionError):
+        await curation.redact_version(
+            ORG,
+            target,
+            first["version"],
+            memory_id=first["memory_id"],
+            reason="leak",
+            redacted_by="t",
+        )
+    scrubbed = await memory_repo.find_history_target(ORG, first["memory_id"], first["version"])
+    assert scrubbed is not None and scrubbed.redacted_at is not None
+    assert await _shared_value(ns, "k") == REDACTED_VALUE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fails, beside_a_scrubbed_copy",
+    [(False, False), (True, False), (False, True)],
+    ids=["completes", "fails-part-way", "beside-a-scrubbed-copy"],
+)
+async def test_a_head_overwritten_during_the_redaction_does_not_keep_the_shared_copy(
+    control_plane_url, mint_test_token, monkeypatch, fails: bool, beside_a_scrubbed_copy: bool
+) -> None:
+    """The live head holds the text when the redaction starts and is overwritten before the
+    version is scrubbed: a repeat could not match the copy, so this call scrubs it, also
+    when a later scrub fails, and when the head held the served form alone and another copy
+    of the key was scrubbed before."""
+    from server.core import pg
+
+    if pg.enabled():
+        pytest.skip("under Postgres a head written during the redaction answers contended")
+    from loom import Agent
+
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    ns = f"redact-shared-race-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        if beside_a_scrubbed_copy:
+            older = await a.memory.set("k", {"note": "an older text"}, memory_type="semantic")
+            await a.memory.promote("k", target_key="older")
+            await a.memory.set("k", {"note": "it was replaced"}, memory_type="semantic")
+            await a.memory.redact(older["memory_id"], older["version"], reason="leak")
+            assert await _shared_value(ns, "older") == REDACTED_VALUE
+        first = await a.memory.set("k", _SECRET_WITH_NULL, memory_type="semantic")
+        await a.memory.promote("k")
+        await a.memory.set("k", {"note": "the code was rotated"}, memory_type="semantic")
+        served = {k: v for k, v in _SECRET_WITH_NULL.items() if v is not None}
+        head = served if beside_a_scrubbed_copy else _SECRET_WITH_NULL
+        await a.memory.set("k", head, memory_type="semantic")
+        scrub = memory_repo.redact_versions
+
+        async def overwritten_first(*args: Any, **kwargs: Any) -> list[int]:
+            await a.memory.set("k", {"note": "rotated again"}, memory_type="semantic")
+            return await scrub(*args, **kwargs)
+
+        async def unreachable(*_a: Any, **_k: Any) -> int:
+            raise ConnectionError("ClickHouse is unreachable")
+
+        monkeypatch.setattr(memory_repo, "redact_versions", overwritten_first)
+        if fails:
+            monkeypatch.setattr(curation, "_purge_kind_records", unreachable)
+        target = await memory_repo.find_history_target(ORG, first["memory_id"], first["version"])
+        assert target is not None
+        with pytest.raises(ConnectionError) if fails else contextlib.nullcontext():
+            await curation.redact_version(
+                ORG,
+                target,
+                first["version"],
+                memory_id=first["memory_id"],
+                reason="leak",
+                redacted_by="t",
+            )
+    scrubbed = await memory_repo.find_history_target(ORG, first["memory_id"], first["version"])
+    assert scrubbed is not None and scrubbed.redacted_at is not None
+    assert await _shared_value(ns, "k") == REDACTED_VALUE
+
+
+@pytest.mark.asyncio
+async def test_redacting_the_value_as_served_scrubs_a_copy_left_behind(
     control_plane_url, mint_test_token
 ) -> None:
-    """An edit reverted byte for byte holds the text again: the copy stays, as the head
-    does."""
-    value, keys = await _promote_then_redact(control_plane_url, mint_test_token, reverted=True)
-    assert json.loads(value) == _SECRET
-    assert "k" in keys
+    """What the history page tells an operator to do for a copy no redaction can match any
+    more: write the value as ClickHouse serves it, overwrite it, redact that version."""
+    from server.core import pg
+
+    if pg.enabled():
+        pytest.skip("under Postgres a promoted copy holds the stored text")
+    from loom import Agent
+
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    ns = f"redact-shared-left-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        left = {"score": 1.0, "owner": None, "at.home": "yes"}
+        await a.memory.set("k", left, memory_type="semantic")
+        await a.memory.promote("k")
+        await a.memory.set("k", {"note": "rotated"}, memory_type="semantic")
+        served = {"score": 1, "at": {"home": "yes"}}
+        again = await a.memory.set("k", served, memory_type="semantic")
+        await a.memory.set("k", {"note": "rotated again"}, memory_type="semantic")
+        assert json.loads(await _shared_value(ns, "k")) == served
+        result = await a.memory.redact(again["memory_id"], again["version"], reason="leak")
+    assert result["redacted"] is True
+    assert await _shared_value(ns, "k") == REDACTED_VALUE
 
 
 async def _suggestions_left(org: str, ns: str, ids: list[str]) -> int:

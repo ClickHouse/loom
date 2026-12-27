@@ -1112,7 +1112,7 @@ personal detail that leaked into an earlier version.
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
 | `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
 | The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text, as stored or as ClickHouse serves it, becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                     |
 | The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
@@ -1163,7 +1163,9 @@ with another note, or restore it.
 
 Out of scope: tags, files, `content_sha256`, `loom.memory_evidence` (owned by erasure), the
 lineage tables (ids and hashes only) and the entity graph. A shared copy is left as it is
-while the live head holds the redacted text too (an edit reverted byte for byte).
+while the live head holds its text too (an edit reverted to it), stored or served. A head that
+holds only one form of the redacted value, such as an edit that dropped a null member, keeps
+the copies of that form, and a copy with the member is scrubbed.
 
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the
@@ -1188,6 +1190,19 @@ Writes that race the redaction of a shared copy:
 - a promotion of the key loses its search row until it is promoted again;
 - a demote that read the copy before the scrub writes its tombstone with the text, which
   stays until that version is redacted again.
+
+A redaction repeated on a scrubbed version finds a copy by the hash the version records alone,
+since the served value is gone. ClickHouse serves, and promotes, an object without its null
+members and empty objects, with a whole float as an integer and a dotted key nested, so a
+repeat misses a copy of such a value that such a demote left. Under Postgres, a redaction that
+fails after its commit can leave the same copy in ClickHouse's `loom.shared_versions`. Under
+ClickHouse, a redaction that fails once it began to scrub the version can leave one in
+`loom.shared` and `loom.shared_versions`, when the live head held the served value at its start
+and was overwritten meanwhile. To remove such a copy, write the value to the key again under
+the same identity, once as it was first written and once as ClickHouse serves it
+(`{"score": 1.0, "owner": null}`, then `{"score": 1}`), overwrite it, and redact both versions
+you wrote. A copy can hold either form: Postgres serves, and promotes, the value as it was
+written.
 
 A write that races the redaction of a decision's record: a `decision.record` of the same
 key that lands while the purge runs can copy the record being deleted, as the superseded

@@ -5,6 +5,7 @@
 - `StringRuns`: `sha256_value` of runs of one list of strings, for the refusal check.
 - `served_content_sha256`: the hash memory.get serves for a decoded value, which every
   read, write precondition and citation compares.
+- `stored_text_sha256`: that hash of the value a stored text holds.
 - `served_row_value`: the value a stored row serves under the store that holds live memory,
   so the hash of a row and the hash of the memory read from it are one.
 
@@ -86,6 +87,12 @@ def sha256_value_json(value_json: str) -> str:
 def served_content_sha256(value: Any) -> str:
     """The content hash memory.get serves for a decoded value: '' for none."""
     return "" if value is None else sha256_value_json(json.dumps(value, default=str))
+
+
+def stored_text_sha256(text: Any) -> str:
+    """The content hash of the value the stored `text` holds: of the text itself when it is
+    no JSON or nested deeper than the parser reads."""
+    return served_content_sha256(clickhouse_row_value({"value": text}))
 
 
 def served_row_value(row: Mapping[str, Any]) -> Any:

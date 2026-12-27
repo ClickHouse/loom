@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,11 @@ from server.core import namespace_write_marks
 from server.core.hashing import sha256_value
 from server.memory.app import curation
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
+from server.memory.domain.redaction_lineage import (
+    REDACTED_VALUE,
+    Version,
+    copy_texts_to_scrub,
+)
 from server.memory.store import redaction
 from server.memory.store.history import HistoryTarget
 from server.memory.store.redaction import SharedCopy
@@ -28,7 +33,7 @@ SECRET = {"note": "the vault code is 4417"}
 SOURCE = promotion_source("acme", "shop", "a", "-", "-", "k")
 
 
-def _target(value: Any = SECRET) -> HistoryTarget:
+def _target(value: Any = SECRET, served: Any = None) -> HistoryTarget:
     return HistoryTarget(
         namespace="shop",
         agent="a",
@@ -39,7 +44,13 @@ def _target(value: Any = SECRET) -> HistoryTarget:
         org="acme",
         memory_id="33333333-3333-3333-3333-333333333333",
         content_sha256=sha256_value(value),
+        copy_sha256s=frozenset({sha256_value(value), sha256_value(served or value)}),
+        text_sha256=sha256_value(value),
     )
+
+
+def _head(value: Any, served: Any = None) -> SimpleNamespace:
+    return SimpleNamespace(content_sha256=sha256_value(value), value=served or value)
 
 
 @pytest.fixture
@@ -83,8 +94,154 @@ async def test_the_copies_holding_the_text_are_scrubbed(calls: dict[str, Any]) -
 
 
 async def test_a_live_head_holding_the_text_keeps_its_copies(calls: dict[str, Any]) -> None:
-    assert await _scrub(head=SimpleNamespace(content_sha256=sha256_value(SECRET))) == set()
+    assert await _scrub(head=_head(SECRET)) == set()
     assert calls == {"read": [], "scrubbed": [], "bumps": []}
+
+
+# ClickHouse serves an object without its null members, and a promotion copies the served value.
+WITH_NULL = {**SECRET, "owner": None}
+
+
+async def test_a_copy_of_the_served_value_is_scrubbed(calls: dict[str, Any]) -> None:
+    target = _target(WITH_NULL, served=SECRET)
+    head = _head({"note": "rotated"})
+    assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
+
+
+async def test_a_live_head_serving_the_text_keeps_its_copies(calls: dict[str, Any]) -> None:
+    head = _head(WITH_NULL, served=SECRET)
+    assert await curation._scrub_shared_copies("acme", _target(SECRET), head) == set()
+    assert calls["scrubbed"] == []
+
+
+@pytest.mark.parametrize(
+    ("head", "scrubbed"),
+    [
+        (_head(SECRET), ["full"]),
+        (_head(WITH_NULL), []),
+        (_head(WITH_NULL, served=SECRET), []),
+        (_head({"note": "rotated"}), ["full", "reduced"]),
+        (None, ["full", "reduced"]),
+    ],
+    ids=["the reduced text", "the full text", "both", "another text", "no head"],
+)
+async def test_a_live_head_keeps_only_the_copies_whose_text_it_holds(
+    calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch, head: Any, scrubbed: list[str]
+) -> None:
+    """Fails when a head that holds one form of the text keeps the copies of every form: the
+    full copy holds a member the head does not."""
+    copies = [
+        SharedCopy("full", 3, 0, json.dumps(WITH_NULL)),
+        SharedCopy("reduced", 4, 0, json.dumps(SECRET)),
+    ]
+
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        return copies
+
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    target = _target(WITH_NULL, served=SECRET)
+    assert await curation._scrub_shared_copies("acme", target, head) == set(scrubbed)
+    assert [key for _, rows in calls["scrubbed"] for key, _, _ in rows] == scrubbed
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["another text", "the redacted text"])
+async def test_a_live_head_nested_past_the_parser_decides_the_copies(
+    calls: dict[str, Any], held: bool
+) -> None:
+    """Fails when the scrub raises on a live head or a copy whose text the parser refuses for
+    its depth, which every read serves as the text."""
+    deep = "[" * 100_000 + "]" * 100_000
+    head = SimpleNamespace(content_sha256=sha256_value(deep), value=deep, value_text=deep)
+    target = _target(deep if held else SECRET)
+    scrubbed = set() if held else {"k", "old", "renamed"}
+    assert await curation._scrub_shared_copies("acme", target, head) == scrubbed
+
+
+async def test_a_copy_nested_past_the_parser_is_scrubbed(
+    calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the scrub raises on such a copy, or matches it by another hash than the
+    redacted version's."""
+    deep = "[" * 100_000 + "]" * 100_000
+
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        return [SharedCopy("deep", 3, 0, deep), SharedCopy("other", 4, 0, json.dumps(SECRET))]
+
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    assert await _scrub(deep, _head({"note": "rotated"})) == {"deep"}
+
+
+async def test_the_placeholder_of_a_row_with_no_hash_names_no_text(calls: dict[str, Any]) -> None:
+    """Fails when two rows written before hashes count as one text: a live head of another
+    text keeps the copies, and the lookup reads every such version of the key as a copy's."""
+    from server.memory.store import history
+
+    class Unread:
+        async def query_all(self, sql: str, params: Any) -> Any:
+            raise AssertionError("no version is looked for by a placeholder")
+
+    target = replace(_target(SECRET), content_sha256="0")
+    assert await history._rendered_sha256s(target, Unread()) == frozenset()
+    head = _head({"note": "rotated"})
+    head.content_sha256 = "0"
+    assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
+
+
+@pytest.mark.parametrize("journal", [False, True], ids=["clickhouse", "journal"])
+@pytest.mark.parametrize("recorded", [WITH_NULL, SECRET], ids=["as written", "verified there"])
+async def test_a_target_names_every_form_a_copy_of_its_text_can_have(
+    monkeypatch: pytest.MonkeyPatch, journal: bool, recorded: Any
+) -> None:
+    """Fails when a lookup leaves out a form of the text: Postgres serves, and promotes, it
+    as stored, ClickHouse as its JSON column renders it, and a version verified on
+    ClickHouse records the hash of that rendering. The journal's row holds the column as it
+    was written, so the rendering is that of the key's versions ClickHouse holds."""
+    from server.core import pg
+    from server.memory.store import history, pg_memory
+
+    stored = {
+        "org": "acme",
+        "namespace": "shop",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "content_sha256": sha256_value(recorded),
+        "value": json.dumps(WITH_NULL),
+    }
+    delivered = stored | {"value_json": json.dumps(SECRET)}
+
+    class Ch:
+        async def query_one(self, sql: str, params: Any) -> dict[str, Any]:
+            return delivered
+
+        async def query_all(self, sql: str, params: Any) -> list[dict[str, Any]]:
+            assert params["sha"] == stored["content_sha256"]
+            return [delivered]
+
+    async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any]:
+        return stored | {"value_json": json.dumps(WITH_NULL)}
+
+    monkeypatch.setattr(pg, "enabled", lambda: journal)
+    monkeypatch.setattr(pg_memory, "history_target", history_target)
+    target = await history.find_history_target("acme", "m", 7, ch=Ch())  # type: ignore[arg-type]
+    assert target is not None
+    assert target.content_sha256 == sha256_value(recorded)
+    assert target.copy_sha256s == {sha256_value(WITH_NULL), sha256_value(SECRET)}
+    assert target.text_sha256 == sha256_value(WITH_NULL)
+
+
+async def test_a_repeat_under_a_live_head_of_the_marker_text_still_scrubs(
+    calls: dict[str, Any],
+) -> None:
+    """Fails when a redacted version's marker counts as its text: a live head that a writer
+    set to that same string would keep the copies."""
+    r = {"org": "acme", "namespace": "shop", "agent": "a", "user_id": "-", "session_id": "-"}
+    r |= {"memory_key": "k", "content_sha256": sha256_value(SECRET), "value": REDACTED_VALUE}
+    target = HistoryTarget.from_row(r | {"redacted_at": "2026-01-01 00:00:00"})
+    assert target.copy_sha256s == frozenset()
+    head = _head(REDACTED_VALUE)
+    assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
 
 
 async def test_a_text_never_promoted_reaches_only_copies_already_scrubbed(
@@ -277,30 +434,33 @@ async def test_a_key_whose_copies_are_all_scrubbed_gets_no_mutation(
 # -- under the Postgres authority: the shared heads -------------------------------------
 
 
+V7, SERVED_V7, V8 = (sha256_value(v) for v in ("v7", "v7 as served", "v8"))
+
+
 @pytest.mark.parametrize(
     "live_sha, scrubbed",
-    [("sha-of-v8", "sha-of-v7"), ("sha-of-v7", "")],
-    ids=["a later version is live", "the redacted text is still live"],
+    [(V8, sorted([SERVED_V7, V7])), (V7, []), (SERVED_V7, [V7])],
+    ids=["a later version is live", "the text is still live", "the served value is still live"],
 )
 async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_every_copy(
-    monkeypatch: pytest.MonkeyPatch, live_sha: str, scrubbed: str
+    monkeypatch: pytest.MonkeyPatch, live_sha: str, scrubbed: list[str]
 ) -> None:
     """In the redaction's transaction, after its scrub of the memory's jobs (which a job
     carrying a copy is indexed under): the head whose row is the redacted version's copy
-    is scrubbed, unless the key's live head still holds that text, as ClickHouse's scrub
-    spares it then, and every head the key's entry names gets a job."""
+    is scrubbed, unless the key's live head still holds the text of that copy, as
+    ClickHouse's scrub spares it then, and every head the key's entry names gets a job."""
     from server.memory.store import pg_memory, pg_shared
 
     calls: list[tuple[Any, ...]] = []
 
-    async def redact(conn: Any, org: str, entry: str, sha: str, value: str) -> int:
-        calls.append((conn, org, entry, sha, value))
+    async def redact(conn: Any, org: str, entry: str, texts: list[str], value: str) -> int:
+        calls.append((conn, org, entry, texts, value))
         return 1
 
     monkeypatch.setattr(pg_shared, "redact", redact)
     key = ("acme", "shop", "a", "-", "-", "k")
-    versions = [Version(7, "sha-of-v7"), Version(8, "sha-of-v8")]
-    await pg_memory._redact_shared("conn", key, versions, 7, live_sha)
+    texts = copy_texts_to_scrub({V7, SERVED_V7}, V7, {live_sha})
+    await pg_memory._redact_shared("conn", key, texts)
     assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
 
 
@@ -327,15 +487,16 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
     async def scrub_memory(*_: Any) -> list[float]:
         return []
 
-    shared: list[tuple[str, str, str]] = []
+    shared: list[tuple[str, str, list[str]]] = []
 
-    async def redact(conn: Any, org: str, entry: str, sha: str, value: str) -> int:
-        shared.append((org, entry, sha))
+    async def redact(conn: Any, org: str, entry: str, texts: list[str], value: str) -> int:
+        shared.append((org, entry, texts))
         return 1
 
     monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(jobs, "scrub_memory", scrub_memory)
     monkeypatch.setattr(pg_shared, "redact", redact)
+    recorded, rendered = sha256_value(WITH_NULL), sha256_value(SECRET)
     await pg_memory.redact(
         ("acme", "shop", "a", "-", "-", "k"),
         "33333333-3333-3333-3333-333333333333",
@@ -343,10 +504,11 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
         when=datetime(2026, 1, 1, tzinfo=UTC),
         reason_blob="r",
         head=None,
-        delivered=[Version(7, "sha-of-v7"), Version(8, "sha-of-v8")],
+        delivered=[Version(7, recorded), Version(8, sha256_value("rotated"))],
         profiles=[],
+        copy_sha256s=frozenset({rendered}),
     )
-    assert shared == [("acme", SOURCE, "sha-of-v7")]
+    assert shared == [("acme", SOURCE, sorted([recorded, rendered]))]
 
 
 def test_the_redaction_scrubs_the_memorys_jobs_before_it_reaches_the_shared_heads() -> None:

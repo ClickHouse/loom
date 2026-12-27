@@ -10,7 +10,7 @@ answer was lost is answered from the journal in that shape.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -58,10 +58,17 @@ class _History:
 
 
 async def test_the_lookup_reads_the_first_revision_the_key_recorded() -> None:
-    found = {"version": 120, "content_sha256": b"a" * 64, "client_op_id": "key-1.h1"}
+    found = {
+        "version": 120,
+        "content_sha256": b"a" * 64,
+        "client_op_id": "key-1.h1",
+        "valid_at": None,
+        "valid_to": datetime(2025, 6, 1, tzinfo=UTC),
+    }
     table = _History(found)
     got = await history.revision_by_client_op(_head(), "key-1", since=7, ch=table)  # type: ignore[arg-type]
-    assert got == (120, "a" * 64, "h1")  # the FixedString hash as text, the body hash
+    # The FixedString hash as text, the body hash, and the bounds as naive UTC.
+    assert got == (120, "a" * 64, "h1", {"valid_at": None, "valid_to": datetime(2025, 6, 1)})
     [(sql, params, settings)] = table.sent
     # Every version of the memory is kept: no FINAL, the earliest the key wrote first.
     assert "FINAL" not in sql and "ORDER BY version LIMIT 1" in sql
@@ -114,13 +121,19 @@ def test_the_key_stamp_is_not_part_of_the_checked_state() -> None:
                 "memory_key": "deploy_day",
                 "new_version": 120,
                 "content_sha256": "a" * 64,
+                "span": {"valid_at": None, "valid_to": "2025-06-01T00:00:00"},
             },
             "",
         ),
         # Addressed by the row's id: served on the namespace that holds the row.
         (
             "memory.update_by_id",
-            {"updated": True, "new_version": 120, "content_sha256": "a" * 64},
+            {
+                "updated": True,
+                "new_version": 120,
+                "content_sha256": "a" * 64,
+                "span": {"valid_at": None, "valid_to": "2025-06-01T00:00:00"},
+            },
             "team",
         ),
     ],
@@ -135,6 +148,8 @@ async def test_a_committed_update_replays_in_its_own_answer_shape(
         "memory_id": _ID,
         "version": 120,
         "content_sha256": "a" * 64,
+        "valid_at": None,
+        "valid_to": "2025-06-01T00:00:00",
         # the label columns of the journal's row: a plain row of `team`
         "has_row": True,
         "label_set_id": None,

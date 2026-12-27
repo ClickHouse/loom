@@ -1559,7 +1559,8 @@ of now ([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's (a new row with a `valid_to` and no start is
-dated a second before it), so a backfill of old facts does not retire current ones.
+dated a second before it), so a backfill of old facts does not retire current ones. An
+update dates the version it writes the same way, by its stored `valid_at` and `valid_to`.
 Supersession decides which of two rows is current; the dates decide which row answers
 for a past world time. An earlier revision answers for a date before a later revision's
 start. A revision with the same start replaces the earlier one for every date. A

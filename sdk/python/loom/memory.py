@@ -2597,6 +2597,9 @@ class MemoryClient:
         relations: Sequence[tuple[str, str, str]] | None = None,
         entity_types: Mapping[str, str] | None = None,
         revive: bool = False,
+        valid_at: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        clear_valid_to: bool = False,
     ) -> MemoryUpdateByIdOutput:
         """Update a memory's `value` by opaque memory_id. Preserves
         every other column (memory_type, identity, confidence, ...).
@@ -2622,6 +2625,11 @@ class MemoryClient:
         that lands answers the `ontology_notes` of its `relations` and
         `entity_types`, as `set()` does. A note never means the write failed;
         nothing needs retrying.
+        `valid_at` / `valid_to`: when the memory starts and stops holding
+        (`datetime` or ISO 8601; no offset means UTC); unset, the row keeps its
+        own. A read at `valid_to` no longer sees the memory, so pass it with
+        `value=None` to close a memory when its successor takes effect.
+        `clear_valid_to=True` reopens it; not with `valid_to`.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2645,6 +2653,11 @@ class MemoryClient:
             payload["relations"] = [list(f) for f in relations]
         if entity_types is not None:
             payload["entity_types"] = dict(entity_types)
+        for name, when in (("valid_at", valid_at), ("valid_to", valid_to)):
+            if when is not None:
+                payload[name] = when.isoformat() if isinstance(when, datetime) else when
+        if clear_valid_to:
+            payload["clear_valid_to"] = True
         return cast(
             "MemoryUpdateByIdOutput",
             await self._agent.transport.post("/v1/memory.update_by_id", payload),
@@ -2670,6 +2683,9 @@ class MemoryClient:
         entity_types: Mapping[str, str] | None = None,
         revive: bool = False,
         run_id: str | None = None,
+        valid_at: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        clear_valid_to: bool = False,
     ) -> MemoryUpdateOutput:
         """Update a memory by key — the fact changed or got more specific.
         Resolves `memory_key` namespace-wide unless
@@ -2683,10 +2699,10 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities` and `entity_types`: as `update_by_id()` takes
-        them. An update that lands answers the `ontology_notes` of its
-        `relations` and `entity_types`, as `set()` does. A note never means the
-        write failed; nothing needs retrying.
+        `run_scope`'s. `entities`, `entity_types`, `valid_at`, `valid_to` and
+        `clear_valid_to`: as `update_by_id()` takes them. An update that lands answers
+        the `ontology_notes` of its `relations` and `entity_types`, as `set()` does. A
+        note never means the write failed; nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2721,6 +2737,11 @@ class MemoryClient:
         run_id = run_id or current_run_id()
         if run_id:
             payload["run_id"] = run_id
+        for name, when in (("valid_at", valid_at), ("valid_to", valid_to)):
+            if when is not None:
+                payload[name] = when.isoformat() if isinstance(when, datetime) else when
+        if clear_valid_to:
+            payload["clear_valid_to"] = True
         return cast(
             "MemoryUpdateOutput", await self._agent.transport.post("/v1/memory.update", payload)
         )

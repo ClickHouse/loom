@@ -22576,7 +22576,6 @@ in ClickHouse as before.
      that a stored length keeps its value until `MATERIALIZE COLUMN` and that a chunk
      inserted without naming the new column, before or after it, reads the words the split
      gives, and the mixed-version gate does not check this rule.
-
 926. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
      wire change). N's `assistant.ask` takes `citation_retry`, on by default, and
      `require_quotes`, off by default; its chat route reads `loom.citation_retry` and
@@ -22603,7 +22602,6 @@ in ClickHouse as before.
      `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
-
 927. **A mined decision's lineage links are written only once every live build deletes
      them with what it removes** (`462_decision_lineage_links_gate.sql`, no statement;
      `decision_lineage_links.DECISION_LINKS_MIGRATION`). N sends each mined decision's
@@ -22853,6 +22851,72 @@ in ClickHouse as before.
      `tests/unit/test_collection_settings_set.py` and `tests/unit/test_setting_gates.py`
      check the gates and `tests/unit/test_source_access_plan.py` the clamp; the
      mixed-version gate does not check this rule.
+
+937. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+     and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
+     nothing new stored: the columns exist). N writes the new version with the span the
+     call asks for. N-1 names the three fields in `ignored_args` and writes the same new
+     version with the row's own span, so a call meant to end a memory leaves it open on
+     N-1. N's conflict check dates every version it writes by its span, as `memory.set`
+     dates its row, whether or not the call sends a field. N-1's dates no update, so under
+     `newest_wins` an update N-1 serves can retire a peer that starts after the row's
+     start or, for a row with only an end, at or after that end, where N keeps the peer as
+     a conflict. N answers an update that sends one of them with `span`, the `valid_at`
+     and `valid_to` of the version it wrote (both null when it wrote none), and its
+     committed replay carries `span` too, from the committed version; N-1 sends none. The
+     Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error when the
+     call set one and the answer names it in `ignored_args` or has no `span`
+     (`APPLIED_FIELDS`). The second covers a keyed retry that N-1 answers from the
+     revision it committed, which names no ignored field: the write landed without the
+     fields. The Java and .NET SDKs return the answer as served. A call over MCP
+     (`loom_memory_update`, `loom_op`) passes through no SDK, so its caller reads
+     `ignored_args`, and `span` on a replay. A call that sends none of the fields writes
+     the same span on both builds. Without a `value`, N keeps the row's stored `value`
+     and `value_json`, and its `content_sha256`, replaced by the hash of the text when
+     a redaction removed the text it is of; N-1
+     stores the value as served and its hash, which has no null member and no empty
+     object member, so the two rows read the same and can hold another text. N also
+     takes the hash of the stored text in `if_match_sha256`, which a committed replay of
+     such an update answers; N-1 compares the served hash alone and refuses the other
+     with 409 `PRECONDITION_FAILED`, whose `current_sha256` the caller can retry with
+     (empty for a `high` row). Neither build takes the hash of a text a redaction
+     removed, which the row's `content_sha256` still holds. Otherwise the row is the
+     same unless the conflict verdict differs as above. A keyed retry does not cross the
+     builds. The
+     idempotency row keys the validated input, and N's input holds the three fields with
+     their defaults while N-1's does not. So a call sent to N-1 and sent again to N under
+     the same `Idempotency-Key` (or `_idempotency_key`) is refused with
+     `IDEMPOTENT_CONFLICT` while the first call's row lives, even when it sends none of
+     the fields: HTTP answers 409, and MCP sets `isError` with the code in
+     `structuredContent`. A caller cannot choose the replica that serves a call. After an
+     answer that names a field in `ignored_args`, or a replay with no `span`, it reads the
+     row again and sends a fresh update under a new key, with `char_limit` again where the
+     row has a cap to keep, and repeats that until a replica of N serves it. Each update a
+     build serves writes a version, on either op. N's search document takes the version
+     row's expiry, so `revive` clears both; N-1's keeps the row's earlier expiry, so a
+     memory N-1 revives stays out of search until a later update N serves. After a
+     rollback N-1 ignores the fields again; versions N wrote keep their span and read as
+     any version with that span. `tests/unit/test_update_validity.py`,
+     `tests/unit/test_memory_update_by_key.py`,
+     `tests/unit/test_memory_update_conflict.py` and
+     `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+938. **A redaction finds a promoted copy by the value ClickHouse serves too**
+     (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
+     its null members and empty objects, with a whole float as an integer and a dotted key
+     nested, and `memory.promote` copies the served value. N
+     scrubs a copy in `loom.shared` that holds the redacted version's text as stored or as
+     served. N-1 compares the hash the version records alone (after a verification on
+     ClickHouse, that of the value as served), so it answers `redacted=true` and
+     leaves the copy of such a value, and N finds no such copy by repeating the redaction:
+     the version no longer holds its value. For a redaction N-1 served of a promoted value
+     with a null member, an empty object, a whole float or a dotted key, once every server
+     is on N write the value to the key again under the same identity, once as it was first
+     written and once as ClickHouse serves it (`{"score": 1.0, "owner": null}`, then
+     `{"score": 1}`), overwrite it, and redact both versions you wrote. Those redactions scrub
+     the older copies, which are matched by the key and the text. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
