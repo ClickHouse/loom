@@ -305,6 +305,28 @@ async def test_a_single_type_preview_still_needs_the_right_declaration(query, ex
     assert tool_files(query, "code-lib", preview) == (first, expected)
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where is Decoder?", ("src/decoder.ts",)),
+        ("Where is `Decoder`?", ("src/decoder.ts",)),
+        ("Where is Decoder implemented?", ()),
+        ("Where does Decoder live?", ("src/decoder.ts",)),
+    ],
+)
+async def test_a_simple_type_name_is_a_location_request(query, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface Decoder {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/decoder.ts", symbol="src.decoder::Decoder")
+    preview["results"] = [row]
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(query, "code-lib", preview) == (first, expected)
+
+
 @pytest.mark.parametrize("name", ["implementation.RateLimits", "src.implementation::RateLimits"])
 async def test_implementation_in_the_package_name_is_not_a_request(name):
     from loom.file_selection import tool_files
