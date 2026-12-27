@@ -107,6 +107,10 @@ class Options:
     # the file names another scope: base and meta are dropped, and a prune is refused
     # unless `retarget`
     scope_mismatch: bool = False
+    # the org terms the scope inherits and holds no row of: `create_only` keeps them, as it
+    # keeps a term the scope holds, whatever the file's entry says of them; an own or copy
+    # entry would make a copy no later org change reaches
+    inherited: frozenset[Key] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +182,8 @@ def _planned(
             return Planned(key, "kept", base=b, loom=loom)
         return reset
     if loom is None:
+        if opts.mode == "create_only" and key in opts.inherited:
+            return Planned(key, "kept", base=b, loom=loom, file=file)
         return _row(key, "add", b, loom, file, file)
     if opts.mode == "create_only" or key in opts.keep_loom:
         return Planned(key, "kept", base=b, loom=loom, file=file)
