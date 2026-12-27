@@ -241,6 +241,10 @@ def test_unique_route_has_one_predecessor_at_every_step(steps):
         {"query": "handler writer"},
         {"query": "how does Handler reach writer"},
         {"exclude_unit_ids": ["chunk-convert"]},
+        {"exclude_unit_ids": ["chunk-handler"]},
+        {"exclude_unit_ids": ["chunk-validate"]},
+        {"exclude_unit_ids": ["chunk-serialize"]},
+        {"exclude_unit_ids": ["chunk-writer"]},
     ],
 )
 async def test_page_keeps_the_blend_without_a_clear_direction_or_for_an_exclusion(options):
@@ -274,6 +278,51 @@ async def test_research_preserves_the_same_order_across_page_sizes(size, next_si
     page = await _page(_route_repo(), top_k=size + next_size, token_budget=budget, page_offset=size)
     assert [u.symbol for u in first.units + page.units] == [*_ROUTE, "noise"]
     assert [u.symbol for u in first.pool] == [u.symbol for u in page.pool] == [*_ROUTE, "noise"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excluded", ["unrelated", "chunk-noise"])
+async def test_research_keeps_the_route_when_only_unrelated_units_are_excluded(excluded):
+    first = await _page(_route_repo(), top_k=3)
+    repo = _route_repo()
+    page = await _page(repo, top_k=6, page_offset=3, exclude_unit_ids=[excluded])
+    expected = [u.symbol for u in first.pool if u.unit_id != excluded]
+    assert [u.symbol for u in first.units + page.units] == expected
+    assert [u.symbol for u in page.pool] == expected
+    assert len(repo.calls) == 4
+    repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("hop", [0, 1])
+@pytest.mark.parametrize("route,other", [("treesitter", "scip"), ("scip", "treesitter")])
+async def test_route_defers_on_conflicting_tiers_at_the_same_call_site(hop, reverse, route, other):
+    repo = _route_repo()
+    repo.sites[hop].update(tier=route, confidence=0.9)
+    repo.sites.append(_site(_CHAIN[hop], "Group::" + _CHAIN[hop + 1], other))
+    if reverse:
+        repo.sites.reverse()
+    page = await _page(repo)
+    assert [u.symbol for u in page.pool] == ["handler", "writer", "convert", "noise"]
+    assert len(repo.calls) == 4
+    repo.definition_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [_site("handler", "validate")],
+        [_site("handler", "load"), _site("handler", "Group::load", "scip")],
+        [dict(_site("handler", "Group::validate"), line=4)],
+        [_site("serialize", "Group::validate")],
+    ],
+)
+async def test_route_accepts_agreeing_tiers_and_unrelated_calls(extra):
+    repo = _route_repo()
+    repo.sites.extend(extra)
+    assert [u.symbol for u in (await _page(repo)).units] == _ROUTE
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,8 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, Literal
 
 from starlette.exceptions import HTTPException
@@ -269,11 +270,29 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
             raise _Gap("stale definition")
 
 
+@dataclass
+class _RouteEvidence:
+    request: DirectedRequest
+    skipped: set[tuple[str, str]] = field(default_factory=set)
+    sites: dict[tuple[str, int, str], dict[str, set[str]]] = field(default_factory=dict)
+
+    def conflicts(self, route: tuple[str, ...]) -> bool:
+        # A line can call several functions. For one bare name the tiers must
+        # agree on the set of targets if the route uses any of them.
+        hops = dict(pairwise(route))
+        for (owner, _, _), tiers in self.sites.items():
+            if owner in hops and len(tiers) == 2:
+                parser, compiler = tiers["treesitter"], tiers["scip"]
+                if parser != compiler and hops[owner] in parser | compiler:
+                    return True
+        return False
+
+
 def _record(
     rows: list[_Row],
     nodes: dict[str, _Row],
     calls: dict[tuple[str, str], str],
-    skipped: set[tuple[str, str]] | None,
+    evidence: _RouteEvidence | None,
 ) -> None:
     for edge in rows:
         u, v = edge["from_symbol_id"], edge["to_symbol_id"]
@@ -292,11 +311,14 @@ def _record(
             or edge["to_qualified_name"] != target["qualified_name"]
             or not owner["start_line"] <= edge["line"] <= owner["end_line"]
         ):
-            if skipped is not None:
-                skipped.add((u, v))
+            if evidence is not None:
+                evidence.skipped.add((u, v))
             continue
         if _indexed_commit(edge["indexed_commit"]) != _indexed_commit(owner["extent_commit"]):
             raise _Gap("stale call")
+        if evidence is not None:
+            site = (u, edge["line"], _leaf(target["qualified_name"]))
+            evidence.sites.setdefault(site, {}).setdefault(tier, set()).add(v)
         if tier == "scip" or (u, v) not in calls:
             calls[u, v] = tier
 
@@ -307,7 +329,7 @@ async def _walk(
     ns: str,
     seeds: dict[str, CodeUnit],
     allowed: Callable[[str], bool],
-    skipped: set[tuple[str, str]] | None,
+    evidence: _RouteEvidence | None,
 ) -> tuple[dict[str, _Row], dict[tuple[str, str], str], Neighborhood]:
     frontier = list(seeds)
     nodes: dict[str, _Row] = {}
@@ -330,7 +352,7 @@ async def _walk(
         if new:
             nodes.update(await _definitions(repo, org, ns, sorted(new), allowed))
         try:
-            _record(rows, nodes, calls, skipped)
+            _record(rows, nodes, calls, evidence)
         except _Gap:
             # A revision mismatch can mean the owner itself is stale.
             # Check it against the file before attributing the gap to a call.
@@ -433,17 +455,17 @@ def directed_request(query: str, candidates: list[CodeUnit]) -> DirectedRequest 
 
 
 def _helpers(
-    request: DirectedRequest | None,
+    evidence: _RouteEvidence | None,
     graph: Neighborhood,
     calls: dict[tuple[str, str], str],
     nodes: dict[str, _Row],
     seeds: dict[str, CodeUnit],
     exact: set[str],
-    skipped: set[tuple[str, str]] | None,
 ) -> tuple[str, ...]:
-    if not request or len(seeds) != 2 or exact != {u.unit_id for u in seeds.values()}:
+    if evidence is None or len(seeds) != 2 or exact != {u.unit_id for u in seeds.values()}:
         return ()
 
+    request = evidence.request
     by_name = {_leaf(u.symbol): sid for sid, u in seeds.items()}
     counts = Counter(_leaf(n["qualified_name"]).lower() for n in nodes.values())
     for name in (request.source, request.target):
@@ -455,12 +477,15 @@ def _helpers(
     source, target = by_name[request.source], by_name[request.target]
     # Either directed half of the walk could have lost a rival. An unrelated
     # caller of the source or callee of the target cannot hide a shorter route.
-    if skipped and any(
+    if any(
         u == source or (source, u) in calls or v == target or (v, target) in calls
-        for u, v in skipped
+        for u, v in evidence.skipped
     ):
         return ()
-    return unique_interior(graph, calls, source, target)
+    path = unique_interior(graph, calls, source, target)
+    if path and evidence.conflicts((source, *path, target)):
+        return ()
+    return path
 
 
 async def _candidates(
@@ -524,6 +549,7 @@ def _complete(
     nodes: dict[str, _Row],
     seeds: dict[str, CodeUnit],
     units: dict[str, CodeUnit],
+    exclude_unit_ids: list[str] | None,
 ) -> list[str]:
     if not path or any(s not in units for s in path):
         return []
@@ -533,7 +559,8 @@ def _complete(
     group = [*seeds.values(), *(units[s] for s in path)]
     if len({(u.path, u.symbol) for u in group}) != len(group):
         return []
-    if len({u.unit_id for u in group if u.unit_id}) != len(group):
+    ids = {u.unit_id for u in group if u.unit_id}
+    if len(ids) != len(group) or (exclude_unit_ids and not ids.isdisjoint(exclude_unit_ids)):
         return []
     return [units[s].unit_id for s in path]
 
@@ -550,6 +577,7 @@ async def rank_connected(
     method: str,
     path_prefix: str,
     request: DirectedRequest | None = None,
+    exclude_unit_ids: list[str] | None = None,
 ) -> list[CodeUnit]:
     """One optional walk after calibration. No exact lookup, abstention or reranker changes."""
     result, work = st.result, st.work
@@ -573,8 +601,8 @@ async def rank_connected(
     work["connectivity_seeds"] = len(seeds)
 
     async def build() -> _Order:
-        skipped: set[tuple[str, str]] | None = set() if request else None
-        nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed, skipped)
+        evidence = _RouteEvidence(request) if request else None
+        nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed, evidence)
         await _decorated_starts(
             repo,
             org,
@@ -596,7 +624,7 @@ async def rank_connected(
         if scores and method != "support":
             walk = personalized(graph, weighted=method == "weighted")
             scores = {u: walk[u] for u in scores}
-        path = _helpers(request, graph, calls, nodes, seeds, exact, skipped)
+        path = _helpers(evidence, graph, calls, nodes, seeds, exact)
         # Preserve each method's blend when it already has all the path candidates.
         if path and not set(path).difference(scores, ids.values()):
             path = ()
@@ -608,7 +636,7 @@ async def rank_connected(
             return ranked, frozenset()
         by_id = {u.unit_id: u for u in ranked}
         order = blend(list(by_id), exact, values, {})
-        helpers = _complete(path, nodes, seeds, units)
+        helpers = _complete(path, nodes, seeds, units, exclude_unit_ids)
         if helpers:
             # Keep the shared connector first, then fill in the missing steps in
             # call order. A continuation may replay with a different page budget.

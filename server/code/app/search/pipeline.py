@@ -73,6 +73,7 @@ class _OrderOptions(TypedDict):
     path_prefix: str
     sort_by: str
     min_fan_in: int
+    exclude_unit_ids: list[str] | None
 
 
 class _PageOptions(TypedDict):
@@ -164,8 +165,8 @@ async def search(
     # Reranking and preview delegation need the original question.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
-    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-    by_score = plain and sort_by == "score" and not min_fan_in
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs)
+    by_score = plain and not exclude_unit_ids and sort_by == "score" and not min_fan_in
     prioritized = path_prefix or report or extra_terms or kind_prior or track_path
     unmodified = by_score and connectivity == "off" and not prioritized
     custom = pr_leg_before or allow_source_pick or vector_model or vector_shortlist
@@ -247,6 +248,7 @@ async def search(
             path_prefix=path_prefix,
             sort_by=sort_by,
             min_fan_in=min_fan_in,
+            exclude_unit_ids=exclude_unit_ids,
         )
         ranked = await _rank_units(
             repo,
@@ -258,7 +260,7 @@ async def search(
             rerank_query=asked,
             kind_prior=kind_prior,
             connectivity=connectivity,
-            allow_directed=by_score and not prioritized and bodies in ("auto", "none"),
+            allow_directed=plain and not prioritized and bodies in ("auto", "none"),
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
@@ -272,7 +274,6 @@ async def search(
             st,
             ranked,
             **order,
-            exclude_unit_ids=exclude_unit_ids,
             focus_paths=focus_paths,
             delivered_ranges=(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None

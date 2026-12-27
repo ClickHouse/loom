@@ -113,6 +113,7 @@ async def _rank_units(
     kind_prior: str | None,
     connectivity: str,
     allow_directed: bool,
+    exclude_unit_ids: list[str] | None,
     path_prefix: str,
     risk_prefetch: Any,
     rerank_endpoint: str,
@@ -127,8 +128,7 @@ async def _rank_units(
     the outcome boost. The priors read `query`, the text the legs searched with; a
     reranker reads `rerank_query`, the query as sent, pasted code included. Their
     explanation parts land on `st`."""
-    work, constrained, shape = st.work, st.constrained, st.shape
-    history_units = st.history_units
+    work, constrained, shape, history_units = st.work, st.constrained, st.shape, st.history_units
     prose = not constrained and shape != "symbol"
     ranked = _fused_units(st, fused)
     # the named definitions no other leg found: annotated with the pool, placed last
@@ -185,9 +185,10 @@ async def _rank_units(
         ranked, kind_explain = _apply_kind_prior(
             ranked, query, kind_table, reranked=bool(rerank_plan[0])
         )
+    connected = connectivity != "off" and sort_by == "score" and not min_fan_in
     request = (
         directed_request(query, ranked + held)
-        if connectivity != "off"
+        if connected
         and allow_directed
         and prose
         and not (
@@ -252,7 +253,7 @@ async def _rank_units(
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
-    if connectivity != "off" and sort_by == "score" and not min_fan_in:
+    if connected:
         ranked = await rank_connected(
             repo,
             org,
@@ -264,6 +265,7 @@ async def _rank_units(
             method=connectivity,
             path_prefix=path_prefix,
             request=request,
+            exclude_unit_ids=exclude_unit_ids,
         )
         if risk_prefetch is not None and request:
             # A route can bring several new paths. Read the final head in one batch.
