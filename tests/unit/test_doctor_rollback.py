@@ -208,7 +208,7 @@ def test_a_target_that_reads_the_disclosure_option_checks_nothing_more() -> None
     assert ch.sent == []
 
 
-def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_alone() -> None:
+def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_option() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -219,7 +219,7 @@ def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_alone() -
         check_removals=1,
     )
     lines = _lines(LINK_CHECK_LABELS_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_kept_sides"]
+    assert list(lines) == ["rollback_target", "rollback_kept_sides", "rollback_disclosure_off"]
     assert lines["rollback_kept_sides"] == (PASS, "no kept version stands beside a shared one")
 
 
@@ -233,7 +233,12 @@ def test_a_target_that_serves_question_lines_checks_the_kept_versions_and_link_c
         question_lines=1,
     )
     lines = _lines(QUESTION_READERS_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_kept_sides", "rollback_link_check_labels"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_kept_sides",
+        "rollback_link_check_labels",
+        "rollback_disclosure_off",
+    ]
     assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
 
 
@@ -337,6 +342,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_task_lines",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -356,6 +362,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_task_lines",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -479,9 +486,9 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
 @pytest.mark.parametrize("target", [LINE_PER_ITEM_MIGRATION, QUESTION_READERS_MIGRATION - 1])
 def test_below_the_question_release_a_question_line_fails(target: int) -> None:
     """A build that reads task lines but not a question's serves a kept or labelled
-    question to every reader of its inbox; it checks nothing else but the kept versions and
-    the link target checks. The last schema version below the question release is checked
-    too."""
+    question to every reader of its inbox; it checks nothing else but the kept versions,
+    the link target checks and the disclosure option. The last schema version below the
+    question release is checked too."""
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -496,6 +503,7 @@ def test_below_the_question_release_a_question_line_fails(target: int) -> None:
         "rollback_kept_sides",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
@@ -550,6 +558,7 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
         "rollback_task_lines",
         "rollback_question_lines",
         "rollback_link_check_labels",
+        "rollback_disclosure_off",
     ]
     grade, detail = lines["rollback_task_lines"]
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
@@ -589,9 +598,18 @@ def test_the_outbox_read_matches_an_unsent_event_whose_line_carries_items(
     assert bool(re.search(pattern, text)) is found
 
 
-def test_a_target_whose_writes_keep_items_checks_only_the_disclosure_option() -> None:
-    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True)
-    lines = _lines(PER_ITEM_WRITE_MIGRATION, ch)
+def test_a_target_that_leaves_kept_versions_beside_checks_only_the_disclosure_option() -> None:
+    ch = FakeCH(
+        bots=[_bot("x")],
+        derived=1,
+        per_item=1,
+        item_reads=True,
+        line_table="loom.tasks",
+        question_lines=1,
+        check_removals=1,
+        kept=1,
+    )
+    lines = _lines(KEPT_SIDES_MIGRATION, ch)
     assert list(lines) == ["rollback_target", "rollback_disclosure_off"]
     assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
 
@@ -1354,9 +1372,11 @@ def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
     assert not [line for line in lines if "could not read" in line[2]]
     # The bot writers' reads cover weeks of the ledger and the audit rows, and the labelled
     # state reads every row of a table: they wait the scan timeout setting, and the registry
-    # reads (its writers and the bots that keep contexts apart) the doctor's 10 seconds.
-    scans = [sql for sql in sent if "machine_identities" not in sql]
-    assert len(scans) == len(sent) - 2
+    # reads (its writers, the bots that keep contexts apart and the sources' disclosure
+    # options) the doctor's 10 seconds.
+    registry = ("machine_identities", "knowledge_source_controls")
+    scans = [sql for sql in sent if not any(table in sql for table in registry)]
+    assert len(scans) == len(sent) - 3
     assert all(waits[sql] == 1234.0 for sql in scans)
     assert all(waits[sql] == 10.0 for sql in sent if sql not in scans)
 

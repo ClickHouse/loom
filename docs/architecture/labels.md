@@ -3198,7 +3198,7 @@ not they name it.
 A disclosure publishes a kept or labelled row, or a new write, to every reader of the
 namespace it is written to, past what its items' lists admit
 (`server/memory/app/disclosure.py`). It is a person's decision, made in the dashboard: a
-memory's **Publish to <namespace>…** in its drawer sends `memory.update_by_id` with
+memory's **Publish to `<namespace>`…** in its drawer sends `memory.update_by_id` with
 `disclosure: {target}`, and `memory.set` takes the same field for a new write. The two
 ops' MCP schemas leave out `disclosure` and `preview_sha256`, and the `dry_run` of
 `memory.update_by_id`; an MCP call that sends `disclosure` or `preview_sha256` is refused

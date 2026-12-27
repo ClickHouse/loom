@@ -1853,7 +1853,7 @@ async def _disclosure_rights(client: _SettingsRecorder) -> None:
     and that source's disclosure option."""
     record = client.query_all
     sid = "1" * 8 + "-0000-4000-8000-" + "0" * 12
-    item = ItemRef("acl-" + "a" * 24, f"https://docs.example.com/a#{sid}")
+    item = LabelItem("acl-" + "a" * 24, f"https://docs.example.com/a#{sid}")
     answers: dict[str, dict[str, Any]] = {
         "FROM loom.knowledge_mirrors": {"org": "acme", "mirror": item.mirror, "namespace": "docs"},
         "FROM loom.documents": {
