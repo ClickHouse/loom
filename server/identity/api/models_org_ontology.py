@@ -9,7 +9,7 @@ namespace."""
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, Field, create_model
 
@@ -35,6 +35,9 @@ from server.identity.api.models_ontology_inherited import (
     NamespaceSetInheritedOntologyInput,
     NamespaceSetInheritedOntologyOutput,
 )
+from server.identity.domain.code_refs import REF_TEXT_MAX
+from server.identity.domain.vocabulary import CODE_REFS_MAX
+from server.memory.domain.entity_kinds import EntitySpec
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
@@ -94,6 +97,25 @@ OrgRegisterOntologyInput = _org_input(
     saving it.""",
     # above the org there is only the seed, which a build fixes
     drop=("if_match_inherited_sha256",),
+    # declared, with the twin's bounds, rather than dropped: the input ignores a key it does
+    # not declare, so a sent ref or spec would be lost unseen instead of refused
+    code_refs=(
+        list[Annotated[str, Field(min_length=1, max_length=REF_TEXT_MAX)]] | None,
+        Field(
+            default=None,
+            max_length=CODE_REFS_MAX,
+            description="Refused (422 org_field_not_allowed) when it holds a ref: code refs "
+            "resolve per namespace, so add them in each namespace that follows the term.",
+        ),
+    ),
+    entity=(
+        EntitySpec | None,
+        Field(
+            default=None,
+            description="Refused (422 org_field_not_allowed) when set: an entity spec ties "
+            "records stored per namespace, so set it in each namespace that follows the term.",
+        ),
+    ),
     if_match_sha256=(
         str | None,
         Field(

@@ -596,7 +596,7 @@ List the namespace's vocabulary: its own terms, the org's and the seed relations
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only entries of this kind; None lists every kind. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'org', 'namespace'] \| None` | `None` | Only the entries of one layer: the seed's, the org's or the namespace's own; None lists every layer. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |

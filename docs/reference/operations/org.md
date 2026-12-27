@@ -376,7 +376,7 @@ List the org's vocabulary: its own terms, which every namespace of the org inher
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only entries of this kind; None lists every kind. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 | `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
@@ -483,7 +483,7 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
 | `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters, and agents its first 160 when the… |
 | `usage_notes` | `str \| None` | `None` | Operational facts agents are told in full with the entry: units, canonical filters, the other sense of the word. |
-| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '&lt;repo>:&lt;path>#&lt;Symbol>' (repo optional when the namespace has one repository; symbol optional). |
+| `code_refs` | `list[str] \| None` | `None` | Refused (422 org_field_not_allowed) when it holds a ref: code refs resolve per namespace, so add them in each namespace that follows the term. |
 | `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
@@ -494,7 +494,7 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
-| `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
+| `entity` | `EntitySpec \| None` | `None` | Refused (422 org_field_not_allowed) when set: an entity spec ties records stored per namespace, so set it in each namespace that follows the term. |
 | `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
 | `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 org.list_ontology served for the term, or 'absent' for a term the org sets nothing of: refused (409) when it changed since; null checks nothing. |

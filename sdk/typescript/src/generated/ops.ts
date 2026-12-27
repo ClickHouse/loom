@@ -27459,6 +27459,7 @@ export interface OrgRegisterOntologyInput {
   name: string;
   description?: string;
   usage_notes?: string | null;
+  /** Refused (422 org_field_not_allowed) when it holds a ref: code refs resolve per namespace, so add them in each namespace that follows the term. */
   code_refs?: string[] | null;
   transitive?: boolean | null;
   status?: "accepted" | "pending" | "tombstoned";
@@ -27471,6 +27472,7 @@ export interface OrgRegisterOntologyInput {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  /** Refused (422 org_field_not_allowed) when set: an entity spec ties records stored per namespace, so set it in each namespace that follows the term. */
   entity?: EntitySpec | null;
   parent_type?: string | null;
   derived?: DerivedIn | null;

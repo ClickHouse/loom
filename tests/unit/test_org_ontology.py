@@ -500,7 +500,7 @@ async def test_a_reach_links_only_the_namespaces_the_caller_reads(
 # The fields each org op declares itself, beside the ones it copies from its namespace twin:
 # its own, or a twin's field with the org's meaning.
 _ORG_DECLARED = {
-    "org.register_ontology": {"dry_run", "if_match_sha256"},
+    "org.register_ontology": {"dry_run", "if_match_sha256", "code_refs", "entity"},
     "org.list_ontology": {"with_reach"},
     "org.set_inherited_ontology": {"action"},
 }
@@ -531,20 +531,36 @@ def test_an_org_input_field_has_its_namespace_twin_s_http_schema(name: str) -> N
     assert all(mine[k]["description"] for k in own)
 
 
-def test_the_org_register_s_precondition_keeps_its_twin_s_bounds_and_names_the_org() -> None:
-    """Fails when the org register's if_match_sha256 accepts another value than its twin's,
-    or its meaning names a namespace's list."""
-    field = "if_match_sha256"
+@pytest.mark.parametrize("field", ["if_match_sha256", "code_refs", "entity"])
+def test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds(field: str) -> None:
+    """Fails when a field the org register redeclares for its own meaning accepts another
+    value than its namespace twin's."""
     mine = models.OrgRegisterOntologyInput.model_json_schema()["properties"][field]
     theirs = NamespaceRegisterOntologyInput.model_json_schema()["properties"][field]
     assert {k: v for k, v in mine.items() if k != "description"} == theirs
-    assert "org.list_ontology" in mine["description"]
-    assert "the org sets nothing of" in mine["description"]
+
+
+def test_the_org_register_s_precondition_names_the_org_s_list() -> None:
+    """Fails when the org register's if_match_sha256 meaning names a namespace's list."""
+    said = models.OrgRegisterOntologyInput.model_fields["if_match_sha256"].description
+    assert "org.list_ontology" in said
+    assert "the org sets nothing of" in said
+
+
+@pytest.mark.parametrize("field", ["code_refs", "entity"])
+def test_the_org_register_reference_says_it_refuses_a_namespace_field(field: str) -> None:
+    """Fails when the org register's reference gives code_refs or entity a meaning an org
+    admin could act on, where the handler refuses either with org_field_not_allowed."""
+    from scripts.codegen import docs_reference
+
+    rows = docs_reference._field_rows(models.OrgRegisterOntologyInput, True)
+    [row] = [r for r in rows if r.startswith(f"| `{field}` |")]
+    assert row.split(" | ")[-1].startswith("Refused (422 org_field_not_allowed)")
 
 
 # Fields an org op's reference still words for a namespace: an org plan's and apply's
-# first_types is always null, and the org register refuses code_refs, as its op line says.
-_NAMESPACE_WORDED = {"first_types", "code_refs"}
+# first_types is always null.
+_NAMESPACE_WORDED = {"first_types"}
 
 
 @pytest.mark.parametrize("name", ORG_OPS)
@@ -649,3 +665,31 @@ async def test_the_list_reaches_the_terms_it_serves_as_it_serves_them(
     assert entries["invoice"].copied_in is not None and entries["blocks"].copied_in is None
     await org_ontology.handle_org_list_ontology(sent)
     assert len(asked) == 1  # the same candidates are served from the cache
+
+
+async def test_a_list_of_no_org_term_reads_no_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `with_reach` reads the whole org's vocabulary, and can be refused for an
+    unread directory, for a list that serves no term the org layer holds a row of: here
+    `kind=relation_verb` over an org layer of entity types alone."""
+    at = datetime(2026, 1, 2)
+    rows = [{"kind": "entity_type", "name": "invoice", "status": "accepted", "updated_at": at}]
+    served = NamespaceListOntologyOutput(
+        org="acme-list-no-reach",
+        namespace=ORG_LAYER,
+        entries=[_served("relation_verb", "blocks", origin="seed", inverse="blocked_by")],
+    )
+
+    async def listed(_input: Any) -> tuple[NamespaceListOntologyOutput, list[dict[str, Any]]]:
+        return served, rows
+
+    async def reach(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no listed term to reach")
+
+    monkeypatch.setattr(namespace_ontology, "list_ontology", listed)
+    monkeypatch.setattr(org_ontology, "org_reach", reach)
+    sent = models.OrgListOntologyInput(
+        org="acme-list-no-reach", kind="relation_verb", with_reach=True
+    )
+    out = await org_ontology.handle_org_list_ontology(sent)
+    assert out.shadow_checked
+    assert [(e.name, e.copied_in, e.shadowed_in) for e in out.entries] == [("blocks", None, None)]

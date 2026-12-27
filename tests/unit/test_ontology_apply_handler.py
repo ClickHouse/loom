@@ -1491,12 +1491,13 @@ def test_an_export_names_the_org_above_a_seed_relation_whose_fields_it_changed()
     )
 
 
-async def test_a_plan_over_the_org_layer_counts_its_types_without_merging_the_org_again(
+async def test_a_namespace_plan_counts_its_types_without_merging_the_org_rows_again(
     table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a plan merges every org row again on the event loop to count the accepted
-    entity types: the view its rows are checked over lays the namespace's rows on the
-    shared base, which already holds the org's terms."""
+    """Fails when a plan of eng, which inherits the org's terms, merges every org row again
+    on the event loop to count the accepted entity types: the view its rows are checked
+    over lays the namespace's rows on the shared base, which already holds the org's
+    terms."""
     await _org_layer(table, monkeypatch)
     document = _doc({"name": "ledger"})
     # customer, followed; invoice, eng's copy; refund, inherited: vendor and contract are hidden

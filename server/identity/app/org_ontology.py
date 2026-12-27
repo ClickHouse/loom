@@ -280,7 +280,10 @@ async def handle_org_list_ontology(input: Any) -> OrgListOntologyOutput:
 async def _list_reach(org: str, candidates: Sequence[Candidate]) -> ontology_reach.Reach:
     """The reach of the listed org terms (`candidates`), cached per org and candidates: a
     term's reach reads its candidate and the namespaces alone, so an org write that changes
-    a candidate reads again, and another list of the same terms is served from the cache."""
+    a candidate reads again, and another list of the same terms is served from the cache.
+    A list of no org term reads nothing, so it is never refused for an unread directory."""
+    if not candidates:
+        return ontology_reach.Reach()
     key = (org, hash(tuple(candidates)))
     hit = _reach_cache.get(key)
     if hit is not None:
