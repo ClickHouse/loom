@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { PAGE_OP_MIN_ROLE, ROLE_LOADING, callReason, codeMember, manageLine, needsLine, roleGap } from "./callReason";
+import {
+  type GatedNamespaceOp,
+  PAGE_OP_MIN_ROLE,
+  ROLE_LOADING,
+  callReason,
+  canCallPage,
+  codeMember,
+  manageLine,
+  needsLine,
+  roleGap,
+} from "./callReason";
 import { OP_MIN_ROLE } from "./canCall";
 import { roleOnNamespace } from "./namespaceRole";
 import { generatedOpsText } from "../test/opNames";
@@ -342,6 +352,14 @@ describe("PAGE_OP_MIN_ROLE", () => {
     }
   });
 
+  // Setup's "Never save" panel and its checklist read in the background, each for a role
+  // that reaches its op.
+  it("carries the ops Setup's panels read in the background", () => {
+    for (const op of ["blacklist.list", "blacklist.add", "blacklist.remove", "memory.list"]) {
+      expect(PAGE_OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
+    }
+  });
+
   // Fails when the Served revisions section gates its listing or its Compare button on a
   // role this table does not hold; the registry check below holds each to the server's.
   it("carries the Served revisions section's two reads", () => {
@@ -372,6 +390,23 @@ describe("PAGE_OP_MIN_ROLE", () => {
       const m = new RegExp(`\\{ name: "${op.replace(".", "\\.")}",[^\\n]*? role: "([a-z_]+)"`).exec(text);
       expect(m?.[1], `${op} minimum role drifted from the registry`).toBe(min);
     }
+  });
+});
+
+describe("canCallPage", () => {
+  // A page's read asks what `canCall` asks, of whichever table holds its op.
+  it("answers an op of either table: a known role that reaches the op's minimum", () => {
+    for (const op of Object.keys({ ...PAGE_OP_MIN_ROLE, ...OP_MIN_ROLE }) as GatedNamespaceOp[]) {
+      expect(canCallPage(op, null), op).toBe(false);
+      expect(canCallPage(op, "none"), op).toBe(false);
+      expect(canCallPage(op, "admin"), op).toBe(true);
+    }
+    // canCall.ts's table, which the boot chunk holds.
+    expect(canCallPage("memory.proposal_decide", "viewer")).toBe(false);
+    expect(canCallPage("memory.proposal_decide", "writer")).toBe(true);
+    // The page's own.
+    expect(canCallPage("knowledge.gaps.list", "writer")).toBe(false);
+    expect(canCallPage("conflicts.list", "viewer")).toBe(true);
   });
 });
 

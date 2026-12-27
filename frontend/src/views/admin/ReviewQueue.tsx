@@ -92,10 +92,9 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
-import { PAGE_OP_MIN_ROLE, callReason, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
+import { PAGE_OP_MIN_ROLE, callReason, canCallPage, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
-import { canCall } from "../../lib/canCall";
 import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -708,7 +707,7 @@ export function ReviewQueue() {
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
-  const autoReadable = canCall("memory.auto_retirements", role) && canCall("audit.list", role);
+  const autoReadable = canCallPage("memory.auto_retirements", role) && canCallPage("audit.list", role);
   const autoReason =
     callReason("memory.auto_retirements", queueRole, whoami, identity.namespace) ??
     callReason("audit.list", queueRole, whoami, identity.namespace);

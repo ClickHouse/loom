@@ -21,9 +21,8 @@ import { toast, toastError } from "../../components/Toast";
 import { relativeTime } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
 import { useAbortableEffect } from "../../lib/hooks";
-import { canCall } from "../../lib/canCall";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { callReason, needsLine } from "../../lib/callReason";
+import { callReason, canCallPage, needsLine } from "../../lib/callReason";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageLink } from "../../components/PageLink";
@@ -112,8 +111,8 @@ export function PrivacyFilters({ starters = [] }: { starters?: PrivacyFilterStar
   // Add, Remove and Delete matches each show the reason for its own gate to a role below it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const role = roleRead.role;
-  const canList = canCall("blacklist.list", role);
-  const canAdd = canCall("blacklist.add", role);
+  const canList = canCallPage("blacklist.list", role);
+  const canAdd = canCallPage("blacklist.add", role);
   const addReason = callReason("blacklist.add", roleRead, whoami, identity.namespace);
   // Each pattern's scope decides who removes it (`handle_blacklist_remove`): admin on the
   // namespace, an org admin for an org pattern, a platform admin for a global one.

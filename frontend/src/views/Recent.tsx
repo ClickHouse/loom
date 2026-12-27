@@ -54,8 +54,7 @@ import { DeletedMemoryFooter, useDocumentsOfDecisions, useRetiredDecisionIds } f
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { useRepositoryRoleRead } from "../lib/useGrantRows";
 import { isMemoryNamespace } from "../lib/namespace";
-import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
-import { canCall } from "../lib/canCall";
+import { type GatedNamespaceOp, callReason, canCallPage, codeMember, needsLine } from "../lib/callReason";
 import {
   hasWriterTuple,
   parseSearchQuery,
@@ -657,7 +656,7 @@ function MemoryList({
   const unsearched = rawQuery.trim().length < 2;
   const reviewedUnsearched = reviewedOnly && unsearched;
   const typeUnsearched = typeOn && unsearched;
-  const conflictsReadable = canCall("conflicts.list", role);
+  const conflictsReadable = canCallPage("conflicts.list", role);
 
   // The namespace's rows and the private notes that pass the filters, a search's by rank.
   const listed = useMemo(() => {

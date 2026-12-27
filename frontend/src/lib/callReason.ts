@@ -29,7 +29,7 @@ export const ACCESS_LOADING = "Your access is still loading.";
  *  view's Identity section). Each has the
  *  registry's role (`callReason.test.ts` checks them against
  *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
- *  holds and no background read needs these from. */
+ *  holds and only the shell's own reads need. */
 export const PAGE_OP_MIN_ROLE = {
   // The reads a view makes when it opens: the page's own content, or a second read of a
   // memory the caller has already listed. Org-level ops whose gate the client cannot mirror
@@ -92,8 +92,8 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace may ask.
   "namespace.audit": "viewer",
   "mentor.brief": "viewer",
-  // The Assistant page's reads; its fifth, `knowledge.inspect`, is in canCall.ts's table,
-  // which the repository card's Check documents reads through `canCallOn`.
+  // The Assistant page's reads; its fifth, `knowledge.inspect`, is below, with the
+  // repository card's Check documents.
   "namespace.inventory": "viewer",
   "memory.inspect": "viewer",
   "namespace.tune": "viewer",
@@ -327,6 +327,44 @@ export const PAGE_OP_MIN_ROLE = {
   // A chat source's archive import job, in its details' Jobs section: namespace admins stop
   // a job and undo one.
   "knowledge.source.import_archive": "admin",
+  // Recent's and the memory drawer's conflict chips, and the Review queue's automatic
+  // retirements, read only for a role that reaches them (`canCallPage`).
+  "conflicts.list": "viewer",
+  "audit.list": "viewer",
+  "memory.auto_retirements": "viewer",
+  // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
+  // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
+  // load from a viewer token with no memory namespace. The blacklist ops are
+  // namespace-scoped (`server/memory/api/ops_blacklist.py`: list VIEWER, add and sweep
+  // WRITER, remove ADMIN); the panel reads only when the role is known; its add form shows
+  // for every role, disabled below writer, and each control says what it needs.
+  // Setup's `memory.list` total for the checklist is gated the same way.
+  "blacklist.list": "viewer",
+  "blacklist.add": "writer",
+  "blacklist.remove": "admin",
+  "memory.list": "viewer",
+  // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
+  // and the verbs on a document source; the Library's Sources section (`canCallPage`) and
+  // its writes (`needsLine`).
+  "knowledge.add": "writer",
+  "knowledge.delete": "writer",
+  "knowledge.source.add": "writer",
+  "knowledge.source.check": "writer",
+  "knowledge.source.rotate": "admin",
+  "knowledge.source.remove": "writer",
+  "knowledge.source.sync_now": "writer",
+  "knowledge.source.set_rules": "admin",
+  // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
+  "code.repo.set_documents": "admin",
+  // The card's audience grants (`canCallOn`): Add group, Remove and the public grant.
+  "code.repo.set_access": "admin",
+  // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
+  // page's documents card (`callReason`).
+  "knowledge.inspect": "viewer",
+  // The Library's gaps tile lists other people's questions.
+  "knowledge.gaps.list": "admin",
+  // The assistant's draft of a namespace guide opens the guide editor.
+  "namespace.guide_set": "writer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
@@ -342,6 +380,11 @@ function minOf(op: GatedNamespaceOp): MinRole {
  *  nothing: the role read is where an admin claim becomes a role (`roleOnNamespace`). */
 function allows(min: MinRole, role: HeldRole | null): boolean {
   return role !== null && RANK[role] >= RANK[min];
+}
+
+/** `canCall` for a read or a control of a page: an op of either table. */
+export function canCallPage(op: GatedNamespaceOp, role: HeldRole | null): boolean {
+  return allows(minOf(op), role);
 }
 
 /** The loading line, named by `name` where it is not the namespace (a repository's label). */

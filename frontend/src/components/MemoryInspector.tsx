@@ -137,8 +137,7 @@ import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { PRIVATE_TAG } from "../lib/privateNotes";
-import { canCall } from "../lib/canCall";
-import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
+import { ACCESS_LOADING, callReason, canCallPage, codeMember } from "../lib/callReason";
 import {
   clearedMarks,
   NO_PERSON_HERE,
@@ -890,7 +889,7 @@ export function MemoryInspector({
   const repositoryRead = useRepositoryRoleRead(identity.org, identity.namespace, !!repository);
   const roleRead = repository ? repositoryRead : namespaceRead;
   const { role } = roleRead;
-  const conflictsReadable = canCall("conflicts.list", role);
+  const conflictsReadable = canCallPage("conflicts.list", role);
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) =>

@@ -6,8 +6,10 @@ import type { HeldRole } from "./namespaceRole";
  * "The dashboard never issues a request the token cannot make; when the
  * role is unknown it does not poll."
  *
- * Every background read the dashboard fires on mount or on a timer goes
- * through `canCall` first. It answers from what the client already holds —
+ * Every background read the shell fires on mount or on a timer goes
+ * through `canCall` first, and a page's through `canCallPage` (callReason.ts), which asks
+ * the same question of the table that loads with the pages. It answers from what the client
+ * already holds —
  * the caller's role on the current namespace, which `roleOnNamespace` reads
  * from the whoami claims and list_mine's rows — and never from a probe request.
  *
@@ -36,56 +38,20 @@ export interface OpGate {
 // costs bytes on every page load.
 const VIEWER = { min: "viewer" } as const satisfies OpGate;
 const WRITER = { min: "writer" } as const satisfies OpGate;
-const ADMIN = { min: "admin" } as const satisfies OpGate;
 
 export const OP_MIN_ROLE = {
-  // Gated at a call site: Sidebar badge polls, Recent / MemoryInspector conflict chips.
-  // This table loads at boot: an op only `callReason` or `needsLine` is asked about goes in
-  // callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with the pages.
-  "conflicts.list": VIEWER,
+  // Gated at a call site the shell holds: the Sidebar's badge polls and probes.
+  // This table loads at boot: an op only a page asks about (`canCallPage`, `callReason`,
+  // `needsLine`, `canCallOn`) goes in callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with
+  // the pages.
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
-  "audit.list": VIEWER,
-  // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
-  // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
-  // load from a viewer token with no memory namespace. The blacklist ops are
-  // namespace-scoped (`server/memory/api/ops_blacklist.py`: list VIEWER, add and sweep
-  // WRITER, remove ADMIN); the panel reads only when the role is known; its add form shows
-  // for every role, disabled below writer, and each control says what it needs.
-  // Setup's `memory.list` total for the checklist is gated the same way.
-  "blacklist.list": VIEWER,
-  "blacklist.add": WRITER,
-  "blacklist.remove": ADMIN,
-  "memory.auto_retirements": VIEWER,
-  "memory.list": VIEWER,
   // The sidebar's probe of watched edges; Health's namespace section and the Memories page's
   // Out of date chip read it on open for a role that reaches it.
   "memory.health": VIEWER,
-  // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
-  // and the verbs on a document source; the Library's Sources section (`canCall`) and its
-  // writes (`needsLine`).
-  "knowledge.add": WRITER,
-  "knowledge.delete": WRITER,
-  "knowledge.source.add": WRITER,
-  "knowledge.source.check": WRITER,
-  "knowledge.source.rotate": ADMIN,
-  "knowledge.source.remove": WRITER,
-  "knowledge.source.sync_now": WRITER,
-  "knowledge.source.set_rules": ADMIN,
-  // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
-  "code.repo.set_documents": ADMIN,
-  // The card's audience grants (`canCallOn`): Add group, Remove and the public grant.
-  "code.repo.set_access": ADMIN,
-  // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
-  // page's documents card (`callReason`).
-  "knowledge.inspect": VIEWER,
-  // The Library's gaps tile lists other people's questions.
-  "knowledge.gaps.list": ADMIN,
   // A writer decides the session memories it wrote in a namespace that is its own; an
   // administrator decides the rest, and acceptance needs a human one.
   "memory.proposal_decide": WRITER,
-  // The assistant's draft of a namespace guide opens the guide editor.
-  "namespace.guide_set": WRITER,
   // The header bell polls `task.counts` only for a known role.
   "task.counts": VIEWER,
 } as const satisfies Record<string, OpGate>;

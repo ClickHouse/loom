@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAuthDisabled, isProxyMode, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { canCallPage } from "./callReason";
 import { OP_MIN_ROLE, RANK, canCall, canCallCodeRepos, isMinRole, type GatedOp } from "./canCall";
 import { roleOnNamespace } from "./namespaceRole";
 import { type RepoRow, canCallOn } from "./namespaceUpdate";
@@ -31,9 +32,9 @@ describe("canCall", () => {
   });
 
   it("a known role at or above the registry minimum may call", () => {
-    expect(canCall("conflicts.list", "viewer")).toBe(true);
+    expect(canCallPage("conflicts.list", "viewer")).toBe(true);
     expect(canCall("cost.budget_status", "writer")).toBe(true);
-    expect(canCall("audit.list", "admin")).toBe(true);
+    expect(canCallPage("audit.list", "admin")).toBe(true);
   });
 
   it.each([
@@ -42,9 +43,9 @@ describe("canCall", () => {
     "knowledge.source.remove",
     "knowledge.source.sync_now",
   ] as const)("%s admits a writer but refuses a viewer or unknown role", (op) => {
-    expect(canCall(op, "writer")).toBe(true);
-    expect(canCall(op, "viewer")).toBe(false);
-    expect(canCall(op, null)).toBe(false);
+    expect(canCallPage(op, "writer")).toBe(true);
+    expect(canCallPage(op, "viewer")).toBe(false);
+    expect(canCallPage(op, null)).toBe(false);
   });
 
   // The role read is the one place a claim becomes a role: canCall itself reads no claim.
@@ -52,30 +53,30 @@ describe("canCall", () => {
     const star: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true };
     const orgAdmin: WhoAmI = { ...user(["org_admin"]), reads_org: true };
     for (const whoami of [star, orgAdmin, { authenticated: false }]) {
-      expect(canCall("blacklist.remove", roleOnNamespace(whoami, null, "team"))).toBe(true);
+      expect(canCallPage("blacklist.remove", roleOnNamespace(whoami, null, "team"))).toBe(true);
       // No namespace picked: no role, and nothing is sent.
-      expect(canCall("blacklist.remove", roleOnNamespace(whoami, null, ""))).toBe(false);
+      expect(canCallPage("blacklist.remove", roleOnNamespace(whoami, null, ""))).toBe(false);
     }
   });
 
   it("a flat admin claim over named namespaces goes by its role there, as a writer claim does", () => {
     const named = user(["ADMIN"]);
-    expect(canCall("conflicts.list", roleOnNamespace(named, null, "team"))).toBe(false);
-    expect(canCall("conflicts.list", "viewer")).toBe(true);
-    expect(canCall("blacklist.remove", "viewer")).toBe(false);
-    expect(canCall("blacklist.remove", "admin")).toBe(true);
+    expect(canCallPage("conflicts.list", roleOnNamespace(named, null, "team"))).toBe(false);
+    expect(canCallPage("conflicts.list", "viewer")).toBe(true);
+    expect(canCallPage("blacklist.remove", "viewer")).toBe(false);
+    expect(canCallPage("blacklist.remove", "admin")).toBe(true);
   });
 
   it("with no role read, a `*` admin claim counts on a namespace its token does not name, not on every one", () => {
     // The gate caps a `*` admin claim at the grant held on a namespace the token also names
     // (`authz.claim_cap`): unread, waiting or revoked there, the role is unknown.
     const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
-    expect(canCall("conflicts.list", roleOnNamespace(starNamed, null, "team"))).toBe(false);
+    expect(canCallPage("conflicts.list", roleOnNamespace(starNamed, null, "team"))).toBe(false);
     // A namespace it does not name: the claim stands.
-    expect(canCall("blacklist.add", roleOnNamespace(starNamed, null, "ops"))).toBe(true);
+    expect(canCallPage("blacklist.add", roleOnNamespace(starNamed, null, "ops"))).toBe(true);
     // An org admin's own reach is capped by no row.
     const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), namespaces: ["team"], reads_org: true };
-    expect(canCall("blacklist.remove", roleOnNamespace(orgAdmin, null, "team"))).toBe(true);
+    expect(canCallPage("blacklist.remove", roleOnNamespace(orgAdmin, null, "team"))).toBe(true);
   });
 
   // `none` is a rank of its own, below viewer: the comparison refuses it by rank, not by a
@@ -89,20 +90,20 @@ describe("canCall", () => {
     const mine = Object.assign([{ namespace: "sealed", role: "jwt", token_role: null }] as MyNamespaceEntry[], {
       token_roles_read: true,
     });
-    expect(canCall("memory.list", roleOnNamespace(platform, mine, "sealed"))).toBe(false);
+    expect(canCallPage("memory.list", roleOnNamespace(platform, mine, "sealed"))).toBe(false);
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
     // Setup's "Never save" panel — the deploy-delta's ten
     // AUTH_INSUFFICIENT from a viewer token with no memory namespace.
-    expect(canCall("blacklist.list", null)).toBe(false);
-    expect(canCall("blacklist.list", "viewer")).toBe(true);
-    expect(canCall("blacklist.add", "viewer")).toBe(false);
-    expect(canCall("blacklist.add", "writer")).toBe(true);
-    expect(canCall("blacklist.remove", "writer")).toBe(false);
-    expect(canCall("blacklist.remove", "admin")).toBe(true);
-    expect(canCall("memory.list", null)).toBe(false);
-    expect(canCall("memory.list", "viewer")).toBe(true);
+    expect(canCallPage("blacklist.list", null)).toBe(false);
+    expect(canCallPage("blacklist.list", "viewer")).toBe(true);
+    expect(canCallPage("blacklist.add", "viewer")).toBe(false);
+    expect(canCallPage("blacklist.add", "writer")).toBe(true);
+    expect(canCallPage("blacklist.remove", "writer")).toBe(false);
+    expect(canCallPage("blacklist.remove", "admin")).toBe(true);
+    expect(canCallPage("memory.list", null)).toBe(false);
+    expect(canCallPage("memory.list", "viewer")).toBe(true);
   });
 });
 
@@ -248,10 +249,10 @@ describe("canCallCodeRepos", () => {
 });
 
 describe("OP_MIN_ROLE mirrors the registry", () => {
-  // The reads a view makes when it opens are pinned in callReason.test.ts, on the map that
-  // loads with the pages.
-  it("carries the ops Setup's panels read in the background", () => {
-    for (const op of ["blacklist.list", "blacklist.add", "blacklist.remove", "memory.list"]) {
+  // The reads a view makes when it opens, and the ones Setup's panels make in the background,
+  // are pinned in callReason.test.ts, on the map that loads with the pages.
+  it("carries the ops the shell asks about", () => {
+    for (const op of ["cost.budget_status", "agents.connected", "memory.health", "memory.proposal_decide"]) {
       expect(OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
     }
   });

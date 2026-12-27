@@ -7,7 +7,7 @@ import {
   type NamespaceInfo,
   type WhoAmI,
 } from "../api";
-import { OP_MIN_ROLE, RANK, type GatedOp } from "./canCall";
+import { RANK } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
@@ -24,7 +24,7 @@ import {
   tokenRolesUnread,
   wieldedRoles,
 } from "./role";
-import { loadingLine, roleGap, rolesUnseen, unreadLine } from "./callReason";
+import { PAGE_OP_MIN_ROLE, loadingLine, roleGap, rolesUnseen, unreadLine } from "./callReason";
 import { roleOnNamespace, serverDecides, type HeldRole, type NamespaceRoleRead } from "./namespaceRole";
 import { andList } from "./format";
 import { WILDCARD_NAMESPACE, isPersonalCollection, roleWord } from "./namespace";
@@ -301,7 +301,7 @@ export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.adm
 /** The ops `canCallOn` answers: the card's namespace-gated verbs, its Check documents and
  *  its audience grants. */
 export type RowOp = Extract<
-  GatedOp,
+  keyof typeof PAGE_OP_MIN_ROLE,
   | "knowledge.inspect"
   | "knowledge.add"
   | "knowledge.delete"
@@ -341,7 +341,7 @@ export type RepoRow = Pick<CodeRepoSummary, "org" | "namespace" | "my_role" | "m
 export function canCallOn(op: RowOp, row: RepoRow, whoami: WhoAmI | null): boolean {
   const bearer = isProxyMode() || !!storedToken();
   if (isAuthDisabled() && !bearer) return true;
-  const min = RANK[OP_MIN_ROLE[op].min];
+  const min = RANK[PAGE_OP_MIN_ROLE[op]];
   const grant = row.my_role ? RANK[row.my_role] : 0;
   if (!whoami || isAuthDisabled()) return row.classification !== "restricted" && grant >= min;
   if (whoami.delegated) return grant >= min;
