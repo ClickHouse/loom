@@ -636,10 +636,8 @@ def _linked_history_guidance(task_pack: str | None) -> str:
 
 
 def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
-    """The rules `initialize` carries on a toolset without `coding`, other than `assistant`:
-    each rule that decides a call, since a client that defers tool schemas reads no
-    description, without the prose of the full rules, since a client writes these into
-    every session's prompt."""
+    """Short routing rules for clients that may defer loading the schemas.
+    Coding, assistant and recall connections have their own startup guidance."""
     tool = _tool_refs(toolset)
     collections = knowledge_search_reads_collections()
     head = (

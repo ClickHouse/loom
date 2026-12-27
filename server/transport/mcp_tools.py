@@ -762,12 +762,9 @@ def _context_description(op_name: str) -> str:
 
 
 def _curated_description(toolset: str, op_name: str) -> str | None:
-    """The curated prose for ``op_name`` on ``toolset``: a `context` tool has its
-    `context` text on a listing with a `context` part, a union included, where the other
-    part's tools keep their tier's; the atomic tier has its own policy-shaped texts; the
-    coding tier trims a few sentences a coding session does not act on; the assistant
-    toolset replaces those that point at tools it does not carry; the rest share
-    TOOL_DESCRIPTIONS."""
+    """The description for this listing. Recall has two short descriptions and
+    assistant replaces pointers to tools it lacks. A context tool keeps its own
+    description in a union. Other tools use their tier's text or TOOL_DESCRIPTIONS."""
     if toolset == RECALL_TOOLSET:
         return {
             "memory.get": "Read a known memory_key once. A miss ends an exact lookup.",
