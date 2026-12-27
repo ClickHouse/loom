@@ -697,21 +697,21 @@ async def resolve[K: Hashable](
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None]]:
     """What each of `ends` names now, and which of `owners` the reader may read, each with
     its admission when it is a mirrored copy (`visible`), in the same head reads. A
-    mirrored copy among them is one the caller did not name: it is an end, an owner or
-    the asserter of an alias only where search and listing show it to the reader. An
-    entity is `unresolved` until the answer that serves its link resolves it
-    (`_with_entities`), and so is a board (`github_boards.board_at`), of kind `board`,
-    which no item stands for. An item is found through its alias, then by its stored forms
-    in the namespace of each item asserting its link that the reader may read (one of
-    `readable`, or of `owners` once checked) and in the seed's, the first live head the
-    reader may read winning, else a deleted one (`gone`); an end no readable head answers
-    is absent, as one that names nothing. So an item the reader cannot read never decides
-    where an end is found. An alias counts only when the reader may read the item that
-    asserts it (a mirror holds no mapping of a source's own, whose access list could be
-    checked). A finding resolves to its record (`findings.resolve_records`) and a
-    decision or version to the mined decision (`decision_ends.resolve`), as an end and as
-    the owner of its links, or to nothing, so a link that names one the reader cannot
-    read is left out."""
+    mirrored copy among them is checked as one the caller did not name, a copy the call
+    names elsewhere included: it is an end, an owner or the asserter of an alias only
+    where search and listing show it to the reader. An entity is `unresolved` until the
+    answer that serves its link resolves it (`_with_entities`), and so is a board
+    (`github_boards.board_at`), of kind `board`, which no item stands for. An item is
+    found through its alias, then by its stored forms in the namespace of each item
+    asserting its link that the reader may read (one of `readable`, or of `owners` once
+    checked) and in the seed's, the first live head the reader may read winning, else a
+    deleted one (`gone`); an end no readable head answers is absent, as one that names
+    nothing. So an item the reader cannot read never decides where an end is found. An
+    alias counts only when the reader may read the item that asserts it (a mirror holds no
+    mapping of a source's own, whose access list could be checked). A finding resolves to
+    its record (`findings.resolve_records`) and a decision or version to the mined
+    decision (`decision_ends.resolve`), as an end and as the owner of its links, or to
+    nothing, so a link that names one the reader cannot read is left out."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}

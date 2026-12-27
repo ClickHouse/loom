@@ -1029,8 +1029,9 @@ async def test_a_copy_the_call_names_is_no_other_end_of_another_named_item(
 ) -> None:
     """Only the seed lookup is a read by address: a copy the call names, which search and
     listing do not show the reader, is a seed node, and as the other end of a second
-    named item's link it is under the filter. The link is read at the copy's own node and
-    served once, and the other item's `degree` does not count it."""
+    named item's link it is under the filter. Here the link names the copy by an alias
+    the copy asserts and the read takes both directions, so it is read at the copy's own
+    node and served once, and the other item's `degree` does not count it."""
     _unlisted_copy(world)
     world.reach.add("team")
     world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form")
@@ -1043,6 +1044,54 @@ async def test_a_copy_the_call_names_is_no_other_end_of_another_named_item(
         "drive/notes": (0, 1),
     }
     assert [(e["from"], e["to"]) for e in graph["edges"]] == [(SEED, "drive/notes")]
+
+
+async def test_a_named_copy_reads_a_link_to_it_only_where_the_direction_covers_its_end(
+    world: LinkWorld,
+) -> None:
+    """A link to a copy the call names is not read at the other named item's node, and
+    the copy's own node reads it only where the read's `direction` covers the copy's end.
+    A read of `out` links takes the other item's row alone, whose other end is under the
+    filter: both items are seed nodes and no edge is served."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    world.alias("drive/notes", COPY, ns="acl-1", reason="lookup_form")  # of its own address
+    world.link(SEED, SEED, "drive/notes")
+    named = [SEED, ("team", "drive/notes")]
+
+    graph = await world.get_many(named, direction="out")
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 0),
+    }
+    assert graph["edges"] == []
+    both = await world.get_many(named)  # the copy's end is covered: its node reads the link
+    assert [(e["from"], e["to"]) for e in both["edges"]] == [(SEED, "drive/notes")]
+
+
+async def test_a_named_copy_reads_a_link_to_it_only_by_its_address_or_an_alias_it_asserts(
+    world: LinkWorld,
+) -> None:
+    """A link to a copy the call names is not read at the other named item's node, and
+    the copy's own node reads it only where the link names the copy by its address or by
+    an alias the copy asserts. A link that names it through an alias a second copy
+    asserts is served at neither node: both items are seed nodes with no edge."""
+    _unlisted_copy(world)
+    world.reach.add("team")
+    shown = f"drive/plan#{SID}"
+    world.doc(shown, ns="acl-1", tags=(f"source-id:{SID}",))
+    world.admitted.add(("acl-1", shown))
+    world.alias("drive/old-notes", COPY, ns="acl-1", reason="lookup_form", owner=shown)
+    world.link(SEED, SEED, "drive/old-notes")
+
+    graph = await world.get_many([SEED, ("team", "drive/notes")])
+
+    assert {n["address"]: (n["hop"], n["degree"]) for n in graph["nodes"]} == {
+        SEED: (0, 0),
+        "drive/notes": (0, 0),
+    }
+    assert graph["edges"] == []
 
 
 async def test_the_check_keeps_an_unnamed_copy_only_where_it_is_shown(world: LinkWorld) -> None:
