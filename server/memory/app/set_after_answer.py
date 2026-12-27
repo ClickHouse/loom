@@ -308,13 +308,13 @@ def _head_document_serves(w: _SetWrite) -> bool:
     """Whether the head's search document serves a write that only reinforces the head
     (`_only_reinforces`): every other column a document copies from its row is unchanged
     too, its entities, attestation and label columns among them. Its reinforcement count and
-    time keep their earlier values until the step's document is in and, after a step that
-    fails or is cancelled, until the key is written again."""
-    row, head = w.memory_row, w.existing
+    time keep their earlier values until the step's document is in and, when the step stores
+    none, until the key is written again or `memory.reindex` runs with `force`."""
+    row, head = w.memory_row, w.head
     labels = label_scope.DEPENDENT_COLUMNS
     return (
-        _only_reinforces(w)
-        and head is w.head
+        w.existing is head
+        and _only_reinforces(w)
         and str(row.get("run_id") or "-") == str(head.run_id or "-")
         and sorted(row.get("entities") or []) == sorted(head.entities or [])
         and _whole_seconds(row.get("invalid_at")) == _whole_seconds(head.invalid_at)
@@ -361,9 +361,8 @@ async def judge_after_answer(
         if not marked and conflicts.resolver_mark(result) is not None:
             with sequential_reads():  # the vector row the verdict's status mirror wrote
                 await stamp_judged(head, mark=OWED_MARK, ch=ch)
-        # Unless the row became a duplicate, it is a claim of its own, as after a clear
-        # verdict: a close pinned row's flag leaves it served, and a conflict that flagged
-        # nothing flagged none of its peers either.
+        # The probe takes the verdict that landed: a duplicate, merge or pinned verdict that
+        # left the row served, and a conflict that flagged no peer, probe as a clear one.
         unmarked = result.verdict == "conflict" and not landed
         if unmarked or (
             landed != "duplicate" and result.verdict in ("duplicate", "merge", "rejected")
