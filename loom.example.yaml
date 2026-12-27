@@ -4020,9 +4020,9 @@ settings:
   # The default vector search method of memories: `exact`, `codes_first` (exact on a
   # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
   # memory search and the write-time conflict check's candidate read rank a scope with
-  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
-  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
-  # `exact`. [live]
+  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a scope
+  # whose own `method/memory/<scope>` row says `hnsw`, or, with none, the namespace-wide
+  # `method` row. The main fact leg reads codes first unless it is `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks and file cards: `exact`,
