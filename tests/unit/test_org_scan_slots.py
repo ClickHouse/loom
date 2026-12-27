@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -564,6 +565,52 @@ async def test_shared_work_counts_on_no_request(table: _Table) -> None:
     with scan_slots.counting("acme"), ch_mod.shared_work():
         await client.query_all("SELECT 1")
     assert table.sent == []
+
+
+async def test_a_search_s_recall_credit_decision_reads_on_its_scan_slots(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The searches of one consumer share the closer read, yet it counts and is pinned as the
+    # reads of the search that starts it are.
+    from server.memory.app import recall_credit
+    from server.memory.app.search import telemetry
+    from server.observability import consumer
+
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 2)
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: client)
+    search = SimpleNamespace(
+        org="acme", agent="clickgap", auto_touch=True, run_id=None, session_id=None
+    )
+    consumer.set_current_consumer("clickgap", consumer.SOURCE_SELF_REPORTED)
+    try:
+        with scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and (await decision).credited
+        assert table.sent == ["claim"]
+        assert [s["max_threads"] for s in driver.settings] == [2]
+        # A first claim that finds no free row sends no read: not credited, nothing cached,
+        # and no warning, which the search's own claim would repeat.
+        recall_credit._reset_for_tests()
+        table.hold("acme", 0)
+        table.hold("acme", 1)
+        with tenant_slots.hold("acme"), scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and not (await decision).credited
+        assert len(driver.settings) == 1
+        assert recall_credit._CLOSER_CACHE.get(("acme", "clickgap")) is None
+        assert [r for r in caplog.records if r.name == recall_credit.log.name] == []
+        # Nor does a claim Postgres does not answer.
+        table.down = True
+        with scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and not (await decision).credited
+        assert len(driver.settings) == 1
+        assert recall_credit._CLOSER_CACHE.get(("acme", "clickgap")) is None
+        assert [r for r in caplog.records if r.name == recall_credit.log.name] == []
+    finally:
+        consumer.set_current_consumer("", "")
 
 
 async def test_the_per_process_share_refuses_nothing_under_postgres(
