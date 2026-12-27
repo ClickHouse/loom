@@ -591,7 +591,7 @@ def test_the_journal_files() -> None:
         "479_discussion_turn_kind.sql",
         "480_code_repo_entry_settings.sql",
         "481_issue_thread_shape_gate.sql",
-        "481_chunk_vector_tables.sql",
+        "482_chunk_vector_tables.sql",
     ]
 
 
