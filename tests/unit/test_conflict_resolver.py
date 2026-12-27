@@ -1557,6 +1557,42 @@ async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
 
 
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "intro", ["", "The timeout is 1 ms. ", "The timeout is 1 ms, down from 2 ms. "]
+)
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "at station 1.",
+        "at station 1. The gate is open.",
+        "at station 1 for billing.",
+        "at station 1 for billing. It handles invoices.",
+        "in production for billing.",
+        "in production for billing. The gate is open.",
+    ],
+)
+@pytest.mark.parametrize(
+    ("peer", "current", "reason"),
+    [
+        ("40 ms", "40 ms", "same_current_value"),
+        ("12 ms", "40 seconds", "different_values"),
+        ("40 seconds", "40 seconds", "different_values"),
+    ],
+)
+async def test_a_qualified_history_between_sentences_cannot_retire_the_peer(
+    row_env: NS, reverse: bool, intro: str, scope: str, peer: str, current: str, reason: str
+) -> None:
+    first = f"{intro}The retry delay is {peer} {scope}"
+    second = f"{intro}The retry delay is {current}, up from 12 ms {scope}"
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not row_env.acted
+    assert row_env.audits[0][0]["reason"] == reason
+
+
+@pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("linked", [True, False])
 @pytest.mark.parametrize("verdict", ["unrelated", "update"])
 @pytest.mark.parametrize(

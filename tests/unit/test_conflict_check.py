@@ -1635,14 +1635,41 @@ async def test_independent_details_are_neither_a_restatement_nor_a_duplicate(
 @pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
 @pytest.mark.parametrize("distance", [0.01, 0.10])
 @pytest.mark.parametrize(
-    "intro", ["", "The timeout is 1 ms. ", "The limit is 1.5 MB. The gate is on. "]
+    "intro",
+    [
+        "",
+        "The timeout is 1 ms. ",
+        "The timeout is 1 ms, down from 2 ms. ",
+        "The limit is 1.5 MB. The gate is on. ",
+    ],
 )
-@pytest.mark.parametrize("peer", ["12ms", "40ms"])
-async def test_the_last_measurement_keeps_its_history_after_an_introduction(
-    env: NS, reverse: bool, policy: str, distance: float, intro: str, peer: str
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "at station 1.",
+        "at station 1. The gate is open.",
+        "at station 1 for billing.",
+        "at station 1 for billing. It handles invoices.",
+        "in production for billing.",
+        "in production for billing. The gate is open.",
+    ],
+)
+@pytest.mark.parametrize(
+    ("peer", "current"),
+    [("12ms", "40ms"), ("40ms", "40ms"), ("12ms", "40 seconds"), ("40 seconds", "40 seconds")],
+)
+async def test_a_measurement_keeps_its_history_between_shared_sentences(
+    env: NS,
+    reverse: bool,
+    policy: str,
+    distance: float,
+    intro: str,
+    scope: str,
+    peer: str,
+    current: str,
 ) -> None:
-    first = f"{intro}The retry delay is {peer} at station 1."
-    second = f"{intro}The retry delay is 40ms, up from 12ms at station 1."
+    first = f"{intro}The retry delay is {peer} {scope}"
+    second = f"{intro}The retry delay is {current}, up from 12ms {scope}"
     old, new = map(json.dumps, (second, first) if reverse else (first, second))
     env.rows[:] = [_row(_P1, "records/first", old, distance)]
     result = await _check(new, memory_key="records/next", resolved_policy=policy)

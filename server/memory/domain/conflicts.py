@@ -677,7 +677,8 @@ def _trailing_target(text: str) -> tuple[str, str]:
         elif change := _WAS_NOW.search(body):
             amount = body[change.end() :]
         else:
-            return text, ""
+            # A site can separate the previous amount from the service.
+            amount = ""
         if _SERVICE_VALUE.fullmatch(amount):
             return body, text[len(body) :]
     body, context = _history_scope(text)
@@ -714,15 +715,31 @@ def _change_statement(text: str) -> str:
         # Look through a service only to find the boundary. Keep the
         # original wording for the checks of the subject and the unit.
         pair = previous + sentence
-        if _CHANGE_FROM.search(sentence) or _WAS_NOW.search(pair) or _HISTORY_END.search(pair):
+        if (
+            _CHANGE_FROM.search(sentence)
+            or _WAS_NOW.search(pair)
+            or _HISTORY_END.search(pair)
+            or (_CHANGE_WORD.search(sentence) and _history_scope(sentence)[1])
+        ):
             return text[: end.start()]
         previous = sentence + end[0]
         start = end.end()
     return text
 
 
-def _stated_values(text: str) -> tuple[str, list[str]]:
+def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
+    if peer and _CHANGE_WORD.search(text):
+        start, _ = _shared_intro(text, peer)
+        # A shared change to another setting must not take the place
+        # of the change under review. Keep the preface on both sides.
+        if (
+            start
+            and _CHANGE_WORD.search(text, 0, start)
+            and (_CHANGE_WORD.search(text, start) or _CHANGE_WORD.search(peer, start))
+        ):
+            claim, prior = _stated_values(text[start:])
+            return text[:start] + claim, prior
     original = text
     text = _change_statement(text)
     suffix = original[len(text) - 1 :] if text != original else ""
@@ -774,8 +791,8 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
     """Compare the stated values of a change for duplicate and review decisions."""
     if _ambiguous_change(a, b) or _ambiguous_change(b, a):
         return a, b
-    left, _ = _stated_values(a)
-    right, _ = _stated_values(b)
+    left, _ = _stated_values(a, b)
+    right, _ = _stated_values(b, a)
     if (left, right) == (a, b):
         return a, b
 
@@ -815,7 +832,7 @@ def quotes_old_value(written: str, current: str, other: str) -> bool:
         return False
     # A previous value must appear intact. The hour of one time and
     # the minutes of another do not make a third time.
-    _, previous = _stated_values(written)
+    _, previous = _stated_values(written, other)
     if signs := _changed_signs(other, current):
         return any(value_tokens(prior) == signs for prior in previous)
     # A server number can equal the limit being revised. Count the two
@@ -1751,7 +1768,7 @@ def shares_last_unit(left: str, right: str, a: str, b: str) -> bool:
         other = _QUALIFIED_MEASURE.search(peer.rstrip(".!?"))
         if not current or not other or not _unit(current["value"]) or _unit(other["value"]):
             continue
-        _, previous = _stated_values(written)
+        _, previous = _stated_values(written, peer)
         if any(
             _MEASURED_VALUE.fullmatch(old)
             and not _unit(old)
