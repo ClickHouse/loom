@@ -40,6 +40,7 @@ async def test_hybrid_search_lexical_catches_exact_symbol(
         "memory_key": "crash",
         "memory_type": "preference",
         "value": "the crash happens in ColumnObject getExtremes",
+        "labels": [],
         "wait_for_verdict": True,
     }
     assert _post(control_plane_url, "/v1/memory.set", body, me["token"]).status_code == 200
@@ -109,6 +110,7 @@ async def test_per_type_retention_materializes_expires_at(
         "memory_key": "kx",
         "memory_type": "preference",
         "value": "vx",
+        "labels": [],
     }
     set_resp = _post(control_plane_url, "/v1/memory.set", body, me["token"])
     assert set_resp.status_code == 200, set_resp.text
@@ -141,6 +143,7 @@ async def test_memory_outcome_bumps_evidence_count(
             "memory_key": "k",
             "memory_type": "preference",
             "value": "V",
+            "labels": [],
         },
         me["token"],
     )
@@ -199,7 +202,7 @@ async def test_memory_list_sort_by_score(
     me = minted_identity(mint_test_token, f"dx-{suffix}")
 
     for i, key in enumerate(["a", "b", "c"]):
-        _post(
+        wrote = _post(
             control_plane_url,
             "/v1/memory.set",
             {
@@ -210,9 +213,12 @@ async def test_memory_list_sort_by_score(
                 "memory_key": key,
                 "memory_type": "preference",
                 "value": f"v{i}",
+                "labels": [],
+                "wait_for_verdict": True,
             },
             me["token"],
         )
+        assert wrote.status_code == 200, wrote.text
 
     r = _post(
         control_plane_url,
