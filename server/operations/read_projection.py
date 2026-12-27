@@ -45,7 +45,8 @@ from server.core.errors import ValidationError
 # `source_class` too, by which the prompt fence tells the text of a memory copied from
 # outside Loom (`prompt_fence.fence_untrusted`), as `FETCH_ALWAYS` keeps a document's.
 # `coverage` too: what the read covered, which says how far an answer that found nothing
-# proves anything.
+# proves anything. So is `applied`, which says what the read served differently from how
+# it was asked (the per-item rows it left out among it); absent when it says nothing.
 # `label` too, which names the namespaces a labelled row is hidden from readers without
 # (`labels.view_of`): a reader that narrows `fields` still tells such a row's text from
 # text every reader of the namespace reads. It is absent on an unlabelled row.
@@ -53,6 +54,7 @@ GET_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
         "coverage",
+        "applied",
         "unchanged",
         "resolved_from",
         "next",

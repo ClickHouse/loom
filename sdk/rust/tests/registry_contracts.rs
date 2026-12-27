@@ -1157,6 +1157,11 @@ fn memory_search() {
         "memory.search:coverage"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.search:applied"
+    );
+    assert_eq!(
         encoded["code_note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.search:code_note"

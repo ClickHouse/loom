@@ -19,7 +19,9 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import request_work
 from server.core.errors import BackendUnavailableError, NotFoundError, OverloadedError
+from server.core.naming import shadow_of
 from server.llm import customer
 from server.memory.api.models_session_brief import (
     SessionBriefCloseInput,
@@ -874,6 +876,31 @@ def test_a_deleted_brief_serves_no_revision(mem, monkeypatch) -> None:
         h.handle_session_brief_get(SessionBriefGetInput(**IDENT, brief_key="gone", revision=1))
     )
     assert not past.found and past.deleted
+
+
+def test_a_served_brief_notes_the_label_columns_of_the_version_it_serves(mem, monkeypatch) -> None:
+    """Fails when session.brief_get serves a brief without noting the version it serves
+    with its label columns: the run's record would then take every set the request's
+    label scope let in, the per-item sets read on the caller's own rows among them, for a
+    brief that carries none of them. A brief no read finds notes nothing."""
+    _llm(monkeypatch, [])
+    _save(brief_key="noted", use_llm=False, events=_session())
+    _save(brief_key="noted", use_llm=False, events=[E(kind="assistant", text="second window")])
+    # The head is a labelled version in the shadow; the first revision carries a removal.
+    shadow = shadow_of(IDENT["namespace"])
+    mem.rows[-1].update(namespace=shadow, label_set_id=41)
+    mem.revisions[0]["reach_removed"] = ["r1#0:hr"]
+
+    def served(**asked: Any) -> request_work.Served:
+        with request_work.collect_served() as noted:
+            asyncio.run(h.handle_session_brief_get(SessionBriefGetInput(**IDENT, **asked)))
+        return noted
+
+    head = served(brief_key="noted")
+    assert (head.namespaces, head.label_sets) == ({IDENT["namespace"]}, {(shadow, 41)})
+    past = served(brief_key="noted", revision=1)
+    assert (past.label_sets, past.removals) == (set(), {"r1#0"})
+    assert served(brief_key="absent").namespaces == set()
 
 
 def test_users_bounded_to_themselves_keep_separate_briefs_under_one_key(mem, monkeypatch) -> None:

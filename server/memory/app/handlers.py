@@ -875,8 +875,12 @@ async def handle_memory_get(
 
 async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     """The memory.get op: `_memory_get_op`, with what it covered when it read the present
-    (`present_read_coverage`)."""
-    out = await _memory_get_op(input)
+    (`present_read_coverage`). Its answer counts what the request's per-item scope leaves
+    out when the scope counts (`per_item_scope.counting`), the per-item rows its label
+    scopes leave out among it (`per_item_scope.counting_rows`), so a key whose row is left
+    out answers as one no row holds."""
+    with per_item_scope.counting_rows(), per_item_scope.counting():
+        out = await _memory_get_op(input)
     if out.coverage is None:
         out.coverage = present_read_coverage(int(out.found))
     return out

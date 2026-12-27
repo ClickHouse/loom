@@ -30,10 +30,14 @@ from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeT
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.api.models_bulk import MemoryBulkGetOutput
+from server.memory.api.models_context import ContextPackOutput
 from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceOutput
+from server.memory.api.models_for_file import MemoryForFileOutput
 from server.memory.api.models_profile import ProfileRenderOutput
 from server.memory.api.models_search import MemorySearchOutput
+from server.memory.api.models_session_brief import SessionBriefGetOutput
+from server.memory.api.models_temporal import MemoryBacklinksOutput
 from server.memory.app import read_receipts, run_reads
 from server.memory.domain.labels import MirrorRead
 from server.memory.domain.run_reads import READS_MAX
@@ -1642,27 +1646,67 @@ async def test_a_profile_render_records_the_sections_it_served_alone(store: _CH)
     assert _recorded(store) == [("r2", 0), ("team", 0)] and FALLBACKS == []
 
 
+# A bulk read for another time answers an entry for every key asked.
+_MISSED_AT = MemoryBulkGetOutput(
+    results={"absent": MemoryGetOutput(found=False)}, missing=["absent"]
+)
+
+
 @pytest.mark.parametrize(
     ("op", "answer"),
     [
         ("memory.list", MemoryListOutput(entries=[], truncated=False)),
         ("memory.bulk_get", MemoryBulkGetOutput(missing=["absent"])),
+        ("memory.bulk_get", _MISSED_AT),
         ("memory.export_evidence", MemoryExportEvidenceOutput()),
+        ("memory.for_file", MemoryForFileOutput(path="src/app.py", total=0, hits=[])),
+        ("session.brief_get", SessionBriefGetOutput(found=False)),
+        (
+            "context.pack",
+            ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=800),
+        ),
+        ("profile.render", ProfileRenderOutput(rendered="", section_count=0, total_chars=0)),
+        ("memory.backlinks", MemoryBacklinksOutput(memory_key="absent")),
     ],
-    ids=["list", "bulk_get", "export"],
+    ids=[
+        "list",
+        "bulk_get",
+        "bulk_get_at",
+        "export",
+        "for_file",
+        "brief_get",
+        "pack",
+        "profile",
+        "backlinks",
+    ],
 )
-async def test_a_bulk_answer_that_holds_no_row_records_no_shadows_sets(
+async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
     store: _CH, op: str, answer: Any
 ) -> None:
-    """Fails when an empty list page, a bulk read whose keys all answer missing or an empty
-    export page records the sets its label scope admits: under the bulk default those
-    include the per-item sets read on the caller's own rows, so the run's next write would
-    carry items it was served no row of."""
+    """Fails when an empty list page, a bulk read whose keys all answer missing (for
+    another time too), an empty export page, or an empty answer of a read a coding agent
+    makes on its own (a file's read, a brief, a pack, a profile, what points at a key)
+    records the sets its label scope admits: under `own` and the bulk default those include
+    the per-item sets read on the caller's own rows, so the run's next write would carry
+    items it was served no row of."""
     SETS["team~derived"] = ((41, ("r1#0",)),)
     await _record(
         _bot(), _noted(admitted={"team~derived": (41,)}), op=OPERATIONS_BY_NAME[op], answer=answer
     )
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+async def test_a_bulk_read_for_another_time_that_serves_a_key_records_the_shadows_sets(
+    store: _CH,
+) -> None:
+    """A version one of its entries serves, which its handler did not note, may be the
+    shadow's: every set read there is recorded."""
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    found = {"absent": MemoryGetOutput(found=False), "held": MemoryGetOutput(found=True)}
+    answer = MemoryBulkGetOutput(results=found, missing=["absent"])
+    bulk = OPERATIONS_BY_NAME["memory.bulk_get"]
+    await _record(_bot(), _noted(admitted={"team~derived": (41,)}), op=bulk, answer=answer)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
 
 
 async def test_a_get_miss_that_names_the_user_of_a_shadow_row_records_its_set(

@@ -12626,6 +12626,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub unchanged: Option<bool>,
     #[serde(
         default,
@@ -13843,6 +13849,8 @@ pub struct MemorySearchOutput {
     pub searched: String,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_memory_search_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_memory_search_output_code_note")]
     pub code_note: String,
     #[serde(default = "default_memory_search_output_reader_block")]
@@ -103732,6 +103740,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub unchanged: Option<bool>,
     #[serde(
         default,
@@ -172336,6 +172350,9 @@ fn default_memory_search_output_searched() -> String {
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_search_output_code_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")

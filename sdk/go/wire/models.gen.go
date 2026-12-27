@@ -19717,6 +19717,7 @@ type MemoryGetOutput struct {
 	Searched                *string                       `json:"searched,omitempty"`
 	Namespace               *string                       `json:"namespace,omitempty"`
 	Coverage                Optional[Coverage]            `json:"coverage,omitempty"`
+	Applied                 *[]Applied                    `json:"applied,omitempty"`
 	Unchanged               *bool                         `json:"unchanged,omitempty"`
 	MemoryID                *string                       `json:"memory_id,omitempty"`
 	Value                   json.RawMessage               `json:"value,omitempty"`
@@ -21491,6 +21492,7 @@ type MemorySearchOutput struct {
 	PrivateResults            *[]MemorySearchHit                   `json:"private_results,omitempty"`
 	Searched                  *string                              `json:"searched,omitempty"`
 	Coverage                  Optional[Coverage]                   `json:"coverage,omitempty"`
+	Applied                   *[]Applied                           `json:"applied,omitempty"`
 	CodeNote                  *string                              `json:"code_note,omitempty"`
 	ReaderBlock               *string                              `json:"reader_block,omitempty"`
 	ReaderInstructions        *string                              `json:"reader_instructions,omitempty"`
@@ -22507,6 +22509,7 @@ type ModelMemoryGetOutput struct {
 	Searched                *string                       `json:"searched,omitempty"`
 	Namespace               *string                       `json:"namespace,omitempty"`
 	Coverage                Optional[Coverage]            `json:"coverage,omitempty"`
+	Applied                 *[]Applied                    `json:"applied,omitempty"`
 	Unchanged               *bool                         `json:"unchanged,omitempty"`
 	MemoryID                *string                       `json:"memory_id,omitempty"`
 	Value                   json.RawMessage               `json:"value,omitempty"`

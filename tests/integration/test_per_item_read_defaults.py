@@ -8,14 +8,15 @@ leaves r out. A bulk read (`memory.list`, `memory.keys`, `memory.bulk_get`,
 `memory.export_evidence` of links, chunks and digests) serves x's kept rows, their links
 and chunks, and not w's, from a client of any release over HTTP and as an MCP tool call,
 and each answer counts `P` once; `false` serves none of them and `true` all. A bulk read
-that serves no row records nothing, so x's next write is stored. The previous
-release's SDK and its `loom` CLI send the SDK's build, and its plugins send none. x's
-`memory.get` and `memory.search` from the previous release's SDK, or from a request that
-names no build, serve x's kept row and not w's; this release's SDKs and a later build are
+that serves no row records nothing, so x's next write is stored, and so does a file's read,
+a brief's or a key's backlinks sent `own` that serves none. The previous release's SDK and
+its `loom` CLI send the SDK's build, and its plugins send none. x's `memory.get` and
+`memory.search` from the previous release's SDK, or from a request that names no build,
+serve x's kept row and not w's and count `P`; this release's SDKs and a later build are
 served both. r's reads of w's row answer as those of a key, or a query, that matches
-nothing. A pack serves neither the copy nor a per-item row unless asked. The previous
-release's plugin, polling the question its run asked and kept for x, gets the question and,
-once x answers, the answer.
+nothing, with the count 0. A pack serves neither the copy nor a per-item row unless asked.
+The previous release's plugin, polling the question its run asked and kept for x, gets the
+question and, once x answers, the answer.
 """
 
 from __future__ import annotations
@@ -213,30 +214,37 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
     assert await asked.digested() is None
 
 
-async def test_a_bulk_read_that_serves_no_row_leaves_the_next_write_stored(
+async def test_a_read_that_serves_no_row_leaves_the_next_write_stored(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a bulk read that does not ask and serves no row records the label sets
-    its scope admits as read: an empty list page, a `memory.bulk_get` whose keys all answer
-    missing (w's `pricing` among them) and a digest page. Under the bulk default those
-    include `P`'s set, read on x's own rows alone, so x's next `memory.set` into `eng`
-    would be kept for x with `P`, though x was served no row of it."""
+    """Fails when a bulk read that does not ask, or a read a coding agent makes on its own
+    with `include_per_item: own`, serves no row and records the label sets its scope admits
+    as read: an empty list page, a `memory.bulk_get` whose keys all answer missing (w's
+    `pricing` among them), a digest page, `memory.for_file` of a file no row names,
+    `session.brief_get` of no brief and `memory.backlinks` of a key no row holds. Under the
+    bulk default and `own` those sets include `P`'s, read on x's own rows alone, so x's
+    next `memory.set` into `eng` would be kept for x with `P`, though x was served no row
+    of it."""
     w = writes.w
     # Reads record their items, as on a fleet that runs this build: this process sends no
     # heartbeat, which would say so.
     monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
-    read = _Bulk(w, None, {})
     bulk = {"agent": AGENT, "user_id": "-", "memory_keys": ["pricing", "absent"]}
+    absent = {"agent": AGENT, "memory_key": "absent"}
     # The list goes first: each write stores a row it would serve.
     reads = {
-        "after-list": ("memory.list", {"agent": "*", "user_id": "*", "session_id": "*"}),
-        "after-bulk": ("memory.bulk_get", bulk),
-        "after-digests": ("memory.export_evidence", {"kind": "digests"}),
+        "after-list": (None, "memory.list", {"agent": "*", "user_id": "*", "session_id": "*"}),
+        "after-bulk": (None, "memory.bulk_get", bulk),
+        "after-digests": (None, "memory.export_evidence", {"kind": "digests"}),
+        "after-file": ("own", "memory.for_file", {"path": "src/unnamed.py"}),
+        "after-brief": ("own", "session.brief_get", {"agent": AGENT, "brief_key": "absent"}),
+        "after-backlinks": ("own", "memory.backlinks", absent),
     }
-    for key, (op, body) in reads.items():
-        answer = await read.ok(op, body)
-        assert not any(answer.get(f) for f in ("entries", "results", "digests")), answer
+    holding = ("entries", "results", "digests", "hits", "found", "versions", "links_in")
+    for key, (asked, op, body) in reads.items():
+        answer = await _Bulk(w, asked, {}).ok(op, body)
+        assert not any(answer.get(f) for f in holding), answer
         wrote = await writes.ok(key, NOTE)
         (head,) = await writes.heads(key)
         assert (wrote.get("withheld"), head["namespace"], head["user_id"]) == (None, ENG, "-"), op
@@ -267,29 +275,38 @@ async def test_an_earlier_clients_keyed_read_serves_its_own_row_alone(
     writes: Writes,  # noqa: F811
 ) -> None:
     """Fails when the previous release's SDK, or a request that names no build, is served
-    w's row by `memory.get` or `memory.search`, or not x's own; or when this release's
-    SDKs, or a later build, are not served w's row. r's `memory.get` of w's row answers as
-    one of a key that holds nothing, and r's `memory.search` whose only match is w's row as
-    one that matches nothing."""
+    w's row by `memory.get` or `memory.search`, or not x's own, or is not told it left `P`
+    out; or when this release's SDKs, or a later build, are not served w's row. r's
+    `memory.get` of w's row answers as one of a key that holds nothing, and r's
+    `memory.search` whose only match is w's row as one that matches nothing, each with the
+    count 0."""
     w = writes.w
     await writes.read(w.item_p)
     await writes.ok("kept-note", NOTE)
+    # An earlier client is served its own rows and told it left `P`'s rows out.
+    earlier = _entry(None, "admitted", "own", 1)
     for headers in ({}, {"X-Loom-SDK": previous_build("loom-py")}):
-        assert (await _got(w, "xw", "kept-note", **headers))["found"], headers
-        assert not (await _got(w, "xw", "pricing", **headers))["found"], headers
-        assert "pricing" not in await _searched(w, "xw", ROWS["pricing"], **headers)
+        kept, labelled = [await _got(w, "xw", key, **headers) for key in ("kept-note", "pricing")]
+        assert kept["found"] and not labelled["found"], headers
+        assert _per_item(kept) == _per_item(labelled) == earlier, headers
+        found = await _search(w, "xw", ROWS["pricing"], **headers)
+        assert "pricing" not in {hit["memory_key"] for hit in found["results"]}, headers
+        assert _per_item(found) == earlier, headers
     for build in (release_build("loom-py"), release_build("loom-ts"), _later_build("loom-py")):
         sent = {"X-Loom-SDK": build}
-        assert (await _got(w, "xw", "pricing", **sent))["found"], build
+        got = await _got(w, "xw", "pricing", **sent)
+        assert got["found"] and _per_item(got) is None, build
         assert "pricing" in await _searched(w, "xw", ROWS["pricing"], **sent), build
     body = {"namespace": ENG, "agent": AGENT, "memory_key": "pricing", "include_per_item": True}
     assert (await w.ok("xw", "memory.get", body))["found"]
+    # r's list leaves `P` out: a read of w's row answers as one that matches nothing.
+    unseen = _entry(None, "admitted", "own", 0)
     labelled, nothing = [await _got(w, "r", key) for key in ("pricing", "absent")]
     assert not labelled["found"] and not nothing["found"]
-    assert _per_item(labelled) == _per_item(nothing)
+    assert _per_item(labelled) == _per_item(nothing) == unseen
     matched, unmatched = [await _search(w, "r", q) for q in (ROWS["pricing"], uuid4().hex)]
     assert matched["results"] == unmatched["results"] == []
-    assert _per_item(matched) == _per_item(unmatched)
+    assert _per_item(matched) == _per_item(unmatched) == unseen
 
 
 async def test_a_pack_serves_per_item_content_only_when_asked(

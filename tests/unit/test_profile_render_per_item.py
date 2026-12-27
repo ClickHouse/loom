@@ -497,6 +497,29 @@ async def test_only_the_asked_sections_are_counted(ch: RecordingCH) -> None:
     assert entry is not None and entry.left_out == 0
 
 
+async def test_each_section_served_is_noted_with_its_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the render notes no section for the run's record, which then takes every
+    set the wider scope let in (another writer's per-item set among them), or notes a
+    section it leaves out or the call did not ask for."""
+    rows = [{**r, "reach_removed": []} for r in ROWS]
+    rows[2]["reach_removed"] = ["r1#0:hr"]
+    _store(monkeypatch, lambda *_: rows)
+
+    async def noted(labels: list[str] | None = None) -> request_work.Served:
+        with request_work.collect_served() as served:
+            await _render(_counting(Rows.OWN), labels)
+        return served
+
+    served = await noted()
+    assert served.label_sets == {(SHADOW, KEPT), (SHADOW, PLAIN)}
+    assert (served.namespaces, served.removals) == ({NS}, {"r1#0"})
+    assert not served.fallback_shadows and not served.fallback_targets
+    asked = await noted(["persona"])
+    assert (asked.label_sets, asked.removals) == (set(), {"r1#0"})
+
+
 async def test_outside_a_bound_request_no_section_that_carries_items_is_served(
     ch: RecordingCH,
 ) -> None:

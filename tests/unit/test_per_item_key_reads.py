@@ -4,7 +4,9 @@
 the caller's own rows that carry per-item entries, by the writer each row names, and `none`
 serves none. A bulk key whose row is left out answers as missing. `memory.bulk_get`,
 `memory.keys` and an export answer the count their label scopes take of the rows they leave
-out (`per_item_scope.counting_rows`), an edge page the same whether or not it read a link.
+out (`per_item_scope.counting_rows`), an edge page the same whether or not it read a link;
+`memory.get` and `memory.search` too, 0 when nothing is left out, whichever key or query
+was asked.
 An export's chunk statement, on a table that names no writer, binds a set that carries
 items only where the request serves rows of it, under `own` with its chunks kept to the
 caller's own rows."""
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import pytest
@@ -22,7 +25,7 @@ from server.core import label_scope, per_item_scope, request_work
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_bulk import MemoryBulkGetInput
-from server.memory.api.models_crud import MemoryKeysInput
+from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemoryKeysInput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import evidence_transfer, query
 from server.memory.app.link_ends import Ends
@@ -379,3 +382,114 @@ async def test_an_edge_page_counts_alike_whether_or_not_it_read_a_hidden_link(
             )
             answers.append((page.edges, _left_out()))
     assert answers == [([], 1), ([], 1)]
+
+
+# --- memory.get and memory.search -----------------------------------------------------
+
+# A request that names no build of its client over HTTP: every item the check admits and
+# the caller's own rows alone, counted. `true`: every row and item, uncounted.
+EARLIER = PerItemScope(Items.ADMITTED, Rows.OWN, own_actor=ME, counts=True)
+ASKED = PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME)
+_TEAM = {"org": "acme", "namespace": "team", "agent": "a"}
+
+
+@pytest.fixture
+def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`memory.get` and `memory.search` whose reads take the request's label scope of
+    `team`, as theirs do, and serve `mine` alone."""
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app import handlers
+    from server.memory.app.search import handler
+
+    async def got(input: Any) -> MemoryGetOutput:
+        await label_scope.scope(input.org, [input.namespace])
+        return MemoryGetOutput(found=input.memory_key == "mine")
+
+    async def searched(input: Any) -> MemorySearchOutput:
+        await label_scope.scope(input.org, [input.namespace])
+        return MemorySearchOutput(results=[], embedding_model="m")
+
+    monkeypatch.setattr(handlers, "_memory_get_op", got)
+    monkeypatch.setattr(handler, "_search_op", searched)
+
+
+async def _keyed_counts(bound: PerItemScope) -> list[int | None]:
+    """The count each of `memory.get` of `theirs` and of `absent` and a search answers
+    under `bound`, None for no entry."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import handlers
+    from server.memory.app.search import handler
+
+    counts = []
+    search = MemorySearchInput(**_TEAM, query="price")
+    reads = [
+        *(
+            partial(handlers.handle_memory_get_op, MemoryGetInput(**_TEAM, memory_key=key))
+            for key in ("theirs", "absent")
+        ),
+        partial(handler.handle_memory_search_op, search),
+    ]
+    for read in reads:
+        with per_item_scope.bound(bound), request_work.collect_served():
+            await read()
+            entry = per_item_scope.applied_entry()
+        counts.append(entry.left_out if entry else None)
+    return counts
+
+
+@pytest.mark.usefixtures("keyed")
+@pytest.mark.parametrize(
+    ("bound", "left_out"),
+    [(EARLIER, 1), (OWN, 1), (NONE, 1), (ASKED, None)],
+    ids=["earlier", "own", "none", "admitted"],
+)
+async def test_memory_get_and_search_answer_the_count_their_label_scopes_took(
+    bound: PerItemScope, left_out: int | None
+) -> None:
+    """Fails when `memory.get` or `memory.search` under a scope that counts answers no
+    count of the rows its label scope left out, or a key whose row is left out answers
+    another count than a key no row holds; or when a scope that counts nothing answers
+    one."""
+    assert await _keyed_counts(bound) == [left_out] * 3
+
+
+@pytest.mark.usefixtures("keyed")
+async def test_a_keyed_read_whose_scope_leaves_nothing_out_answers_0(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reader whose check admits none of what the scope leaves out is told no
+    count: a match its check refuses and no match would then read alike only by chance of
+    which read counts."""
+
+    async def nothing_left_out(_org: str, _targets: Any) -> LabelScope:
+        return NONE_SCOPE
+
+    monkeypatch.setattr(label_scope, "scope", nothing_left_out)
+    assert await _keyed_counts(EARLIER) == [0, 0, 0]
+
+
+def test_the_entry_rides_on_a_keyed_read_and_a_search_a_projected_one_too() -> None:
+    """Fails when `memory.get` or `memory.search` has no `applied` for the transport to
+    put the entry in, or a get's `fields` drops it."""
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.operations import read_projection
+    from server.transport import gates
+
+    projected = MemoryGetOutput(found=False)
+    projected._projection = read_projection.resolve(
+        MemoryGetOutput, ["value"], always=read_projection.GET_ALWAYS
+    )
+    with per_item_scope.bound(EARLIER):
+        per_item_scope.note_left_out([DOC])
+        answers = [
+            gates._with_per_item_entry(out)
+            for out in (
+                MemoryGetOutput(found=False),
+                projected,
+                MemorySearchOutput(results=[], embedding_model="m"),
+            )
+        ]
+    for out in answers:
+        (entry,) = out.model_dump(mode="json")["applied"]
+        assert (entry["field"], entry["left_out"]) == ("include_per_item", 1), out
+    assert "applied" not in MemoryGetOutput(found=False).model_dump(mode="json")

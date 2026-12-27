@@ -28,7 +28,7 @@ from fastapi import HTTPException
 
 from server.auth import machines
 from server.code.domain.index.remote import stored_reference
-from server.core import governance_journal, leases
+from server.core import governance_journal, leases, request_work
 from server.core.ch import get_client
 from server.core.datetimes import ago, naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -723,6 +723,13 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
         if past is None:
             return SessionBriefGetOutput(found=False, **base)
         row = {**row, **past}
+    # The run's record takes the label columns of the version served, so a kept or
+    # labelled brief records what it carries and any other brief nothing more.
+    request_work.note_served_row(
+        str(row.get("namespace") or inp.namespace),
+        label_set_id=row.get("label_set_id"),
+        reach_removed=row.get("reach_removed"),
+    )
     deleted = False
     sections = sb_render.sections_from_json(str(row.get("sections") or "{}"))
     rendered = str(row.get("rendered") or "")

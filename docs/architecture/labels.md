@@ -1990,13 +1990,19 @@ reply whose handler noted no row records, for each shadow the request's label sc
 admitted, every set the request reads there, which over-records and never under-records. A
 reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
-`memory.list` page, a `memory.bulk_get` whose keys all answer missing, an empty
-`memory.export_evidence` page, an empty `memory.history` page or `memory.timeline`. A
-`memory.get` miss that names the user who holds the key records that row as served, since
-its hint is read from it. An evidence export notes each chunk it serves with the label
-columns of its row, and a digest or a typed link as a row of its namespace, a link with the
-rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn its
-explanation from them.
+`memory.list` page, a `memory.bulk_get` whose keys all answer missing (for another time,
+each entry `found: false`), an empty `memory.export_evidence` page, an empty
+`memory.history` page or `memory.timeline`, and the reads a coding agent makes on its own:
+a `memory.for_file` with no hit or document, a `session.brief_get` that found nothing, a
+`context.pack` or `profile.render` with no section, and a `memory.backlinks` that lists
+nothing. A `memory.get` miss that names the user who holds the key records that row as
+served, since its hint is read from it. An evidence export notes each chunk it serves with
+the label columns of its row, and a digest or a typed link as a row of its namespace, a
+link with the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn
+its explanation from them. `session.brief_get` notes the version it serves, and
+`profile.render` each section it serves, with their label columns: a profile reads every
+section the caller's check admits under a wider scope than the request's rows, whose sets
+the record would otherwise take.
 Each such fallback is counted once per namespace and reply
 (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
 not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A

@@ -587,8 +587,9 @@ async def _record_served(
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
 # read's `found`, the items of a search, a list page, a bulk read, an export page, a
-# history or a timeline, the sections of a profile. An answer whose fields are all empty
-# served no row (`_served_none`).
+# history or a timeline, the hits and documents of a file's read, the sections of a pack
+# or a profile, and what points at a key. An answer whose fields are all empty served no
+# row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
     "memory.search": ("results", "taken_up_results", "private_results"),
@@ -597,18 +598,38 @@ _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
+    "memory.for_file": ("hits", "documents", "document_marks", "anchored_symbols"),
+    "memory.backlinks": (
+        "versions",
+        "digests",
+        "links_in",
+        "links_out",
+        "related",
+        "resting_documents",
+    ),
+    "session.brief_get": ("found",),
+    "context.pack": ("section_count",),
+    "profile.render": ("labels",),
     "knowledge.get": ("found",),
     "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
-    "profile.render": ("labels",),
 }
 
 
 def _served_none(op: Operation, answer: Any) -> bool:
-    """Whether `answer` says its reply served no row: each field of it that holds the rows
-    a reply of `op` serves is empty (`_SERVED_IN`). False for any other op, and for an
-    answer without those fields."""
+    """Whether `answer` says its reply served no row: no field of it that holds the rows a
+    reply of `op` serves holds one (`_SERVED_IN`, `_holds_row`). False for any other op,
+    and for an answer without those fields."""
     fields = _SERVED_IN.get(op.name)
-    return fields is not None and not any(getattr(answer, f, True) for f in fields)
+    return fields is not None and not any(_holds_row(getattr(answer, f, True)) for f in fields)
+
+
+def _holds_row(value: Any) -> bool:
+    """Whether an answer field holds a served row: any non-empty one, except keyed entries
+    that each answer `found: false`, as a bulk read for another time answers every key whose
+    version did not answer."""
+    if isinstance(value, Mapping):
+        return any(getattr(entry, "found", True) for entry in value.values())
+    return bool(value)
 
 
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
