@@ -539,7 +539,8 @@ def _kept_saves(
     one: dict[str, Any],
     many: dict[str, Any],
     user_id: str | None = None,
-    setting: per_item.AutomaticPerItem = "own",
+    *,
+    setting: per_item.AutomaticPerItem,
 ) -> list[str]:
     """The stores that warn of a kept save when each write of one row (a LangGraph put, a
     Strands add) answers `one` and a session's flush answers `many`, the session scoped to

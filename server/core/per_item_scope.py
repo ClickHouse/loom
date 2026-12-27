@@ -205,6 +205,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
     def scope(
         items: Items, rows: Rows, *, counts: bool, clamp: frozenset[str] = frozenset()
     ) -> PerItemScope:
+        reads_back = rows is not Rows.NONE and _reads_back_own_saves(sent, facts)
         return PerItemScope(
             items=items,
             rows=rows,
@@ -213,7 +214,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
-            own_kept=facts.own_kept if rows is not Rows.NONE and _store_read(sent, facts) else None,
+            own_kept=facts.own_kept if reads_back else None,
         )
 
     if cls is CensusClass.RENDERED:
@@ -257,10 +258,9 @@ def _earlier_build(facts: RequestFacts) -> bool:
     return facts.transport == "http" and not client_build.at_least(facts.build)
 
 
-def _store_read(sent: Sent, facts: RequestFacts) -> bool:
-    """Whether a read may be a store's of its own rows, which reads back a save kept for its
-    person: one the client marks automatic, or one an earlier release's client sends with
-    no field, as its stores do, which mark none."""
+def _reads_back_own_saves(sent: Sent, facts: RequestFacts) -> bool:
+    """An automatic read, or an HTTP read with no field from no build at or above its
+    client's entry."""
     return facts.automatic or (sent is None and _earlier_build(facts))
 
 

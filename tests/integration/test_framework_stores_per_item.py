@@ -60,6 +60,7 @@ from loom.integrations.strands import LoomMemoryStore
 from loom.session_protection import SessionProtection
 
 from tests.integration._eventually import acl_change_adopted_async, eventually
+from tests.integration._previous_release import previous_build
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 SETTINGS: list[per_item.AutomaticPerItem] = ["own", False, True]
@@ -841,13 +842,6 @@ def _sent_as_previous_release(monkeypatch: pytest.MonkeyPatch, build: str | None
     monkeypatch.setattr(httpx.AsyncClient, "send", previous)
 
 
-def _previous_build(client: str) -> str:
-    """The `X-Loom-SDK` value of `client`'s build in the release already out
-    (`tests/fixtures/previous_release.json`)."""
-    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "previous_release.json"
-    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
-
-
 # The previous release's client builds that read memory rows on their own: the Python
 # SDK's (its stores), the TypeScript SDK's (its stores and the n8n Chat Memory sub-node's)
 # and none, as the Java SDK sends. The server scopes a read by its op, the build and what
@@ -873,7 +867,7 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
     pack, a recall read that sends no setting, serves no per-item row."""
     async with _world("stores-previous", mint_test_token) as world:
         await _saves(world, tmp_path)
-        _sent_as_previous_release(monkeypatch, _previous_build(client) if client else None)
+        _sent_as_previous_release(monkeypatch, previous_build(client) if client else None)
         before = len(sent)
         holds = _holds(world, tmp_path)
         # The store's setting goes unsent, so its reads set no session protection.

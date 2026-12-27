@@ -24,20 +24,19 @@ memory, which need their extras, read the same way."""
 
 from __future__ import annotations
 
-import json
 import os
 import warnings
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import httpx
 import pytest
 
+from tests.integration._previous_release import previous_build
 from tests.integration._resources import unique_org
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
@@ -185,13 +184,6 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
         assert copy.secret not in found
 
 
-def _previous_build(client: str) -> str:
-    """The `X-Loom-SDK` value of `client`'s build in the release already out
-    (`tests/fixtures/previous_release.json`)."""
-    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "previous_release.json"
-    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
-
-
 async def _earlier_search(
     client: httpx.AsyncClient, copy: _Copy, token: str
 ) -> tuple[list[str], dict[str, Any] | None]:
@@ -206,7 +198,7 @@ async def _earlier_search(
             "query": copy.secret,
             "namespace_scope": "this",
         },
-        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": _previous_build("loom-py")},
+        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": previous_build("loom-py")},
     )
     assert response.status_code == 200, response.text[:400]
     answer = response.json()
@@ -572,7 +564,7 @@ async def test_a_previous_release_s_memory_search_serves_its_own_row(
     A or the decision, leaves out B, or the next write is not kept for x as B is."""
     w = await _memory_rows(writes)
     token = _agent_token(w)
-    build = {"X-Loom-SDK": _previous_build("loom-py")}
+    build = {"X-Loom-SDK": previous_build("loom-py")}
     found: set[str] = set()
     for text in TEXTS.values():
         r = await w.http.post(

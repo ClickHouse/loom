@@ -223,11 +223,11 @@ A store of your own makes the same check with `keptElsewhere(answer, namespace, 
 the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
 it with `keptMessage(writer, kept)`. Pass `userId` for a store whose reads are scoped to
 that user, and for one that reads back through `memory.get`, `memory.list` or
-`memory.bulk_get` under that user at `false` (`readBackUser`). At `"own"` and `true` an
-automatic read of those ops reads the token's own kept rows whatever user it names, on a
-server of the SDK's release or later. An older server reads them only under the person's
-user, and against it such a store at `"own"` or `true` neither reads such a save back
-under another user nor warns of it.
+`memory.bulk_get` under that user only at `false`. At `"own"` and `true` an automatic read
+of those ops reads the token's own kept rows whatever user it names, on a server of the
+SDK's release or later. An older server reads them only under the person's user, and
+against it such a store at `"own"` or `true` neither reads such a save back under another
+user nor warns of it.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
