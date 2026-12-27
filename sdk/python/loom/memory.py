@@ -2092,8 +2092,8 @@ class MemoryClient:
         again with the same time fields and filters and `cursor=next_cursor`.
         Every page then reads the record time of the first, so an export is one
         instant. `offset`, `sort_by="score"` and `quotas` are refused with a
-        time field. `PastTimeNotAnswered` is raised when the server's answer
-        carries no `coverage`.
+        time field. `PastTimeNotAnswered` is raised when the answer carries no
+        `coverage` block with a `clock`: the server answered today's state.
         `include_duplicates=True` also lists `status='duplicate'` rows, which
         are skipped by default (their canonical is listed).
 

@@ -992,6 +992,36 @@ async def test_a_replay_whose_start_mark_fails_keeps_the_failed_mark_until_it_en
     await assert_cleared(store, platform, tid, "white_check_mark")
 
 
+async def test_a_replay_whose_failed_mark_stays_past_its_admission_shows_one_mark_while_answered(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner(max_attempts=1)
+    question, events = MessageRef("dm-1", "m1"), fake_loom.events
+    fake_loom.events = events[:8]  # the stream stops after its text, and the turn is dead
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    assert await store.replay(tid)
+    fake_loom.events = events
+    # The admission pass places the start mark, and the failed mark's removal meets a rate
+    # limit past its retries.
+    platform.fail["unmark"] = [PlatformRateLimited(0.01)] * (progress.SETTLE_INLINE_RETRIES + 1)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    assert platform.marks == [(question, "x"), (question, "eyes")]
+    fake_loom.gate.clear()
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    running = asyncio.create_task(runner.run_turn(answering))
+    await eventually(lambda: shown(platform) == ["Writing the answer"])
+    # The answering pass removed the failed mark before Loom answered.
+    assert platform.marks == [(question, "eyes")]
+    fake_loom.gate.set()
+    await running
+    assert (await turn(store, tid)).state == "posted"
+    await assert_cleared(store, platform, tid, "white_check_mark")
+
+
 async def test_a_replay_that_finds_its_answer_posted_ends_with_one_done_mark(
     store: Store,
     backend: Backend,

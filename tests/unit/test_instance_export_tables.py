@@ -220,6 +220,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.query_nodes",
             "loom.read_receipts",
             "loom.read_receipts_private",
+            "loom.scoped_advice",
             "loom.search_misses",
             "loom.search_trace_log",
             "loom.security_canaries",

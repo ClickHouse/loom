@@ -1128,11 +1128,11 @@ def review_text(
 
 
 def people_sent_lines(fields: Mapping[str, Any], answer: Mapping[str, Any]) -> list[str]:
-    """One line per people field a correction sent, as the answer's `people` stores it:
+    """One line per people field a correction sent, as the answer's `stored_people` holds it:
     `Owner: Ana Diaz (not linked to a person)`, `(linked to entity:person/ana)` for a
     person the server linked whose address you can read, `(linked to a person)` for one
     whose address you cannot, the due date as stored, and `(none)` for one cleared."""
-    people = answer.get("people")
+    people = answer.get("stored_people")
     if not isinstance(people, Mapping):
         return []
     unlinked = people.get("unlinked")

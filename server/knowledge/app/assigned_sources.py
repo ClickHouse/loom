@@ -65,7 +65,7 @@ import logging
 import uuid
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 import pydantic
 
@@ -458,6 +458,7 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
     `over_mcp`, under the sources lease, reads the held source as its person check did
     (`_require_bound_over_mcp`)."""
     row = request.row
+    held: KnowledgeSource | None
     with sequential_reads():
         await _require_place(row.org, row.namespace, row.worker_subject, request.trust)
         await _require_fleet()
@@ -641,7 +642,7 @@ async def _owner_card(plan: _Plan, sent: Mapping[str, Any]) -> CardRow | None:
     return await catalog_admin.stored_card(plan.row)
 
 
-def _bound_on(held: KnowledgeSource | None, digest: str) -> bool:
+def _bound_on(held: KnowledgeSource | None, digest: str) -> TypeGuard[KnowledgeSource]:
     """Whether `held` is an assignment of the worker profile `digest`."""
     return (
         held is not None
@@ -792,7 +793,7 @@ async def handle_knowledge_source_worker_assign(
     )
 
 
-async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource | None:
+async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
     """The source an assignment over MCP changes, read under the lease; refused when it
     is no longer bound to the digest the call sends. MCP's person check
     (`assign_person_fields`) admitted the call on the source it read before the lease,
