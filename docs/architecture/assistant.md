@@ -584,10 +584,10 @@ server builds the line once, so a client shows it and never composes one.
 #### Decision answers and change histories
 
 The assistant reads `memory.chain` as a tool (`loom_memory_chain`, labelled "Following
-links"). From a decision, the chain serves the decisions it restates, revises or
-supersedes and those that restate, revise or supersede it, each node naming its
-`memory_key` and, for a decision of another namespace of the answer's set, its
-`namespace`. A link the reader cannot read both ends of is never served nor counted, so
+links"). From a decision, the chain serves on the why side the decisions it restates or
+revises and its versions, and on the impact side the decisions that restate or revise
+it, each node naming its `memory_key` and, for a decision of another namespace of the
+answer's set, its `namespace`. A link the reader cannot read both ends of is never served nor counted, so
 the answer cannot name a decision it cannot read. Over a set, `memory.get`,
 `memory.history` and `memory.chain` each take the `namespace` of a member, as a document
 read does.

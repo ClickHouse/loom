@@ -635,8 +635,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "memory.get",
         "memory.list",
         "memory.history",
-        # The decisions a decision restates, revises or supersedes, and those that change
-        # it, as far as the reader reads both ends of each link.
+        # The decisions a decision restates or revises, its versions, and the decisions that
+        # restate or revise it, as far as the reader reads both ends of each link.
         "memory.chain",
         "memory.provenance",
         "memory.aggregate",

@@ -18,7 +18,7 @@
         "owner_resolved": true,
         "version": "7",
         "state": "current",
-        "line": "Decision, meeting: Weekly planning, said by \"Ana Diaz\" on 4 Mar 2026 (at 12:34 in recording 2); decided by Ana Diaz; owner Bo Chen"
+        "line": "Decision, meeting: \"Weekly planning\", said by \"Ana Diaz\" on 4 Mar 2026 (at 12:34 in recording 2); decided by Ana Diaz; owner Bo Chen"
       }
     },
     {
@@ -38,7 +38,7 @@
         "owner_resolved": false,
         "version": "3",
         "state": "",
-        "line": "Decision, chat: Release room, said by \"sam.k\" on 5 Mar 2026; owner \"Lee Park\" (unconfirmed)"
+        "line": "Decision, chat: \"Release room\", said by \"sam.k\" on 5 Mar 2026; owner \"Lee Park\" (unconfirmed)"
       }
     }
   ],
@@ -61,7 +61,7 @@
         "owner_resolved": false,
         "version": "3",
         "state": "current",
-        "line": "Decision, email: Re: launch date, said by \"Bo Chen\" on 12 Mar 2026; owner \"Bo Chen\""
+        "line": "Decision, email: \"Re: launch date\", said by \"Bo Chen\" on 12 Mar 2026; owner \"Bo Chen\""
       }
     },
     {
@@ -82,7 +82,7 @@
         "owner_resolved": false,
         "version": "1",
         "state": "superseded",
-        "line": "Decision, meeting: Kickoff, said by \"Ana Diaz\" on 2 Mar 2026 (at 1:00); owner \"Ana Diaz\" (unconfirmed)"
+        "line": "Decision, meeting: \"Kickoff\", said by \"Ana Diaz\" on 2 Mar 2026 (at 1:00); owner \"Ana Diaz\" (unconfirmed)"
       }
     },
     {
@@ -103,7 +103,7 @@
         "owner_resolved": false,
         "version": "2",
         "state": "superseded",
-        "line": "Decision, chat: Release room, said by \"Sam\" on 6 Mar 2026; owner \"Ana Diaz\""
+        "line": "Decision, chat: \"Release room\", said by \"Sam\" on 6 Mar 2026; owner \"Ana Diaz\""
       }
     }
   ],
@@ -116,7 +116,7 @@
         "version": "1",
         "said_at": "2026-03-02T09:30:00+00:00",
         "state": "superseded",
-        "line": "Version 1, superseded: Decision, meeting: Kickoff, said by \"Ana Diaz\" on 2 Mar 2026 (at 1:00); owner \"Ana Diaz\" (unconfirmed)"
+        "line": "Version 1, superseded: Decision, meeting: \"Kickoff\", said by \"Ana Diaz\" on 2 Mar 2026 (at 1:00); owner \"Ana Diaz\" (unconfirmed)"
       },
       {
         "citation": 3,
@@ -125,7 +125,7 @@
         "version": "2",
         "said_at": "2026-03-06T14:05:00+00:00",
         "state": "superseded",
-        "line": "Version 2, superseded: Decision, chat: Release room, said by \"Sam\" on 6 Mar 2026; owner \"Ana Diaz\""
+        "line": "Version 2, superseded: Decision, chat: \"Release room\", said by \"Sam\" on 6 Mar 2026; owner \"Ana Diaz\""
       },
       {
         "citation": 1,
@@ -134,7 +134,7 @@
         "version": "3",
         "said_at": "2026-03-12T09:00:00+00:00",
         "state": "current",
-        "line": "Version 3, current: Decision, email: Re: launch date, said by \"Bo Chen\" on 12 Mar 2026; owner \"Bo Chen\""
+        "line": "Version 3, current: Decision, email: \"Re: launch date\", said by \"Bo Chen\" on 12 Mar 2026; owner \"Bo Chen\""
       }
     ]
   }

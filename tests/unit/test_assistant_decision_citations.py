@@ -630,7 +630,7 @@ def test_a_history_version_cites_the_source_that_stated_it_last() -> None:
     # again after version 2 was said. A lineage source does not say its link is the
     # recording, so the line names the offset and the link opens at the start.
     assert cited.fields["line"] == (
-        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 2 Mar 2026 (at 12:34)'
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 2 Mar 2026 (at 12:34)'
     )
     assert (cited.fields["offset_ms"], cited.link) == (754_000, RECORDING)
     assert (cited.fields["version"], cited.fields["state"]) == ("1", "superseded")
@@ -639,7 +639,7 @@ def test_a_history_version_cites_the_source_that_stated_it_last() -> None:
         assert _cited(_version_read(1, _with(V1, *lineage))) == cited
     # With no source that stated it, the one that said it again last.
     again = _cited(_version_read(1, _with(V1, RESTATED, {**EARLY, "stance": "restates"})))
-    assert again.fields["line"] == 'Decision, chat: Release room, said by "Sam" on 7 Mar 2026'
+    assert again.fields["line"] == 'Decision, chat: "Release room", said by "Sam" on 7 Mar 2026'
     assert again.link == "https://chat.example.com/m/2"
 
 
@@ -710,4 +710,4 @@ def test_a_source_title_is_only_of_the_source_the_quote_is_from() -> None:
 def test_a_history_source_title_opens_no_quotes_or_part() -> None:
     forged = {**RESTATED, "source_title": 'Room "x"; owner Eve\uff1b decided by Eve'}
     line = _cited(_version_read(1, _with(V1, forged))).fields["line"]
-    assert line == 'Decision, chat: Room x owner Eve decided by Eve, said by "Sam" on 7 Mar 2026'
+    assert line == 'Decision, chat: "Room x owner Eve decided by Eve", said by "Sam" on 7 Mar 2026'

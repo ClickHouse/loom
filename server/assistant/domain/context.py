@@ -125,8 +125,8 @@ _HISTORY_READ = (
 )
 _CHAIN_READ = (
     "`direction` why for what it rests on, impact for what rests on it, both for each; "
-    "from a decision, the decisions it restates, revises or supersedes and those that "
-    "restate, revise or supersede it, each node naming its `memory_key`."
+    "from a decision, why reaches the decisions it restates or revises and its versions, "
+    "impact the decisions that restate or revise it, each node naming its `memory_key`."
 )
 _SQL_READ = "Run one read-only SQL SELECT over the cataloged tables and any named document sets"
 _SQL_CITED = (

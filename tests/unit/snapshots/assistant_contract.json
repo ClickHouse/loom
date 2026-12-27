@@ -3497,6 +3497,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3787,6 +3788,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,

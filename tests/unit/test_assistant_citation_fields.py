@@ -652,7 +652,7 @@ def test_a_decision_history_version_cites_its_quote_and_state(reads: Reads) -> N
         "",
     )
     assert old.decision.line == (
-        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 2 Mar 2026 (at 12:34)'
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 2 Mar 2026 (at 12:34)'
     )
     # A version no source names is recorded, dated when the version was said.
     assert new.verified and new.decision is not None
