@@ -24008,8 +24008,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      a rollback it counts the rows N left, which no longer move.
      `knowledge.source.list` and `knowledge.source.inspect` serve `pending_extract`,
      `extract_error`, `extracted`, `unextracted` and `last_extracted_at` from the sync
-     state until then and from the counts the worker keeps after, with `flagged_pinned`
-     0. A
+     state until then and from the counts the worker keeps after, with `flagged_pinned` 0. A
      `knowledge.source.update` that sets `mine_decisions` on a source assigned to a
      worker answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then; N-1 refuses
      `mine_decisions: true` on such a source with 422, as a source it never mines. The
