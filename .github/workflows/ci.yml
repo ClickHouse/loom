@@ -2310,6 +2310,7 @@ jobs:
           tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_memory_set_after_answer.py
+          tests/integration/test_conflict_allow_hashes.py
           tests/integration/test_ended_memory_peers.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py

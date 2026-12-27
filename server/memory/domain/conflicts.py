@@ -601,6 +601,14 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     if _same_prior_attribute(claim, previous):
         return previous
     if tail["attribute"]:
+        # A bare earlier count can borrow its unit from the same quantity.
+        if (
+            tail["attribute"].casefold() in {"previously", "formerly"}
+            and re.fullmatch(_SITE_VALUE, previous)
+            and (amount := _MEASURE.search(claim))
+            and _QUANTITY.search(claim[: amount.start()])
+        ):
+            return previous
         return ""
     if amount := _VALUE_RE.match(previous):
         # "10:00 instead of 09:00 on Tuesday" still refers to Tuesday.
@@ -652,20 +660,20 @@ def _distinct_sites(text: str) -> bool:
         statement = clause.rstrip(".!?")
         field = _CHANGE_FROM.search(statement) or _READING_FIELD.search(statement)
         if field:
-            before = _TRAILING_SITE.search(statement[: field.start()].rstrip())
+            before = _SITE_WITH_SERVICE.search(statement[: field.start()].rstrip())
             if before:
                 sites.add(_service_name(before["site"]))
         if field and (reading := _SERVICE_VALUE.match(statement, field.end())):
-            site = _TRAILING_SITE.search(statement, reading.end())
-        elif _VALUE_RE.search(statement):
-            site = _TRAILING_SITE.search(statement)
+            site = _SITE_WITH_SERVICE.search(statement, reading.end())
+        elif _VALUE_RE.search(statement) or _FOR_WORD.match(statement):
+            site = _SITE_WITH_SERVICE.search(statement)
         else:
             site = None
         if site:
             sites.add(_service_name(site["site"]))
         # In “In production, the delay is 1ms” the comma ends the site clause.
         if leading := _LEADING_SITE.match(statement):
-            sites.add(_service_name(leading[0]))
+            sites.add(_service_name(leading["site"]))
     return len(sites) > 1
 
 
@@ -848,13 +856,33 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     return original[:start] + value, previous
 
 
+# “It was 9 attempts” and “It is now 40” can finish a change across a full stop.
+_READING_GAP = re.compile(rf"{_SENTENCE_GAP.pattern}(?!(?:but\s+)?(?:it|they|now)\b)", re.I)
+
+
+def _current_readings(text: str, peer: str) -> str:
+    """Keep the punctuation inside each change until its current reading is known.
+    A timeout and a later limit can each name an earlier value."""
+    value, previous = _stated_values(text, peer)
+    if not previous or not _CHANGE_WORD.search(value) or not _SENTENCE_GAP.search(value):
+        return value
+    sentences = _READING_GAP.split(value)
+    for i, sentence in enumerate(sentences):
+        if not _CHANGE_WORD.search(sentence) or not _LIMIT_TERM.search(sentence):
+            continue
+        current, prior = _stated_values(sentence)
+        if prior:
+            # Removing “, up from 9.” also consumes the full stop.
+            sentences[i] = current.rstrip(".") + "." if sentence.endswith(".") else current
+    return " ".join(sentences)
+
+
 def current_claims(a: str, b: str) -> tuple[str, str]:
     """Compare the stated values of a change for duplicate and review decisions."""
     if _ambiguous_change(a, b) or _ambiguous_change(b, a):
         return a, b
-    left, _ = _stated_values(a, b)
-    right, _ = _stated_values(b, a)
-    left, right = _without_repeated_limit(left), _without_repeated_limit(right)
+    left = _without_repeated_limit(_current_readings(a, b))
+    right = _without_repeated_limit(_current_readings(b, a))
     if (left, right) == (a, b):
         return a, b
 
@@ -1203,7 +1231,11 @@ _SERVICE_SITE = (
     rf"(?:\s+(?!(?:for|to|and|but)\b){_SERVICE_WORD}){{1,8}})"
 )
 _TRAILING_SITE = re.compile(rf"{_SERVICE_SITE}\Z", re.I)
-_LEADING_SITE = re.compile(rf"(?:in|at|on)\s+{_SERVICE_WORD}(?:\s+[0-9]+)?\Z", re.I)
+# The service can come after the site, including before the verb or a comma.
+_SITE_WITH_SERVICE = re.compile(rf"{_SERVICE_SITE}(?:{_FOR_SERVICE})?\Z", re.I)
+_LEADING_SITE = re.compile(
+    rf"(?P<site>(?:in|at|on)\s+{_SERVICE_WORD}(?:\s+[0-9]+)?)(?:{_FOR_SERVICE})?\Z", re.I
+)
 # Match the entire span once. In “1ms at station 1 for billing”, the
 # station number must not start a second match without the location.
 _SERVICE_AFTER_VALUE = re.compile(

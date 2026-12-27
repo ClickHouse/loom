@@ -2563,6 +2563,30 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry policy was on for billing. It is now off for shipping.",
         ),
         (
+            "The retry delay in production for billing is 1ms. The retry delay in staging for billing is 3ms.",
+            "The retry delay in production for billing is 2ms. The retry delay in staging for billing is 3ms.",
+        ),
+        (
+            "The retry delay in production for billing changed from 4ms to 1ms. The retry delay in staging for billing is 3ms.",
+            "The retry delay in production for billing changed from 4ms to 2ms. The retry delay in staging for billing is 3ms.",
+        ),
+        (
+            "For billing in production, the retry delay is 1ms. For billing in staging, the retry delay is 3ms.",
+            "For billing in production, the retry delay is 2ms. For billing in staging, the retry delay is 3ms.",
+        ),
+        (
+            "In production for billing, the retry delay is 1ms. In staging for billing, the retry delay is 3ms.",
+            "In production for billing, the retry delay is 2ms. In staging for billing, the retry delay is 3ms.",
+        ),
+        (
+            "The retry delay on node 3 for the service is 1ms. The retry delay on node 4 for the service is 3ms.",
+            "The retry delay on node 3 for the service is 2ms. The retry delay on node 4 for the service is 3ms.",
+        ),
+        (
+            "The retry delay in prod.east for billing:api was 4ms, now 1ms. The retry delay in prod.west for billing:api is 3ms.",
+            "The retry delay in prod.east for billing:api was 4ms, now 2ms. The retry delay in prod.west for billing:api is 3ms.",
+        ),
+        (
             "The retry delay is 1ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
             "The retry delay is 2ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
         ),
@@ -2770,6 +2794,47 @@ async def test_a_repeated_current_limit_cannot_trigger_a_flag_or_retirement(
     await _resolve("newest_wins")
     assert not row_env.acted
     assert row_env.audits[0][0]["reason"] == "same_current_value"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("agrees", [True, False])
+@pytest.mark.parametrize(
+    "history",
+    [
+        "is 40 attempts per batch, up from {}",
+        "was {}, now 40 attempts per batch",
+        "was {} attempts per batch, but is now 40 attempts per batch",
+        "changed from {} to 40 attempts per batch",
+        "is 40 attempts per batch, previously {}",
+        "was {}. It is now 40 attempts per batch",
+        "is 40 attempts per batch. It was {} attempts per batch",
+    ],
+)
+async def test_a_limit_after_another_change_keeps_its_summary(
+    row_env: NS, reverse: bool, agrees: bool, history: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words, several_changes
+
+    def note(delay: int, count: int) -> str:
+        return (
+            f"The timeout is 1ms, down from {delay}ms. "
+            f"The maximum retry count {history.format(count)}."
+        )
+
+    a = note(2, 12)
+    b = note(3, 9) + f" The new limit is {40 if agrees else 41} attempts."
+    if reverse:
+        a, b = b, a
+    assert same_content_words(a, b) is agrees
+    assert several_changes(a, b) is not agrees
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == (
+        "same_current_value" if agrees else "different_targets"
+    )
 
 
 @pytest.mark.parametrize("reverse", [True, False])
