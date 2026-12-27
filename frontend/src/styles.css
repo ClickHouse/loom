@@ -368,8 +368,13 @@ body {
     color: inherit;
     cursor: pointer;
   }
-  .dialog-close:hover {
+  .dialog-close:hover:not(:disabled) {
     background: var(--click-button-iconButton-color-primary-background-hover);
+  }
+  .dialog-close:disabled {
+    background: var(--click-button-iconButton-color-disabled-background-default);
+    color: var(--click-button-iconButton-color-disabled-text-default);
+    cursor: not-allowed;
   }
 
   /* Click UI's navigation title: 12 px medium, sentence case, muted. It labels a group

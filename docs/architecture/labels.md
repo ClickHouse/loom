@@ -1364,54 +1364,16 @@ that names the function the leg enters at and how its rows are labelled:
   entry of a source's label and the holder of every removal it carries, judged under the
   target's facts. The target itself drops out, so a row derived within its sources'
   namespace carries removals only, and one derived into another namespace names the
-  sources'. A source whose label carries items refuses (`derived_from_mirror`), since each
-  item is read through its own access list, and label state that cannot be read refuses
-  as `derivation_pending`. A copy rule's copy is labelled as its owner's copy
+  sources'. A source in an access mirror refuses (`derived_from_mirror`), since each of
+  its documents is read through its own access list, and label state that cannot be
+  read refuses as `derivation_pending`. A copy rule's copy is labelled as its owner's copy
   (`labels.label_for_copy`, [above](#lapsed-removals)), which counts as the computation too; a
   copy with no principal behind its writer is labelled by `labels.derive_label`.
 - `skips_mirror_documents`: a `labels` leg that also leaves a document of an access mirror
-  out before its label (`naming.is_mirror_name`). Decision mining is one: each decision is
-  labelled from the document's served row into the namespace the decisions go to. A
-  decision whose label drops namespaces stores the removals on its row, after their
-  removal entries, and on its record and the record's field rows, which a read then
-  leaves out as it leaves out the row. A record write that carries a label, or folds over
-  a record that does, writes no conflict row: `loom.memory_record_conflicts` has no label
-  columns, and `memory.record.conflicts` serves it to every viewer of the namespace.
-  Under the Postgres memory authority a record head holds no label column: a live record
-  read judges a record by its writer's row (`pg_records`), and a record write judges the
-  head it replaces by that row too. It folds onto the head only when the request is
-  served the row, keeps none of the head's values when the row carries a label and
-  belongs to another writer, since reads judge the new record by its own writer's row,
-  and quotes the head in no conflict row when either row carries a label. The record
-  and its field rows it publishes to ClickHouse carry the label of the decision's row,
-  and the head's closed version the label of the head's writer's row, so the record
-  history and the record query leave a version out as on ClickHouse. A decision the
-  document still states is revised, the next time the document is mined, when its row
-  lacks one of those removals. The decision mining worker does not mine a document again
-  for this alone: on a document unchanged since, `loom decisions extract` revises its
-  decisions. A
-  row the run leaves as it is (pinned, attested, edited or restored by a person, or with
-  a recorded outcome) keeps the label columns it has. A candidate is placed only onto a
-  decision whose row carries every removal of its label, and is compared with no decision
-  of another link scope ([decision lineage](decision-lineage.md#versions-and-scopes)); a
-  version said before a decision's current one stores the removals of the decision's row
-  on its closed record. When the label names a namespace (the
-  document's own label does, or the decisions go to another namespace whose readers do
-  not all read the document's), nothing is mined and the run reports why: a decision's
-  record is kept only beside its writer's row in the namespace itself, so a decision
-  stored in the derived shadow would lose its record. A label that cannot be stored yet
-  (`rollout_incomplete`) or read (`derivation_pending`) stops the run too, as a wait
-  (`ExtractReport.label_wait`), and so do removals until every live build keeps them on
-  a decision's record (`decision_gates.removals_ready`, migration 464 with no
-  statement): an older build's rewrite of the decision would write its record without
-  them. So does a document written again between the read of its row, which its label
-  comes from, and the read of its chunks (`document_revised`): its newer text would take
-  the older label. The run's error names the reason and what it waits for. The decision
-  mining worker counts no failed try for a wait and tries the document again on a later
-  pass. A document that carries no label of its own takes the label its namespace gives
-  every document, so its label's wait holds for the source's other documents too and
-  stops the source's mining in that pass. The pass goes on past the wait of a document
-  that carries its own label, or of one written again (`ExtractReport.label_wait_own`).
+  out before its label (`naming.is_mirror_name`). `loom decisions extract` is one. The
+  `decision_mining` worker's leg is a `labels` leg that labels each decision the same way,
+  and `extract_document` refuses a document of an access mirror before the label.
+  [Mined decisions](#mined-decisions) holds the rules of both.
 - `carries`: the rows carry the label columns of the rows they were built from
   (`labels.removals_of`, `labels.joined`).
 - `skips_shadow`: the leg leaves out every shadow row and every row that carries removals
@@ -1433,6 +1395,104 @@ for `skips_shadow`), and every `union` or `skips_shadow` worker of the census ha
 walk from each worker's pass, twelve calls deep, finds a write only for a worker whose
 census rule is not `no_content`, and every insert under a `workers` package is in a leg's
 walk or is a carry the census lists.
+
+### Mined decisions
+
+`loom decisions extract` and the `decision_mining` worker label each decision from the
+document's served row into the namespace the decisions go to, joined with the labels of
+the decisions its placement shows the model (`decision_lineage_write.CandidateReads`).
+[Decision lineage](decision-lineage.md#versions-and-scopes) has the placement steps.
+
+- **Where the label is kept.** A decision whose label drops namespaces stores the
+  removals on its row, after their removal entries, and on its record and the record's
+  field rows, which a read then leaves out as it leaves out the row. A version said
+  before a decision's current one stores the removals of the decision's row on its
+  closed record. A record write that carries a label, or folds over a record that does,
+  writes no conflict row: `loom.memory_record_conflicts` has no label columns, and
+  `memory.record.conflicts` serves it to every viewer of the namespace.
+- **Postgres record heads.** Under the Postgres memory authority a record head holds no
+  label column: a live record read judges a record by its writer's row (`pg_records`),
+  and a record write judges the head it replaces by that row too. It folds onto the head
+  only when the request is served the row, keeps none of the head's values when the row
+  carries a label and belongs to another writer, since reads judge the new record by its
+  own writer's row, and quotes the head in no conflict row when either row carries a
+  label. The record and its field rows it publishes to ClickHouse carry the label of the
+  decision's row, and the head's closed version the label of the head's writer's row, so
+  the record history and the record query leave a version out as on ClickHouse.
+- **Revisions.** A decision the document still states is revised, the next time the
+  document is mined, when its row lacks one of those removals. The decision mining worker
+  does not mine a document again for this alone: on a document unchanged since,
+  `loom decisions extract` revises its decisions. A row the run leaves as it is (pinned,
+  attested, edited or restored by a person, or with a recorded outcome) keeps the label
+  columns it has; while it lacks one of the removals, the run leaves it whole
+  (`deferred`), its edge from the document included, so the document's newer quotes reach
+  no reader the removal leaves out. So does a decision the document is one of several
+  sources of.
+- **Placement.** The decisions a candidate's placement finds are shown to the model only
+  once their label joins the candidate's: when one passes on a removal its document does
+  not, every row the candidate writes carries it, and when the joined label names a
+  namespace they are not shown and the candidate is new. A farther decision that would
+  add a removal past the closest one is not shown with it; when the model names no
+  target among those shown, a second call shows it the farther ones, which join the
+  label the same way. A candidate is placed only onto a decision whose row carries every
+  removal of its document's label and of the other decisions shown, and a decision whose
+  row lacks one of its document's is left out of the search before the closest five are
+  taken.
+- **Link scopes.** A candidate whose label carries a removal that no link scope holds is
+  compared with no decision of another link scope. One a link scope holds does not stop
+  it, since comparing with that scope passes the same removal on. A decision of another
+  link scope that carries a removal some other namespace than the candidate's holds is
+  left out before the closest are taken (one the candidate's namespace holds passes
+  nothing on to a row there). The others are compared when every reader of the
+  candidate's namespace reads their namespace: they join the candidate's label one by
+  one, most similar first, up to the five shown, and the candidate then carries each
+  namespace's removal. A namespace some reader of the candidate's does not read is left
+  out, and its decisions keep the candidate off no other namespace's. A decision compared
+  again that the run does not write after the comparison (left as it is, or one the
+  document is one of several sources of) takes no such removal, so a namespace whose
+  removal it lacks is left out the same way, and it is compared only with the namespaces
+  whose removals it carries. One of the document's own that the run would leave unchanged
+  is compared before that is settled, and revised with the removals the comparison passes
+  on. Unread link scopes defer only a candidate whose label carries no removal.
+- **Reads that do not join the label.** The read prompt and the support check also show
+  the model the decisions the document already holds an edge on (their category and
+  scenario, and the statement its edge names). What the model answers about one lands on
+  it only when its row carries every removal of the document's label, since a candidate
+  is placed only onto one that does: a row that lacks one is revised with it, or left
+  whole with its edge when the run leaves it as it is or it holds other sources' versions
+  (**Revisions** above). The answer lands as its key kept, a verdict that it is still
+  stated or a change placed onto it, served with its row, and a candidate under another
+  key is a decision of the document's own, whose outcome and reasons the support check
+  finds stated by the document's quotes. Joining them would pass the removals a decision
+  took from its other sources on to every decision of the document, and keep each of its
+  candidates off every decision that lacks them.
+- **Refusals.** When the label names a namespace (the document's own label does, or the
+  decisions go to another namespace whose readers do not all read the document's),
+  nothing is mined and the run reports why: a decision's record is kept only beside its
+  writer's row in the namespace itself, so a decision stored in the derived shadow would
+  lose its record.
+- **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
+  (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
+  do removals until every live build keeps them on a decision's record
+  (`decision_gates.removals_ready`, migration 464 with no statement): an older build's
+  rewrite of the decision would write its record without them. So does a document written
+  again between the read of its row, which its label comes from, and the read of its
+  chunks (`document_revised`): its newer text would take the older label. The run's error
+  names the reason and what it waits for. A candidate's joined label that cannot be read
+  or kept yet is a wait too: from its placement, it defers the candidate; from its link
+  scopes' search, the candidate is written, or left as it is, with no set sent, so the
+  next mining compares it again.
+- **The worker's waits.** The decision mining worker counts no failed try for a wait and
+  mines the document again on a later pass, its row waiting with reason
+  `label:<reason>`; a row waiting for `rollout_incomplete` is mined again only once every
+  live build keeps removals. A candidate's wait comes after the run's model calls, so it
+  counts a try once the document has waited for that label `failures.GIVE_UP_PASSES`
+  times in a row at its revision; a wait for another reason (its chunks, a notice, the
+  fleet mark) made no model call and starts the count again. A document that carries no
+  label of its own takes the label its namespace gives every document, so its label's
+  wait holds for the source's other documents too and stops the source's mining in that
+  pass. The pass goes on past the wait of a document that carries its own label, of one
+  written again, or of a candidate (`ExtractReport.label_wait_own`).
 
 ## Derived rows
 
@@ -1999,7 +2059,8 @@ which the next call sends unlisted. Over MCP the `derivation_required` refusal n
 A label can carry per-item entries: the mirrored documents its row was derived from, each
 named by its mirror and source URI (`label_scope.ItemRef`). Such a row is served only to a
 request that every item's current access list admits, as a read of the item's mirror
-admits its copy.
+admits its copy. [Per-item labels](per-item-labels.md) states why, what the protection
+covers and the alternatives not taken.
 
 The items of a label are stored once per distinct set in `label_item_sets`, one row per
 set and item, under the set's id (`label_scope.item_set_id`, the id of its item keys,
@@ -2040,21 +2101,41 @@ search and listing show such a copy only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by every reader who may fetch the
 copy, the reader who derived it among them. A read narrowed to an audience, or one whose
 per-item scope serves no item (`server/core/per_item_scope.py`), gets a plan that admits no
-item. A set is readable when every item is admitted: it joins the shadow's readable sets,
-and `LabelScope.per_item` names it. A set whose items are all admitted, but some only past a
+item, except a request that answers with its own rows and no item (`include_per_item:
+"own"`): its items are checked as a request that serves them checks them
+(`namespace_labels._readable_item_sets`), and each set whose items are all admitted is
+read on the reader's own rows alone (`LabelScope.own_only`, below). Such a request first
+asks, in one statement over every version of the shadow's memory rows, which of those
+sets hold a row its writer wrote (`namespace_labels._holding_own_rows`), and loads and
+checks the items of those alone: no other set serves it a row. Under the Postgres
+authority, and when that statement fails, every set is checked. A set the request already
+asked of for that writer is answered from what it found. That check runs under a scope
+that checks rows' items alone (`PerItemScope.checks_rows`), so it marks no mirror read. A
+read that counts what its request leaves out binds a scope that serves every item and row
+(`per_item_scope.checking_rows`), so its sets are read, and their items checked, as for a
+request that serves them; under a request that serves no document, that scope notes none
+of its sets that carry items on the run's read record, and the read notes each row it
+serves with its own set. A set is readable when
+every item is admitted: it joins the shadow's readable sets, and `LabelScope.per_item`
+names it. A set whose items are all admitted, but some only past a
 collection limit that refuses the caller (`item_check.check` answers those apart,
 [collection limits](access-lists.md#collection-limits)), is read on the reader's own rows
 alone: `LabelScope.own_only` names it, and it renders through the own term, bound to the
 request's writer (`LabelScope.own_actor`), on a read that names the memory table
-(`table="loom.memory"`); every other read leaves its rows out. An answer that could not be
-verified, a check that fails and a process with no check installed admit nothing, and an
-unverified answer marks the reply the server's. A request loads at most
-`LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and checks only the items it loaded: in
-order, a set it has not loaded counts its `item_count` once its load succeeds and one it
-loaded counts nothing, and a set that does not fit is refused and
-`loom.labels.per_item_check_capped` counts its label sets, and the reply's per-item count
-names no number (`left_out: null`), since the rows it left out were checked by no one. The
-tasks of one request share that bound and the memo, which is bound with the principal
+(`table="loom.memory"`), or one of a memory row's search documents
+(`loom.memory_embeddings`, `loom.memory_chunks`), which binds the writer to the memory
+row a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row
+in either spelling of an anonymous user or session, and a key's point-write chunk, stored
+under the key's own session, matches by its agent, user and key alone. Every other read
+leaves its rows out. An answer that could not be verified, a check that fails and a
+process with no check installed admit nothing, and an unverified answer marks the reply
+the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows,
+and checks only the items it loaded: in order, a set it has not loaded counts its
+`item_count` once its load succeeds and one it loaded counts nothing, and a set that
+does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets,
+and the reply's per-item count names no number (`left_out: null`), since the rows it
+left out were checked by no one. The tasks of one request share that bound and the
+memo, which is bound with the principal
 (`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
 load and check each item once, and a principal bound another way, as a probe binds its
 viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
@@ -2063,7 +2144,8 @@ page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader
-wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as `none`).
+wrote (its `actor`, on a table that names the writer or on a memory row's search
+documents, by their row; elsewhere `own` reads as `none`).
 `label_scope.per_item_ceiling` bounds every read inside a block, and under a `none` ceiling
 the loader loads and checks no item, so its scope is kept apart from the request's others.
 The rows the request's per-item scope serves (`PerItemScope.rows`,
@@ -3655,3 +3737,5 @@ the namespace ([upgrades](../operations/upgrades.md)).
 - [Sharing](sharing.md): grants, collections and reading for an audience.
 - [Storage layout](storage-layout.md), [rolling upgrades](rolling-upgrades.md).
 - [Security](security.md): the gate and restricted namespaces.
+- [Per-item labels](per-item-labels.md): the design of per-item entries and the alternatives
+  not taken.

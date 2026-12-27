@@ -2,7 +2,8 @@
  * Settings → Structure → a term's dialog: a save sends the stored description, cardinality
  * and status with the fields the person changed, a refusal shows on its field in words built
  * from its detail, a code ref field suggests without judging, Add term refuses a name
- * already used, and the line an agent reads is rendered from the form as it stands.
+ * already used, the line an agent reads is rendered from the form as it stands, and the
+ * dialog stays open with Close disabled while a save runs.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -179,6 +180,22 @@ describe("TermDialog", () => {
     });
     expect(toast).toHaveBeenCalledWith("Saved Customer.", "ok");
     expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when Close looks pressable while a save runs, or when Close or Escape closes the
+  // dialog then, so the save's answer never reaches the page.
+  it("keeps the dialog open with Close disabled while a save runs", async () => {
+    let answer: (a: { registered: boolean }) => void = () => {};
+    vi.mocked(registerOntologyTerm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { onClose } = open(null);
+    await userEvent.type(screen.getByLabelText("Name"), "Customer");
+    await save();
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => answer({ registered: true }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

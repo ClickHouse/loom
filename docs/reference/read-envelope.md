@@ -55,7 +55,8 @@ collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collectio
 memory left out because its label carries a per-item document, a profile section
 included, is counted by the documents it carries, under a collection's limit only those
 of the collections the limit refuses, each once whether the document or a memory carrying
-it was left out.
+it was left out. A `memory.list` call that sends `"own"` or `false` counts the memories it
+leaves out instead, one each.
 
 `cut`:
 

@@ -1229,6 +1229,9 @@ export interface PlanRow {
   refusal?: { reason: string; field: string; text: string } | null;
   /** What writing the row as planned does to the count of accepted entity types. */
   type_delta?: number;
+  /** An org plan's: where the row's change reaches, in words; empty on a row that changes
+   *  no term. */
+  reach_lines?: string[];
 }
 
 export interface TermRef {

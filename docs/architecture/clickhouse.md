@@ -789,9 +789,10 @@ flowchart LR
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
 fan-out would pay each round trip and fail when any failed. The response path keeps only
 what the caller's next read needs: the `memory` row, its `memory_embeddings` row, the
-same-key supersession and the audit receipt. A new key's `memory_embeddings` row follows the
-answer with its verdict ([a verdict reached after the
-answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+same-key supersession and the audit receipt. A write that answers before its verdict, a new
+key or under ClickHouse alone a key's next value, stores its `memory_embeddings` row after
+the answer, over a stub with no vector when it replaces a value
+([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
 namespace in the same process waits for the graph projection and for that verdict
 (`after_write.settle`). A derived table lags its source by seconds; the BM25 legs merge that
@@ -4848,7 +4849,7 @@ record, then its facet values, which a derive writes before the record;
 namespace's graph link format kept beside its links, by a graph read or a first graph
 write that finds none recorded (its insert is a quorum insert, one at a time, so this one
 holds on a self-hosted replicated cluster too: a replica that lacks the row refuses the
-read; [rolling upgrades](rolling-upgrades.md), rule 978) and, under the
+read; [rolling upgrades](rolling-upgrades.md), rule 980) and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
