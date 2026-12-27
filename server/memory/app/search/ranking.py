@@ -128,7 +128,7 @@ def _pin_identifiers(ctx: SearchContext, calibration: Any = None) -> None:
     from server.memory.app.search.key_match import search_lookup
     from server.memory.domain.query_planner import (
         identifier_tokens,
-        is_key_path,
+        is_lookup_key,
         pin_identifier_hits,
     )
 
@@ -151,7 +151,7 @@ def _pin_identifiers(ctx: SearchContext, calibration: Any = None) -> None:
                 basis = (
                     "phrase"
                     if lookup.verified_only
-                    else ("key" if is_key_path(ctx.input.query.strip()) else "symbol")
+                    else ("key" if is_lookup_key(ctx.input.query.strip()) else "symbol")
                 )
                 for h in all_hits[:pinned]:
                     if h.score_components.get("named_match"):

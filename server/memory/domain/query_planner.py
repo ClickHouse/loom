@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.memory.domain.decision_schema import is_decision_key
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK
 
 # Identifier-shaped tokens: a UUID, a hash-like hex run, a
@@ -131,24 +132,24 @@ def technical_identifiers(text: str) -> list[str]:
     return out[:12]
 
 
-def is_key_path(query: str) -> bool:
-    """A single slash-separated memory key, with no path left to infer from prose."""
-    return bool(re.fullmatch(r"[\w.:-]+(?:/[\w.:-]+)+", query))
+def is_lookup_key(query: str) -> bool:
+    """A complete memory path or a key returned by decision.record."""
+    return is_decision_key(query) or bool(re.fullmatch(r"[\w.:-]+(?:/[\w.:-]+)+", query))
 
 
 @dataclass(frozen=True)
 class Lookup:
     matches: Callable[[str, str], bool]
     verified_only: bool = False
-    path: bool = False
+    exact_key: bool = False
 
 
 def named_lookup(query: str) -> Lookup | None:
     """The query names just a key or symbol. A reference to a key is not its row.
     A longer symbol sharing a prefix is not the symbol named."""
     name = query.strip()
-    if is_key_path(name):
-        return Lookup(lambda key, _text: key == name, path=True)
+    if is_lookup_key(name):
+        return Lookup(lambda key, _text: key == name, exact_key=True)
     if not name.isidentifier() or name not in technical_identifiers(name):
         return None
     symbol = re.compile(rf"\b{re.escape(name)}\b")
@@ -549,8 +550,8 @@ def pin_identifier_hits(
             found = allowed(h, lookup is not None)
         (matched if found else rest).append(h)
     if not matched:
-        # A missing path may still name a ticket in another row.
-        if lookup and lookup.path and idents:
+        # A missing key may still name a ticket in another row.
+        if lookup and lookup.exact_key and idents:
             return pin_identifier_hits(hits, identifiers, allowed=allowed)
         return 0
     if not rest:

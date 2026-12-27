@@ -321,7 +321,7 @@ async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
 
 @pytest.mark.parametrize("transport", ["http", "coding"])
 @pytest.mark.parametrize("bodies", ["none", "full"])
-@pytest.mark.parametrize("history_order", ["direct", "recent", "earliest", "split"])
+@pytest.mark.parametrize("history_order", ["direct", "key", "recent", "earliest", "split"])
 async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
     control_plane_url: str,
     mint_test_token: Callable[..., str],
@@ -329,14 +329,14 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
     bodies: str,
     history_order: str,
 ) -> None:
-    """Only the new decision mentions the alert. The old one can be below the
-    precision floor, including when it is alone on the next page."""
+    """Only the current decision has the requested key or mentions the alert.
+    Its predecessor can fall below the precision floor on a page of its own."""
     at, writer = _identity(mint_test_token, "decision-pages")
     reader = mint_test_token(
         org=at["org"], namespaces=[at["namespace"]], subject="team@loom.test", roles=["viewer"]
     )
     query = "AccountSweep"
-    chain = history_order != "direct"
+    chain = history_order not in ("direct", "key")
     async with _client(control_plane_url, writer) as c:
 
         async def record(scenario: str, outcome: str, **fields: Any) -> str:
@@ -367,6 +367,8 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
         )
         old = await record(*previous, supersedes=[prior]) if chain else earliest
         new = await record(query, "Use AccountSweep to store ledger entries.", supersedes=[old])
+        if history_order == "key":
+            query = new
 
     async with _client(control_plane_url, reader) as c:
         args = dict(query=query, sections=["memory"], bodies=bodies)
@@ -390,7 +392,7 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
         together = await eventually(history, description="the current and superseded decisions")
         assert together["results"][0]["memory_key"] == new
         assert {h["memory_key"] for h in together["results"]} == set(expected)
-        if history_order in ("direct", "recent"):
+        if history_order in ("direct", "key", "recent"):
             assert [h["memory_key"] for h in together["results"]] == expected
         current = await search({**args, "top_k": 3})
         assert [h["memory_key"] for h in current["results"]] == [new]
@@ -409,7 +411,7 @@ async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
             assert len(hits) == len(expected) and seen[0] == new, (size, seen, expected)
             by_key = {h["memory_key"]: h for h in hits}
             assert by_key.keys() == set(expected)
-            if history_order in ("direct", "recent"):
+            if history_order in ("direct", "key", "recent"):
                 assert list(by_key) == expected
             for hit in hits:
                 assert bool(hit.get("content_excerpt")) == (bodies == "full")

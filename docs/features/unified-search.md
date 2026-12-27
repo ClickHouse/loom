@@ -219,9 +219,9 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
 
 ### Find a memory by key, alert or symptom
 
-Enter the whole key, such as `accounts/invoices/review-plan`, as the query. Leave
-[`contains`](#literal-filters) empty because it skips memory. A match on the
-slash-separated key ranks above notes that merely mention it. The lookup uses the same
+Enter a complete path such as `accounts/invoices/review-plan` or the memory key that
+`decision.record` returned. Leave [`contains`](#literal-filters) empty because it skips
+memory. A match on the full key ranks above notes that mention it. The lookup uses the same
 namespace, author, tag and review filters as the rest of the search. The `fast` recipe
 and searches with key matching off skip this extra read. If the key is a duplicate,
 the original must also match the search filters. It gets no boost from the other key.

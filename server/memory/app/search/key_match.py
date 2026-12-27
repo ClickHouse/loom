@@ -37,7 +37,7 @@ from server.memory.app.search.sql import (
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.provenance import fenced_class
-from server.memory.domain.query_planner import Lookup, is_key_path, named_lookup, verified_phrase
+from server.memory.domain.query_planner import Lookup, is_lookup_key, named_lookup, verified_phrase
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import (
     TAG_DEMOTION,
@@ -428,7 +428,7 @@ def search_lookup(input: MemorySearchInput) -> Lookup | None:
         return None
     # can_promote checks each candidate against a chosen similarity minimum.
     query = str(getattr(input, "query", "") or "").strip()
-    if is_key_path(query) and (
+    if is_lookup_key(query) and (
         getattr(input, "recipe", "") == "fast" or not key_match_enabled(input)
     ):
         return None
@@ -436,12 +436,12 @@ def search_lookup(input: MemorySearchInput) -> Lookup | None:
 
 
 def _arm(input: MemorySearchInput) -> tuple[str, list[str]] | None:
-    """The arm's mode and stems. A path lookup needs no stems. Other reads
+    """The arm's mode and stems. A full key needs no stems. Other reads
     require two or more. The launch and the stage use the same gate."""
     mode = key_match_mode(input)
     if mode == "off" or getattr(input, "recipe", "") == "fast":
         return None
-    if is_key_path(input.query.strip()):
+    if is_lookup_key(input.query.strip()):
         if input._merged_into_parent:
             return None
         # A dense pool of references may still lack the row itself.

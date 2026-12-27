@@ -1,3 +1,5 @@
+import pytest
+
 from server.memory.domain.query_planner import estimate_memory_search_work, plan_memory_search
 
 
@@ -342,12 +344,12 @@ def test_identifier_rule_yields_to_a_pinned_mode_a_recipe_and_prose() -> None:
     assert lex.search_mode == "lexical" and lex.reason == "caller_lexical"
 
 
-def test_named_lookup_distinguishes_the_key_from_a_note_that_links_to_it() -> None:
+@pytest.mark.parametrize("key", ["accounts/invoices/review-plan", "decision:cf8e55e7b6a36d73"])
+def test_named_lookup_distinguishes_the_key_from_a_note_that_links_to_it(key: str) -> None:
     from types import SimpleNamespace
 
     from server.memory.domain.query_planner import named_lookup, pin_identifier_hits
 
-    key = "accounts/invoices/review-plan"
     lookup = named_lookup(f" {key} ")
     assert lookup is not None
     assert not lookup.matches("accounts/invoices/other", "Read " + key)
@@ -419,6 +421,10 @@ def test_named_lookup_matches_only_a_whole_symbol_asked_for_alone() -> None:
         "Review",
         "look up AccountSweep",
         "see accounts/plan",
+        "decision:abc",
+        "decision:CF8E55E7B6A36D73",
+        "hint:cf8e55e7b6a36d73",
+        "look up decision:cf8e55e7b6a36d73",
         "https://site",
     ):
         assert named_lookup(query) is None
