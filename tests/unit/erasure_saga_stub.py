@@ -68,8 +68,9 @@ def _decision_parts(needle: str) -> str:
 
 
 class _TraceCH:
-    """One live row per count, one row for each scope read a step mutates by; every
-    mutation is done at the first poll."""
+    """One live row per count, one row for each scope read a step mutates by and two for
+    the consent read, one for each delete of its step; every mutation is done at the first
+    poll."""
 
     def __init__(self, trace: dict[str, list[tuple[str, str]]]) -> None:
         self.trace = trace
