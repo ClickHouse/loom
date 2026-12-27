@@ -43,11 +43,11 @@ _TIER_RANK = {"treesitter": 1, "scip": 2}
 
 
 def ordered_edges(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """`rows` in the order `edges_for_symbols` sorts them with neither `first_paths` nor
-    `own_first`, cut to `limit`. The two symbol ids close that order, so a read of some ids
-    answers with the first `limit` of a complete read of more ids, kept to its own. Python
-    orders strings by code point, which is the byte order of their UTF-8 that ClickHouse
-    sorts by."""
+    """`rows` of one edge kind in the order `edges_for_symbols` sorts them with neither
+    `first_paths` nor `own_first`, cut to `limit`. For one kind the two symbol ids close
+    that order, so a read of some ids answers with the first `limit` of a complete read of
+    more ids, kept to its own. Python orders strings by code point, which is the byte order
+    of their UTF-8 that ClickHouse sorts by."""
     return sorted(
         rows,
         key=lambda r: (

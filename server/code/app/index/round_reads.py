@@ -17,8 +17,8 @@ not prefetched delegates to the repository: a name the round did not collect (on
 header supplied) is read on the miss, a path outside the round is read per file, and
 every other attribute is the repository's own. A `code_symbols` insert drops the names
 it carries from the cache, so a later file in the round re-reads a name this round
-redefined (headers before sources); a `code_edges` insert drops its paths. Prefetch
-failures fail open to the per-file reads.
+redefined (headers before sources); a `code_edges` insert drops its paths and the classes
+its `inherits` rows are from. Prefetch failures fail open to the per-file reads.
 
 A Python file's class hierarchy (`ingest_edges._py_class_bases`) climbs `inherits` rows a
 level at a time; the prefetch reads each level for every file of the round at once
@@ -445,8 +445,9 @@ class RoundReads:
 
     async def _read_bases(self, ids: list[str]) -> None:
         """Every live `inherits` row from the classes of `ids` not read yet, in reads of
-        `PY_BASES_IDS` classes. A read that may have been cut at its limit, or that fails,
-        leaves its classes to the per-file reads."""
+        `PY_BASES_IDS` classes. A read that may have been cut at its limit leaves its
+        classes to the per-file reads; a read that fails ends this level's reads, leaving
+        every class not read yet to them."""
         from server.code.app.index.ingest_edges import PY_BASES_IDS
 
         todo = [i for i in dict.fromkeys(ids) if i not in self._bases]

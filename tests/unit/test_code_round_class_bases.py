@@ -5,6 +5,7 @@ each file gets the rows its own read returns: the first 400 classes it names, th
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import types
 from typing import Any
 
@@ -156,6 +157,34 @@ def test_a_read_that_reaches_its_limit_leaves_its_classes_to_each_file(
     asyncio.run(go())
 
 
+class _DownRepo(_Repo):
+    """A store whose first read fails."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = True
+
+    async def edges_for_symbols(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        if self.down:
+            self.down = False
+            raise ConnectionError("store unavailable")
+        return await super().edges_for_symbols(*a, **k)
+
+
+def test_a_read_that_fails_leaves_its_classes_to_each_file() -> None:
+    async def go() -> None:
+        store = _DownRepo()
+        reads = RoundReads(store, ORG, NS)
+        await reads.prefetch(dict(SOURCES))
+        assert store.reads == []  # the first level's read failed: no level after it
+        for path in SOURCES:
+            pf = reads.parsed[path][0]
+            assert await _bases(reads, pf) == await _bases(_Repo(), pf)
+        assert len(store.reads) == 6  # three a file, as without the round
+
+    asyncio.run(go())
+
+
 class _HealRepo(_Repo):
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
@@ -167,12 +196,14 @@ class _HealRepo(_Repo):
         return None
 
 
-@pytest.mark.parametrize(("stages", "reads"), [(None, 3), (frozenset({"guard"}), 0)])
+@pytest.mark.parametrize(
+    ("stages", "reads"), [(None, 3), (frozenset({"edge"}), 3), (frozenset({"guard"}), 0)]
+)
 def test_a_heal_reads_hierarchies_only_when_its_files_run_the_edge_stage(
     stages: frozenset[str] | None, reads: int
 ) -> None:
-    """A heal scoped to stages without `edge` runs no edge stage on an unchanged file, so
-    its rounds read no hierarchy."""
+    """A heal scoped to stages without `edge` runs no edge stage on a file whose recorded
+    content hash it matches, so its rounds read no hierarchy."""
 
     async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
         return types.SimpleNamespace(chunks_new=0, chunks_moved=0, symbols_moved=0)
@@ -191,6 +222,7 @@ def test_a_heal_reads_hierarchies_only_when_its_files_run_the_edge_stage(
             ingest_file=ingest_file,
             show_file=show_file,
             stages=stages,
+            live_hashes={p: hashlib.sha256(s).hexdigest() for p, s in SOURCES.items()},
         )
         assert len(store.reads) == reads
 
