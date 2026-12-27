@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from server.core import request_tail, request_work, write_deadline
 from server.core.naming import SENTINEL, present
 from server.observability import audit
-from server.operations.content_writes import WRITES
+from server.operations.content_writes import writes
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -190,16 +190,17 @@ async def post_handler_rows(
     # against the caller's access before each send, so its resend runs the handler. Nor
     # does a read that served an item whose namespace could not be read: a replay would
     # record what the answer keeps as the whole of what it served, so its resend runs the
-    # handler, which records the run as incomplete again. A write stores its answer
-    # anyway: running its resend would apply the write a second time, which costs more
-    # than a replay that records less than the call read (the call marked its own run
-    # incomplete).
+    # handler, which records the run as incomplete again. A write's dry run is such a
+    # read: it made none of the write's changes. A write stores its answer anyway
+    # (`content_writes.writes`): running its resend would apply the write a second time,
+    # which costs more than a replay that records less than the call read (the call
+    # marked its own run incomplete).
     if (
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
         and not request_tail.retains_publication()
-        and (op.name in WRITES or not request_work.served_unknown())
+        and (writes(op.name, input_obj) or not request_work.served_unknown())
         and recorded is not None
         and checks is not None
     ):

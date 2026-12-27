@@ -494,7 +494,11 @@ async def removals_ready() -> bool:
     return await instances.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
 
 
-async def capability() -> Literal["pending", "enforced"]:
+# Whether every live build labels a write from what its caller read (`capability`).
+WriteLabelsState = Literal["pending", "enforced"]
+
+
+async def capability() -> WriteLabelsState:
     """Whether this deployment labels a write from what its caller read: `enforced` once
     every live build labels each write that computes a label, the working-memory writes
     included, since each runs `label_scope.LABELLED_BLOCKS_MIGRATION`, and `pending` before.

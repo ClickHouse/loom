@@ -257,10 +257,9 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
-            "heads_answer",  # whether the heads answer: the row it reads is not used
+            "heads_answer",  # probes availability without returning a document
             "hold_for_republish",
             "hold_heads",
-            "heads_answer",  # whether Postgres answers for the org: no document
             "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",
@@ -301,6 +300,7 @@ NOT_READS: dict[str, frozenset[str]] = {
 APPLIES = frozenset(
     {
         "knowledge.app.access_explain._withheld",
+        "knowledge.app.citation_credits.live_items",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.citations.first_unshared",
@@ -352,7 +352,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
@@ -535,7 +535,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # names a mention by, each then checked by `visible`
     "knowledge.app.item_links_read.head_rows": (
         "inner",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_audits._readable",

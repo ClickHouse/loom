@@ -111,6 +111,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, refusal_text
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
@@ -1748,12 +1749,15 @@ async def _answer(
     versions. `records` answer when the read finds the decision past the record limit.
     `record` None: a decline, which writes none. A confirm, correct or accept also
     answers the people fields its active record holds now, once every live server keeps
-    them, but of a high decision, whose people are its words."""
+    them, but of a high decision, whose people are its words. The answer serves the
+    decision's row, so its namespace is noted as the run's read, and names the row's class
+    when it was copied, so the fence reads its people as it reads them on the row."""
     try:
         fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
     except store.RecordsTooMany:
         fresh, read = None, list(records)
     now = fresh or head
+    request_work.note_served(now.namespace)
     now_sha = served_content_sha256(now.value)
     facts = row_facts(now, current_sha256=now_sha)
     confirmation: Confirmation = derive_confirmation(
@@ -1765,6 +1769,7 @@ async def _answer(
         changed=changed,
         memory_id=str(now.memory_id),
         namespace=now.namespace,
+        source_class=copied_of(now.source_class),
         version=int(now.version or 0),
         content_sha256=now_sha,
         status=status,
@@ -1783,8 +1788,8 @@ async def _answer(
         active = await _active_record(now)
         if active is not None:
             (addresses,) = await served_addresses(now.org, [active.people])
-            out.people = DecisionPeopleOut()
-            out.people.set_people(active.people, addresses)
+            out.stored_people = DecisionPeopleOut()
+            out.stored_people.set_people(active.people, addresses)
     return out
 
 

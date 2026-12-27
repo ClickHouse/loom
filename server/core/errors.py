@@ -2835,8 +2835,8 @@ class RunLabelUnavailableError(BackendUnavailableError):
     `run.begin` whose run's record cannot be stored durably, refused before its handler
     runs or, for a read, once it answered, so nothing it found was sent. A read refused
     after its handler may have left its audit row. A call that writes
-    (`content_writes.WRITES`) is never refused after its handler; an audited read and one
-    above the viewer role are reads. `cause` says why:
+    (`content_writes.writes`) is never refused after its handler; an audited read and one
+    above the viewer role are reads, and so is a dry run. `cause` says why:
     `store_unavailable` (the waited insert failed, or the run the request names could not
     be read, which refuses a person's call too), `label_state` (the namespaces' label
     state could not be read), `served_unknown` (a served item's namespace could not be

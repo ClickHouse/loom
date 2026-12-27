@@ -483,6 +483,51 @@ async def test_rows_their_head_does_not_serve_are_dropped_under_postgres(
     assert asked == [[("team", "a.md"), ("team", "b.md")]]
 
 
+@pytest.mark.parametrize(
+    ("docs", "heads", "probed"),
+    [
+        pytest.param({}, {}, ["acme"], id="no-document"),
+        pytest.param({("team", "a.md"): (1, "miss\n")}, {}, ["acme"], id="no-match"),
+        pytest.param(
+            {("team", "a.md"): (1, "hit\n")},
+            {("team", "a.md"): Serving(True, 1, None, None)},
+            [],
+            id="dropped",
+        ),
+        pytest.param({("team", "a.md"): (1, "hit\n")}, {}, [], id="served"),
+    ],
+)
+async def test_a_page_that_checks_no_text_against_a_head_reads_the_heads_once(
+    store: FakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    docs: dict[Key, tuple[int, str]],
+    heads: dict[Key, Serving],
+    probed: list[str],
+) -> None:
+    # Fails when a page that read no head (no document, or none whose text matched)
+    # answers without asking Postgres under its authority: with Postgres down its empty
+    # page would read as nothing to find. Also when a page whose texts were checked
+    # against their heads asks again, or a page asks without that authority.
+    store.docs = docs
+    store.hit = lambda text: "hit" in text
+    asked: list[str] = []
+
+    async def serving(org: str, keys: list[Key]) -> dict[Key, Serving]:
+        return heads
+
+    async def heads_answer(org: str) -> None:
+        asked.append(org)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "serving", serving)
+    monkeypatch.setattr(pg_documents, "heads_answer", heads_answer)
+    await _grep()
+    assert asked == probed
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await _grep()
+    assert asked == probed
+
+
 def _hiding(store: FakeStore, *parts: hidden_text.Part, key: Key = ("team", "a.md")) -> None:
     rendered = hidden_text.join_parts(parts)
     store.docs[key] = (1, rendered.content)

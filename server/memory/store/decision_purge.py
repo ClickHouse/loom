@@ -185,7 +185,8 @@ NOT_PURGED: Final = {
     "loom.agent_events_private": "as agent_events: key hashes, never decision text",
     "loom.decision_strata": (
         "a measurement task's item names a sampled decision by key and id, never its text,"
-        " and is served only while the reader reads an active decision record of its key; TTL"
+        " and is served only while the reader's label admits the extractor's live row at"
+        " the key holding that id, which a purge removes; TTL"
     ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
@@ -262,7 +263,8 @@ DERIVED_NOT_PURGED: Final = {
     "loom.agent_events_private": "as agent_events: keys and hashes, never a memory's text",
     "loom.decision_strata": (
         "a measurement task's item names a sampled decision by key and id, never its text,"
-        " and is served only while the reader reads an active decision record of its key; TTL"
+        " and is served only while the reader's label admits the extractor's live row at"
+        " the key holding that id, which a purge removes; TTL"
     ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
