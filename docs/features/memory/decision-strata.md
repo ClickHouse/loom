@@ -193,23 +193,24 @@ its pinned revision is pinned again while no one labelled it, and reads `drifted
 someone did, as does one a holder labelled at another revision than its pinned one (a
 label written while another read pinned it again): it is out of every figure, and a
 label or adjudication of it answers 409 `item_changed`, as does one with a pointer to it,
-of any origin, naming it in `items`: no read serves its pinned revision for the pointer's
-span to be checked in, so point to another item of the set that states the decision. A
-sampled decision keeps the revision it was mined from. A label or adjudication of an
-item, or with a pointer to one, now pinned at another revision than its `revisions` names
-answers 409 `item_changed` too, whoever's read pinned it again, with each pinned revision
-by item in `revisions`, since its spans were read in other text: read the item again and
-label it at that revision. Every row an action writes names its item's address, and
-pinning an item again or marking it drifted copies its row, with the person who drew it.
-So an action that would write a row answers 409 `ERASURE_RUNNING` while an erasure of the
-namespace or of the item's namespace, or for a copy of the person who drew it, runs or
-has finished since the action began. A claim writes its copies and its claims in one
-insert, so a claim refused this way claims nothing. A label holds spans, pointers and
-dates, never an item's words. The labeller is the person the credential stands for; a
-credential with no person behind it is refused with 403 `person_required`. Every other
-suite operation that reads a suite back keeps the admin role. Each origin's progress also
-counts the items a labeller holds, those both labellers labelled, and those the set's
-adjudicator wrote an adjudication of, which still count if the two labels later agree.
+or to an item whose document is gone, of any origin, naming each such item in `items`: no
+read serves its pinned revision for the pointer's span to be checked in, so point to
+another item of the set that states the decision. A sampled decision keeps the revision
+it was mined from. A label or adjudication of an item, or with a pointer to one, now
+pinned at another revision than its `revisions` names answers 409 `item_changed` too,
+whoever's read pinned it again, with each pinned revision by item in `revisions`, since
+its spans were read in other text: read the item again and label it at that revision.
+Every row an action writes names its item's address, and pinning an item again or marking
+it drifted copies its row, with the person who drew it. So an action that would write a
+row answers 409 `ERASURE_RUNNING` while an erasure of the namespace or of the item's
+namespace, or for a copy of the person who drew it, runs or has finished since the action
+began. A claim writes its copies and its claims in one insert, so a claim refused this
+way claims nothing. A label holds spans, pointers and dates, never an item's words. The
+labeller is the person the credential stands for; a credential with no person behind it
+is refused with 403 `person_required`. Every other suite operation that reads a suite
+back keeps the admin role. Each origin's progress also counts the items a labeller holds,
+those both labellers labelled, and those the set's adjudicator wrote an adjudication of,
+which still count if the two labels later agree.
 
 ## The report
 
@@ -304,23 +305,31 @@ $ loom suites decisions label --namespace <ns> --item <item_id> --out label.json
 $ loom suites decisions label --namespace <ns> --item <item_id> --submit label.json --apply
 ```
 
-`--claim N` reads on past the sets you may not take until it took N sets or none is
-left, and `--list` prints every item you hold, page after page. `--item` alone prints
-the item by reference, never its text: its address and revision, its set, its turn
-count, your label with its `label_version` and, while the item needs your adjudication,
-both labels. `--out` writes the file `--submit` takes, readable by its owner alone:
-`{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
-with the revision each item of the set was read at, in whose text the decisions' spans
-count, and the decisions in the shape `label` takes. `--submit` sends the decisions with
-the file's `revisions` and `if_version`, or the version `--if-version` names, and
-`--adjudicate` sends them as the item's adjudication. After a save, set `if_version` in
-the file to the version the command prints before the next change. A submit of an older
-version is refused as stale, and one whose label is read from an item pinned since at
-another revision as `item_changed`; for either, the command prints how to read the
-saved label into another file, to move your edits to it. A decision that points to an
-item whose document changed since it was labelled is refused with each such item named:
-point to another item of the set. `--claim N --precision` claims mined decisions, which
-`loom review` reviews, and `--release` gives back the set that holds an item.
+In order:
+
+1. `--claim N` reads on past the sets you may not take until it took N sets or none is
+   left. When a call fails after an earlier one took sets, those stay yours: the command
+   prints them before the error and exits 1. A call cut by the network may have taken
+   sets too, so `--list` prints every item you hold, page after page.
+2. `--item` alone prints the item by reference, never its text: its address and
+   revision, its set, its turn count, your label with its `label_version` and, while the
+   item needs your adjudication, both labels. `--out` writes the file `--submit` takes,
+   readable by its owner alone:
+   `{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
+   with the revision each item of the set was read at, in whose text the decisions' spans
+   count, and the decisions in the shape `label` takes.
+3. Edit the decisions in the file. `--submit` sends them with the file's `revisions` and
+   `if_version`, or the version `--if-version` names, and `--adjudicate` sends them as
+   the item's adjudication. After a save, set `if_version` in the file to the version the
+   command prints before the next change.
+
+A submit of an older version is refused 409 `stale`, and one whose label is read from an
+item pinned since at another revision 409 `item_changed`; for either, the command prints
+how to read the saved label into another file, to move your edits to it. A decision that
+points to an item whose document changed since it was labelled is refused with each such
+item named: point to another item of the set. `--claim N --precision` claims mined
+decisions instead, which `loom review` reviews. `--release` gives back the set that holds
+an item, every item of it, and voids your labels in it.
 
 The measurement owner then reports, and closes the task once it is done:
 

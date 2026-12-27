@@ -21665,7 +21665,30 @@ in ClickHouse as before.
      `upgrade/documents` row. A build that knows no such detail reads the row as a set
      scan, which it serves the same, and a namespace any build created after the cutoff
      follows the class default. `tests/unit/test_vector_index_upgrade.py` checks that
-     nothing is written before the gate.
+     nothing is written before the gate. The graphs of the class default wait for a gate
+     of their own (`461_vector_default_graph_gate.sql`, which has no statement;
+     `domain.DEFAULT_GRAPH_MIGRATION`), so the rule holds for an N-1 that already runs
+     migration 444: N asks for the graph of a document namespace with no `method`
+     override by a reset and a `build` row naming `hnsw` (`domain.asks_graph`), which
+     N-1 reads as no graph and turns off, its writers copying no index row into it. So
+     while a live process runs below migration 461, N's discovery
+     (`vector_index_discovery`) queues no such graph, N's `knowledge.vector_search_set`
+     of `default` that would queue one, or keep the graph of an `hnsw` override it
+     clears, and one of another method over such a graph, whose `method` row would make
+     searches wait out only the beat below the index's migration, answer 503
+     `rollout_incomplete` (`methods.Switch.default_graph_gated`), and N's build turns
+     off such a graph as N-1 does (`build._default_asked`): N-1 accepts that clear with
+     no gate. Until that turn, N's searches read such a graph only once its row vouches
+     for it after N-1's newest beat (`state.Verified.below_ms`), so none reads it
+     without the chunks N-1 wrote once its cached beats are read again, and N's build
+     begins it again once N-1 beat after its row, an N-1 that came and went between two
+     passes included (`build.Pass.below_ms`).
+     `tests/unit/test_vector_index_discovery.py` checks that nothing is written before
+     the gate, `tests/unit/test_vector_index_worker.py` that the build turns such a graph
+     off below it and builds it again after N-1's beat,
+     `tests/unit/test_vector_index_read.py` that a search waits for N-1's beat,
+     `tests/unit/test_vector_search_option.py` that each such set waits for the gate,
+     and `tests/unit/test_vector_methods.py` ties the constant to the file.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;
@@ -22407,16 +22430,25 @@ in ClickHouse as before.
      the statements it skipped before that. N-1 answers a refused statement with no
      `proven_queries` key in its rewrite, which a client reads as none offered, and reads
      a record as any memory row. N also takes the `live_operation` review candidate kind
-     as private, a later build's proposal of a named operation: N hides it from
-     everyone but the namespace's administrators, and refuses its promote 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, a retry after 30 s), since the build that writes the
-     kind approves it. Postgres migration 177 builds the partial index of private
-     candidates over the four kinds online, and 178 drops the index of three: N-1's
-     statements, which spell three, imply the new index's predicate and read through it.
-     A rollback below migration 457 keeps the records and the indexes: an N-1 erasure
-     leaves a record its user wrote, which a later N's erasure of that user removes.
-     `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
-     and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
+     as private, the proposal of a named operation that the `live_promotion` worker
+     writes from the records: N hides it from everyone but the namespace's
+     administrators, and its worker proposes nothing until every live process runs
+     migration 457, so every live reader takes the kind as private before a proposal
+     exists. A build that takes the kind as private but cannot approve it refuses its
+     promote 503 `OVERLOADED` (`reason: "rollout_incomplete"`, a retry after 30 s), so an
+     approval that reaches such a process while the fleet rolls is retried, and N
+     approves it. A reject such a process serves does not withdraw a spec an approval
+     of the candidate on N left pending: an admin replaces it on the Live tab. Postgres
+     migration 177 builds the partial index of private candidates over the four kinds
+     online, and 178 drops the index of three: N-1's statements, which spell three,
+     imply the new index's predicate and read through it. A rollback below migration 457
+     keeps the records and the indexes: an N-1 erasure leaves a record its user wrote,
+     which a later N's erasure of that user removes. The rollback
+     removes every `live_operation` candidate before an N-1 reader starts, as for the
+     other private kinds ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)),
+     since N-1 lists one as an ordinary candidate. `tests/unit/test_live_proven_keep.py`,
+     `tests/unit/test_erasure_proven_queries.py`, `tests/unit/test_live_operation_draft.py`
+     and `tests/unit/test_live_promotion_pass.py` check N's side; the mixed-version gate
      does not check this rule.
 
 921. **A failed entry of a put batch answers the class of its error** (no migration; two
@@ -22496,6 +22528,70 @@ in ClickHouse as before.
      again; nothing stored is lost.
      `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
      older rewrite; the mixed-version gate does not check this rule.
+
+924. **A label or adjudication with a pointer to an item whose document is gone answers
+     409 `item_changed`** (no migration, nothing stored, no wire field added or removed):
+     nothing is gated. N names each such item in `items`, as it names a drifted one. N-1
+     answers a pointer to a gone plain document 422 `invalid_labels`, its span outside
+     the item, and accepts one to a gone meeting or chat by its pinned turn map, so the
+     label it stores can leave that gold out of every figure while the item stays gone. A
+     client that points to another item of the set that states the decision is answered
+     the same by both builds. A rollback needs no step.
+     `tests/unit/test_decision_strata_label.py` checks N; the mixed-version gate does not
+     check this rule.
+925. **Keyword search splits a run of a script written without spaces into words**
+     (`460_unspaced_word_split.sql`, [the word split](clickhouse.md#the-word-split);
+     `bm25.words_sql`). The migration changes the select of the four views that count
+     memory and knowledge terms and the expression of `loom.chunks.doc_len`, and adds the
+     `MATERIALIZED` column `loom.chunks.unspaced_words`, which no build names on insert
+     and N-1 never reads. The views and the column run in ClickHouse on N's schema, so a
+     row N-1 inserts is split as one N inserts. What N-1 computes in its own code keeps
+     whole runs: its query words, its `loom lexical-stats-rebuild` and the postings its
+     fill writes through its own copy of the view's select. N's search finds such a row by
+     a word inside a run all the same, memory by substring and a knowledge text ranking by
+     the chunk's stored words; only a word's document frequency (an unseen word weighs as
+     the rarest) and, in a namespace ranked from its postings, the chunks N-1's fill wrote
+     miss it. N-1's search sends a whole run, which matches a stored whole run alone, so
+     it finds a row the views split only by its vector, as it found text of these scripts
+     before unless the query was a whole run of it. No row is wrong and nothing is gated.
+     Rebuild the statistics, the postings, the stored words and the stored lengths
+     ([upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai))
+     once no process of N-1 runs workers or commands; on the upgrade from 1.4, a full
+     stop, that is once the new build has booted. After a rollback the views keep N's
+     select: N-1's text ranking counts whole runs where postings the view writes hold
+     words, so on such text its two rankings differ; the column stays and N-1 does not
+     read it. `tests/unit/test_chunk_terms_view.py` holds the view's select as the last
+     migration leaves it to `VIEW_SELECT_SQL`, `tests/unit/test_chunk_doc_len.py` checks
+     that a stored length keeps its value until `MATERIALIZE COLUMN` and that a chunk
+     inserted without naming the new column, before or after it, reads the words the split
+     gives, and the mixed-version gate does not check this rule.
+
+926. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
+     wire change). N's `assistant.ask` takes `citation_retry`, on by default, and
+     `require_quotes`, off by default; its chat route reads `loom.citation_retry` and
+     `loom.require_quotes` and runs the correction turn only when the request sets
+     `loom.citation_retry` to true. N's citations carry `quote`, and a stream with a
+     correction turn sends `loom.text_retry`, pinned at contract 1. N-1 names
+     `citation_retry` and `require_quotes` in `ignored_args` on `assistant.ask`, and
+     `loom.citation_retry` and `loom.require_quotes` in the chat route's `ignored_args`; it
+     runs no correction turn, never sends `loom.text_retry`, serves no `quote`, which a
+     client reads as `""`, and its instructions never teach the quote. It reads a quoted
+     memory or live marker as no citation, and a quoted doc marker as a citation of a
+     source or section the answer did not read, marked unverified. While both builds serve,
+     one request may get a correction turn on N and none on N-1, and its quotes are checked
+     on N alone. The Python and TypeScript SDKs send each option only when it is set, and
+     raise `NotAppliedError` when `require_quotes` was sent and the answer carries a doc,
+     memory or live citation without a quote, as every such citation N-1 serves is. An SDK
+     or a dashboard bundle a release behind sets no `loom.citation_retry`, so N's chat
+     route never sends it `loom.text_retry` and it reads N's stream as it did. The answer's
+     ledger facts `out_quote_checks`, `out_correction_turns` and `out_correction_ended` are
+     keys of the row's existing map, with no DDL, and a row an N-1 replica writes lacks
+     them; N exports `loom.assistant.quote_checks` and N-1 does not. No table holds a quote
+     or a correction turn, so erasure is unchanged and a rollback needs no step
+     ([assistant](assistant.md#rolling-upgrades)).
+     `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side; the mixed-version gate does not check this rule.
 
 924. **`/mcp` serves the stateless `2026-07-28` revision, and `mcp_toolset` and
      `mcp_protocol_versions` are live** (no migration; no stored form changes). N serves

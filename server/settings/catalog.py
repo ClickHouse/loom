@@ -2403,9 +2403,8 @@ class CodeSettings(BaseModel):
     # Seconds between reconciliation runs per namespace, and between the retirement scans
     # of the paths an entry's rules refuse, which run with reconciliation on or off.
     code_reconcile_interval_seconds: int = 3600
-    # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
-    # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
-    # paths a pass retires, with reconciliation on or off.
+    # Stale paths re-ingested per run; also the rows a retirement scan reads a page and the
+    # refused paths a pass retires, with reconciliation on or off.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
@@ -2475,6 +2474,9 @@ class CodeSettings(BaseModel):
     # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest.
     # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
+    # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
+    # of the pass time; also what a first index slice's drains share.
+    code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
     # re-parsing; several definitions leave them declined. Capped per commit.
@@ -3557,11 +3559,16 @@ class KnowledgeSettings(BaseModel):
     # within 4 times this. A clustered copy gets partitions of its own only within it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
     # Live chunks from which a graph of a namespace's documents pays off: below it a scan
-    # is as fast, and a dry run of `hnsw` warns `below_min_size`.
+    # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
+    # the documents default, `hnsw`, has its graph's build queued within an hour of
+    # passing it, once each of its sources has completed its first full listing and while
+    # its graph fits the vector index memory budget.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
     # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
-    # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it.
+    # `method` row by it. With `hnsw`, the scan serves a namespace until its graph is
+    # ready, whose build is queued past knowledge_vector_index_min_chunks or at once on a
+    # set of `default` over another method. No build begins from `ivf`.
     vector_method_default_documents: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
@@ -10921,6 +10928,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.list_categories": 80,
     "namespace.list_mine": 120,
     "namespace.list_ontology": 60,
+    # Loom's starter documents, parsed once per process; no statement.
+    "namespace.list_ontology_starters": 20,
     "namespace.mark_seen": 50,
     # The snapshot (cached) and one grouped read of the namespace's triple rows, capped as
     # the tune report's verb read is.

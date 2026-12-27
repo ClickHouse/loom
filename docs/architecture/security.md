@@ -3715,11 +3715,11 @@ which says only that a change is running. In use means a `loom.namespaces` row, 
 configured code-plane repository or tracker namespace, any row in a table the erasure
 census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
 a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
-webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
-there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces it read
-(`loom.run_reads`) does not count: it is read back only by run key. Every other table keyed
-by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`), which a new
-table cannot skip. A namespace can hold such rows without a registry row when
+webhooks, task inboxes, sources, decision strata and the like), or, on the Postgres
+authority, a memory there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces
+it read (`loom.run_reads`) does not count: it is read back only by run key. Every other
+table keyed by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`),
+which a new table cannot skip. A namespace can hold such rows without a registry row when
 auto-registration failed or was off, for data older than it, and for a grant made before
 the first write. The ClickHouse read is one statement with a branch per table
 (`server/identity/store/namespace_census.py`, `in_use`). A branch stops at its first row; a
@@ -5289,9 +5289,9 @@ The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
 audience out of an answer that reaches one. With `outbound_screen_enabled`, the
 assistant runtime holds every text frame of an answer whose audience reaches past its
 asker, screens the whole text with the searches and names it lists, every field of text
-or names its citations show, the names its coverage shows and its charts' titles, columns
-and values, and sends the screened answer or none. An answer for the asker alone is not
-held.
+or names its citations show, their quotes included, the names its coverage shows and its
+charts' titles, columns and values, and sends the screened answer or none. An answer for
+the asker alone is not held.
 
 - **Citations.** The screen reads every field of a citation but its addresses and those
   that hold no text a source or a person wrote: its kind and verdict, its dates, digests,
