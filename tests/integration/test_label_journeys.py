@@ -389,8 +389,9 @@ def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants
     url, r = control_plane_url, reach
     if not shutil.which("node") or not shutil.which("git"):
         pytest.skip("the plugin session needs node and git on PATH")
-    health = httpx.get(f"{url}/health", timeout=30.0, trust_env=False).json()
-    if health.get("storage_authority") == "postgres":
+    health = httpx.get(f"{url}/v1/health", timeout=30.0, trust_env=False)
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] == "postgres":
         pytest.skip("the stored note is read from ClickHouse")
     # A: the namespace the teammate reads too; R: one only the engineer reads; K: granted to
     # the engineer and not named by the token.

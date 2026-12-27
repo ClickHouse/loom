@@ -457,8 +457,9 @@ def test_a_collection_member_without_the_label_is_not_served_it_by_an_all_mine_s
 
 
 def _skip_under_postgres(url: str) -> None:
-    health = httpx.get(f"{url}/health", timeout=30).json()
-    if health.get("storage_authority") == "postgres":
+    health = httpx.get(f"{url}/v1/health", timeout=30)
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] == "postgres":
         pytest.skip("the seed writes the removal entry to ClickHouse alone")
 
 
