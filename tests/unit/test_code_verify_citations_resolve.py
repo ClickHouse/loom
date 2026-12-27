@@ -119,6 +119,19 @@ def test_dotted_citations_do_not_retry_a_fragment_of_a_name_or_path() -> None:
     assert ex.skipped == [{"kind": "name", "text": "std::vector.size", "reason": "external_scope"}]
 
 
+def test_diff_markers_can_start_qualified_names() -> None:
+    ex = cit.extract("```diff\n-Foo::oldOne()\n+lib.Job::Job.run()\n```")
+    assert [(c.text, c.in_code_block) for c in ex.citations] == [
+        ("Foo::oldOne", True),
+        ("lib.Job::Job.run", True),
+    ]
+
+
+def test_unrecognized_member_start_does_not_cite_just_the_owner() -> None:
+    ex = cit.extract("lib.Job::Job.€run() and lib.Job::Job.\u200brun()")
+    assert not ex.citations
+
+
 def test_dotted_citations_keep_java_identifiers_whole() -> None:
     ex = cit.extract(
         "lib.Job::Job.$run(), lib.Job::Job.run$fast(), lib.Job::Job.分配(). "

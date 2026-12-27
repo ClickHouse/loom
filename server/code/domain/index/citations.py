@@ -72,7 +72,8 @@ _NUMBER_RE = re.compile(
 _IDENTIFIER = r"(?:[^\W\d]|\$)[\w$]*+"
 _NAME_PART = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*+"
 _OPERATOR = r"operator\s*(?:\[\]|\(\)|[^\s\w(]{1,3})"
-_NAME_START = r"(?<![\w$:>./\\+@-])"
+# A leading diff marker can precede a name. A sign inside a path cannot.
+_NAME_START = r"(?<![\w$:>./\\@])(?<!\S[+-])"
 _NAME_END = r"(?![\w$:]|\.[\w$])"
 # Not from a destructor part's name (`::~Foo`): a start there rescans the chain.
 _NAME_RE = re.compile(
@@ -490,7 +491,11 @@ def _names(
     used: list[tuple[int, int]] = []
     for m in _NAME_RE.finditer(text):
         used.append((m.start(), m.end()))
-        if _name_mark(text, m.start() - 1) or _name_mark(text, m.end()):
+        if (
+            _name_mark(text, m.start() - 1)
+            or _name_mark(text, m.end())
+            or (text.startswith(".", m.end()) and _name_mark(text, m.end() + 1))
+        ):
             continue
         name = m.group("name").replace(" ", "")
         head = name.split("::", 1)[0]
