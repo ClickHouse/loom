@@ -327,6 +327,11 @@ _TEXT = {
         "register does not change its status; show it with {set_inherited} "
         '{{action: "show"}}.'
     ),
+    "inherited_term_hidden_org": (
+        "Not registered: {name} is hidden at org {org}, and a register does not change its "
+        "status: leave status out to save {namespace}'s fields. An org admin shows it with "
+        "org.set_inherited_ontology."
+    ),
     "name_inherited": (
         "Not registered: {name} matches the same words as {holder}; hide {other} in "
         '{namespace} with {set_inherited} {{action: "hide"}} if {namespace} '
@@ -456,7 +461,9 @@ class _Write:
     refs: Refs
     live: list[RefRow]  # the stored entry's live ref rows
     written: bool
-    org: Mapping[str, Any] | None = None  # the org layer's row of an org term, retired too
+    # the org layer's row of the key, which the answer reads the term over: an org term's,
+    # retired too, or a seed relation's; None where the scope inherits none
+    org: Mapping[str, Any] | None = None
     # at the org layer, its accepted entity types before the write (`Registered`); 0 in a
     # namespace
     types_accepted: int = 0
@@ -497,14 +504,12 @@ async def _guarded_write(
     )
     org_row = layers.org_row(input.kind, input.name)
     fill = stored
-    # the org's row of a term it retired, which the answer reads the term over
-    retired: Mapping[str, Any] | None = None
     if org_row is not None and not seed_name(input.kind, input.name):
         if inherited_org_term(org_row):
             return await _org_term_write(
                 input, sent, actor, declared, layers, stored, org_row, live
             )
-        retired = org_row
+        # the org retired the term
         if stored is not None and stored["status"] in ("follows", "tombstoned_follows"):
             fill = retired_fill(stored, org_row)
             unsent = {"description", "cardinality", "status"} - input.model_fields_set
@@ -519,7 +524,7 @@ async def _guarded_write(
         check_inherited_precondition(
             input.name, input.org, input.if_match_inherited_sha256, org_row
         )
-        raise _inherited_term(input, status)
+        raise _inherited_term(input, status, layers.terms.get(input.kind, input.name))
     if status in RESERVED and (stored is None or stored["status"] not in RESERVED):
         await require_layer_fleet()
     if ns == ORG_LAYER:
@@ -530,14 +535,14 @@ async def _guarded_write(
     row = _row(input, status, stored, candidate, refs.final, actor, fill=fill)
     if stored is not None and same_row(stored, row):
         return _Write(
-            input, stored, stored, refs, live, written=False, org=retired, types_accepted=types
+            input, stored, stored, refs, live, written=False, org=org_row, types_accepted=types
         )
     check_precondition(input.name, input.if_match_sha256, stored, refs.view)
     check_inherited_precondition(input.name, input.org, input.if_match_inherited_sha256, org_row)
     _check_row(input, status, stored, row, candidate, sent, layers)
     if dry_run:
         return _Write(
-            input, stored, row, refs, live, written=False, org=retired, types_accepted=types
+            input, stored, row, refs, live, written=False, org=org_row, types_accepted=types
         )
     binding = binding_set(input, stored)
     async with (
@@ -545,7 +550,7 @@ async def _guarded_write(
     ):
         await store.insert_entry(row)
     forget_rows(org, ns, [row])
-    return _Write(input, stored, row, refs, live, written=True, org=retired, types_accepted=types)
+    return _Write(input, stored, row, refs, live, written=True, org=org_row, types_accepted=types)
 
 
 async def _org_term_write(
@@ -861,15 +866,16 @@ def _layered(
 ) -> tuple[NamespaceRegisterOntologyInput, str | Refused]:
     """The register as it applies to the term, and the status its row stores. An own
     term's as sent. A seed relation's status is `ontology_layers.register_status`: a stored
-    row keeps its status, and a status sent that differs from the one the list serves is
-    Refused, which `_inherited_term` words. The one change a register makes is accepting a
-    pending copy; a first register sent `pending` stores one, and the seed relation does
-    not apply while it is stored. The input then carries the status the list serves, as
-    every check reads it; its description and cardinality, when
-    not sent, are the stored row's, so a save of other fields never clears them. The row
-    stores only what the namespace sets: the seed's description sent back, as every client
-    re-sends the one the list serves, is stored empty, so the row keeps following the
-    seed's (`ontology_layers.served_description`)."""
+    row keeps its status, and a status sent that differs from the one the scope's own row
+    serves is Refused, which `_inherited_term` words. That comparison reads no org row, so
+    the `tombstoned` the list serves for the org's hide alone is refused when sent back.
+    The one change a register makes is accepting a pending copy; a first register sent
+    `pending` stores one, and the seed relation does not apply while it is stored. The
+    input then carries the status its row serves, as every check reads it; its description
+    and cardinality, when not sent, are the stored row's, so a save of other fields never
+    clears them. The row stores only what the namespace sets: the seed's description sent
+    back, as every client re-sends the one the list serves, is stored empty, so the row
+    keeps following the seed's (`ontology_layers.served_description`)."""
     if not seed_name(input.kind, input.name):
         return input, input.status
     sent = input.status if "status" in input.model_fields_set else None
@@ -889,13 +895,20 @@ def _layered(
     return input.model_copy(update=update), status
 
 
-def _inherited_term(input: NamespaceRegisterOntologyInput, why: Refused) -> ValidationError:
+def _inherited_term(
+    input: NamespaceRegisterOntologyInput, why: Refused, term: ontology_layers.Term | None = None
+) -> ValidationError:
     """The refusal of a register that sends a seed relation a status asking for a hide or a
-    show, naming that action; a decision relation's hide names none, as none is taken."""
+    show, naming that action; a decision relation's hide names none, as none is taken. Nor
+    does a seed relation the org hides (`term.off_at_org`, the term as the scope reads it),
+    which no namespace action changes: the list serves it hidden for the org's hide, so a
+    client that sends that status back is told to leave it out."""
     key = f"inherited_term_{why.action}"
-    if why.action == "hide" and relations.is_reserved(input.name):
+    if term is not None and term.off_at_org == "hidden":
+        key = "inherited_term_hidden_org"
+    elif why.action == "hide" and relations.is_reserved(input.name):
         key = "inherited_term_reserved"
-    text = _TEXT[key].format(name=input.name, **_scope_text(input))
+    text = _TEXT[key].format(name=input.name, org=input.org, **_scope_text(input))
     return ValidationError(text, reason="inherited_term", field="status", action=why.action)
 
 
@@ -961,15 +974,14 @@ async def _answer(
         with sequential_reads():
             after = await live_rows(org, ns, write.row)
     previous: _OntologyEntry | None = None
-    seed = relations.seed_entry(input.name) if input.kind == "relation_verb" else None
     org_row = write.org
-    if write.stored is not None or org_row is not None:
-        before = ontology_layers.merge_key(input.kind, input.name, org_row, write.stored)
-        assert before is not None and before.fields is not None  # a row makes a term
+    before = ontology_layers.merge_key(input.kind, input.name, org_row, write.stored)
+    if before is not None and before.fields is not None:
         delivery = delivery_for([before.fields], unfiltered=False)
         previous = served_entry(before.fields, write.refs.view, delivery, write.live, term=before)
-    elif seed is not None:
-        previous = seed_served(seed)
+    elif before is not None:
+        # a seed relation no layer sets fields of, which the org may hide or hold pending
+        previous = seed_served(before)
     term = term_of(write.row, org_row)
     shown = term.fields if term.fields is not None else write.row
     entry = served_entry(
@@ -1206,7 +1218,7 @@ async def preview_entry(
             update["status"] = status or held.get("status") or "accepted"
         input, stored_status = _layered(input.model_copy(update=update), stored)
         if isinstance(stored_status, Refused):
-            raise _inherited_term(input, stored_status)
+            raise _inherited_term(input, stored_status, await _term_over_org_row(input, stored))
         layers = LayersView([])
         if sent or _name_checked(input, stored):
             layers = await layers_view(org, ns, [(input.kind, input.name)])
@@ -1255,6 +1267,18 @@ async def _inherited_org_row(
         return None
     row = await store.read_entry(input.org, ORG_LAYER, input.kind, input.name)
     return row if row is not None and await inherits(input.org, namespace) else None
+
+
+async def _term_over_org_row(
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
+) -> ontology_layers.Term | None:
+    """A seed relation's term as the scope reads it, over the org layer's row of it where
+    the scope inherits one: read only to word a refused status (`_inherited_term`), as the
+    try reads no org row for a seed relation's name."""
+    org_row = None
+    if input.namespace != ORG_LAYER and await inherits(input.org, input.namespace):
+        org_row = await store.read_entry(input.org, ORG_LAYER, input.kind, input.name)
+    return ontology_layers.merge_key(input.kind, input.name, org_row, stored)
 
 
 def _org_term_preview(
@@ -2589,11 +2613,7 @@ def served_entry(
             str(row["kind"]), str(row["name"]), inherited
         )
     if inherited is not None:
-        org_fields |= {
-            "inherited_sha256": entry_sha256(inherited, ()),
-            "inherited_updated_at": inherited["updated_at"],
-            "inherited_updated_by": str(inherited.get("created_by") or ""),
-        }
+        org_fields |= _org_version(inherited)
     return _OntologyEntry(
         kind=str(row["kind"]),
         name=str(row["name"]),
@@ -2738,7 +2758,23 @@ def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
     return any(key_text(n) in wanted for n in (name, *aliases))
 
 
-def seed_served(rel: RelationDef) -> _OntologyEntry:
+def _org_version(org: Mapping[str, Any]) -> dict[str, Any]:
+    """The org layer's row of a term as an entry names it: its digest, which a change sends
+    back as `if_match_inherited_sha256`, and when and by whom the org last changed it."""
+    return {
+        "inherited_sha256": entry_sha256(org, ()),
+        "inherited_updated_at": org["updated_at"],
+        "inherited_updated_by": str(org.get("created_by") or ""),
+    }
+
+
+def seed_served(term: ontology_layers.Term) -> _OntologyEntry:
+    """A seed relation's term in the merged view that no layer sets fields of, at its
+    relation's served status: one the org hides is served `off_at_org: hidden`, and one the
+    org hides or holds pending carries the org row's version, so a change sent back over it
+    names that row, not `absent`."""
+    rel, org = term.relation, term.inherited
+    assert rel is not None  # a seed relation's term carries the seed's definition
     return _OntologyEntry(
         kind="relation_verb",
         name=rel.name,
@@ -2750,7 +2786,9 @@ def seed_served(rel: RelationDef) -> _OntologyEntry:
         origin="seed",
         reserved=rel.reserved,
         memory_facts=False,
+        off_at_org=term.off_at_org,
         **_relation_wire(rel),
+        **({} if org is None else _org_version(org)),
     )
 
 
@@ -2848,7 +2886,7 @@ async def _list_answer(
         if t.fields is not None and (not wanted or _folds_to(wanted, t.name, row_aliases(t.fields)))
     ]
     seeds = [
-        t.relation
+        t
         for t in terms
         if t.fields is None
         and t.relation is not None
@@ -2883,7 +2921,7 @@ async def _list_answer(
         if t.fields is not None
         for key in [(t.kind, t.name)]
     ]
-    entries += [seed_served(d) for d in seeds]
+    entries += [seed_served(t) for t in seeds]
     entries.sort(key=lambda e: (e.kind, e.name))
     changes: list[OrgChange] = []
     if org_rows:

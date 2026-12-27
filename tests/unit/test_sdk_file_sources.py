@@ -259,6 +259,8 @@ _INPUT_FIRST = (
     "query",
     [
         _QUOTA,
+        _QUOTA.replace("writeItem", "`writeItem`"),
+        _TRACE.replace("writeItem", "`writeItem`"),
         _TRACE,
         _TRACE.replace("Trace", "Follow"),
         _INPUT_FIRST,

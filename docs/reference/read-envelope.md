@@ -265,13 +265,14 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 
-| Field            | Meaning                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `name`, `kind`   | The source and its reader.                                   |
-| `mode`           | How it is read: indexed, a rolling window, cached or live.   |
-| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.   |
-| `last_synced_at` | When the source last synced.                                 |
-| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`. |
+| Field            | Meaning                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`, `kind`   | The source and its reader.                                                                                                                             |
+| `mode`           | How it is read: indexed, a rolling window, cached or live.                                                                                             |
+| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.                                                                                             |
+| `last_synced_at` | When the source last synced.                                                                                                                           |
+| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`.                                                                                           |
+| `mining_queued`  | Documents whose decisions wait for the source's daily mining budget ([mining budget](../features/knowledge.md#a-sources-mining-budget-and-selection)). |
 
 `search.query`, `knowledge.search` and `context.pack` list the active sources of the
 namespaces their documents leg read: a source shown to every reader of its namespace,
@@ -310,6 +311,17 @@ have passed. A search whose read is still running 100 ms after it answered, or a
 deadline of its section when that comes first, reports the same, and the read runs on to
 keep the states for the next search. A worker turn that verifies its source drops the
 states kept for its namespace, so the next search on that replica reads them again.
+
+`mining_queued` counts the source's documents queued for its spent or paused daily
+mining budget; it is left out while none is queued. The count reads every mining row of
+the namespace's sources, and what it counts changes only in the decision mining worker's
+passes, so each server counts apart from the states and no search waits for a count: a
+search lists the count the server holds when it answers, and a states read counts the
+namespace again in the background once its count is two minutes old, or when the server
+holds none. A count is held for 20 minutes after it is taken, and one that cannot be read
+leaves the one before; with none held, as on a server's first search of the namespace,
+the sources are listed with their states and without it. `degraded` does not name it: the
+count is a figure beside the source, not a part of what the search read.
 
 ### Withheld and trimmed
 

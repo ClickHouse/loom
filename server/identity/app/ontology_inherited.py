@@ -150,6 +150,10 @@ _TEXT = {
         "Not changed: the org retired {name}, so {namespace} cannot follow it; hide it, or "
         "register it as {namespace}'s own term."
     ),
+    "hidden_org": (
+        "Not changed: {name} is hidden at {namespace}; an org admin shows it with "
+        "org.set_inherited_ontology."
+    ),
     "use": "{name} is used for memory facts in {namespace}",
     "stop": "{name} is no longer used for memory facts in {namespace}",
     "stays": (
@@ -289,7 +293,7 @@ async def _change(input: NamespaceSetInheritedOntologyInput) -> _Changed:
         )
     refs = list((stored or {}).get("code_refs") or ())
     view = await onto.ref_view(org, refs, admin=True)
-    previous = _entry(stored, view, live, input.name, term)
+    previous = _entry(stored, view, live, term)
     moved = ontology_layers.transition(term, input.action, layer=layers.layer)
     if moved is None:
         return _Changed(_answer(input, previous, previous, term, term, written=False))
@@ -311,7 +315,7 @@ async def _change(input: NamespaceSetInheritedOntologyInput) -> _Changed:
         await store.insert_entry(row)
         onto.forget(org, ns)
         written = _Written(row, stored, onto.Refs(refs, view), live, org_row)
-    entry = _entry(row, view, live, input.name, after)
+    entry = _entry(row, view, live, after)
     out = _answer(input, entry, previous, term, after, written=not input.dry_run)
     return _Changed(out, (term, after), written)
 
@@ -335,7 +339,7 @@ async def _follow_refs(
     with sequential_reads():
         live = await onto.live_rows(org, ns, row)
     layer: Layer = "org" if ns == ORG_LAYER else "namespace"
-    entry = _entry(row, written.refs.view, live, input.name, term_of(row, written.org, layer=layer))
+    entry = _entry(row, written.refs.view, live, term_of(row, written.org, layer=layer))
     return out.model_copy(update={"entry": entry})
 
 
@@ -533,13 +537,19 @@ def _refusal(
         scope = ORG_LAYER
         if input.kind != "relation_verb":
             key = "memory_facts_kind"
+    if key == "not_inherited":
+        # only a seed relation the org hides is refused so here (`_refuse_own` refuses an own
+        # term first), whatever the action: only the org shows it again
+        key, scope = "hidden_org", ORG_LAYER
     text = _TEXT[key].format(
         name=input.name,
         namespace=onto.scope_words(input.org, scope),
         register=onto.scope_op(input.namespace, "register_ontology"),
         kind_word=onto.KIND_WORD[input.kind],
     )
-    return ValidationError(text, reason=why.reason, field="action")
+    # as `_refuse_own` words it: the term, not the action, is what the namespace lacks
+    field = "name" if why.reason == "not_inherited" else "action"
+    return ValidationError(text, reason=why.reason, field=field)
 
 
 async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, after: Term) -> str:
@@ -619,17 +629,13 @@ async def _counts(
 
 
 def _entry(
-    row: Mapping[str, Any] | None,
-    view: onto.RefView,
-    live: Sequence[Any],
-    name: str,
-    term: Term | None = None,
+    row: Mapping[str, Any] | None, view: onto.RefView, live: Sequence[Any], term: Term
 ) -> Any:
     """The term as the list serves it (`term`, its state in the merged view): the
     namespace's row over what it inherits, or the seed relation itself."""
-    shown = row if term is None or term.inherited is None else (term.fields or row)
+    shown = row if term.inherited is None else (term.fields or row)
     if shown is None:
-        return onto.seed_served(SEED_BY_NAME[name])
+        return onto.seed_served(term)
     delivery = onto.delivery_for([shown], unfiltered=False)
     live = live if refs_live(str(shown["status"])) else ()
     return onto.served_entry(shown, view, delivery, live, term=term)

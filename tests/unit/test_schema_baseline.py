@@ -24,7 +24,7 @@ from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
-from server.knowledge.domain.mining import DECISION_MINING_MIGRATION
+from server.knowledge.domain.mining import DECISION_MINING_MIGRATION, MINING_SPEND_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
@@ -602,6 +602,7 @@ def test_the_journal_files() -> None:
         "487_email_thread_shape_gate.sql",
         "488_decision_mining.sql",
         "489_capture_inbox.sql",
+        "490_decision_mining_spend.sql",
         "490_memory_scope_builds.sql",
     ]
 
@@ -640,6 +641,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
+    assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
     assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
 
 

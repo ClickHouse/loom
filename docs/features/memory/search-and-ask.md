@@ -789,14 +789,27 @@ The key's other rows are on later pages. Under `include_superseded` the bound co
 key's replaced rows apart from those that hold, and a replaced row whose text the key
 still holds is on a later page too. With `paging=true`, a larger pool is parked and
 `next_page` returns a handle to pass as `page=`. The `loom_search` tool always asks, and
-names the memory leg's next page in `memory.cut.next`, the call to send as it is. A page
-serves its rows in their parked rank order and applies
-the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads
-it; under `unit` and `source` it expands only governed definitions. Every page of a
-search made with `reviewed_only` checks its rows again, whether or not the page call
-sends the field: a row whose review was revoked since the first page is dropped and
-counted in `stale_dropped`, and the page fills from the rows after it. A page call that
-sends `reviewed_only: true` for a page searched without it answers 422.
+names the memory leg's next page in `memory.cut.next`, the call to send as it is.
+
+A page keeps the saved order and applies the reader's `bodies` and `short_summaries`.
+On a ranked page, `unit` asks for the stored value and `source` asks for the passage
+behind the match, subject to the page's body budget. A weak match saved with
+`floor_mode: "ids_only"` stays empty. If the reply limit cut an answer short,
+the next call continues with the bodies the first call selected. Both kinds of
+page check governed definitions again. A review of the memory does not verify
+an excerpt from another source.
+
+Every page of a search made with `reviewed_only` checks its rows again, even if
+the page call omits the field or sends `false`. Request `bodies: "full"` to read
+the reviewed text. Loom refuses `"unit"` and `"source"` on every page because
+the review does not cover other text. Loom drops a row whose review was revoked
+since the first page, counts it in `stale_dropped` and fills its place from the
+following rows. A request with `reviewed_only: true` on a page searched without
+that option returns 422.
+
+When you request `bodies: "source"` on a later ranked page, Loom keeps the first
+search's user, session and run filters on the source passage. You can omit the
+filters or repeat them. To change a filter, start another search.
 
 When the unified search includes [replaced facts](../unified-search.md#replaced-facts), a weak older result can
 follow a stronger result from an earlier page. A result the reader did not see cannot qualify it. The continuation

@@ -14,10 +14,10 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, TypeGuard
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, ValidationError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
 from server.knowledge.domain.slack import (
@@ -412,6 +412,98 @@ def mining_json_of(row: Mapping[str, Any] | None, *, kind: str, source_id: str) 
         return decode_controls(row, kind=kind, source_id=source_id).controls.mining_json
     except ControlsUnreadable:
         return ""
+
+
+# The container fields a selection names (`mining.SELECT_FIELDS` says how each matches).
+MINING_SELECT_FIELDS: Final = frozenset({"channels", "projects", "labels"})
+
+
+@dataclass(frozen=True)
+class MiningOptions:
+    """A source's mining options as stored (`Controls.mining_json`): its daily budget and
+    quiet period (None takes the deployment's), the containers mined, by field (none
+    named mines every one), and the facet rules that keep a document out, each a facet
+    with the values that match it. A field a build cannot read reads as unset, a
+    selection's field outside MINING_SELECT_FIELDS included: only an update the wire
+    model checked writes one."""
+
+    daily_budget_usd: float | None = None
+    quiet_period_s: int | None = None
+    select: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    exclude: tuple[tuple[str, frozenset[str]], ...] = ()
+
+    @classmethod
+    def parse(cls, raw: str) -> MiningOptions:
+        stored = mining_options(raw)
+        budget, quiet = stored.get("daily_budget_usd"), stored.get("quiet_period_s")
+        return cls(
+            float(budget) if _non_negative(budget) else None,
+            quiet if _non_negative(quiet) and isinstance(quiet, int) else None,
+            _selection(stored.get("select")),
+            _exclusions(stored.get("exclude")),
+        )
+
+    def budget_usd(self, default: float) -> float:
+        """What the source may spend mining in a UTC day: its own budget, else `default`
+        (the deployment's). 0 pauses its mining."""
+        return default if self.daily_budget_usd is None else self.daily_budget_usd
+
+    def quiet_s(self, default: int) -> int:
+        """The seconds a thread of the source waits after its last message before it is
+        mined: its own quiet period, else `default` (the deployment's)."""
+        return default if self.quiet_period_s is None else self.quiet_period_s
+
+
+def _non_negative(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value >= 0
+
+
+def _texts_of(value: Any) -> frozenset[str] | None:
+    """A stored list of texts as a set; None for anything else or an empty list."""
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
+        return None
+    return frozenset(value)
+
+
+def _selection(value: Any) -> dict[str, frozenset[str]]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        f: texts
+        for f, v in value.items()
+        if f in MINING_SELECT_FIELDS and (texts := _texts_of(v)) is not None
+    }
+
+
+def _exclusions(value: Any) -> tuple[tuple[str, frozenset[str]], ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        (r["facet"], texts)
+        for r in value
+        if isinstance(r, dict)
+        and isinstance(r.get("facet"), str)
+        and (texts := _texts_of(r.get("values"))) is not None
+    )
+
+
+def merge_mining(
+    stored: Mapping[str, Any], sent: Mapping[str, Any], reset: Iterable[str]
+) -> dict[str, Any]:
+    """The mining options an update stores: `stored` with each field of `sent` replacing
+    its value (a selection and the exclusions whole) and each field named in `reset`
+    dropped, so it reads as the deployment's default (a budget, a quiet period) or as none
+    (a selection mines every container, and nothing is excluded). Every other stored key,
+    the switch and any a later build wrote included, is kept. A field both sent and reset
+    is refused (422 `mining_reset_conflict`)."""
+    dropped = set(reset)
+    if both := sorted(dropped & set(sent)):
+        raise ValidationError(
+            f"mining: {', '.join(both)} is both sent and named in reset; send a value to "
+            "set it, or name it in reset to go back to the default",
+            reason="mining_reset_conflict",
+        )
+    return {**{k: v for k, v in stored.items() if k not in dropped}, **sent}
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

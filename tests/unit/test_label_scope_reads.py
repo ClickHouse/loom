@@ -138,6 +138,15 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_PER_ITEM_KEYS = (
+    "the keys of the rules an instructions plan, which reads under a `none` per-item "
+    "ceiling, leaves out, under the shadows' label sets that carry items "
+    "(`namespace_labels.sets_with_items`), with their label set and removals, judged after "
+    "the read by the sets whose every list admits the caller "
+    "(`namespace_labels.scope_with_items`) and by the caller's removal entries "
+    "(`label_scope.removals_admit`): the plan names them for that caller alone, keys, ids "
+    "and label columns only, never a value"
+)
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
     "the reader's condition on the items' own rows: each facet row copies its owner head's "
@@ -234,7 +243,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.graph_holders:live_holders",
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
-            "server.memory.app.observe:handle_observe_crystallize",
+            "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
@@ -822,6 +831,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:opening_turns",
             "server.knowledge.store.conversations:titler_candidates",
             "server.knowledge.store.conversations:turns_to_embed",
+            # the decision mining pass's heads of the documents it pends and mines
+            "server.knowledge.store.documents:mining_heads",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
             # the promotion pass's count of a live source's statement shapes
@@ -1151,6 +1162,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _PAIR,
     ),
+    "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

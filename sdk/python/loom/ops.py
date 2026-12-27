@@ -9303,6 +9303,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
         "profile": "",
+        "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
         "audience": "audience",
@@ -9337,6 +9338,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "profile": "",
         "dry_run": "",
+        "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
         "audience": "audience",
@@ -11078,6 +11080,7 @@ class SourceCoverage(TypedDict, total=False):
     state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
     last_synced_at: NotRequired[Optional[str]]
     lag_bound_s: NotRequired[Optional[int]]
+    mining_queued: NotRequired[Optional[int]]
 
 
 class Gap(TypedDict, total=False):
@@ -29388,6 +29391,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[bool]
@@ -29425,6 +29429,31 @@ class KnowledgeSourceCrawlSubject(TypedDict, total=False):
 
     type: Required[Literal["person", "group"]]
     email: Required[str]
+
+
+class KnowledgeSourceMiningOptions(TypedDict, total=False):
+    "A source's decision mining options. Only what is sent changes: a field absent or"
+
+    daily_budget_usd: NotRequired[Optional[float]]
+    quiet_period_s: NotRequired[Optional[int]]
+    select: NotRequired[Optional["KnowledgeSourceMiningSelect"]]
+    exclude: NotRequired[Optional[list["KnowledgeSourceMiningExclusion"]]]
+    reset: NotRequired[list[Literal["daily_budget_usd", "quiet_period_s", "select", "exclude"]]]
+
+
+class KnowledgeSourceMiningSelect(TypedDict, total=False):
+    "The containers whose documents are mined, by field: a document is mined only when,"
+
+    channels: NotRequired[Optional[list[str]]]
+    projects: NotRequired[Optional[list[str]]]
+    labels: NotRequired[Optional[list[str]]]
+
+
+class KnowledgeSourceMiningExclusion(TypedDict, total=False):
+    "A document holding any of `values` for its facet `facet` is not mined."
+
+    facet: Required[str]
+    values: Required[list[str]]
 
 
 class KnowledgeSourceKindOptions(TypedDict, total=False):
@@ -29855,6 +29884,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[bool]
@@ -30494,6 +30524,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     lag_bound_s: NotRequired[Optional[int]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
+    mining_queued: NotRequired[int]
     last_extracted_at: NotRequired[str]
     extracted: NotRequired[int]
     flagged_pinned: NotRequired[int]
@@ -31740,7 +31771,7 @@ class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
-    "Add items to a registered document source or remove them, change a gdrive"
+    "Add items to a registered document source or remove them, change a gdrive source's file"
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -31754,6 +31785,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     include: NotRequired[Optional[list[str]]]
     config: NotRequired[Optional[dict[str, Any]]]
     mine_decisions: NotRequired[Optional[bool]]
+    mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
@@ -31854,7 +31886,7 @@ class UnfurlInput(TypedDict, total=False):
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
-    "Add items to a registered document source or remove them, change a gdrive"
+    "Add items to a registered document source or remove them, change a gdrive source's file"
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
@@ -31868,6 +31900,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     include: NotRequired[Optional[list[str]]]
     config: NotRequired[Optional[dict[str, Any]]]
     mine_decisions: NotRequired[Optional[bool]]
+    mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
@@ -39236,6 +39269,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
     copied: NotRequired[list["InstructionCopied"]]
+    restricted: NotRequired[list["InstructionRestricted"]]
     reason: NotRequired[
         Literal[
             "",
@@ -39317,6 +39351,14 @@ class InstructionCopied(TypedDict, total=False):
     namespace: Required[str]
     source_class: Required[str]
     reason: NotRequired[str]
+
+
+class InstructionRestricted(TypedDict, total=False):
+    "A rule the plan left out because it drew on items only some readers may open."
+
+    memory_id: Required[str]
+    key: Required[str]
+    namespace: Required[str]
 
 
 class InstructionsScanned(TypedDict, total=False):

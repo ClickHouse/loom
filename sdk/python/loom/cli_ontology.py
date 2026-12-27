@@ -1458,10 +1458,12 @@ def _set_body(
     if stored.get("cardinality"):
         body["cardinality"] = stored["cardinality"]
     # A seed relation's status is its hide and memory-facts use, which a register keeps:
-    # sent only when --status asks for it, or when it is hidden, which a server a release
-    # behind would otherwise store as accepted.
-    applies = _inherited_here(stored, args) and stored.get("status") != "tombstoned"
-    kept = None if applies else stored.get("status")
+    # sent only when --status asks for it, or when it is served `tombstoned`, which a server
+    # a release behind would otherwise store as accepted. One served so for the org's hide
+    # alone sends none: the register reads that status as a hide in the namespace.
+    org_hide_only = stored.get("off_at_org") == "hidden" and not stored.get("hidden")
+    sent_back = stored.get("status") == "tombstoned" and not org_hide_only
+    kept = stored.get("status") if sent_back or not _inherited_here(stored, args) else None
     status = _WIRE_STATUS[args.status] if args.status else kept
     if status:
         body["status"] = status
@@ -1769,7 +1771,11 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
     else:
         entry = answer.get("entry") or answer
         verb = "Added" if term is None else "Registered"
-        line = f"{verb} {_kind_word(kind)} {_line(body['name'])} ({status_word(entry)})."
+        said = status_word(entry)
+        if entry.get("off_at_org") == "hidden":
+            # the org's hide keeps it off here, whatever the namespace's row says
+            said = f"hidden at org {_line(agent.org)}"
+        line = f"{verb} {_kind_word(kind)} {_line(body['name'])} ({said})."
         if states := entry.get("refs"):
             shown = (
                 f"{_line(r.get('ref'))} ({STATE_WORD.get(r.get('state'), '')})" for r in states
@@ -1861,6 +1867,10 @@ async def _set_inherited(
     at the org scope with where it reaches, and --apply sends it over the term as read
     (`if_match_sha256`)."""
     name, namespace = str(term["name"]), agent.namespace
+    if term.get("off_at_org") == "hidden":
+        # Stopped before the call: the server refuses it (`not_inherited`), but a replica a
+        # release behind writes it when sent the org row's digest that this read carries.
+        raise _Stop(1, _hidden_at_org(agent, name))
     source = "org" if term.get("origin") == "org" else "seed"
     # a seed relation's memory-facts use is the org's choice where the org layer holds a
     # row of it
@@ -1905,6 +1915,16 @@ async def _set_inherited(
         print(_INHERITED_DONE[action].format(**words))
     cli_output.print_notes(answer)
     return 0
+
+
+def _hidden_at_org(agent: Any, name: str) -> str:
+    """What a namespace's action on a seed relation the org hides stops with: no action
+    of the namespace applies it there, and only an org admin shows it again."""
+    unhide = cli_output.printed_command(
+        ["loom", "ontology", "unhide", name], (), ["--scope", "org"]
+    )
+    said = f"{_line(name)} is hidden at org {_line(agent.org)}"
+    return f"{said}; an org admin shows it with `{unhide}`"
 
 
 def _inherited_refusal(
@@ -2075,12 +2095,9 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     if getattr(args, "with_subtypes", False) or getattr(args, "detach_subtypes", False):
         return await _retire_subtypes(args, agent, kind, term)
     off = term.get("off_at_org")
-    if restore and off == "hidden":
-        unhide = cli_output.printed_command(
-            ["loom", "ontology", "unhide", name], (), ["--scope", "org"]
-        )
-        said = f"{_line(name)} is hidden at org {_line(agent.org)}"
-        raise _Stop(1, f"{said}; an org admin shows it with `{unhide}`")
+    if off == "hidden":
+        # the server refuses the namespace's `hide` and `unhide` of it, so neither helps
+        raise _Stop(1, _hidden_at_org(agent, name))
     if restore and off == "retired":
         # no longer inherited: a restore makes it the namespace's own term, the org's last
         # version with the namespace's own fields (the server keeps every field not sent)

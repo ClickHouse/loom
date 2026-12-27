@@ -570,6 +570,24 @@ async def test_an_org_terms_preview_says_whether_saving_it_follows_or_copies(
     assert org_term.ch.inserted("namespace_ontology") == org_term.final()  # nothing written
 
 
+async def test_a_preview_of_a_seed_relation_the_org_hides_names_no_namespace_action(
+    org_term: Ontology,
+) -> None:
+    """Fails when a preview that sends back the hidden status the list serves for the org's
+    hide is told to hide the relation in the namespace, which the namespace cannot."""
+    hidden = _stored("blocks", namespace="_org", status="tombstoned_unused")
+    await org_term.ch.insert("loom.namespace_ontology", [hidden])
+    blocks = {"kind": "relation_verb", "name": "blocks", "description": "Ours."}
+    with pytest.raises(ValidationError) as refused:
+        await _preview(**blocks, status="tombstoned")
+    assert refused.value.message == (
+        "Not registered: blocks is hidden at org acme, and a register does not change its "
+        "status: leave status out to save eng's fields. An org admin shows it with "
+        "org.set_inherited_ontology."
+    )
+    assert (await _preview(**blocks)).preview is not None
+
+
 async def test_the_org_line_reads_the_org_layer_alone_for_its_admin(
     org_term: Ontology, monkeypatch: pytest.MonkeyPatch
 ) -> None:

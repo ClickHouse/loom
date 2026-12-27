@@ -12246,6 +12246,13 @@ type InstructionRefusal struct {
 	Detail   *string `json:"detail,omitempty"`
 }
 
+// InstructionRestricted is a model used by Loom operations.
+type InstructionRestricted struct {
+	MemoryID  string `json:"memory_id"`
+	Key       string `json:"key"`
+	Namespace string `json:"namespace"`
+}
+
 // InstructionsPlanInput is a model used by Loom operations.
 type InstructionsPlanInput struct {
 	Audience           Optional[string]   `json:"audience,omitempty"`
@@ -12267,30 +12274,31 @@ type InstructionsPlanInput struct {
 
 // InstructionsPlanOutput is a model used by Loom operations.
 type InstructionsPlanOutput struct {
-	IgnoredArgs      *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                 `json:"mirrored,omitempty"`
-	Degraded         *[]string             `json:"degraded,omitempty"`
-	Audience         Optional[string]      `json:"audience,omitempty"`
-	Repo             string                `json:"repo"`
-	TargetPath       string                `json:"target_path"`
-	BaseSHA256       string                `json:"base_sha256"`
-	Edits            *[]InstructionEdit    `json:"edits,omitempty"`
-	NewText          Optional[string]      `json:"new_text,omitempty"`
-	Diff             *string               `json:"diff,omitempty"`
-	Added            *[]InstructionLine    `json:"added,omitempty"`
-	Updated          *[]InstructionLine    `json:"updated,omitempty"`
-	Removed          *[]InstructionLine    `json:"removed,omitempty"`
-	AlreadyStated    *[]InstructionLine    `json:"already_stated,omitempty"`
-	Close            *[]InstructionLine    `json:"close,omitempty"`
-	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
-	Copied           *[]InstructionCopied  `json:"copied,omitempty"`
-	Reason           *string               `json:"reason,omitempty"`
-	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
-	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
-	Unavailable      *[]string             `json:"unavailable,omitempty"`
-	Notes            *[]string             `json:"notes,omitempty"`
-	LinesAfter       *int64                `json:"lines_after,omitempty"`
+	IgnoredArgs      *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                    `json:"mirrored,omitempty"`
+	Degraded         *[]string                `json:"degraded,omitempty"`
+	Audience         Optional[string]         `json:"audience,omitempty"`
+	Repo             string                   `json:"repo"`
+	TargetPath       string                   `json:"target_path"`
+	BaseSHA256       string                   `json:"base_sha256"`
+	Edits            *[]InstructionEdit       `json:"edits,omitempty"`
+	NewText          Optional[string]         `json:"new_text,omitempty"`
+	Diff             *string                  `json:"diff,omitempty"`
+	Added            *[]InstructionLine       `json:"added,omitempty"`
+	Updated          *[]InstructionLine       `json:"updated,omitempty"`
+	Removed          *[]InstructionLine       `json:"removed,omitempty"`
+	AlreadyStated    *[]InstructionLine       `json:"already_stated,omitempty"`
+	Close            *[]InstructionLine       `json:"close,omitempty"`
+	Refused          *[]InstructionRefusal    `json:"refused,omitempty"`
+	Copied           *[]InstructionCopied     `json:"copied,omitempty"`
+	Restricted       *[]InstructionRestricted `json:"restricted,omitempty"`
+	Reason           *string                  `json:"reason,omitempty"`
+	RefusedNamespace *string                  `json:"refused_namespace,omitempty"`
+	Scanned          *InstructionsScanned     `json:"scanned,omitempty"`
+	Unavailable      *[]string                `json:"unavailable,omitempty"`
+	Notes            *[]string                `json:"notes,omitempty"`
+	LinesAfter       *int64                   `json:"lines_after,omitempty"`
 }
 
 // InstructionsScanned is a model used by Loom operations.
@@ -14488,6 +14496,7 @@ type KnowledgeSourceAddInput struct {
 	CrawlOptions       Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
 	Credential         *string                                `json:"credential,omitempty"`
 	MineDecisions      *bool                                  `json:"mine_decisions,omitempty"`
+	Mining             Optional[KnowledgeSourceMiningOptions] `json:"mining,omitempty"`
 	Repo               *string                                `json:"repo,omitempty"`
 	KindOptions        Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
 	MembersNotified    *bool                                  `json:"members_notified,omitempty"`
@@ -15243,6 +15252,28 @@ type KnowledgeSourceMailboxEvidence struct {
 	ReportedAt      *string `json:"reported_at,omitempty"`
 }
 
+// KnowledgeSourceMiningExclusion is a model used by Loom operations.
+type KnowledgeSourceMiningExclusion struct {
+	Facet  string   `json:"facet"`
+	Values []string `json:"values"`
+}
+
+// KnowledgeSourceMiningOptions is a model used by Loom operations.
+type KnowledgeSourceMiningOptions struct {
+	DailyBudgetUsd Optional[float64]                          `json:"daily_budget_usd,omitempty"`
+	QuietPeriodS   Optional[int64]                            `json:"quiet_period_s,omitempty"`
+	Select         Optional[KnowledgeSourceMiningSelect]      `json:"select,omitempty"`
+	Exclude        Optional[[]KnowledgeSourceMiningExclusion] `json:"exclude,omitempty"`
+	Reset          *[]string                                  `json:"reset,omitempty"`
+}
+
+// KnowledgeSourceMiningSelect is a model used by Loom operations.
+type KnowledgeSourceMiningSelect struct {
+	Channels Optional[[]string] `json:"channels,omitempty"`
+	Projects Optional[[]string] `json:"projects,omitempty"`
+	Labels   Optional[[]string] `json:"labels,omitempty"`
+}
+
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope struct {
 	Feature string `json:"feature"`
@@ -15638,6 +15669,7 @@ type KnowledgeSourceSync struct {
 	LagBoundS                     Optional[int64]                         `json:"lag_bound_s,omitempty"`
 	CutReason                     *string                                 `json:"cut_reason,omitempty"`
 	PendingExtract                *int64                                  `json:"pending_extract,omitempty"`
+	MiningQueued                  *int64                                  `json:"mining_queued,omitempty"`
 	LastExtractedAt               *string                                 `json:"last_extracted_at,omitempty"`
 	Extracted                     *int64                                  `json:"extracted,omitempty"`
 	FlaggedPinned                 *int64                                  `json:"flagged_pinned,omitempty"`
@@ -15786,6 +15818,7 @@ type KnowledgeSourceUpdateInput struct {
 	Include              Optional[[]string]                            `json:"include,omitempty"`
 	Config               Optional[map[string]json.RawMessage]          `json:"config,omitempty"`
 	MineDecisions        Optional[bool]                                `json:"mine_decisions,omitempty"`
+	Mining               Optional[KnowledgeSourceMiningOptions]        `json:"mining,omitempty"`
 	Paused               Optional[bool]                                `json:"paused,omitempty"`
 	Repo                 Optional[string]                              `json:"repo,omitempty"`
 	KindOptions          Optional[KnowledgeSourceKindOptions]          `json:"kind_options,omitempty"`
@@ -30508,6 +30541,7 @@ type SourceCoverage struct {
 	State        string           `json:"state"`
 	LastSyncedAt Optional[string] `json:"last_synced_at,omitempty"`
 	LagBoundS    Optional[int64]  `json:"lag_bound_s,omitempty"`
+	MiningQueued Optional[int64]  `json:"mining_queued,omitempty"`
 }
 
 // SourceDecisions is a model used by Loom operations.

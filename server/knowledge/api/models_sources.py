@@ -64,6 +64,8 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.facets import FIELD_PATTERN as FACET_FIELD_PATTERN
+from server.knowledge.domain.facets import VALUE_CHARS_MAX as FACET_VALUE_CHARS_MAX
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
@@ -2387,6 +2389,9 @@ class KnowledgeSourceSync(BaseModel):
     # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
     # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0
+    # Of `pending_extract`, the documents queued for the source's daily mining budget:
+    # mined from the next UTC day once it is spent, or while it is 0, after it is raised.
+    mining_queued: int = 0
     # When the source's documents were last mined for decisions, ISO UTC; '' = never.
     last_extracted_at: str = ""
     # Documents mined at their stored revision, each with or without a decision.
@@ -2401,12 +2406,14 @@ class KnowledgeSourceSync(BaseModel):
     # failed), out_of_time (its model reads ran past the pass's read deadline),
     # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
     # documents wait: not_searchable (their chunks are not searchable yet),
-    # pending_notice or no_entry (a chat channel's members were not told that a model
-    # reads it), over_cap, switched_off, switch_unread, no_model, held or label:<reason>
-    # (label:rollout_incomplete until every live build stores a decision's label and keeps
-    # its removals on its record, label:derivation_pending until the label state can be
-    # read, label:document_revised for a document written again while the run read it).
-    # '' when none.
+    # facets_pending (their facets are not derived at their revision yet, for a source
+    # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
+    # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held or
+    # label:<reason> (label:rollout_incomplete until every live build stores a decision's
+    # label and keeps its removals on its record, label:derivation_pending until the label
+    # state can be read, label:document_revised for a document written again while the run
+    # read it); or why documents are queued: budget (the source's daily mining budget is
+    # spent) or paused (it is 0). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3366,6 +3373,107 @@ class KnowledgeSourceCrawlProof(BaseModel):
     members: int
 
 
+MINING_SELECT_VALUES_MAX = 100  # not a setting: the wire contract, per field
+MINING_EXCLUDE_RULES_MAX = 20  # not a setting: the wire contract
+MINING_EXCLUDE_VALUES_MAX = 100  # not a setting: the wire contract, per rule
+_SelectValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+_SelectValues = Annotated[
+    list[_SelectValue], Field(min_length=1, max_length=MINING_SELECT_VALUES_MAX)
+]
+_FacetValue = Annotated[str, StringConstraints(min_length=1, max_length=FACET_VALUE_CHARS_MAX)]
+
+
+class KnowledgeSourceMiningSelect(ClosedModel):
+    """The containers whose documents are mined, by field: a document is mined only when,
+    for every field named, it is in one of the containers listed. Each value is matched
+    exactly as the source's documents record it. A field the source's kind does not carry
+    is refused (422 `mining_select_field`)."""
+
+    channels: _SelectValues | None = Field(
+        None, description="Slack only: channel ids, as the source's items name them (C024BE91L)."
+    )
+    projects: _SelectValues | None = Field(
+        None,
+        description="Linear: project names; GitHub: repositories, as owner/name.",
+    )
+    labels: _SelectValues | None = Field(
+        None, description="Linear and GitHub: label names; a document with any of them matches."
+    )
+
+    @model_validator(mode="after")
+    def _names_a_field(self) -> KnowledgeSourceMiningSelect:
+        if all(getattr(self, f) is None for f in type(self).model_fields):
+            raise ValueError(
+                'select names at least one field; send reset: ["select"] to mine every container'
+            )
+        return self
+
+
+class KnowledgeSourceMiningExclusion(ClosedModel):
+    """A document holding any of `values` for its facet `facet` is not mined."""
+
+    facet: str = Field(pattern=FACET_FIELD_PATTERN, description="A facet field of the source.")
+    values: list[_FacetValue] = Field(
+        min_length=1,
+        max_length=MINING_EXCLUDE_VALUES_MAX,
+        description="Facet values, each matched exactly as stored.",
+    )
+
+
+class KnowledgeSourceMiningOptions(ClosedModel):
+    """A source's decision mining options. Only what is sent changes: a field absent or
+    null keeps its stored value, a value replaces it (`select` and `exclude` whole), and a
+    field named in `reset` goes back to the deployment's default (`daily_budget_usd`,
+    `quiet_period_s`) or to none (`select`: every container is mined; `exclude`: nothing is
+    excluded). A field both sent and named in `reset` is refused (422
+    `mining_reset_conflict`)."""
+
+    daily_budget_usd: float | None = Field(
+        None,
+        ge=0,
+        le=100_000,
+        description="USD the source's mining may spend in a UTC day, its model calls and "
+        "their lineage checks counted together; a document started under it finishes. Once "
+        "spent, the source's documents are queued and mined from the next UTC day, none "
+        "dropped. 0 pauses mining; reset takes "
+        "knowledge_source_mining_daily_budget_usd.",
+    )
+    quiet_period_s: int | None = Field(
+        None,
+        ge=0,
+        le=604_800,
+        description="Seconds a chat, issue or email thread waits after its last message "
+        "before it is mined; reset takes knowledge_mining_quiet_period_seconds.",
+    )
+    select: KnowledgeSourceMiningSelect | None = Field(
+        None, description="Only these containers' documents are mined; unset mines every one."
+    )
+    exclude: list[KnowledgeSourceMiningExclusion] | None = Field(
+        None,
+        max_length=MINING_EXCLUDE_RULES_MAX,
+        description="Facet rules: a document any rule matches is not mined. The rules apply "
+        "from each document's next mining; decisions already mined stay.",
+    )
+    reset: list[Literal["daily_budget_usd", "quiet_period_s", "select", "exclude"]] = Field(
+        default_factory=list,
+        max_length=4,
+        description="Fields set back to the deployment's default, or to none.",
+    )
+
+    @field_validator("exclude")
+    @classmethod
+    def _no_empty_exclude(
+        cls, v: list[KnowledgeSourceMiningExclusion] | None
+    ) -> list[KnowledgeSourceMiningExclusion] | None:
+        if v is not None and not v:
+            raise ValueError('send reset: ["exclude"] to clear the exclusions')
+        return v
+
+    def sent(self) -> dict[str, Any]:
+        """The fields sent with a value, as stored."""
+        return self.model_dump(exclude={"reset"}, exclude_none=True)
+
+
 class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
@@ -3471,6 +3579,14 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "gdrive source, whose copies are derived again within its rolling_days window: true "
         "is refused (BAD_CONFIG) for one. A connected or crawl source is mirrored and never "
         "mined.",
+    )
+    mining: KnowledgeSourceMiningOptions | None = Field(
+        None,
+        description="Shared credential only: the source's decision mining options, its daily "
+        "budget, quiet period, the containers mined and the facet rules that exclude "
+        "documents, stored as sent and changed later by knowledge.source.update. BAD_CONFIG "
+        "with reason `mining` for a source whose documents are never mined; 503 "
+        "rollout_incomplete until every Loom process mines with a budget.",
     )
     repo: RepoReference = Field(
         "",
@@ -3717,69 +3833,70 @@ class UnfurlInput(ClosedModel):
 
 
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
-    """Add items to a registered document source or remove them, change a gdrive
-    source's file kinds, turn a source's decision mining on or off, alone for one assigned
-    to a worker (`mine_decisions`), a recording source's recording links (`recording_links`, turned
-    on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`, set
-    with `confirm`) and backfill window (`backfill_days`: a wider one is read over the
-    next sync passes, a narrower one removes nothing, and one over 365 days answers 503
-    until every Loom process knows the bound). A Slack source's follow item is set or
-    replaced by a follow item in `add_items` and removed by one in `remove_items`, with no
-    attestation; `confirm_channels`, with `members_notified` and nothing else, starts
-    reading the follow item's channels that wait for their notice. A namespace admin may
-    for a shared source, and its owner, with writer, for a connected one. The added items
-    are probed with the source's credential or its owner's connection (every one, or the
-    20 given last) before anything is stored, and a changed `include` probes the file
-    items the source keeps; a probe that fails stores nothing. Removing every item is
-    refused: remove the source instead. A crawl update requires org and namespace
-    administration and reapproves its exact selectors, items and credential for a fresh
-    generation; it probes the delegation, not the items, which each sync pass checks as
-    each selected person. `paused` pauses or resumes a source. A native source takes it
-    alone, from a namespace admin (and for a crawl source its current operator): a
-    paused one starts no sync turn, probe, backfill or live read, a live search or fresh
-    read of it answering `unavailable`. A turn already running ends, a pass that read
-    the registry before the pause may still ask, and an act that names the source (an
+    """Add items to a registered document source or remove them, change a gdrive source's file
+    kinds, patch a source's decision mining options (`mining`: daily budget, quiet period,
+    selection and exclusions; sent with no other change but, for a source assigned to a
+    worker subject, `mine_decisions`), turn its decision mining on or off (`mine_decisions`;
+    for a source assigned to a worker subject, sent with no other change but `mining`), a
+    recording source's recording links (`recording_links`, turned on with `confirm`), or a
+    Slack source's opt-out reaction (`optout_reaction`, set with `confirm`) and backfill
+    window (`backfill_days`: a wider one is read over the next sync passes, a narrower one
+    removes nothing, and one over 365 days answers 503 until every Loom process knows the
+    bound). A Slack source's follow item is set or replaced by a follow item in `add_items`
+    and removed by one in `remove_items`, with no attestation; `confirm_channels`, with
+    `members_notified` and nothing else, starts reading the follow item's channels that wait
+    for their notice. A namespace admin may for a shared source, and its owner, with writer,
+    for a connected one. The added items are probed with the source's credential or its
+    owner's connection (every one, or the 20 given last) before anything is stored, and a
+    changed `include` probes the file items the source keeps; a probe that fails stores
+    nothing. Removing every item is refused: remove the source instead. A crawl update
+    requires org and namespace administration and reapproves its exact selectors, items and
+    credential for a fresh generation; it probes the delegation, not the items, which each
+    sync pass checks as each selected person. `paused` pauses or resumes a source. A native
+    source takes it alone, from a namespace admin (and for a crawl source its current
+    operator): a paused one starts no sync turn, probe, backfill or live read, a live search
+    or fresh read of it answering `unavailable`. A turn already running ends, a pass that
+    read the registry before the pause may still ask, and an act that names the source (an
     item update's probe, `check`, `push_configure`, a rotation's probe) and a speaker
-    erasure's preview still call its upstream. Its copies are served as their clocks
-    allow: a mirrored source's are withheld once its last listing is older than
+    erasure's preview still call its upstream. Its copies are served as their clocks allow:
+    a mirrored source's are withheld once its last listing is older than
     `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
     namespace source's follow its card's `deletion_lag_action`. A request or change
-    notification meanwhile waits for the source's first sync after the resume, which
-    goes on from its stored cursor. Beside `paused`, a worker source takes only its card
-    and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
-    and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
-    `group_evidence`, `profile`, which each copy takes when it is next written, and,
-    where it is mirrored, `reads_as`. A source worker's
-    registration is paused or resumed by its owner, with writer, or by a namespace
-    admin, and a source assigned to a worker subject by the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin and
-    who alone, as a namespace admin, sets its `discover_org_wide` and `group_evidence`.
-    The card fields (`description`, `tags`, `item_descriptions`, `item_tags`,
-    `authority`, `examples`) set the source's card, of any kind, for a namespace admin,
-    sent with no other change; a text that instructs agents or links to another origin,
-    or a tag Loom sets itself, is refused and nothing is written. Changed `examples` are
-    run at once, as a plain reader of the namespace, and the catalogue card shows the
-    outcome. `modes`, `lag_bounds` and `terms` set the source's contract the same way,
-    as card fields: a rung whose words the source has not proven, or above what its
+    notification meanwhile waits for the source's first sync after the resume, which goes on
+    from its stored cursor. Beside `paused`, a worker source takes only its card and its
+    secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`), and one
+    assigned to a worker subject also `rate_budget`, `discover_org_wide`, `group_evidence`,
+    `profile`, which each copy takes when it is next written, and, where it is mirrored,
+    `reads_as`. A source worker's registration is paused or resumed by its owner, with
+    writer, or by a namespace admin, and a source assigned to a worker subject by the
+    subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume
+    also needs admin and who alone, as a namespace admin, sets its `discover_org_wide` and
+    `group_evidence`. The card fields (`description`, `tags`, `item_descriptions`,
+    `item_tags`, `authority`, `examples`) set the source's card, of any kind, for a
+    namespace admin, sent with no other change; a text that instructs agents or links to
+    another origin, or a tag Loom sets itself, is refused and nothing is written. Changed
+    `examples` are run at once, as a plain reader of the namespace, and the catalogue card
+    shows the outcome. `modes`, `lag_bounds` and `terms` set the source's contract the same
+    way, as card fields: a rung whose words the source has not proven, or above what its
     terms allow, is refused naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`),
-    `delegated` is refused as not built (`mode_not_built`), and a bound or terms looser
-    than the spec's are refused. `rate_budget` sets the source's declared upstream rate,
-    for a namespace admin, and for a connected source its owner, sent with no other
-    change but `paused` on a source assigned to a worker subject. `reads_as` maps bot
-    identity labels to the principals a mirrored source's lists name, for a namespace
-    admin, sent with no other change but `dry_run` or `preview_sha256`; the answer names
-    each label no active bot of the org declares (`labels_without_bot`). A mapping names
-    a service identity, a shared identity or a group, never a person: a `user:` target
-    it adds that Loom knows as a person (a verified email or alias of an account)
-    answers 422 VALIDATION_FAILED `reads_as_person`, since a bot reads as a person only
-    through that person's consented delegation. A mapping that adds a target widens who
-    reads the copies: `dry_run` answers, per label and target, the copies whose list
-    names it (`reads_as_preview`) and the `preview_sha256` that confirms it; the change
-    without that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one
-    that no longer matches it `preview_changed`. A change that only removes targets
-    needs none. `recheck_after_s` sets, for a namespace admin and sent with no other
-    change, the age of a per-item copy's access list past which a read asks the source
-    live before serving the copy, and withholds it when the source gives no answer."""
+    `delegated` is refused as not built (`mode_not_built`), and a bound or terms looser than
+    the spec's are refused. `rate_budget` sets the source's declared upstream rate, for a
+    namespace admin, and for a connected source its owner, sent with no other change but
+    `paused` on a source assigned to a worker subject. `reads_as` maps bot identity labels
+    to the principals a mirrored source's lists name, for a namespace admin, sent with no
+    other change but `dry_run` or `preview_sha256`; the answer names each label no active
+    bot of the org declares (`labels_without_bot`). A mapping names a service identity, a
+    shared identity or a group, never a person: a `user:` target it adds that Loom knows as
+    a person (a verified email or alias of an account) answers 422 VALIDATION_FAILED
+    `reads_as_person`, since a bot reads as a person only through that person's consented
+    delegation. A mapping that adds a target widens who reads the copies: `dry_run` answers,
+    per label and target, the copies whose list names it (`reads_as_preview`) and the
+    `preview_sha256` that confirms it; the change without that hash answers 409
+    PRECONDITION_FAILED `preview_required`, and with one that no longer matches it
+    `preview_changed`. A change that only removes targets needs none. `recheck_after_s`
+    sets, for a namespace admin and sent with no other change, the age of a per-item copy's
+    access list past which a read asks the source live before serving the copy, and
+    withholds it when the source gives no answer."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -3846,8 +3963,18 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "is mirrored and never mined. false stops mining from the next document and leaves "
         "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and "
         "a rolling gdrive source. For a source assigned to a worker it is sent with no other "
-        "change, by a namespace admin, and answers 503 rollout_incomplete until every Loom "
-        "process mines with the decision mining worker.",
+        "change but `mining`, by a namespace admin, and answers 503 rollout_incomplete until "
+        "every Loom process mines with the decision mining worker.",
+    )
+    mining: KnowledgeSourceMiningOptions | None = Field(
+        None,
+        description="The source's decision mining options: its daily budget, quiet period, "
+        "the containers mined and the facet rules that exclude documents. Only the fields "
+        "sent change. Sent with no other change but `mine_decisions` on a source assigned to "
+        "a worker, by a namespace admin, for a source that may mine (BAD_CONFIG otherwise); "
+        "503 rollout_incomplete until every Loom process mines with a budget. A changed "
+        "selection or exclusion judges again, at their next mining, the documents the old "
+        "ones left out.",
     )
     paused: bool | None = Field(
         None,

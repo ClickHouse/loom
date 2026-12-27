@@ -179,23 +179,51 @@ def _subscription(fn: Node, guard: str, src: str, dest: str) -> bool:
     )
 
 
+_BINDINGS = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "class_declaration",
+        "abstract_class_declaration",
+        "enum_declaration",
+        "module",
+        "internal_module",
+        "variable_declarator",
+        "for_in_statement",
+    }
+)
+
+
 def _shadowed(fn: Node, names: set[str]) -> bool:
+    module = fn.type == "program"
     pending = [fn]
     while pending:
         node = pending.pop()
-        if node.type == "formal_parameters" and any(
-            re.search(rf"\b{name}\b", _text(node)) for name in names
-        ):
-            return True
-        if node.type in (
-            "variable_declarator",
-            "function_declaration",
-            "function_expression",
-            "class_declaration",
-        ):
-            name = _text(node.child_by_field_name("name"))
-            if name in names or (name and not name.isidentifier()):
+        if node.type in ("formal_parameters", "import_statement", "import_alias"):
+            text = _text(node)
+            if "\\" in text or any(re.search(rf"\b{name}\b", text) for name in names):
                 return True
+        if node.type in _BINDINGS:
+            field = "left" if node.type == "for_in_statement" else "name"
+            binding = _text(node.child_by_field_name(field))
+            if binding in names or (binding and not binding.isidentifier()):
+                return True
+        # A var in a top-level block still binds the module. Nested functions
+        # and classes introduce their own scopes.
+        if module and node.type in (
+            "function_declaration",
+            "generator_function_declaration",
+            "function_expression",
+            "arrow_function",
+            "class_declaration",
+            "abstract_class_declaration",
+            "class",
+            "function_signature",
+            "variable_declarator",
+            "method_definition",
+        ):
+            continue
         pending.extend(node.named_children)
     return False
 

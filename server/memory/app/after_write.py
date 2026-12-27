@@ -1,7 +1,7 @@
 """Side effects of a committed write, written beside the response.
 
 A point write's own rows (`loom.memory` + `loom.memory_embeddings`) are the read-your-write
-contract and stay awaited, except the search document of an ordinary new memory, written
+contract and stay awaited, except the search document of an ordinary `memory.set`, written
 after the answer (`set_after_answer`), and, under the ClickHouse authority, the row of an
 `observe.record` queued in `loom.capture_inbox` until it lands (`capture_landing`). What
 the write *projects* — the entity graph rows of `memory.set`, the BM25 statistics of a late

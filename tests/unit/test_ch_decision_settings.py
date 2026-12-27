@@ -666,6 +666,29 @@ async def _entry_list(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 4
 
 
+async def _users_spellings(client: _SettingsRecorder) -> None:
+    """The spellings a user erasure selects by, read from the saga: the ties of the user
+    id, the accounts that hold each tied spelling, and the verified aliases at a kept
+    address no account holds. The recorder answers one account that stores an email no
+    provider vouched for, so all three are sent."""
+    record = client.query_all
+    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        if "FROM loom.person_aliases" in sql:
+            return []
+        return [account | {"active": True, "verified": False}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        spellings = await saga_steps.folded_spellings("acme", "ada")
+    assert spellings == ["ada", "ada@example.com"]
+    assert len(client.sent) == 3
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded, of one it kept with
     an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
@@ -2815,6 +2838,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The whole entry list, as the ledger step of a user erasure asks for it.
     "erased user's entry list": _entry_list,
+    # The list each user step that selects by a spelling, the census and the export's
+    # receipts select by.
+    "erased user's spellings": _users_spellings,
     # The org identity source's directory: whose account a record's primary is, the
     # directory aliases a retirement picks and the re-read that keeps one changed since.
     "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),
@@ -3680,7 +3706,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A placement decides on its target read again under the decision's lease, and a new
     # proposal supersedes the pending ones this reads.
     "decision placement target": lambda c: decision_lineage_write._reread(
-        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0)
+        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD), ()
     ),
     "pending proposals a placement supersedes": lambda c: decision_lineage_write._pending(
         "acme", _DECISION

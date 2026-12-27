@@ -251,7 +251,7 @@ async def _walk(monkeypatch: pytest.MonkeyPatch, seed: int) -> Walk:
             await walk.verify()
         else:
             await walk.verify(revoke=True)
-        # A new key's step after the answer (`set_after_answer`) lands before the next call:
+        # The step after a `pending` answer (`set_after_answer`) lands before the next call:
         # left running, it can meet a deletion's gate, which the unit tests' zero wait refuses.
         await after_write.drain()
         walk.check()

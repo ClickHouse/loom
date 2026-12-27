@@ -1517,8 +1517,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
         # A label set that names a namespace whose grant cannot be read hides the derived
-        # shadow rows that carry the set, and marks the request the server's.
-        ("server/auth/namespace_labels.py", "_admission", cond),
+        # shadow rows that carry the set; the check's one caller, `_admission`, marks the
+        # request the server's.
+        ("server/auth/namespace_labels.py", "_gate_check", never),
         # (the targets a lapse dry run lists and its confirm hashes, which Loom finds itself:
         # one whose grant cannot be read leaves no trace in the reply and marks the request
         # the server's)

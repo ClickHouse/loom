@@ -4951,8 +4951,18 @@ settings:
   # knowledge_source_sync_cap_share: 0.25
 
   # Seconds a chat, issue or email thread waits after its last message before it is
-  # mined; 0 mines at once. A thread already waiting keeps its time. [live]
+  # mined; 0 mines at once. A source's mining options may set its own
+  # (`quiet_period_s`). A thread already waiting keeps its time. [live]
   # knowledge_mining_quiet_period_seconds: 21600
+
+  # USD a source's decision mining may spend in a UTC day, unless the source sets its
+  # own; a spent budget queues its documents for the next day, and 0 pauses mining.
+  # [live]
+  # knowledge_source_mining_daily_budget_usd: 25.0
+
+  # Days a source's oldest document queued for its spent mining budget may wait before
+  # LoomDecisionMiningBudgetSpent fires. [live]
+  # knowledge_mining_queue_alert_days: 3
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]
@@ -5450,8 +5460,10 @@ settings:
 
   # --- instruction files ---
 
-  # Rows of loom.memory one locate statement of memory.instructions_sync may read; past
-  # it the ids it looks up stay unmatched and the answer notes locate_too_broad. [live]
+  # Rows of loom.memory one locate statement of memory.instructions_sync or
+  # memory.instructions_plan may read; past it the statement finds nothing and the
+  # answer notes locate_too_broad, or restricted_too_broad for the rules the plan names
+  # in restricted. [live]
   # memory_instructions_locate_max_rows_to_read: 10000000
 
   # --- deployment-specific names the fact filters recognise ---
@@ -5545,10 +5557,10 @@ settings:
   # 0: none, and their read is not sent. [live]
   # memory_set_older_max: 5
 
-  # How many writes of new keys a process may have answered, or be storing, before their
-  # verdict: each counts from before its insert until its check ends. A write past it
-  # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
-  # waits. [live]
+  # How many `memory.set` writes a process may have answered, or be storing, before
+  # their verdict: each counts from before its insert until its check ends. A write past
+  # it waits for its verdict, so a writer faster than the checks is slowed. 0: every
+  # write waits. [live]
   # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
@@ -5784,7 +5796,10 @@ settings:
   # one without the other for broken. Two workers read it: the orphan vector reconcile
   # leaves a younger unmatched embedding alone (not a deletion), and the embedding
   # worker's orphan scan leaves alone a younger memory whose key holds no embedding row,
-  # or one of other text (not a failed write). [restart]
+  # or one of other text (not a failed write). A `memory.set` answered `pending` over a
+  # key's live value holds its search document's stub from the embedding worker for as
+  # long, so after its step fails or is cancelled no search serves the key until then.
+  # [restart]
   # orphan_vector_reconcile_grace_seconds: 600
 
   # --- procedures ---

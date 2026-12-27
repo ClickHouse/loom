@@ -1641,6 +1641,115 @@ async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
     assert tool_files(query, "code-lib", page) == (None, ())
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Locate the writer method that submits jobs and the helper that releases the buffer.",
+        "After a timeout, find the writer code scheduling work and the loop draining the queue.",
+        "Show me the writer and its retry logic which reopens the stream.",
+        "Find the writer and the helper that closes it. This happens after a timeout.",
+        "Find the writer and the helper that closes it.\nThis happens after a timeout.",
+        "Point me to the writer and the helper that closes it.",
+        "Find the writer method that sends both headers and frames and the helper that releases the buffer.",
+        "Find the writer method that takes both data and a callback that checks it and the code that closes it.",
+    ],
+)
+async def test_one_filename_cannot_locate_a_second_requested_operation(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        ("lib/writer.py", "lib.writer::submit", "def submit(job):"),
+        ("lib/jobs.py", "lib.jobs::run", "def run(job):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the writer find the job and the callback that processes it?",
+        "Find the writer function that takes both a job and a callback that handles completion.",
+        "Find the writer code that can submit work when both the queue and the callback that drains it are ready.",
+    ],
+)
+async def test_finding_two_inputs_can_be_the_action_of_one_method(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        (
+            "lib/writer.py",
+            "lib.writer::submit",
+            "def submit(job, callback):\n    if queue.ready and callback.registered: dispatch(job)",
+        ),
+        ("lib/other.py", "lib.other::submit", "def submit(job):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ("lib/writer.py",)
+    assert tool_files(query, "code-lib", page) == (None, result.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "chosen"),
+    [
+        ("Two messages share a field. Where are duplicate keys detected?", ()),
+        (
+            "Several messages arrived. Show me the code that determines their order.",
+            ("lib/messages.py",),
+        ),
+        ("Two messages share a field. Find the helper that detects duplicate keys.", ()),
+        ("Two messages share a field. Which module checks for duplicate keys?", ()),
+        ("Given two messages, where are duplicate keys detected?", ()),
+        ("Given two messages, which module checks for duplicate keys?", ()),
+        ("Given two messages, which helper detects duplicate keys?", ()),
+        ("Given two messages, find the helper that detects duplicate keys.", ()),
+        (
+            "Two messages share a field. Find the helper that detects duplicate keys. This happens during import.",
+            (),
+        ),
+        (
+            "Two messages share a field. Where does the messages module check keys?",
+            ("lib/messages.py",),
+        ),
+        (
+            "Find the messages handler that validates keys and the data that arrives.",
+            ("lib/messages.py",),
+        ),
+        (
+            "I cannot find the sender and the helper that checks keys. Find the messages handler.",
+            ("lib/messages.py",),
+        ),
+    ],
+)
+async def test_a_filename_can_name_the_reported_input_without_naming_the_owner(
+    query: str, chosen: tuple[str, ...]
+) -> None:
+    page = _preview(("lib/messages.py", ""), ("lib/schema.py", "lib.schema::build"))
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert result.shortlist == chosen
+
+
+async def test_rejecting_a_context_match_does_not_promote_a_different_operation() -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        ("lib/messages.py", "", "class Service:"),
+        (
+            "lib/schema.py",
+            "lib.schema::format_duplicate_headers",
+            "def format_duplicate_headers(headers):\n    return str(headers)",
+        ),
+    )
+    query = "Two messages share a field. Where are duplicate headers detected?"
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
 async def test_a_context_sentence_can_precede_a_single_request() -> None:
     page = _python_preview(("lib/writer.py", "lib.writer::submit", "def submit(writer):"))
     result = await CodeClient(_agent(page)).file_selection(
