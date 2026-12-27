@@ -424,12 +424,14 @@ steps is followed by one through the term ranges of the steps it held, adjacent 
 past a few separate ranges they are joined into one from the first held term to the last.
 The sweep ends with a walk that holds nothing: the pass clears the mark with a row of the
 same key and `ins_time`, which hides the mark it read and leaves a later mark standing. The
-pass's cursor keeps each unfinished sweep's ranges still to read, the ranges its walk held
-and the mark it began under, and a mark written since starts it over. A pass killed between
-its last insert and the clear leaves the mark, and the next sweep finds nothing to correct.
-While writes land in every step's window, the namespace keeps its mark, each walk reads the
-steps again, and a key a written document holds stays uncorrected until the writes stop;
-the other keys' corrections are written at every walk.
+pass's cursor keeps each unfinished sweep's mark, its ranges still to read and the ranges
+its walk held, or only the mark for a walk through held steps over the whole term space; a
+mark written since starts the sweep over. A full cursor drops the walks through held steps
+first and the namespace the pass ended on last, and a dropped sweep starts over as a first
+walk. A pass killed between its last insert and the clear leaves the mark, and the next
+sweep finds nothing to correct. While writes land in every step's window, the namespace
+keeps its mark, each walk reads the steps again, and a key a written document holds stays
+uncorrected until the writes stop; the other keys' corrections are written at every walk.
 
 Each pass starts after the namespace the previous pass ended on, so a namespace too large
 for one pass does not keep the others waiting. A step starts only while the time left after
@@ -437,10 +439,11 @@ the settle wait covers twice the longest step so far, and its statements end wit
 that time; a heavy term is read within its step, so the pass's length bounds the largest
 one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
 with the next namespace. A pass that runs out of time with a first walk unfinished is
-followed by the next after `knowledge_content_recount_behind_interval_seconds`; a walk
-through held steps goes on at the next interval, since under steady writes a sooner one
-would hold them again. It reports the corrections it held back (`held`) and the oldest
-standing mark's age (`oldest_mark_s`).
+followed by the next after `knowledge_content_recount_behind_interval_seconds`. A walk
+through held steps never brings the next pass sooner, and a pass reads such walks only after
+every first walk, since under steady writes a sooner read would hold their steps again. It
+reports the corrections it held back (`held`), the steps it held (`held_steps`) and the
+oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's

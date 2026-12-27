@@ -391,11 +391,7 @@ class RecountStep(NamedTuple):
 
 
 def recount_steps(
-    postings: int,
-    heavy: Mapping[int, int],
-    start: int,
-    range_postings: int,
-    end: int = LAST_TERM,
+    postings: int, heavy: Mapping[int, int], range_postings: int, start: int, end: int
 ) -> list[RecountStep]:
     """A namespace's recount of the terms `start` to `end`. The term space is cut into even
     ranges, as many as `range_postings` goes into the `postings` no heavy term holds: term

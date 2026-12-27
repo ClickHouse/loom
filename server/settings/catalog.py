@@ -4004,8 +4004,8 @@ class KnowledgeSettings(BaseModel):
     # namespace marked after a retried or lost count write
     # (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_interval_seconds: int = Field(default=86_400, ge=600)
-    # Seconds before the next recount pass when a pass runs out of time with marked
-    # namespaces left to read (docs/architecture/content-shards.md#the-daily-recount).
+    # Seconds before the next recount pass when a pass runs out of time with a namespace's
+    # first walk unfinished (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_behind_interval_seconds: int = Field(default=600, ge=60)
     # Seconds the recount waits after a step's reads before it writes their corrections:
     # longer than a content writer's batch takes from its first row insert until its head

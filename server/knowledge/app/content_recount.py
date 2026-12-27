@@ -9,7 +9,7 @@ read makes those keys read wrong. A step during which any document was written i
 its range is read again once the namespace's walk through its steps ends. A namespace's
 sweep, its walks, may span passes; the mark is cleared when a walk holds nothing back. Each
 pass starts after the namespace the last one ended on, so every marked namespace has its
-turn."""
+turn, and reads the walks through held steps after every first walk."""
 
 from __future__ import annotations
 
@@ -55,6 +55,9 @@ class Result:
     # Corrections held back because a document written while the pass read them holds
     # their key: a later walk reads them again.
     held: int = 0
+    # Steps held because a document was written while the pass read them, with or without
+    # a correction held back.
+    held_steps: int = 0
     # The `term_df` rows inserted as corrections.
     corrections: int = 0
     # The age in seconds of the oldest mark the pass leaves standing.
@@ -64,6 +67,7 @@ class Result:
         return {
             "recounted": self.recounted,
             "held": self.held,
+            "held_steps": self.held_steps,
             "corrections": self.corrections,
             "oldest_mark_s": self.oldest_mark_s,
         }
@@ -165,44 +169,62 @@ def _ranges(value: Any) -> Ranges:
 
 
 def _resume(marked: list[_Marked]) -> list[_Marked]:
-    """`marked` in the order the pass takes them, from the namespace after the one the last
-    pass ended on, each with the sweep the cursor kept for it when its mark is the same."""
+    """`marked` in the order the pass takes them, each with the sweep the cursor kept for it
+    when its mark is the same: the first walks, then the walks through held steps, each
+    from the namespace after the one the last pass ended on."""
     by_key = {ns.key: ns for ns in marked}
     sweeps = pass_context.resume_key("sweeps")
     for row in sweeps if isinstance(sweeps, list) else ():
         try:
-            shard, org_id, ns_id, marked_ms, todo, held, retry = row
+            shard, org_id, ns_id, marked_ms, *walk = row
             ns = by_key.get((int(shard), int(org_id), int(ns_id)))
             if ns is None or int(marked_ms) != _ms(ns.mark.ins_time):
                 continue
-            kept = _ranges(todo), _ranges(held), bool(retry)
+            todo, held, retry = walk or (_WHOLE, [], True)
+            todo, held = _ranges(todo), _ranges(held)
         except (TypeError, ValueError):
             continue
-        if kept[0]:
-            ns.todo, ns.held, ns.retry = kept
+        if todo:
+            ns.todo, ns.held, ns.retry = todo, held, bool(retry)
     order = sorted(marked, key=lambda ns: ns.key)
     try:
         after = tuple(int(x) for x in pass_context.resume_key("after"))
     except (TypeError, ValueError):
-        return order
+        after = ()
     i = next((i for i, ns in enumerate(order) if ns.key > after), 0)
-    return order[i:] + order[:i]
+    # A walk through held steps comes last: read in a pass that the first walks leave
+    # behind, it would run every behind interval.
+    return sorted(order[i:] + order[:i], key=lambda ns: ns.retry)
+
+
+def _entry(ns: _Marked) -> list[Any]:
+    """A sweep in the cursor: its namespace and mark, then its walk, which a walk through
+    held steps over the whole term space leaves out."""
+    entry = [*ns.key, _ms(ns.mark.ins_time)]
+    if ns.retry and ns.todo == _WHOLE and not ns.held:
+        return entry
+    return [*entry, ns.todo, ns.held, int(ns.retry)]
 
 
 def _leave_cursor(order: list[_Marked], last: _Marked | None) -> None:
     """The namespace the pass ended on, which the next pass starts after, and each sweep
-    left unfinished, which a pass that drops it (the cursor is full) starts over."""
+    left unfinished. A full cursor drops the walks through held steps first and the
+    namespace the pass ended on last; a dropped sweep starts over as a first walk."""
     after = list(last.key) if last is not None else pass_context.resume_key("after")
-    sweeps = [
-        [*ns.key, _ms(ns.mark.ins_time), ns.todo, ns.held, int(ns.retry)]
-        for ns in order
-        if ns.todo and (ns.todo != _WHOLE or ns.held or ns.retry)
-    ]
-    cursor = json.dumps({"after": after, "sweeps": sweeps})
-    while len(cursor) > pass_context.MAX_CURSOR:
-        sweeps.pop()
-        cursor = json.dumps({"after": after, "sweeps": sweeps})
-    pass_context.set_cursor(cursor)
+    unfinished = sorted(
+        (ns for ns in order if ns.todo and (ns.todo != _WHOLE or ns.held or ns.retry)),
+        key=lambda ns: (ns is not last, ns.retry),
+    )
+    room = pass_context.MAX_CURSOR - len(json.dumps({"after": after, "sweeps": []}))
+    sweeps: list[list[Any]] = []
+    for ns in unfinished:
+        entry = _entry(ns)
+        # The entry and the separator before it.
+        room -= len(json.dumps(entry)) + 2
+        if room < 0:
+            break
+        sweeps.append(entry)
+    pass_context.set_cursor(json.dumps({"after": after, "sweeps": sweeps}))
 
 
 def _room() -> float:
@@ -285,6 +307,8 @@ async def _check(item: _Step, result: Result) -> None:
         await store.insert_term_counts(ns.client, rows, _token(item, rows))
         result.corrections += len(rows)
     result.held += len(held)
+    if written:
+        result.held_steps += 1
     ns.passed(item.step, held=written)
 
 
@@ -322,7 +346,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     steps = (
         step
         for lo, hi in list(ns.todo)
-        for step in recount_steps(found.postings, found.heavy, lo, span, hi)
+        for step in recount_steps(found.postings, found.heavy, span, lo, hi)
     )
     for step in steps:
         await reads.finish_due(result)

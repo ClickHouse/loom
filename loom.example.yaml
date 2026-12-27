@@ -4504,8 +4504,8 @@ settings:
   # (docs/architecture/content-shards.md#the-daily-recount). [restart]
   # knowledge_content_recount_interval_seconds: 86400
 
-  # Seconds before the next recount pass when a pass runs out of time with marked
-  # namespaces left to read (docs/architecture/content-shards.md#the-daily-recount).
+  # Seconds before the next recount pass when a pass runs out of time with a namespace's
+  # first walk unfinished (docs/architecture/content-shards.md#the-daily-recount).
   # [restart]
   # knowledge_content_recount_behind_interval_seconds: 600
 

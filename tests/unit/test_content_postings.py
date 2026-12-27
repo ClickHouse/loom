@@ -352,15 +352,20 @@ def test_the_recount_runs_on_its_interval_within_its_own_deadline(
 
 def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices() -> None:
     w = -(-(1 << 64) // 5)
-    steps = postings.recount_steps(450, {}, 0, 100)
+    steps = postings.recount_steps(450, {}, 100, 0, postings.LAST_TERM)
     assert [(s.lo, s.hi, s.heavy) for s in steps] == [
         (i * w, min((i + 1) * w, 1 << 64) - 1, ()) for i in range(5)
     ]
     # A sweep resumed inside a range starts with the rest of it.
-    assert postings.recount_steps(450, {}, 3 * w + 5, 100)[0] == (3 * w + 5, 4 * w - 1, ())
+    resumed = postings.recount_steps(450, {}, 100, 3 * w + 5, postings.LAST_TERM)
+    assert resumed[0] == (3 * w + 5, 4 * w - 1, ())
+    # A walk through a held range reads that range alone.
+    assert postings.recount_steps(450, {}, 100, w, 2 * w - 1) == [(w, 2 * w - 1, ())]
     # Heavy terms leave the ranges' count and join the step that holds them, in slices.
     t = 2 * w + 7
-    steps = postings.recount_steps(450, {postings.CORPUS_TERM: 250, t: 150}, 0, 100)
+    steps = postings.recount_steps(
+        450, {postings.CORPUS_TERM: 250, t: 150}, 100, 0, postings.LAST_TERM
+    )
     third = -(-(1 << 64) // 3)
     assert [(s.lo, s.heavy) for s in steps] == [(0, ((0, 3),)), (third, ((t, 2),)), (2 * third, ())]
     slices = postings.key_slices(3)
@@ -600,13 +605,11 @@ async def test_the_recount_writes_what_no_write_touched_then_clears_the_mark(
         ("touched", 2, [(7, 0), (8, 2)]),
         ("insert", 2, [(7, -1)]),
     ]
-    assert (result.corrections, result.held, result.recounted) == (1, 1, 0)
+    assert (result.corrections, result.held, result.held_steps, result.recounted) == (1, 1, 1, 0)
     assert result.oldest_mark_s == 90 and not ctx.behind
-    # The walk ended having held its one step: the next walk reads that step again.
-    assert json.loads(ctx.cursor) == {
-        "after": [1, 1, 2],
-        "sweeps": [[1, 1, 2, _AT_MS, [[0, postings.LAST_TERM]], [], 1]],
-    }
+    # The walk ended having held its one step, the whole term space: the next walk reads
+    # it again, and the cursor keeps the sweep's mark alone.
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": [[1, 1, 2, _AT_MS]]}
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor)
     assert fake.sent == [("read", 2, 0), ("clear", 2)]
@@ -709,7 +712,7 @@ async def test_a_write_holds_a_step_whose_drift_it_cancels(
     fake.written[2] = [{(7, 0)}, set()]
     result, ctx = await _pass()
     assert fake.sent == [("read", 2, 0)]
-    assert (result.recounted, result.held) == (0, 0)
+    assert (result.recounted, result.held, result.held_steps) == (0, 0, 1)
     fake.sent.clear()
     result, _ = await _pass(ctx.cursor)
     assert fake.sent == [("read", 2, 0), ("insert", 2, [(7, -1)]), ("clear", 2)]
@@ -730,8 +733,8 @@ async def test_under_steady_writes_a_walk_through_held_steps_waits_for_the_inter
     result, ctx = await _pass()
     assert len(_sent(fake, "read")) == 10
     assert _sent(fake, "insert") == [(2, [(8, 1)])]
-    assert json.loads(ctx.cursor)["sweeps"] == [[1, 1, 2, _AT_MS, [[0, postings.LAST_TERM]], [], 1]]
-    assert result.recounted == 0 and not ctx.behind
+    assert json.loads(ctx.cursor)["sweeps"] == [[1, 1, 2, _AT_MS]]
+    assert (result.recounted, result.held_steps) == (0, 10) and not ctx.behind
     fake.sent.clear()
     result, ctx = await _pass(ctx.cursor, time_left=13.5)
     assert [lo for _, lo in _sent(fake, "read")] == [i * w for i in range(7)]
@@ -740,6 +743,63 @@ async def test_under_steady_writes_a_walk_through_held_steps_waits_for_the_inter
     assert json.loads(ctx.cursor)["sweeps"] == [
         [1, 1, 2, _AT_MS, [[7 * w, postings.LAST_TERM]], [[0, 7 * w - 1]], 1]
     ]
+
+
+async def test_a_pass_reads_walks_through_held_steps_after_every_first_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A busy one-step namespace and a quiet one of twenty ranges that takes three passes:
+    once the busy one walks through its held step, the passes that run out of time in the
+    quiet one's first walk do not read it, and the pass after them, at the interval, does."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.written[2] = [{(7, 0)}]
+    fake.postings[3] = 2000
+    w = -(-(1 << 64) // 20)
+    _, ctx = await _pass(time_left=13.5)
+    assert _sent(fake, "read") == [(2, 0)] + [(3, i * w) for i in range(6)]
+    assert ctx.behind
+    fake.sent.clear()
+    _, ctx = await _pass(ctx.cursor, time_left=13.5)
+    assert _sent(fake, "read") == [(3, i * w) for i in range(6, 13)]
+    assert ctx.behind
+    fake.sent.clear()
+    _, ctx = await _pass(ctx.cursor, time_left=13.5)
+    assert _sent(fake, "read") == [(3, i * w) for i in range(13, 20)]
+    assert ("clear", 3) in fake.sent and not ctx.behind
+    fake.marked[1] = [_mark(2)]
+    fake.sent.clear()
+    await _pass(ctx.cursor, time_left=13.5)
+    assert _sent(fake, "read") == [(2, 0)]
+
+
+async def test_a_full_cursor_keeps_the_walk_the_pass_ended_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """More busy one-step namespaces than the cursor holds, each with a head written during
+    its step, then a quiet one of ten ranges with time for five: a walk through held steps
+    over the whole term space keeps its mark alone, a full cursor drops such walks before
+    the walk the pass ended in, and that walk resumes where it stopped."""
+    busy = [_mark(n) for n in range(10, 210)]
+    fake = Recount(monkeypatch, *busy, _mark(500))
+    for m in busy:
+        fake.written[m.ns_id] = [{(7, 0)}]
+    fake.postings[500] = 1000
+    w = -(-(1 << 64) // 10)
+    _, ctx = await _pass(time_left=211.5)
+    assert _sent(fake, "read")[-6:] == [(209, 0)] + [(500, i * w) for i in range(5)]
+    assert len(ctx.cursor) <= pass_context.MAX_CURSOR and ctx.behind
+    first, *rest = json.loads(ctx.cursor)["sweeps"]
+    assert first == [1, 1, 500, _AT_MS, [[5 * w, postings.LAST_TERM]], [], 0]
+    assert 100 < len(rest) < len(busy)
+    assert rest == [[1, 1, n, _AT_MS] for n in range(10, 10 + len(rest))]
+    # The busy namespaces the cursor dropped walk the term space again first; the cut walk
+    # goes on at its sixth step, before any walk through held steps.
+    fake.sent.clear()
+    await _pass(ctx.cursor)
+    reads = _sent(fake, "read")
+    assert [lo for ns_id, lo in reads if ns_id == 500] == [i * w for i in range(5, 10)]
+    assert reads.index((500, 9 * w)) < reads.index((10, 0))
+    assert ("clear", 500) in fake.sent
 
 
 def test_a_walk_keeps_the_ranges_it_held_as_runs_then_reads_them() -> None:
@@ -861,6 +921,7 @@ async def test_a_cursor_of_another_shape_starts_a_new_sweep(
         json.dumps({"sweeps": [[1, 1, 2, _AT_MS, [[0, 1 << 64]], [], 0]]}),
         json.dumps({"sweeps": [[1, 1, 2, _AT_MS, [], [[0, 9]], 1]]}),
         json.dumps({"sweeps": [[1, 1, 2, _AT_MS, 7, [], 0]]}),
+        json.dumps({"sweeps": [[1, 1, 2, _AT_MS, [[0, 9]]]]}),
     )
     for cursor in shapes:
         fake.sent.clear()

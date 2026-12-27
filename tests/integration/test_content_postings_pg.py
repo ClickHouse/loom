@@ -278,7 +278,7 @@ async def test_a_head_written_during_a_step_holds_it_with_nothing_to_correct(
 
     monkeypatch.setattr(store, "recount", head_lands_after_the_read)
     result = await content_recount.recount([shard])
-    assert (result.recounted, result.corrections, result.held) == (0, 0, 0)
+    assert (result.recounted, result.corrections, result.held, result.held_steps) == (0, 0, 0, 1)
     assert await _marked(c, ns)
     monkeypatch.setattr(store, "recount", recount)
     await _quiet()
