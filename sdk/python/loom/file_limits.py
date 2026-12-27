@@ -60,11 +60,50 @@ _DELIMITERS = {
     ")": "closing parenthesis",
 }
 _ASSIGN = re.compile(r"(?:int )?(\w+) = (\w+)\(\);")
-_SAMPLE = re.compile(r"int (\w+) = \w+\((?:true|false)?\);")
+_SAMPLE = re.compile(r"int (\w+) = (\w+)\((?:true|false)?\);")
 _CONST = re.compile(r"(?:private )?static final int (\w+) = \d+;")
 
 
-def _events(method: Node, constants: set[str]) -> Iterator[tuple[str, str]]:
+def _reads_input(method: Node) -> bool:
+    """A constant-returning helper cannot dispatch distinct character cases."""
+    body = method.child_by_field_name("body")
+    if not body:
+        return False
+    reads: set[str] = set()
+    returned: set[str] = set()
+    for n in _walk(body):
+        if (
+            n.type == "variable_declarator"
+            and (value := n.child_by_field_name("value"))
+            and value.type == "array_access"
+        ):
+            reads.add(_text(n.child_by_field_name("name")))
+        if n.type == "return_statement" and n.named_child_count == 1:
+            result = n.named_children[0]
+            if result.type == "array_access":
+                return True
+            if result.type == "identifier":
+                returned.add(_text(result))
+    return bool(reads & returned)
+
+
+def _refresh(opening: list[str], i: int, label: str) -> str:
+    """Follow the final assignment to the local consumed by this switch."""
+    guarded = opening[i - 1] == "}"
+    line = opening[i - 2] if guarded else opening[i - 1]
+    read = _ASSIGN.fullmatch(line)
+    if not read or opening[i] != f"switch ({read[1]}) {{":
+        return ""
+    if not guarded:
+        return read[2] if line.startswith("int ") else ""
+    if i < 5 or line.startswith("int "):
+        return ""
+    initial = re.fullmatch(rf"int {read[1]} = ([a-z]\w*);", opening[i - 4])
+    check = re.fullmatch(rf"if \({read[1]} == ([A-Z]\w*)\) \{{", opening[i - 3])
+    return read[2] if initial and check and check[1] != label else ""
+
+
+def _events(method: Node, constants: set[str], readers: set[str]) -> Iterator[tuple[str, str]]:
     """Only a live top-level switch on a freshly read character can issue a token."""
     if (
         _text(method.child_by_field_name("parameters")) != "()"
@@ -73,12 +112,17 @@ def _events(method: Node, constants: set[str]) -> Iterator[tuple[str, str]]:
         return
     body = _statements(method.child_by_field_name("body"))
     for i, step in enumerate(body):
-        if step.type in {"return_statement", "throw_statement"}:
+        # An earlier conditional, loop or exit can make the arm unreachable.
+        if step.type not in {"local_variable_declaration", "switch_expression"}:
             return
         if not i or step.type != "switch_expression":
             continue
         sample = _SAMPLE.fullmatch(_text(body[i - 1]))
-        if not sample or _text(step.child_by_field_name("condition")) != "(" + sample[1] + ")":
+        if (
+            not sample
+            or sample[2] not in readers
+            or _text(step.child_by_field_name("condition")) != "(" + sample[1] + ")"
+        ):
             continue
         for group in _statements(step.child_by_field_name("body")):
             arm = _statements(group)
@@ -123,6 +167,12 @@ def _delimiters(source: str, path: str) -> dict[tuple[str, str], str]:
         for n in members
         if n.type == "field_declaration" and (c := _CONST.fullmatch(_text(n))) and names[c[1]] == 1
     }
+    readers = {
+        _text(m.child_by_field_name("name"))
+        for m in members
+        if m.type == "method_declaration" and _reads_input(m)
+    }
+    readers = {r for r in readers if names[r] == 1}
     found: dict[tuple[str, str], str] = {}
     for method in members:
         if method.type != "method_declaration":
@@ -130,7 +180,7 @@ def _delimiters(source: str, path: str) -> dict[tuple[str, str], str]:
         name = _text(method.child_by_field_name("name"))
         if names[name] != 1:
             continue
-        for token, event in _events(method, constants):
+        for token, event in _events(method, constants, readers):
             key = name, token
             found[key] = "" if key in found else event
     return found
@@ -157,9 +207,7 @@ def _calls(opening: list[str]) -> Iterator[tuple[str, str, tuple[str, str]]]:
         elif re.fullmatch(r"switch \([A-Za-z_]\w*\) \{", line):
             if i + 1 >= len(opening) or not (branch := _CASE.fullmatch(opening[i + 1])):
                 return
-            prior = opening[i - 2] if opening[i - 1] == "}" else opening[i - 1]
-            if (read := _ASSIGN.fullmatch(prior)) and line == f"switch ({read[1]}) {{":
-                event = read[2], branch[1]
+            event = _refresh(opening, i, branch[1]), branch[1]
             i += 2
             break
         else:
