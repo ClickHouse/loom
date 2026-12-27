@@ -33,7 +33,7 @@ PAGE: Final = 1_000
 SETS_LISTED_MAX: Final = 10_000
 # not a setting: the rows one listing reads; past it the listing is capped
 ROWS_LISTED_MAX: Final = 10_000
-# not a setting: the org's stored gone sets one pass checks are still live
+# not a setting: the org's stored gone sets one step of a pass checks are still live
 STORED_MAX: Final = 10_000
 
 _ORGS_SQL: Final = """
@@ -64,10 +64,15 @@ SELECT namespace, label_set_id, removed
 FROM {GONE} FINAL
 WHERE org = {{org:String}} AND (namespace, label_set_id) IN {{keys:Array(Tuple(String, UInt64))}}
 """
+# The org's sets stored as gone after the cursor, in key order, the cursor spelled out as
+# `_SETS_SQL` spells it.
 _STORED_SQL: Final = f"""
 SELECT namespace, label_set_id
 FROM {GONE} FINAL
-WHERE org = {{org:String}} AND removed = 0
+WHERE org = {{org:String}}
+  AND (namespace > {{shadow:String}}
+       OR (namespace = {{shadow:String}} AND label_set_id > {{after:UInt64}}))
+  AND removed = 0
 ORDER BY namespace, label_set_id
 LIMIT {{limit:UInt32}}
 """
@@ -156,9 +161,13 @@ async def states(org: str, keys: Iterable[tuple[str, int]]) -> dict[tuple[str, i
     return out
 
 
-async def stored_gone(org: str, limit: int = STORED_MAX) -> list[tuple[str, int]]:
-    """The org's sets stored as gone, in key order, at most `limit`."""
-    rows = await ch.get_client().query_all(_STORED_SQL, {"org": org, "limit": limit})
+async def stored_gone(org: str, after: tuple[str, int], limit: int) -> list[tuple[str, int]]:
+    """The org's sets stored as gone after `after` (shadow, label set id), in key order, at
+    most `limit`."""
+    shadow, last = after
+    rows = await ch.get_client().query_all(
+        _STORED_SQL, {"org": org, "shadow": shadow, "after": last, "limit": limit}
+    )
     return [(str(r["namespace"]), int(r["label_set_id"])) for r in rows]
 
 

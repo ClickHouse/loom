@@ -2904,18 +2904,19 @@ async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> in
     from server.memory.store.pg_memory import AdmissionContendedError
     from server.memory.store.rows import version_over
 
-    done, left = 0, set[str]()
+    done = 0
+    skipped: set[str] = set()
     ch = get_client()
     while True:
         rows = await label_item_upkeep.rows_carrying(org, shadow, [old_set])
-        ids = [r.memory_id for r in rows if r.memory_id not in left]
+        ids = [r.memory_id for r in rows if r.memory_id not in skipped]
         if not ids:
             return done
         heads = await memory_repo.heads_by_ids_for_write(org, shadow, ids, strong=True)
         for memory_id in ids:
             head = heads.get(memory_id)
             if head is None or int(head.label_set_id or 0) != old_set:
-                left.add(memory_id)
+                skipped.add(memory_id)
                 continue
             new = memory_repo.build_memory_version_row(
                 head,
@@ -2926,7 +2927,7 @@ async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> in
             try:
                 await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
             except AdmissionContendedError:
-                left.add(memory_id)
+                skipped.add(memory_id)
                 continue
             done += 1
             await publish_requests.withdraw_on_revision(org, head, new)

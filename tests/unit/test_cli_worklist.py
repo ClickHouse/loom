@@ -833,8 +833,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         elif k.kind in cli_worklist.ENTRY_CALLS:
             # The call that deletes a memory by the id its row holds.
             assert headers[k.kind][2:] == [
-                "  settle one with `python -m loom call memory.delete_unreadable memory_id=REF"
-                f" --namespace team --org acme` (REF: a row's first cell; `--kind {k.kind}`"
+                "  settle one with `python -m loom call memory.delete_unreadable --namespace team"
+                f" --org acme memory_id=REF` (REF: a row's first cell; `--kind {k.kind}`"
                 " prints each row's command)"
             ]
         else:
@@ -902,7 +902,9 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     _, out, _ = _run(capsys, "-v", "--server", "http://example.invalid")
     assert len(_commands(out)) == len(KINDS) + 1
     for command in _commands(out):
-        assert command.endswith(" --org acme --server http://example.invalid")
+        # A call's field follows the session flags, as on each row's `settle:` line.
+        settled = command.removesuffix(" memory_id=REF")
+        assert settled.endswith(" --org acme --server http://example.invalid")
     given = argparse.Namespace(profile="my profile", server="http://example.invalid", org="acme")
     words = ["reports", "show", "REF", "--namespace", "{ns}"]
     session = cli_output.session_words(given)
@@ -1019,8 +1021,10 @@ def test_the_commands_it_prints_parse(
             parsed[kind] = (args.cmd, args.subcommand, args.source_command)
             continue
         assert words[:3] == ["python", "-m", "loom"]
-        # A refused command line raises SystemExit here.
-        args = parser.parse_args(given[3:])
+        # A refused command line raises SystemExit here. A call's field follows the flags,
+        # where the command takes it as a token (`cli.parse`).
+        args, extra = parser.parse_known_args(given[3:])
+        assert extra == (["memory_id=x"] if kind in cli_worklist.ENTRY_CALLS else []), command
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {

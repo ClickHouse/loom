@@ -23,8 +23,9 @@ person's first entry counting the person's rows.
 (`handlers.delete_unread_row`): the row's person deletes a gone row kept for them, and an
 admin of the namespace a gone labelled row, a gone row kept for a writer identity, or any
 row kept for a person who left. Whether the row's items are gone is read again, with
-sequential consistency, before it is deleted. Any other caller, a bot's token and any other
-id are answered `deleted: false`, as for a missing row.
+sequential consistency, before it is deleted, and a lock on the row does not stop it, since
+no caller can read the row to unlock it. Any other caller, a bot's token and any other id
+are answered `deleted: false`, as for a missing row.
 """
 
 from __future__ import annotations
@@ -86,12 +87,13 @@ async def check_sets(org: str, sets: Sequence[CarriedSet]) -> Counter[str]:
     items_of = {
         s: namespace_labels.as_counted(loaded.get(s.item_set_id, ()), s.item_count) for s in sets
     }
-    left = await item_check.gone(org, [i for items in items_of.values() for i in items])
+    gone_items = await item_check.gone(org, [i for items in items_of.values() for i in items])
     stored = await store.states(org, [(s.shadow, s.label_set_id) for s in sets])
     changes = [
         (s.shadow, s.label_set_id, gone)
         for s, items in items_of.items()
-        if (gone := not left.isdisjoint(items)) != stored.get((s.shadow, s.label_set_id), False)
+        if (gone := not gone_items.isdisjoint(items))
+        != stored.get((s.shadow, s.label_set_id), False)
     ]
     await store.write_states(org, changes)
     found = Counter(checked=len(sets), gone=sum(g for *_, g in changes))
@@ -101,18 +103,20 @@ async def check_sets(org: str, sets: Sequence[CarriedSet]) -> Counter[str]:
     return found
 
 
-async def clear_stale(org: str) -> int:
-    """Store as back each set the org's record holds as gone that is no longer a live label
-    set carrying items: a set removed, or of a shadow erased. At most `store.STORED_MAX` a
-    call. How many were. Raises what a read or the write raises."""
-    stored = await store.stored_gone(org)
+async def clear_stale(org: str, after: tuple[str, int]) -> tuple[int, tuple[str, int] | None]:
+    """Store as back each of the org's next `store.STORED_MAX` sets stored as gone after
+    `after` (shadow, label set id) in key order that is no longer a live label set carrying
+    items: a set removed, or of a shadow erased. How many were, and the last set read when
+    more may follow it, None once the record's end is read. Raises what a read or the write
+    raises."""
+    stored = await store.stored_gone(org, after, store.STORED_MAX)
     if not stored:
-        return 0
+        return 0, None
     live = await (label_sets_pg if pg.enabled() else label_sets).items_carried(org, stored)
     stale = [(shadow, i, False) for shadow, i in stored if not live.get((shadow, i), (0, 0))[0]]
     await store.write_states(org, stale)
     metrics.count_label_items_gone("back", len(stale))
-    return len(stale)
+    return len(stale), stored[-1] if len(stored) == store.STORED_MAX else None
 
 
 # --- Who left --------------------------------------------------------------------------------

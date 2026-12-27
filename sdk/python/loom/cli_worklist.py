@@ -395,9 +395,9 @@ def _kind_lines(
             f" (REF: a row's first cell, listed with `--kind {name}`{settle[1]})"
         )
     elif call := ENTRY_CALLS.get(str(kind.get("kind"))):
-        words = ["call", call[0], f"{call[1]}=REF", "--namespace", "{ns}"]
+        command = _call_command(call[0], {call[1]: "REF"}, program, namespace, session)
         lines.append(
-            f"  settle one with `{_command_line(program, namespace, session, words)}`"
+            f"  settle one with `{command}`"
             f" (REF: a row's first cell; `--kind {name}` prints each row's command)"
         )
     elif settle_op:

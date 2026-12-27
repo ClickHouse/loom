@@ -3860,11 +3860,14 @@ minutes) walks the label sets that carry items, org by org, in the key order of 
 that keeps them, 1,000 sets a page from the last set checked, a cursor the primary key
 prunes on, and checks a page's items together (`items_gone.check_sets`). It stores a set it
 finds gone in `loom.label_items_gone`, and the same row with `removed` 1 once each item of
-the set has a list again, or, at the end of an org's walk, once the set is no longer live
-(`items_gone.clear_stale`); a set whose state did not change writes nothing. The table
-holds ids alone and is ClickHouse under both memory authorities: the next walk writes it
-again from the sets. The pass's cursor is the org and the last set it checked, so a pass
-cut short, or stopped between pages, goes on from there. The worker decides no read and
+the set has a list again, or, at the end of an org's walk, once the set is no longer live,
+which it reads from the first set stored as gone, 10,000 a page (`items_gone.clear_stale`);
+a set whose state did not change writes nothing. The table holds ids alone and is
+ClickHouse under both memory authorities: the next walk writes it again from the sets. The
+pass's cursor is the org and the last set it checked, so a pass cut short, or stopped
+between pages, goes on from there; one that runs out of time among the stale sets reads
+them again from the first. A page that fails is read once more while the pass has room;
+an org whose page fails twice is left for the next walk. The worker decides no read and
 changes no row: a row it has not reached is refused already, and one it has listed reads
 again as soon as its item does. `loom.labels.items_gone` counts the sets found gone and
 back, by `change`.
@@ -3893,17 +3896,20 @@ The worklist lists those rows by id, never by content or item
 `memory.delete`'s path (`handlers.delete_unread_row`): a governance removal filed under the
 row's identity, a tombstone that keeps the row's label, no value refused and no webhook;
 its vectors and chunks follow it, and once no version of its key stays live so do its run
-ledger, its record and the summaries the caller does not read. The op writes an audit row
-that names the row's id, and the tombstone is noted for it, so it carries the row's label
-and is served only to the readers the row is (`audit_label`). The row's person deletes a
-gone row kept for them, and an admin of the namespace a gone labelled row, a gone row kept
-for a writer identity, or any row kept for a person who left. Whether the row's items are
-gone is read again, with sequential consistency, before the delete. Any other caller, a
-bot's token and any other id are answered `deleted: false`, as a missing row is. A kept row's open publication requests close as `gone`. MCP does not list
-the op and the dashboard offers no control, since the row reads for nobody and no drawer
-opens it: the assistant's Worklist card lists the entries, and `loom worklist --namespace
-<ns> --kind label_item_gone` (or `--kind kept_person_inactive`) prints under each one the
-`loom call memory.delete_unreadable` that deletes it.
+ledger, its record and the summaries the caller does not read. Unlike `memory.delete`, a
+lock on the row does not refuse it: `memory.unlock` reads the row by its key, and no caller
+can read this row, so a lock would keep it forever. The op writes an audit row that names
+the row's id, and the tombstone is noted for it, so it carries the row's label and is
+served only to the readers the row is (`audit_label`). The row's person deletes a gone row
+kept for them, and an admin of the namespace a gone labelled row, a gone row kept for a
+writer identity, or any row kept for a person who left. Whether the row's items are gone
+is read again, with sequential consistency, before the delete. Any other caller, a bot's
+token and any other id are answered `deleted: false`, as a missing row is. A kept row's
+open publication requests close as `gone`. MCP does not list the op and the dashboard
+offers no control, since the row reads for nobody and no drawer opens it: the assistant's
+Worklist card lists the entries, and `loom worklist --namespace <ns> --kind
+label_item_gone` (or `--kind kept_person_inactive`) prints under each one the `loom call
+memory.delete_unreadable` that deletes it.
 
 `labels.repoint_items(org, {retired item: survivor item})` re-points the labels that carry
 an item of a source retired in favour of a survivor holding the same documents: each live

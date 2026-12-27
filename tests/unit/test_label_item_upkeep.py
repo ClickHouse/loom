@@ -2,16 +2,18 @@
 that finds them (`server.memory.workers.label_item_upkeep`).
 
 A pass walks each org's item-carrying label sets a page at a time, from the cursor the last
-pass left, and leaves its place when its time runs out; an org whose page fails is left for
-the next pass while the others are walked. A check stores a set as gone when an item of it
-left, as back when each item is there again, and writes nothing for a set whose state held;
-the sets stored as gone that are no longer live are stored as back. The worklist lists a
+pass left, and leaves its place when its time runs out; a page that fails is read once more
+while the pass has room, and an org whose page fails twice is left for the next walk while
+the others are walked. A check stores a set as gone when an item of it left, as back when
+each item is there again, and writes nothing for a set whose state held; the sets stored as
+gone that are no longer live are stored as back, a page at a time. The worklist lists a
 row kept for the caller to the caller and, to an admin, the labelled rows, the rows kept
 for a writer identity and those kept for a person who left, the longest gone first and
 kept so past its bound; each row kept for a person who left is listed to an admin, the
 person's first with the count of the rows kept for them. `memory.delete_unreadable`
 deletes a row only for those, only while its items are gone (but a person who left), and
-answers anyone else as for a missing row; its audit row takes the deleted row's label.
+answers anyone else as for a missing row; a lock on the row does not stop it, and its audit
+row takes the deleted row's label.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import ShadowSet, ShadowSets
@@ -32,6 +35,7 @@ from server.core.label_scope import RETIRED_ITEM, ItemRef, kept_entry
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.api.ops_unreadable import memory_delete_unreadable
 from server.memory.app import handlers, items_gone
+from server.memory.domain import lock
 from server.memory.domain.worklist import Caller
 from server.memory.store import label_item_upkeep as store
 from server.memory.store.label_item_upkeep import CarriedSet, HeadRow
@@ -63,21 +67,24 @@ def _id(n: int) -> str:
 
 class _Sets:
     """Each org's item-carrying label sets in key order, the pages read, the checks made,
-    the orgs cleared and the orgs whose page read fails."""
+    the orgs cleared, how many page reads of each org fail before one answers, and each
+    org's pages of stale sets."""
 
     def __init__(self, sets: dict[str, list[tuple[str, int]]]) -> None:
         self.sets = sets
         self.pages: list[tuple[str, tuple[str, int]]] = []
         self.checked: list[tuple[str, list[int]]] = []
-        self.cleared: list[str] = []
-        self.failing: set[str] = set()
+        self.cleared: list[tuple[str, tuple[str, int]]] = []
+        self.failures: Counter[str] = Counter()
+        self.stale: dict[str, list[tuple[int, tuple[str, int] | None]]] = {}
 
     async def orgs(self, *, refused: Collection[str]) -> list[str]:
         return sorted(o for o in self.sets if o not in refused)
 
     async def carried_sets(self, org: str, after: tuple[str, int], limit: int) -> list[CarriedSet]:
         self.pages.append((org, after))
-        if org in self.failing:
+        if self.failures[org]:
+            self.failures[org] -= 1
             raise RuntimeError("the store cannot be read")
         rest = [k for k in self.sets[org] if k > after][:limit]
         return [CarriedSet(shadow, i, 100 + i, 1) for shadow, i in rest]
@@ -86,9 +93,16 @@ class _Sets:
         self.checked.append((org, [s.label_set_id for s in sets]))
         return Counter(checked=len(sets), gone=1 if sets else 0)
 
-    async def clear_stale(self, org: str) -> int:
-        self.cleared.append(org)
-        return 0
+    async def clear_stale(
+        self, org: str, after: tuple[str, int]
+    ) -> tuple[int, tuple[str, int] | None]:
+        self.cleared.append((org, after))
+        pages = self.stale.get(org, [])
+        return pages.pop(0) if pages else (0, None)
+
+    def orgs_cleared(self) -> list[str]:
+        """The orgs whose stale sets were cleared from the first."""
+        return [org for org, after in self.cleared if after == ("", 0)]
 
 
 @pytest.fixture
@@ -142,7 +156,7 @@ async def test_a_pass_walks_each_org_a_page_at_a_time_and_ends_its_walk(sets: _S
         ("acme", ("a~derived", 2)),
         ("acme", ("b~derived", 1)),
     ]
-    assert sets.cleared == ["acme", "globex"]
+    assert sets.cleared == [("acme", ("", 0)), ("globex", ("", 0))]
     assert done == {"orgs": 2, "checked": 6, "gone": 4, "back": 0}
     # The walk reached its end: the next pass starts a new one.
     assert ctx.cursor == ""
@@ -174,22 +188,109 @@ async def test_a_pass_out_of_time_leaves_its_place_and_the_next_goes_on_from_it(
     assert ctx.cursor == ""
 
 
-async def test_an_org_whose_page_fails_is_left_and_the_other_orgs_are_walked(
+async def test_an_org_whose_page_fails_twice_is_left_and_the_other_orgs_are_walked(
     sets: _Sets, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     failed: list[str] = []
     monkeypatch.setattr(
         pass_context, "note_failure", lambda exc, what="": failed.append(type(exc).__name__)
     )
-    sets.failing.add("acme")
+    sets.failures["acme"] = 2
     _bound()
     try:
         done = await worker._pass()
     finally:
         pass_context.clear()
+    assert sets.pages[:2] == [("acme", ("", 0)), ("acme", ("", 0))]
     assert sets.checked == [("globex", [7])]
-    assert sets.cleared == ["globex"]
+    assert sets.orgs_cleared() == ["globex"]
     assert done["stopped"] == 1 and failed == ["RuntimeError"]
+
+
+async def test_a_page_that_fails_once_is_read_again_and_the_walk_goes_on(
+    sets: _Sets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transient failure leaves the org to the next walk: the page is read
+    and checked once more within the pass."""
+    failed: list[str] = []
+    monkeypatch.setattr(
+        pass_context, "note_failure", lambda exc, what="": failed.append(type(exc).__name__)
+    )
+    sets.failures["acme"] = 1
+    _bound()
+    try:
+        done = await worker._pass()
+    finally:
+        pass_context.clear()
+    assert sets.pages[:2] == [("acme", ("", 0)), ("acme", ("", 0))]
+    assert sets.checked[0] == ("acme", [1, 2])
+    assert sets.orgs_cleared() == ["acme", "globex"]
+    assert "stopped" not in done and failed == []
+
+
+async def test_a_failed_page_is_not_tried_again_without_room_for_it(
+    sets: _Sets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room = iter([3600.0, 1.0])
+    monkeypatch.setattr(pass_context, "time_left", lambda: next(room, 1.0))
+    monkeypatch.setattr(pass_context, "note_failure", lambda exc, what="": None)
+    sets.failures["acme"] = 1
+    ctx = _bound()
+    try:
+        done = await worker._pass()
+    finally:
+        pass_context.clear()
+    assert sets.pages == [("acme", ("", 0))]
+    assert done["stopped"] == 1 and done["left"] == 1
+    assert json.loads(ctx.cursor) == ["globex", "", 0]
+
+
+async def test_the_stale_sets_are_cleared_a_page_at_a_time_to_the_records_end(
+    sets: _Sets,
+) -> None:
+    """Fails when the stale sets past the first page are never reached: the pages go on
+    from the last set read until one says the record ended."""
+    sets.stale["acme"] = [(1, ("a~derived", 9)), (0, ("b~derived", 3)), (2, None)]
+    _bound()
+    try:
+        done = await worker._pass()
+    finally:
+        pass_context.clear()
+    assert [after for org, after in sets.cleared if org == "acme"] == [
+        ("", 0),
+        ("a~derived", 9),
+        ("b~derived", 3),
+    ]
+    assert done["back"] == 3
+
+
+async def test_a_pass_out_of_time_among_the_stale_sets_reads_them_again_next(
+    sets: _Sets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Room for acme's three pages and its first page of stale sets, then none.
+    room = iter([3600.0] * 4 + [1.0])
+    monkeypatch.setattr(pass_context, "time_left", lambda: next(room, 1.0))
+    sets.stale["acme"] = [(1, ("a~derived", 9)), (0, None)]
+    ctx = _bound()
+    try:
+        done = await worker._pass()
+    finally:
+        pass_context.clear()
+    assert sets.cleared == [("acme", ("", 0))]
+    assert done["left"] == 1 and done["back"] == 1
+    # The org's place: its last set, from which the next pass reads the stale sets again.
+    assert json.loads(ctx.cursor) == ["acme", "b~derived", 4]
+
+    monkeypatch.setattr(pass_context, "time_left", lambda: 3600.0)
+    sets.checked.clear()
+    ctx = _bound(ctx.cursor)
+    try:
+        await worker._pass()
+    finally:
+        pass_context.clear()
+    assert sets.checked == [("acme", []), ("globex", [7])]
+    assert sets.cleared[1:] == [("acme", ("", 0)), ("globex", ("", 0))]
+    assert ctx.cursor == ""
 
 
 async def test_a_stop_between_pages_leaves_the_place_the_next_pass_goes_on_from(
@@ -309,9 +410,13 @@ async def test_a_check_of_no_set_reads_nothing(checked: dict[str, Any]) -> None:
 async def test_a_stored_set_no_longer_live_is_stored_as_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a stale set is left stored as gone, or when a page that holds fewer sets
+    than one read takes is not taken as the record's end."""
     written: list[tuple[str, int, bool]] = []
+    read: list[tuple[tuple[str, int], int]] = []
 
-    async def stored_gone(org: str, limit: int = 0) -> list[tuple[str, int]]:
+    async def stored_gone(org: str, after: tuple[str, int], limit: int) -> list[tuple[str, int]]:
+        read.append((after, limit))
         return [(SHADOW, 1), (SHADOW, 2), (SHADOW, 3)]
 
     async def items_carried(org: str, keys: Any) -> dict[tuple[str, int], tuple[int, int]]:
@@ -324,8 +429,13 @@ async def test_a_stored_set_no_longer_live_is_stored_as_back(
     monkeypatch.setattr(store, "stored_gone", stored_gone)
     monkeypatch.setattr(items_gone.label_sets, "items_carried", items_carried)
     monkeypatch.setattr(store, "write_states", write_states)
-    assert await items_gone.clear_stale("acme") == 2
+    assert await items_gone.clear_stale("acme", ("", 0)) == (2, None)
     assert written == [(SHADOW, 2, False), (SHADOW, 3, False)]
+    assert read == [(("", 0), store.STORED_MAX)]
+    # A full page: more may follow its last set.
+    monkeypatch.setattr(store, "STORED_MAX", 3)
+    assert await items_gone.clear_stale("acme", (SHADOW, 0)) == (2, (SHADOW, 3))
+    assert read[-1] == ((SHADOW, 0), 3)
 
 
 # --- The worklist ---------------------------------------------------------------------------
@@ -659,22 +769,18 @@ async def test_an_admin_grant_that_cannot_be_read_refuses_and_marks_the_answer(
     assert deleting["deleted"] == [1]
 
 
-async def test_the_delete_is_audited_and_its_audit_row_takes_the_rows_label(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the delete of another person's row leaves no audit row, or when that row,
-    which names the deleted row's id, is served to every reader of the namespace: the op is
-    audited, and the tombstone, which keeps the row's label, is noted for its audit row."""
-    assert memory_delete_unreadable.audit is True
-    row = SimpleNamespace(org="acme", namespace=SHADOW, memory_id=_id(1), label_set_id=7, version=3)
-    noted: list[bool] = []
+@pytest.fixture
+def unread_delete(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """`handlers.delete_unread_row` over faked writes: each tombstone written, by its row's
+    id, with whether the request's audit label was still unnoted when it was built."""
+    tombstoned: list[tuple[str, bool]] = []
 
     async def nothing(*a: Any, **kw: Any) -> Any:
         return None
 
     async def tombstone(head: Any, **kw: Any) -> None:
         # As the row builder notes the tombstone it builds (`audit_label.note`).
-        noted.append(audit_label._unnoted.get())
+        tombstoned.append((head.memory_id, audit_label._unnoted.get()))
         audit_label.note({**vars(head), "tombstoned_at": T2})
 
     class Removal:
@@ -693,10 +799,42 @@ async def test_the_delete_is_audited_and_its_audit_row_takes_the_rows_label(
     monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
     monkeypatch.setattr(handlers, "_key_still_live", key_live)
     monkeypatch.setattr(handlers, "_retire_followers", nothing)
+    return tombstoned
+
+
+def _unread_row(**columns: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        org="acme", namespace=SHADOW, memory_id=_id(1), label_set_id=7, version=3, **columns
+    )
+
+
+async def test_the_delete_is_audited_and_its_audit_row_takes_the_rows_label(
+    unread_delete: list[tuple[str, bool]],
+) -> None:
+    """Fails when the delete of another person's row leaves no audit row, or when that row,
+    which names the deleted row's id, is served to every reader of the namespace: the op is
+    audited, and the tombstone, which keeps the row's label, is noted for its audit row."""
+    assert memory_delete_unreadable.audit is True
     with request_work.bind(request_work.RequestWork()):
-        assert await handlers.delete_unread_row(row) is True
+        assert await handlers.delete_unread_row(_unread_row()) is True
         subject = audit_label.stored_subject("acme", "eng", {"memory_id": _id(1)})
-    assert noted == [False]
+    assert unread_delete == [(_id(1), False)]
     assert subject[audit_label.FIELD] == [
         {"namespace": SHADOW, "input_namespaces": [], "label_set_id": 7, "reach_removed": []}
     ]
+
+
+@pytest.mark.parametrize("mode", ["no_delete", "read_only"])
+async def test_a_locked_row_is_deleted_since_no_caller_can_read_it_to_unlock_it(
+    unread_delete: list[tuple[str, bool]], mode: str
+) -> None:
+    """Fails when a lock keeps a row that reads for nobody: `memory.unlock` reads the row by
+    its key, which no caller can, so the lock would keep the row, and its entry, forever."""
+    row = _unread_row(lock_mode=mode, lock_until=None)
+    # The lock is one memory.delete refuses.
+    with pytest.raises(HTTPException) as refused:
+        lock.assert_unlocked(row, "delete", op="memory.delete")
+    assert refused.value.status_code == 423
+    with request_work.bind(request_work.RequestWork()):
+        assert await handlers.delete_unread_row(row) is True
+    assert unread_delete == [(_id(1), False)]

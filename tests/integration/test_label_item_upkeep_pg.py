@@ -216,7 +216,7 @@ async def test_a_row_whose_item_left_is_found_listed_to_its_person_and_deleted(
     assert [(s.shadow, s.label_set_id) for s in sets] == [(SHADOW, set_id)]
     found = await items_gone.check_sets(org, sets)
     assert (found["checked"], found["gone"]) == (1, 1), found
-    assert await store.stored_gone(org) == [(SHADOW, set_id)]
+    assert await store.stored_gone(org, ("", 0), store.STORED_MAX) == [(SHADOW, set_id)]
     assert [r.memory_id for r in await store.rows_carrying(org, SHADOW, [set_id])] == [kept]
 
     monkeypatch.setattr(settings, "auth_required", True)

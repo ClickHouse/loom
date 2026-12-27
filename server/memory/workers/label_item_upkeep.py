@@ -8,16 +8,20 @@ order of the store that keeps them (`store.label_item_upkeep.carried_sets`), a p
 a set an item of which left Loom (its mirror, document or source removed, or an item lost
 to an erasure) is stored as gone, and one stored as gone whose items each have a list again
 as back; a set whose state did not change writes nothing. Once an org's walk reaches its
-last set, the sets stored as gone that are no longer live are stored as back
-(`items_gone.clear_stale`). The pass's place, the org and the last set checked, is its
-resume cursor: a pass cut short, or past its time, leaves the rest to the next pass, which
-goes on from there, and a whole walk of every org starts again at the first.
+last set, the sets stored as gone that are no longer live are stored as back, a page of
+`store.STORED_MAX` at a time from the first (`items_gone.clear_stale`). The pass's place,
+the org and the last set checked, is its resume cursor: a pass cut short, or past its time,
+leaves the rest to the next pass, which goes on from there, and a whole walk of every org
+starts again at the first. A pass whose time runs out among the stale sets leaves its place
+at the org's last set, so the next pass reads them again from the first.
 
 The worker decides no read: the read check refuses a row whose items left whether or not
 a pass has reached its set, and serves it again once the item is shared again. It stores
-ids alone and changes no row. An org whose page cannot be read or checked is left for the
-next pass while the pass goes on with the next org; an org that takes no work
-(`org_registry.takes_work`) is skipped, and while the cell gate is shut nothing is checked.
+ids alone and changes no row. A page that cannot be read or checked is tried once more
+while the pass has room for it, as a transient failure clears; an org whose page fails
+twice is left for the next walk while the pass goes on with the next org, and its stale
+sets wait for the same. An org that takes no work (`org_registry.takes_work`) is skipped,
+and while the cell gate is shut nothing is checked.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
+from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, Final
 
 from server.core import org_registry
@@ -40,7 +46,8 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "label_item_upkeep"
 # A page's reads: its item sets, the items' mirrors, sources and documents, the stored
-# states, then one write; a page is started only with room for them.
+# states, then one write; a page of stale sets reads the stored sets and their label sets,
+# then writes once. A page, or a second try of one, is started only with room for them.
 # not a setting: room for one page's statements, which the pass's time bounds as a whole
 _PAGE_ROOM_SECONDS: Final = 30.0
 # Where a walk starts in an org: before its first set.
@@ -117,34 +124,65 @@ async def _pass() -> dict[str, Any]:
 async def _walk(org: str, after: tuple[str, int], totals: Counter[str]) -> bool:
     """Check the org's sets after `after`, a page at a time, then clear its stale sets.
     False when the pass's time ran out first, its place left as the cursor; True when the
-    org is done, or was left for the next pass after a failed read or check. A stop asked
-    for between pages raises `PassStopped`, its place left as the cursor."""
+    org is done, or was left for the next walk after a read or check that failed twice. A
+    stop asked for between pages raises `PassStopped`, its place left as the cursor."""
     while True:
         _leave(org, after)
-        pass_context.check_stop()
-        if pass_context.time_left() < _PAGE_ROOM_SECONDS:
+        if not _room():
             return False
-        try:
-            page = await store.carried_sets(org, after, store.PAGE)
-            totals.update(await items_gone.check_sets(org, page))
-        except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others'
-            log.warning(
-                "label item upkeep of org %s stopped at a page: %s",
-                log_value(org),
-                error_summary(e),
-            )
-            pass_context.note_failure(e, "label item upkeep")
+        checked = await _twice(org, "stopped at a page", partial(_check_page, org, after))
+        if checked is None:
             totals["stopped"] += 1
             return True
+        page, found = checked
+        totals.update(found)
         if page:
             after = (page[-1].shadow, page[-1].label_set_id)
         if len(page) < store.PAGE:
             break
-    try:
-        totals["back"] += await items_gone.clear_stale(org)
-    except Exception as e:  # noqa: BLE001 — the stale sets wait for the org's next walk
-        log.warning(
-            "label item upkeep of org %s: stale sets left: %s", log_value(org), error_summary(e)
-        )
-        pass_context.note_failure(e, "label item upkeep")
+    # The stale sets, a page at a time from the first stored as gone. The cursor is the
+    # org's last set, so a pass that runs out of time here reads them again.
+    _leave(org, after)
+    stored: tuple[str, int] | None = _START
+    while stored is not None:
+        if not _room():
+            return False
+        cleared = await _twice(org, "stale sets left", partial(items_gone.clear_stale, org, stored))
+        if cleared is None:
+            return True
+        back, stored = cleared
+        totals["back"] += back
     return True
+
+
+async def _check_page(
+    org: str, after: tuple[str, int]
+) -> tuple[list[store.CarriedSet], Counter[str]]:
+    """The org's page of sets after `after`, and what its check counted."""
+    page = await store.carried_sets(org, after, store.PAGE)
+    return page, await items_gone.check_sets(org, page)
+
+
+def _room() -> bool:
+    """Whether the pass has room for one more page. A stop asked for raises `PassStopped`."""
+    pass_context.check_stop()
+    return pass_context.time_left() >= _PAGE_ROOM_SECONDS
+
+
+async def _twice[T](org: str, what: str, step: Callable[[], Awaitable[T]]) -> T | None:
+    """What `step` answers, tried once more when it fails and the pass has room for it, as a
+    transient failure clears; None, logged under `what` and noted as a failed leg of the
+    pass, when neither try answers. A stop asked for before the second raises
+    `PassStopped`."""
+    try:
+        return await step()
+    except Exception as e:  # noqa: BLE001 — tried once more below while the pass has room
+        failed: Exception = e
+    if _room():
+        try:
+            return await step()
+        except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others'
+            failed = e
+    log.warning("label item upkeep of org %s %s: %s", log_value(org), what, error_summary(failed))
+    pass_context.note_failure(failed, "label item upkeep")
+    return None

@@ -2486,11 +2486,12 @@ memories in `open_count`.
 Both are settled by `memory.delete_unreadable`: `label_item_gone` declares
 `settle_role: viewer` and `kept_person_inactive` `admin`. The op deletes one memory by its
 id without reading its content, only for the memory's person or an admin of the namespace
-as the kind says, and answers `deleted: false`, as for a missing memory, to anyone else. Its audit row
-takes the memory's label, so it is served only to the readers the memory is. It is not
-served over MCP and the dashboard deletes nothing: `loom worklist --kind label_item_gone`
-and `--kind kept_person_inactive` print under each entry the `settle:` command that
-deletes it.
+as the kind says, and answers `deleted: false`, as for a missing memory, to anyone else. A
+lock on the memory does not stop it, since nobody can read the memory to unlock it. Its
+audit row takes the memory's label, so it is served only to the readers the memory is. It
+is not served over MCP and the dashboard deletes nothing: `loom worklist --kind
+label_item_gone` and `--kind kept_person_inactive` print under each entry the `settle:`
+command that deletes it.
 
 #### Labelled outputs in the worklist
 
