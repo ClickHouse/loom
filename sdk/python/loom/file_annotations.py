@@ -33,7 +33,7 @@ def names_annotation(query: str, paths: tuple[str, ...]) -> bool:
     if not paths or "@" not in query or len(query) > 256:
         return False
     if not re.search(r"\bfields?\b", query, re.I) or not re.search(
-        r"\b(?:bound|limit)(?: (?:on|for) \w+)? (?:checked|enforced)\b", query, re.I
+        rf"\b{_BOUND}(?: (?:on|for) \w+)? (?:checked|enforced)\b", query
     ):
         return False
     markers = {name + ".java" for name in re.findall(r"@([A-Z]\w*)", query)}
