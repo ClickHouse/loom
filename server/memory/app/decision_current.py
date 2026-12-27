@@ -35,7 +35,6 @@ from server.memory.domain.lineage import (
     citation_prefix,
     own_edges,
 )
-from server.memory.domain.provenance import fenced_class, is_declarable
 from server.memory.store import Identity, KindRecord, decision_sources, get_by_key, records
 
 log = logging.getLogger(__name__)
@@ -313,12 +312,11 @@ async def _move_row(
     """Write the decision's memory row as the record `current` (its fields `payload`)
     states it, with its people tags and its said time, over the row read, unless the row
     states it already: a row a person deleted stays deleted. The row takes the text of
-    `current`, so it stores the copied class the decision is read by, the row's or that
-    record's (`decision.kept_class`), else the class of the row when a write may declare
-    it. It keeps its pin and the names the new text keeps of those the text `before` (the
-    version current before) or the row's own text wrote, as `decision.rewrite_decision`
-    keeps them: a row an earlier settle's failed write left stating a retired version
-    still loses that version's names. Whether it wrote."""
+    `current`, so it stores the stricter of its own class and that record's
+    (`decision.kept_class`). It keeps its pin and the names the new text keeps of those
+    the text `before` (the version current before) or the row's own text wrote, as
+    `decision.rewrite_decision` keeps them: a row an earlier settle's failed write left
+    stating a retired version still loses that version's names. Whether it wrote."""
     from server.memory.app.decision import kept_class, set_decision_row
     from server.memory.app.provenance import carried_pin
     from server.memory.app.write import served_sha256
@@ -328,7 +326,6 @@ async def _move_row(
     if row is None or row.value == memory_value(dict(payload), proposed=PROPOSED_TAG in row.tags):
         return False
     edges = await key_edges(org, (namespace, *EXTRACTOR_WRITER, key), row.memory_id)
-    own = fenced_class(row.source_class)
     await set_decision_row(
         org=org,
         namespace=namespace,
@@ -341,7 +338,7 @@ async def _move_row(
         tags=list(row.tags),
         valid_at=as_aware_utc(current.valid_at),
         files=list(row.files),
-        source_class=kept_class(own if is_declarable(own) else None, row, current),
+        source_class=kept_class(None, row, current),
         source_resource_id=_citation(edges, current.record_id) or row.source_resource_id,
         if_match_sha256=served_sha256(row),
         carried_pin=await carried_pin(row),

@@ -548,7 +548,9 @@ async def test_a_moved_row_keeps_the_names_its_new_text_keeps(
         ("external", "derived", "external"),
         ("derived", "derived", "derived"),
         ("derived", "", "derived"),
-        ("asserted", "derived", None),
+        ("asserted", "derived", "derived"),
+        ("asserted", "asserted", None),
+        ("asserted", "", None),
     ],
     ids=[
         "external version",
@@ -557,7 +559,9 @@ async def test_a_moved_row_keeps_the_names_its_new_text_keeps(
         "external row",
         "an inference",
         "unclassed version",
-        "a row written in loom",
+        "inferred version under a row written in loom",
+        "written in loom",
+        "unclassed version under a row written in loom",
     ],
 )
 async def test_a_moved_row_stores_the_copied_class_of_the_version_it_states(
@@ -565,8 +569,9 @@ async def test_a_moved_row_stores_the_copied_class_of_the_version_it_states(
 ) -> None:
     """Fails when a settle that makes another version current writes the row with the
     row's class alone: the row takes the text of a version a copy wrote, and a read of
-    the row would serve that text as a model's inference. A version that stores no copied
-    class leaves the row the class a write may declare for it."""
+    the row would serve that text as a model's inference, or the text of a version a
+    model inferred as a statement. A row and a version both written in Loom declare no
+    class, and a version that stores none is read by the row alone."""
     from server.memory.domain.decision_statement import memory_value
 
     held = [_held("v1", 1, to=2, source_class=record), _held("v2", 2, "active")]

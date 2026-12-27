@@ -2990,6 +2990,9 @@ async def _reconcile(
         names = names or _kept_names(row, record, inp, cand, state.edges[key])
         await compared(rec)
     if not dry_run:
+        # A row recorded again is the extractor's own on this document, in words the
+        # document states, so it takes the document's class as a first run would and not
+        # the class its row held: `decision.kept_class` is for text kept of another source.
         await _record_decision(inp, key, names, people, source.label)
     return rec
 

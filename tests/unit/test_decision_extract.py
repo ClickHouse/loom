@@ -1552,6 +1552,25 @@ async def test_a_moved_section_or_a_dropped_constraint_revises_the_row(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_row_recorded_again_stores_the_class_of_its_document(monkeypatch) -> None:
+    """Fails when a run that records its own row again, here for a moved section, stores
+    the words its document still states with the class the row held: they are that
+    document's words, and a first run over it would store them with its class."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(
+        _key(c),
+        _same_fields(c),
+        files=[HEADER],
+        source_resource_id="knowledge:ns/doc.md#Old heading",
+        source_class="external",
+    )
+    report = await _run()
+    (inp,) = world.recorded
+    assert (report.records[0].action, inp.source_class) == ("revised", "derived")
+
+
+@pytest.mark.asyncio
 async def test_a_pinned_row_with_the_same_text_is_left_alone_whatever_its_files(
     monkeypatch,
 ) -> None:

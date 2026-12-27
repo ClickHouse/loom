@@ -122,8 +122,8 @@ from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
-    fenced_class,
     is_declarable,
+    strictest_of,
 )
 from server.memory.domain.record_kinds import KINDS, state_writer
 from server.memory.domain.sensitivity import (
@@ -202,15 +202,16 @@ def read_class(record_class: str, row: _Classed | None) -> str:
 def kept_class(
     own: DeclaredSourceClass | None, row: _Classed, record: _Classed
 ) -> DeclaredSourceClass | None:
-    """The class a write that declares `own` stores text of the decision `row` with, when
-    it keeps text of the decision's record `record` (the live one a version is written
-    over, or the one a settle makes current): the copied class the decision is read by
-    (`read_class`), `imported` when `own` is, so text a copy wrote is not stored as
-    written in Loom; and `own` for a decision read as written in Loom."""
-    read_by = read_class(record.source_class, row)
-    if not read_by:
-        return own
-    return "imported" if "imported" in (read_by, own) else "external"
+    """The class a write stores text of the decision `row` with, when it keeps text of
+    the decision's record `record` (the live one a version is written over, or the one a
+    settle makes current): the strictest (`strictest_of`) of the row's class, the class
+    the record stores, when it stores one, and the class the write declares for its own
+    text (`own`, None for a write that adds no source's text). So text a copy wrote is
+    not stored as written in Loom, nor a model's inference as a statement. None when that
+    class is one no write may declare: the write then takes the class of its op."""
+    stated = [c for c in (own, record.source_class) if c]
+    kept = strictest_of(row.source_class, *stated)
+    return kept if is_declarable(kept) else None
 
 
 async def _decision_rows(
@@ -731,8 +732,8 @@ async def write_version(
     version by said time, the one before it closed at `said_at` (moved since its read, it
     refuses), and the key's revision kept, read inside the write's own consistency. Either
     version keeps the category and scenario of `writer`'s record (`version_payload`), so
-    it is stored with the stricter of its source's class and the copied class the decision
-    is read by (`kept_class`), its row and its record alike."""
+    it is stored with the strictest of its source's class, the row's and that record's
+    (`kept_class`), its row and its record alike."""
     from server.memory.app.write import served_sha256
 
     target = svc.parse_record_json(writer.record_json)
@@ -1499,12 +1500,11 @@ async def rewrite_decision(
     quote writes, such as a speaker's, stays; with none sent, the new text would store
     none and the entity extractor would tag it from the statement alone.
 
-    The version keeps text of `writer`'s record, so it stores the copied class the
-    decision is read by (`kept_class`): its row's or that record's, `imported` for a row
-    that stores no class or one Loom does not know. A decision read as written in Loom
-    keeps the class of its row when a write may declare it (`fenced_class`), a model's
-    inference; a record that stores no class is read by the row alone."""
-    own = fenced_class(row.source_class)
+    The version keeps text of `writer`'s record, so it stores the stricter of the row's
+    class and that record's (`kept_class`): the copied class the decision is read by,
+    `imported` for a row that stores no class or one Loom does not know, else `derived`
+    when either is a model's inference. A record that stores no class is read by the row
+    alone."""
     before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
@@ -1518,7 +1518,7 @@ async def rewrite_decision(
         tags=tags,
         valid_at=row.valid_at if valid_at is None else valid_at,
         files=row.files,
-        source_class=kept_class(own if is_declarable(own) else None, row, writer),
+        source_class=kept_class(None, row, writer),
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
         carried_pin=await app_provenance.carried_pin(row),

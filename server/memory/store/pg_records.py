@@ -1024,8 +1024,8 @@ async def writer_records(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.identity_agent, r.user_id, r.session_id, "
-        "r.record_id::text AS rid, r.record_json, r.created_at FROM loom.records r "
-        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        "r.record_id::text AS rid, r.record_json, r.created_at, r.source_class "
+        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         "AND (r.memory_key, r.identity_agent, r.user_id, r.session_id) IN "
         f"(SELECT * FROM unnest($4::text[], $5::text[], $6::text[], $7::text[])){served}",
         *args,

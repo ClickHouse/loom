@@ -177,7 +177,7 @@ _ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_KIND_RECORDS = f"""
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
-  record_json, created_at
+  record_json, created_at, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}
@@ -509,8 +509,7 @@ class KindRecord(NamedTuple):
     # The stored version read: a rewrite of the record names it (`RecordChange`).
     version: int = 0
     # The class the record stores, by which a row a settle writes from it is stored
-    # (`decision.kept_class`); '' for a record that stores none, and from a read that
-    # does not take it (`active_kind_records`).
+    # (`decision.kept_class`); '' for a record that stores none.
     source_class: str = ""
 
 
@@ -855,6 +854,7 @@ async def active_kind_records(
             str(r["rid"]),
             str(r["record_json"]),
             r["created_at"],
+            source_class=str(r["source_class"]),
         )
         for r in rows
     ]
