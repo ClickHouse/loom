@@ -187,6 +187,7 @@ CACHE_NAMES = frozenset(
         "code.workspace",
         "content.directory",
         "content.registry",
+        "core.copy_routers",
         "core.fleet_at",
         "egress.allowlist",
         "egress.fleet",

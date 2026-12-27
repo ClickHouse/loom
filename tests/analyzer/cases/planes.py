@@ -1012,8 +1012,8 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     the delete of the generations below the serving one."""
     import numpy as np
 
+    from server.core.vectors.index import vector_centroids
     from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
-    from server.knowledge.store import vector_centroids
     from server.knowledge.store import vector_copy as C
 
     centres = (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32))
@@ -1042,12 +1042,73 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
 
 
+async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a memory coded copy, `loom.memory_ivf` or `loom.memory_chunk_ivf`
+    (`copy`): a search's candidates of the probed clusters, codes first and at full
+    precision, and a recall check's of every cluster; the count of a scope's or the
+    namespace's rows and of those a search's identity terms keep; the build's back-fill
+    count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
+    recall sample and exact neighbours; the count of the dead rows, their keys and their
+    delete by key; and the sweep's reads and delete of a namespace's rows."""
+    from server.memory.store import vector_copy as C
+
+    facts = c["copy"] == "facts"
+    copy = C.FACTS if facts else C.CHUNKS
+    span = {"model": MODEL, "after": "", "upto": ""}
+    for cids, exact in (([1, 2], False), ([1, 2], True), (None, True)):
+        await C.candidates(
+            copy,
+            ORG,
+            NS,
+            model=MODEL,
+            vector=[0.0] * 8,
+            cids=cids,
+            count=40,
+            multiplier=None if exact else 4.0,
+            seconds=1,
+            scope="private",
+            exact=exact,
+            ch=ch,
+        )
+    if facts:
+        await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
+        key: tuple[Any, ...] = ("private", "a", "-", "-", "k", 3, "value")
+        of: tuple[Any, ...] = ("private", "a", "-", "-", "k")
+    else:
+        await C.chunk_rows(ORG, NS, model=MODEL, ch=ch)
+        await C.chunk_kept(
+            ORG,
+            NS,
+            model=MODEL,
+            terms=["agent = {agent:String}"],
+            params={"agent": "a"},
+            ch=ch,
+        )
+        key = ("s", 1, "a" * 64, 1)
+        of = ("s", 1, "a" * 64)
+    await C.missing(copy, ORG, NS, **span)
+    await C.fill(copy, ORG, NS, **span, rows=10)
+    await C.cluster_sizes(copy, ORG, NS, model=MODEL, ch=ch)
+    await C.rewrite_rows(copy, ORG, NS, model=MODEL, dim=8, ids=(1, 4), rows=10, ch=ch)
+    await C.held_in_range(copy, ORG, NS, model=MODEL, ids=(1, 4), keys=[key], ch=ch)
+    await C.delete_moved(copy, ORG, NS, model=MODEL, moved=[(0, key)], ch=ch)
+    await C.recall_sample(copy, ORG, NS, model=MODEL, dim=8, leg="value", vectors=10, seed=1, ch=ch)
+    await C.exact_neighbours(copy, ORG, NS, model=MODEL, of=of, vector=[0.0] * 8, count=10, ch=ch)
+    await C.counts(copy, ORG, NS, model=MODEL)
+    await C.dead_keys(copy, ORG, NS, model=MODEL, scope="private")
+    dead = [key[1:6]] if facts else [key]
+    await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead)
+    await C.holds(copy, ORG, NS)
+    await C.namespaces(copy)
+    await C.delete_namespace(copy, ORG, NS)
+
+
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Two centroid generation statements of an `ivf` build (`vector_ivf_build`): whether
     the generation it trained is still stored, which an erasure may have deleted, and the
     delete of the generations below one but the serving one (`keep`). Their reads of a
     generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
-    from server.knowledge.store import vector_centroids
+    from server.core.vectors.index import vector_centroids
 
     await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
     await vector_centroids.delete_generations_below(
@@ -5435,8 +5496,14 @@ def cases() -> list[Case]:
         Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
         Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
         Case(
+            "memory_vector_copy",
+            "server.memory.store.vector_copy",
+            _memory_vector_copy,
+            {"copy": ("facts", "chunks")},
+        ),
+        Case(
             "vector_centroids.build_generations",
-            "server.knowledge.store.vector_centroids",
+            "server.core.vectors.index.vector_centroids",
             _ivf_build_generations,
             {},
         ),

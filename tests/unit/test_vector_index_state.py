@@ -64,24 +64,28 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
-        # an erasure's step, a write, a move or a restore that raced an erasure, and the
+        # an erasure's step, a write, a move or a restore that raced an erasure, the
         # switch of a method to a graph and the build's discovery of a namespace past the
-        # graph minimum, which write it before the queued build row
+        # graph minimum, which write it before the queued build row, and the reset of
+        # every `ivf` build
         "request_reset": {
             "server/core/vectors/index/methods.py",
+            "server/core/vectors/index/state.py",
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
             "server/knowledge/app/vector_index_discovery.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
+        "request_reset_every_clustered": {"server/insights/app/provider_rebuild_backend.py"},
         # `loom reconcile` after a restore
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
     # the index build, which alone says what an index is and writes the check of a move
-    # to a scan or to clusters (`build.rewrite`), the switch of a method, which queues its
-    # build before the method row, and the build's discovery, which queues the graph of a
-    # namespace past the graph minimum; core's state module sends the document index's to
+    # to a scan or to clusters (`build.rewrite`), the `ivf` builds of the documents' and
+    # memory's copies, the switch of a method, which queues its build before the method
+    # row, and the build's discovery, which queues the graph of a namespace past the
+    # graph minimum; core's state module sends the document index's to
     # Postgres under its authority
     vi.BUILD: {
         "write_build": {
@@ -90,6 +94,7 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_index_discovery.py",
             "server/knowledge/app/vector_ivf_build.py",
+            "server/memory/app/vector_ivf_build.py",
         }
     },
     # a redaction, a refusal cleanup and the erasure of rows labelled with an erased

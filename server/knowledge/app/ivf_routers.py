@@ -23,18 +23,16 @@ tier (`cid` 0), which every read probes. Nothing here fails a read or a write.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from typing import Any, Final
+from typing import Final
 
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
-from server.core.vectors.index import budget, ivf, methods
+from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 
 log = logging.getLogger(__name__)
 
@@ -156,21 +154,4 @@ async def load_generation(org: str, namespace: str, model: str, value: str) -> i
     detail = named if now == value else {}
     if table is not None:
         detail = {**detail, "band": table["detail"].get("band") or 0}
-    return centroids_of(held, generation, detail)
-
-
-def centroids_of(
-    held: vector_centroids.Generation, generation: int, detail: Mapping[str, Any]
-) -> ivf.Centroids:
-    """A generation as a read routes by it, with what its `generation` row's detail
-    records: the band, the fresh tier's rows, the probes and the codes multiplier."""
-    return ivf.Centroids(
-        generation=generation,
-        matrix=held.matrix,
-        ids=held.ids,
-        sizes={**held.rows, 0: int(detail.get("fresh_rows") or 0)},
-        band=int(detail.get("band") or 0),
-        empty=ivf.empty_ids(held.ids, held.matrix),
-        probes=int(detail.get("probes") or 0),
-        codes_multiplier=int(detail.get("codes_multiplier") or 0),
-    )
+    return vector_centroids.centroids_of(held, generation, detail)

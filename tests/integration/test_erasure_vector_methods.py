@@ -35,7 +35,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import get_client
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf, methods, staging
+from server.core.vectors.index import ivf, methods, staging, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
@@ -43,7 +43,6 @@ from server.erasure.store import census
 from server.erasure.store import steps_memory as memory_steps
 from server.knowledge.app import ivf_routers, search, vector_index_read, vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 from tests.integration import _in_process, _mirrored_copy, _vector_index
 from tests.integration._resources import unique_org
 

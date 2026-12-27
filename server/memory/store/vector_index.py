@@ -55,6 +55,7 @@ from server.core.vectors.index.domain import (
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.domain.vector_copy import COPY_TABLE, copy_rows
 from server.memory.domain.vector_index import (
     COPIED_COLUMNS,
     KEY_LEG_MIGRATION,
@@ -65,7 +66,7 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
-from server.memory.store import index_store
+from server.memory.store import copy_writes, index_store
 
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table
@@ -408,36 +409,49 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
 
 class Targets(NamedTuple):
     """Where a batch's index rows go: the model and width each namespace of an org takes
-    index rows of, by org, and whether a version takes its key row beside its value row
-    (`key_leg`)."""
+    index rows of, by org, whether a version takes its key row beside its value row
+    (`key_leg`), and the (org, namespace) pairs whose memory scopes take `ivf`, whose
+    rows the coded copy `loom.memory_ivf` holds (`copies`)."""
 
     orgs: dict[str, dict[str, tuple[str, int]]]
     key_leg: bool = False
+    copies: frozenset[tuple[str, str]] = frozenset()
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
-    """The index targets of the orgs of a batch of `loom.memory_embeddings` rows, from
-    each org's cached state (`index_state.index_targets`), the orgs read concurrently,
-    and, when one takes rows, the key leg's gate (`key_leg`). An org whose state cannot
-    be read takes none: the build's walk copies its rows. With the index turned off for
-    the deployment no statement is sent. A caller that holds locks to write the batch
+    """The index and copy targets of the orgs of a batch of `loom.memory_embeddings`
+    rows, from each org's cached state (`index_state.index_targets`,
+    `copy_writes.ivf_namespaces`), the orgs read concurrently, and, when one takes rows,
+    the key leg's gate (`key_leg`). An org whose state cannot be read takes none: the
+    build's walk, and the `ivf` build's audit, copy its rows. With the index turned off
+    for the deployment the copies' targets alone are read. A caller that holds locks to
+    write the batch
     reads these once before it takes them, to warm both caches, and again inside them
     right before the index insert, which reads no state of its own."""
-    if switched_off():
-        return Targets({})
     orgs = sorted({str(r["org"]) for r in rows})
-    found = await asyncio.gather(*(index_state.index_targets(MEMORY_INDEX, org) for org in orgs))
-    targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
-    return Targets(targets, await key_leg()) if targets else Targets({})
+    copies = await copy_writes.ivf_namespaces(orgs)
+    targets: dict[str, dict[str, tuple[str, int]]] = {}
+    if not switched_off():
+        found = await asyncio.gather(
+            *(index_state.index_targets(MEMORY_INDEX, org) for org in orgs)
+        )
+        targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
+    if not targets and not copies:
+        return Targets({})
+    return Targets(targets, await key_leg(), copies)
 
 
 async def write_index_rows(
     rows: Sequence[dict[str, Any]], targets: Targets, *, ch: _CHClient | None = None
 ) -> None:
-    """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
-    itself: every row that meets the row predicate, of a namespace `targets` names, with
-    its key row when `targets` takes the key leg (`read_targets`,
-    `vector_index.index_rows`)."""
+    """The copy and index rows of a batch of `loom.memory_embeddings` rows, sent before
+    the batch itself: every row that meets the row predicate, of a namespace `targets`
+    names, with its key row when `targets` takes the key leg (`read_targets`,
+    `vector_index.index_rows`, `vector_copy.copy_rows`). Copy rows go in the fresh tier,
+    which the namespace's `ivf` build moves into its clusters."""
+    if targets.copies:
+        copies = copy_rows(rows, namespaces=targets.copies, key_leg=targets.key_leg)
+        await copy_writes.insert_copy_rows(COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.orgs.items():
         of_rows = (r for r in rows if r["org"] == org)

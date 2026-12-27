@@ -84,6 +84,12 @@ MEMORY_CHUNK_USER_NAMESPACES = (
 MEMORY_CHUNK_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_chunk_vectors_staging {_OF_USER_MEMORIES}"
 )
+# The coded copies of memory's `ivf` scopes hold the same rows as the memory and chunk
+# indexes, so the same namespaces.
+MEMORY_COPY_USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.memory_ivf {_OF_USER_MEMORIES}",
+    f"SELECT DISTINCT namespace FROM loom.memory_chunk_ivf {_OF_USER_MEMORIES}",
+)
 # The classes whose rows carry a user. An index row of a turn names the user its turn
 # named when it was copied: a turn written unowned and saved by the user later names
 # the user in `loom.conversation_embeddings` alone, so the namespaces of the user's turns
@@ -286,6 +292,22 @@ async def holds_session_turns(
         if await client.query_all(sql, params=params, settings=decision_settings()):
             return True
     return False
+
+
+async def memory_copy_namespaces_of_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Every namespace of the org whose memory copies hold a row of the user, or that
+    holds a memory row of the user (`_OF_USER_MEMORIES`): the namespaces whose copies a
+    user erasure deletes, so a decision read."""
+    client = ch or _default_client()
+    found: set[str] = set()
+    for statement in MEMORY_COPY_USER_NAMESPACES:
+        rows = await client.query_all(
+            statement, params={"org": org, "uid": user_id}, settings=decision_settings()
+        )
+        found.update(str(row["namespace"]) for row in rows)
+    return sorted(found)
 
 
 async def namespaces_of_user(

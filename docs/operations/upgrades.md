@@ -389,6 +389,19 @@ built, no search reads one, and `knowledge.vector_search_set` refuses a memory `
 with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
 build of value vectors alone, and a dry run prices the graph by those rows.
 
+Migration 466 adds the coded copies a memory scope set to `ivf` reads, `loom.memory_ivf`
+and `loom.memory_chunk_ivf`, which no build before it knows. Until every live process runs
+it, `knowledge.vector_search_set` refuses a memory `ivf` with `rollout_incomplete`, and a
+save of `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` as `ivf` or `hnsw` is refused
+(`fleet_not_ready`). After it, a namespace admin sets a namespace's memory method to `ivf`;
+the `memory_vector_index` worker fills and clusters the namespace's copies, and searches
+scan the namespace until that build is ready
+([the memory coded copies](../architecture/clickhouse.md#the-memory-coded-copies)).
+
+```bash
+loom knowledge vector-search set ivf --namespace support --class memory --apply
+```
+
 ## Document namespaces kept on their scan
 
 A document namespace with no vector `method` row follows the documents default, `hnsw`.
@@ -3698,7 +3711,11 @@ running. Before rolling back below migration 444, also wait until
 know the staging tables, and its erasure does not reach them (rule 886). Before rolling
 back below migration 458, also wait until `SELECT count() FROM loom.memory_chunk_vectors`
 and `SELECT count() FROM loom.memory_chunk_vectors_staging` answer 0: the build before
-does not know them, and its erasure does not reach them (rule 922). The chosen
+does not know them, and its erasure does not reach them (rule 922). Before rolling back
+below migration 466, set each memory scope that names `ivf` to another method and wait
+until `SELECT count() FROM loom.memory_ivf` and `SELECT count() FROM loom.memory_chunk_ivf`
+answer 0, which the `ivf` build's hourly sweep deletes: the build before does not know
+them, and its erasure does not reach them (rule 932). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget

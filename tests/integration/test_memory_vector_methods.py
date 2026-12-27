@@ -8,7 +8,10 @@ holds more rows than a read asks for, serves the scan's page through its graph, 
 once most of its memories are deleted, a graph page left short falls to the scan. A
 namespace of long memories, whose values are also cut into chunks, serves the scan's
 page through its chunk graph once that is ready too, and a long memory set again with
-other text is ranked by its new chunks, not by the old text's rows the graph keeps.
+other text is ranked by its new chunks, not by the old text's rows the graph keeps. A
+namespace whose scope takes `ivf` serves the scan's page through its coded copy, read as
+one cluster, and a revised memory is never served at its old version: not while the copy
+holds the old version's rows, and not once its build deletes them by key.
 
 A defect these fail on: a search that does not read a ready graph, a page through the
 graph that differs from the scan's, or one cut by the candidate count, a recall check
@@ -18,7 +21,11 @@ search whose answer moves when the graph serves or that names the graph, a short
 of a graph with more candidates served as it is or with a deleted memory, a chunk graph
 that holds another count of rows than the namespace's chunks, that a search does not
 read, whose page differs from the chunk scan's, or that ranks a revised chunk by the text
-it replaced, and a statement ClickHouse refuses.
+it replaced; a copy whose build leaves a head out, a copy read whose page differs from the
+scan's, a revised memory served at the old version a copy row of it proposed, a dead
+row the copy counts wrong or keeps after its delete by key, a candidate read of the copy
+that does not select by the org and namespace of its primary key, and a statement
+ClickHouse refuses.
 
 At 3,000 memories the scope's rows lie in a few dozen granules of
 `loom.memory_embeddings`, and a graph's thousand candidate keys fall in nearly every one
@@ -27,7 +34,7 @@ them here.
 
 The memories are written through the wire under no `method` row; the row is then
 written through the state module and the build's turns run in the test's process, so
-the build copies every head. The server reads the row once its state of the org, kept
+the build copies every head, the `ivf` build into its copy. The server reads the row once its state of the org, kept
 `STATE_CACHE_SECONDS`, expires.
 """
 
@@ -35,7 +42,7 @@ from __future__ import annotations
 
 import json
 import random
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +52,7 @@ import pytest
 from server.core.vectors.index import domain as vi
 from server.memory.app.vector_index_build import MEMORY, MEMORY_CHUNKS
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+from server.memory.store import vector_copy as memory_copy
 from tests.integration import _in_process, _op_timing, _vector_index
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit, unique_org
@@ -69,6 +77,16 @@ _HELD = (
     f"SELECT (SELECT count() FROM loom.memory_embeddings FINAL WHERE {_OF_NS} "
     "AND tombstoned_at IS NULL) AS heads, "
     f"(SELECT uniqExact(memory_key) FROM loom.memory_versions WHERE {_OF_NS}) AS versions"
+)
+# The namespace's rows in its coded copy and the clusters that hold them.
+_COPIED = (
+    "SELECT count() AS n, arraySort(groupUniqArray(cid)) AS cids FROM loom.memory_ivf "
+    f"WHERE {_OF_NS}"
+)
+# One copy row's scope and vector: a candidate read's parameters.
+_COPY_ROW = (
+    "SELECT toString(scope) AS scope, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM loom.memory_ivf WHERE {_OF_NS} LIMIT 1"
 )
 
 
@@ -259,12 +277,17 @@ async def test_a_graph_serves_the_scans_page_live_versions_and_no_past_time_read
     await _revised_serve_their_live_version(ns)
 
 
-async def _revised_serve_their_live_version(ns: _Memories) -> None:
+async def _revised_serve_their_live_version(
+    ns: _Memories, method: str = vi.HNSW, *, kept: Callable[[], Awaitable[None]] | None = None
+) -> None:
     """Every revised memory is found by its new text at the version `memory.get` reads,
     with that text, and a search of its old text, which its old index row still
-    matches, serves it at that version or not at all."""
+    matches, serves it at that version or not at all: each through `method`. `kept`
+    runs after the write: the index's upkeep a case waits for."""
     revised = {_key(i): _text(i, "revised") for i in REVISED}
     await ns.write(revised)
+    if kept is not None:
+        await kept()
     for i in REVISED:
         key, text = _key(i), revised[_key(i)]
         held = await ns.op("memory.get", memory_key=key)
@@ -276,14 +299,100 @@ async def _revised_serve_their_live_version(ns: _Memories) -> None:
 
         await eventually(found, max_wait=30, interval=0.5, description=f"{key} at its version")
         answer = await ns.search(text)
-        assert _methods(answer) == ["hnsw"], answer["coverage"]
+        assert _methods(answer) == [method], answer["coverage"]
         # The excerpt starts with the stored JSON string and can include a key hint.
         assert answer["results"][0]["content_excerpt"].startswith(json.dumps(text))
-        old = await ns.search(_text(i))
-        assert _methods(old) == ["hnsw"], old["coverage"]
-        served = [int(h["version"]) for h in old["results"] if h["memory_key"] == key]
-        assert served in ([], [int(held["version"])]), (key, served)
-        assert all(_text(i) not in h["content_excerpt"] for h in old["results"]), key
+        await _old_text_serves_the_live_version(ns, i, method, int(held["version"]))
+
+
+async def _old_text_serves_the_live_version(
+    ns: _Memories, i: int, method: str, version: int
+) -> None:
+    """A search of memory `i`'s text before its revision, through `method`, serves it at
+    its live `version` or not at all, and never with the old text."""
+    old = await ns.search(_text(i))
+    assert _methods(old) == [method], old["coverage"]
+    served = [int(h["version"]) for h in old["results"] if h["memory_key"] == _key(i)]
+    assert served in ([], [version]), (_key(i), served)
+    assert all(_text(i) not in h["content_excerpt"] for h in old["results"]), _key(i)
+
+
+async def test_an_ivf_scope_serves_the_scans_page_and_no_replaced_version(
+    client: httpx.AsyncClient, me: dict[str, str]
+) -> None:
+    """Sixty memories are below the scan threshold: the `ivf` build copies a value row
+    and a key row of each into the fresh tier and serves the copy as one cluster, whose
+    page is the scan's. A revision leaves the old versions' rows in the copy, dead,
+    until the build deletes them by key; a search of an old text serves its memory at the
+    live version alone, before the delete and after it. The copy's candidate read selects
+    the namespace's rows by the org and namespace of its primary key."""
+    ns = _Memories(client, me)
+    await ns.write({_key(i): _text(i) for i in range(KEYS)})
+    await eventually(ns.held, max_wait=30, interval=0.5, description="every memory held")
+    scanned = {i: await ns.search(_text(i)) for i in QUERIED}
+    for i, answer in scanned.items():
+        assert _methods(answer) in (["exact"], ["codes_first"]), answer["coverage"]
+        assert _page(answer)[0][0] == _key(i) and len(answer["results"]) == 10
+
+    model = scanned[QUERIED[0]]["embedding_model"]
+    params = {"org": ns.org, "ns": ns.ns}
+    async with _in_process.stores() as ch:
+        await _vector_index.set_method(ns.org, ns.ns, vi.IVF, spec=MEMORY_INDEX)
+        await _vector_index.memory_ivf_until_ready(ns.org, ns.ns)
+        copied = await ch.query_one(_COPIED, params)
+    assert (int(copied["n"]), list(copied["cids"])) == (2 * KEYS, [0]), copied
+
+    async def served() -> bool:
+        return _methods(await ns.search(_text(QUERIED[0]))) == [vi.IVF]
+
+    # The server reads the method and build rows once its cached state of the org expires.
+    await eventually(served, max_wait=3 * vi.STATE_CACHE_SECONDS, interval=2.0)
+    for i, exact in scanned.items():
+        through = await ns.search(_text(i))
+        assert _methods(through) == [vi.IVF], through["coverage"]
+        assert _page(through) == _page(exact), i
+        assert _similarities(through) == pytest.approx(_similarities(exact), abs=1e-5)
+
+    async def counted(want: dict[str, int], *, audit: bool) -> dict[str, int] | None:
+        async with _in_process.stores():
+            if audit:
+                await _vector_index.memory_ivf_audited(ns.org, ns.ns)
+            held = await memory_copy.counts(memory_copy.FACTS, ns.org, ns.ns, model=model)
+        return held if held == want else None
+
+    async def kept() -> None:
+        # The audit copies a revised head a write left out; the old versions' value and
+        # key rows stay, dead, below their share of the copy.
+        dead = {"n": 2 * (KEYS + len(REVISED)), "dead": 2 * len(REVISED)}
+        await eventually(
+            lambda: counted(dead, audit=True), max_wait=30, interval=1.0, description="audited"
+        )
+
+    await _revised_serve_their_live_version(ns, vi.IVF, kept=kept)
+
+    async with _in_process.stores():
+        assert await _vector_index.memory_dead_deleted(ns.org, ns.ns) == len(REVISED)
+    # The delete is applied after it answers.
+    await eventually(
+        lambda: counted({"n": 2 * KEYS, "dead": 0}, audit=False),
+        max_wait=30,
+        interval=0.5,
+        description="the dead rows deleted",
+    )
+    for i in REVISED:
+        live = await ns.op("memory.get", memory_key=_key(i))
+        await _old_text_serves_the_live_version(ns, i, vi.IVF, int(live["version"]))
+
+    async with _in_process.stores() as ch:
+        row = await ch.query_one(_COPY_ROW, params)
+        sql = f"EXPLAIN indexes = 1 {memory_copy.FACT_CANDIDATES}"
+        asked = {**params, "model": model, "scope": row["scope"], "q": list(row["v"])}
+        plan = await ch.query_all(sql, {**asked, "cids": [0], "c": 10})
+    lines = [str(next(iter(r.values()))).strip(" │└─") for r in plan]
+    at = lines.index("Keys:", lines.index("PrimaryKey"))
+    condition = next(line for line in lines[at:] if line.startswith("Condition:"))
+    assert lines[at + 1 : at + 3] == ["org", "namespace"], lines
+    assert "(org in [" in condition and "(namespace in [" in condition, condition
 
 
 @pytest.fixture

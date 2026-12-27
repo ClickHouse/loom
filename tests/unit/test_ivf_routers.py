@@ -25,11 +25,10 @@ import pytest
 
 from server.core import ch as ch_mod
 from server.core import ch_stream
-from server.core.vectors.index import budget, ivf, methods
+from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers
-from server.knowledge.store import vector_centroids
 from server.settings import settings
 
 ORG, NS, MODEL = "acme", "docs", "m1"

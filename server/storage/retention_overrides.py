@@ -34,7 +34,8 @@ time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier. The search documents' window reaches their vector copies
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
 warm tier either. It reaches the index build's staging table the same way: the parts a
-build moves into `loom.memory_vectors` keep the TTL they were written under. The
+build moves into `loom.memory_vectors` keep the TTL they were written under, and the
+coded copy of the vectors of `ivf` memory scopes in `loom.memory_ivf`. The
 chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
 way, with no warm tier, and their copies in `loom.chunk_vectors` and its staging table
 (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive their expiry
@@ -142,6 +143,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_memory_embeddings_days,
         lambda s: 0,
     ),
+    # The coded copy of the vectors of the namespace's `ivf` memory scopes, as the index
+    # table's: its source row's `created_at`, the same window and namespace overrides, no
+    # warm tier.
+    RetentionTarget(
+        "loom.memory_ivf",
+        "created_at",
+        lambda s: s.retention_memory_embeddings_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.conversations",
         "ts",
@@ -221,6 +231,7 @@ _NO_WARM_TIER = (
     "loom.memory_versions",
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
+    "loom.memory_ivf",
     "loom.chunk_ivf",
     "loom.chunk_vectors",
     "loom.chunk_vectors_staging",
@@ -234,6 +245,7 @@ _PG_HELD = (
     "loom.memory_embeddings",
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
+    "loom.memory_ivf",
     "loom.documents",
 )
 # The chunks and their vector copies, whose clauses delete a row at the same instant (a

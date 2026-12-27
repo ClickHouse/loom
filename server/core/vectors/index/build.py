@@ -133,8 +133,11 @@ period from the move's start. A failed move's partitions are dropped once its gr
 stopped serving, and its row stays `failed`. A move whose row a graph turn that read the
 state before the set wrote over is queued again from the `method` row, the scan serving
 until its check passes (`lost_move`). An `ivf` row is otherwise not turned off: its
-build owns the `build` row, and begins only from none, `off` or its own. Every other
-plane turns a method row that asks for no graph `off` whatever its `build` row says.
+build owns the `build` row, and begins only from none, `off` or its own on the documents
+plane, from any row but a move's on a plane that checks none (the memory scopes'), whose
+graph the hourly sweep drops once the `ivf` build's row has replaced it (`_clustered`).
+Every other plane turns a method row that asks for no graph `off` whatever its `build`
+row says.
 
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose graph is asked for is
@@ -1977,13 +1980,13 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     what a pass stopped between a swap or a failure and its drop left. With the index
     turned off for the deployment, drop again the partitions of every namespace the
     build turned off: a process that had not read the setting may have written index
-    rows since. On a plane whose pass checks moves, drop the index table's partitions of
-    every namespace whose `build` row is an `ivf` build's own (`_clustered`) and that
-    holds index rows: the release before this one took a queued move to `ivf` for its
-    own build and left the graph's rows behind. One read of the index table finds the
-    namespaces that hold rows, and whether each holds a `method` row
-    (`IndexStore.indexed`). How many namespaces it cleared."""
-    moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
+    rows since. Drop the index table's partitions of every namespace whose `build` row is
+    an `ivf` build's own (`_clustered`) and that holds index rows: on a plane whose pass
+    checks no move (the memory scopes'), the graph a move to `ivf` replaced, whose rows
+    no write sends once the method row names `ivf`; on the documents plane, the graph the
+    release before this one left behind a queued move to `ivf` it took for its own
+    build. One read of the index table finds the namespaces that hold rows, and whether
+    each holds a `method` row (`IndexStore.indexed`). How many namespaces it cleared."""
     swept = 0
     held = {(s.org, s.namespace) for s in states if s.build not in ("", vi.OFF)}
     indexed = await plane.store.indexed()
@@ -2009,7 +2012,7 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)
     for state in states:
-        if moves and (state.org, state.namespace) in indexed and _clustered(state):
+        if (state.org, state.namespace) in indexed and _clustered(state):
             await _drop_partitions(plane, state.org, state.namespace, plane.spec.index_table)
             swept += 1
     return swept

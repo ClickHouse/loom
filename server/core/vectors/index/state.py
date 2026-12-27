@@ -85,6 +85,7 @@ from server.core.vectors.index.domain import (
     GRAPH_BUILDS,
     GRAPH_BYTES,
     HNSW,
+    IVF,
     METHOD,
     MOVE_HOLDING,
     PURGE,
@@ -103,11 +104,14 @@ from server.core.vectors.index.domain import (
     Move,
     build_targets,
     by_upgrade,
+    clustered_reset,
     detail_of,
     discovery_lists,
     graphs_of,
     index_state,
     keeps_old_graph,
+    reset_pending,
+    reset_version,
     row_move,
     slot_value,
     writable_slot,
@@ -798,13 +802,16 @@ class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
     (`slot_value`), the `(namespace, slot)` of each `build` row whose build keeps the
     graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`), of each
-    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), and the move each
+    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), the move each
     `build` row checks while the method it moves from serves (`moves`,
-    `domain.row_move`); the namespaces whose graph is asked for (`graphs`,
+    `domain.row_move`), and of each `ready` `build` row an `ivf` build wrote under its
+    namespace's current reset (`clustered`, `domain.clustered_reset`,
+    `domain.reset_version`); the namespaces whose graph is asked for (`graphs`,
     `domain.graphs_of`), and those past the graph minimum the discovery's row lists with
     their back-fill unsettled (`waiting`) or their graph past the memory budget
     (`over_budget`, `domain.discovery_lists`). None parses the detail of another slot's
-    row."""
+    row, but a `reset` row's that names an erasure's drop to come, read for a namespace
+    with such a row."""
 
     def __init__(
         self,
@@ -813,6 +820,7 @@ class SlotValues(dict[tuple[str, str], str]):
         by_upgrade: Iterable[tuple[str, str]] = (),
         moves: Mapping[tuple[str, str], Move] | None = None,
         *,
+        clustered: Iterable[tuple[str, str]] = (),
         graphs: Iterable[str] = (),
         waiting: Iterable[str] = (),
         over_budget: Iterable[str] = (),
@@ -821,6 +829,7 @@ class SlotValues(dict[tuple[str, str], str]):
         self.serving_graphs = frozenset(serving_graphs)
         self.by_upgrade = frozenset(by_upgrade)
         self.moves: Mapping[tuple[str, str], Move] = moves or {}
+        self.clustered = frozenset(clustered)
         self.graphs = frozenset(graphs)
         self.waiting = frozenset(waiting)
         self.over_budget = frozenset(over_budget)
@@ -843,12 +852,20 @@ class SlotValues(dict[tuple[str, str], str]):
             for key, row in keyed
             if row.get("value") in MOVE_HOLDING and (move := row_move(row)) is not None
         }
+        resets = {key[0]: row for key, row in keyed if key[1] == RESET}
+        clustered = [
+            key
+            for key, row in keyed
+            if (built := clustered_reset(row)) is not None
+            and built == reset_version(resets.get(key[0], {}))
+        ]
         listed = discovery_lists(rows)
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
             (key for key, row in keyed if keeps_old_graph(row, build)),
             (key for key, row in keyed if by_upgrade(row)),
             moves,
+            clustered=clustered,
             graphs=graphs_of(rows, build).asked if graphs is None else graphs,
             waiting=listed.waiting,
             over_budget=listed.over_budget,
@@ -1156,6 +1173,29 @@ async def request_reset_every_index(
 ) -> None:
     """Ask for every index of the deployment to be built again."""
     await write_reset_every_index(spec, detail=json.dumps({"reason": reason}), actor=actor, ch=ch)
+
+
+async def request_reset_every_clustered(
+    spec: IndexSpec, reason: str, *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """Ask for every `ivf` build of the deployment to begin again: one `reset` row for
+    each namespace whose method is `ivf` and whose newest reset is no erasure's with its
+    drop to come, as `request_reset_every_index` writes for `hnsw`. No read routes by the
+    clusters of a class whose copy holds the rows of `ivf` scopes alone until the build
+    is `ready` again (`domain.clustered_reset`)."""
+    rows = await read_slots(spec, [METHOD, RESET], ch=ch)
+    pending = {
+        (r["org"], r["namespace"])
+        for r in rows
+        if r["slot"] == RESET and reset_pending(r["detail"])
+    }
+    by_org: dict[str, list[str]] = {}
+    for r in rows:
+        key = (r["org"], r["namespace"])
+        if r["slot"] == METHOD and r["value"] == IVF and key not in pending:
+            by_org.setdefault(str(key[0]), []).append(str(key[1]))
+    for org, namespaces in sorted(by_org.items()):
+        await request_reset(spec, org, sorted(namespaces), reason, actor=actor, ch=ch)
 
 
 async def _has_method(spec: IndexSpec, org: str, namespace: str) -> bool:
