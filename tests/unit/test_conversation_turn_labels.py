@@ -27,7 +27,9 @@ from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet, Resolved
 from tests.unit import test_per_item_write as written
+from tests.unit._fake_credentials import OPENAI_KEY
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, ddl_less_vector_codec
+from tests.unit.session_reach_fakes import everyone
 from tests.unit.test_conversation_saved_messages import _Store
 from tests.unit.test_per_item_write import BOT, P1, PERSON, World, _ctx, _item
 
@@ -552,8 +554,6 @@ async def test_a_turn_refused_before_its_write_records_no_label_set(
     carries."""
     from fastapi import HTTPException
 
-    from tests.unit.test_conversation_saved_messages import OPENAI_KEY
-
     person_read(1)
     world.admitted = frozenset({P1})
     turns = _Turns(monkeypatch)
@@ -756,12 +756,13 @@ async def test_a_turn_is_addressed_only_where_the_request_reads_it(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
-async def test_a_key_held_by_as_many_copies_as_one_read_takes_reads_as_held(
+async def test_a_key_held_by_more_copies_than_one_read_judges_reads_as_held(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a key held by as many copies as `message_home` reads, none of them one the
+    """Fails when a key held by more copies than `message_home` judges, none of them one the
     request reads, reads as absent: a copy the request reads may lie past the read's bound,
-    and the request would store another over it. It addresses none of them instead."""
+    and the request would store another over it. It addresses none of them instead. A key
+    held by as many as it judges has none past the bound, and reads as absent."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -772,10 +773,10 @@ async def test_a_key_held_by_as_many_copies_as_one_read_takes_reads_as_held(
     )
     key = ("acme", "team", "a", "t", "m1")
     _reads_sets(monkeypatch, 7)
-    fewer = LocalCH(ddl("conversations"), copies.format(n=repo._TURN_COPIES_MAX - 1))
-    assert await repo.message_home(*key, ch=fewer) is None
     bound = LocalCH(ddl("conversations"), copies.format(n=repo._TURN_COPIES_MAX))
-    assert await repo.message_home(*key, ch=bound) == repo.TurnHome(SHADOW, ())
+    assert await repo.message_home(*key, ch=bound) is None
+    more = LocalCH(ddl("conversations"), copies.format(n=repo._TURN_COPIES_MAX + 1))
+    assert await repo.message_home(*key, ch=more) == repo.TurnHome(SHADOW, ())
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
@@ -821,6 +822,69 @@ async def test_a_turns_key_reads_keep_to_the_copies_the_request_reads(
     placeholder = await repo.embedding_state(*turn, **state, label_sets=(7,), ch=ch)
     assert placeholder.key_held == 0
     assert not await repo.vector_held("acme", SHADOW, "t", "m1", label_sets=(7,), **vector)
+
+
+# Under the Postgres authority, the head of `_COPIES`' key: x saved their kept copy.
+_X_SAVED = (
+    "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, user_id,"
+    " is_saved, saved_at, ts, version) VALUES ('acme', 'team~derived', 't', 'a', 'm1', 'x',"
+    " true, '2026-01-01 10:05:00', '2026-01-01 10:00:00', 1)"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_under_postgres_a_shadow_copy_shows_no_save_of_another_readers_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read of a shadow copy's user or saved state takes its key's head whoever
+    saved it: every copy of the key in the derived shadow shares one head, so once x saves
+    their kept copy, r's thread read would show r's copy as x's, an undo's reconcile would
+    pass x's save onto the vector row r's copy takes, and a vector stored for r's copy would
+    be marked saved for x. x's copy, and a request that addresses every copy, show it. A
+    thread read serves each reader the copy it reads, and a reader of neither none."""
+    from server.core import pg
+    from server.knowledge.store import pg_conversation_states
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = LocalCH(ddl("conversations"), ddl("conversation_states"), _COPIES, _X_SAVED)
+
+    async def users(*sets: int) -> list[tuple[str, str]]:
+        _reads_sets(monkeypatch, *sets)
+        rows = await repo.list_thread("acme", "team", "a", "t", reach=everyone("team"), ch=ch)
+        return [(r.content, r.user_id) for r in rows]
+
+    assert await users() == []
+    assert await users(7) == [("labelled", "r")]
+    assert await users(9) == [("kept", "x")]
+    # the copies of one label set an undo of another agent's turn may pass its row to
+    peers = {
+        "org": "acme",
+        "ns": SHADOW,
+        "tid": "t",
+        "agent": "b",
+        "embedded": 100,
+        "preserve_saved": True,
+    }
+    held = {7: ("r", False, None), 9: ("x", True, "2026-01-01 10:05:00.000")}
+    for label_set, state in held.items():
+        params = repo._copies(peers, (label_set,))
+        [peer] = await ch.query_all(repo._peer_turns(True), params=params)
+        assert (peer["user_id"], peer["is_saved"], peer["saved_at"]) == state
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    head = pg_conversation_states.Head(
+        "acme", SHADOW, "t", "a", "m1", "x", True, at, None, "", False, None, None, at, 1
+    )
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        return dict.fromkeys(keys, head)
+
+    monkeypatch.setattr(pg_conversation_states, "read_by_keys", heads)
+    turn = ("acme", SHADOW, "a", "t", "m1")
+    assert await repo.saved_message_owner(*turn, label_sets=(7,), ch=ch) is None
+    assert await repo.saved_message_owner(*turn, label_sets=(9,), ch=ch) == "x"
+    assert await repo.saved_message_owner(*turn, label_sets=(7,), user_id="x", ch=ch) == "x"
+    assert await repo.saved_message_owner(*turn, ch=ch) == "x"
 
 
 # --- another reader's copy under the same msg_id is never the request's ---------------------

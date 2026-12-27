@@ -195,6 +195,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversation_batches:_left_titled_or_pending_sql",
             "server.knowledge.store.conversation_batches:_live",
             "server.knowledge.store.conversation_batches:_page_sql",
+            "server.knowledge.store.conversation_batches:_shared_heads",
             "server.knowledge.store.conversation_batches:_size_sql",
             "server.knowledge.store.conversation_batches:left_titled_threads",
             "server.knowledge.store.conversations:_embedding_versions",
@@ -205,6 +206,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:message_exists",
             "server.knowledge.store.conversations:message_state",
             "server.knowledge.store.conversations:removed_msg_ids",
+            "server.knowledge.store.conversations:saved_message_owner",
             "server.knowledge.store.conversations:tombstone_embedding_if_message_gone",
             "server.knowledge.store.conversations:unsave_message",
             "server.knowledge.store.conversations:untitle_emptied_threads",
@@ -1088,7 +1090,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.near_duplicates:_copied",
-            "server.knowledge.store.session_lexical:session_source",
             "server.knowledge.store.vector_copy:distances",
             "server.memory.app.procedure:_load_key_embeddings",
             "server.memory.store.decision_reviews:corrected_in_review",

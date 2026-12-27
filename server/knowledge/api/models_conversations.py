@@ -112,8 +112,9 @@ class ConversationAppendOutput(PerItemRow, PerItemApplied):
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
     # False when recording is off, a new import is older than its namespace's retention or,
-    # for a turn drawn from per-item reads, than the org's default, or the turn was deleted
-    # before this call or, for an import, while it ran.
+    # for a turn drawn from per-item reads, than the org's default, the turn was deleted
+    # before this call or, for an import, while it ran, or too many copies of turns the
+    # caller cannot read hold its msg_id.
     stored: bool = True
     # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
@@ -172,7 +173,8 @@ class ConversationSaveMessageOutput(PerItemRow, PerItemApplied):
     indexed: bool
     # "duplicate": already saved, nothing changed. "owner_mismatch": the stored
     # turn belongs to another user. "deleted": the stored turn was tombstoned, or removed
-    # while the save ran. "unsupported_role": the stored turn is a system or tool turn,
+    # while the save ran, or too many copies of turns the caller cannot read hold its
+    # message id. "unsupported_role": the stored turn is a system or tool turn,
     # which is not embedded. "embed_failed": the turn is saved but its embed failed; saving
     # it again retries the embed. "high_sensitivity": the turn's text reads as high
     # (a credential, card number, SSN or stated PIN), which is never embedded, so it is

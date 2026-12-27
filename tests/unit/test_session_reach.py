@@ -93,7 +93,9 @@ def test_reach_sql_binds_arrays_and_adds_retention_only_with_a_window() -> None:
     reach = _reach([_row("team", days=10), _row("rec", recording=True)], ["team", "rec"])
     params: dict[str, Any] = {}
     sql = reach_sql(reach, params, time_column="ts")
-    assert params["reach_everyone"] == ["rec"] and params["reach_mine_ns"] == ["team"]
+    # each namespace with its derived shadow, whose turns the label condition admits
+    assert params["reach_everyone"] == ["rec", "rec~derived"]
+    assert params["reach_mine_ns"] == ["team", "team~derived"]
     assert params["reach_writers"] == ["human:" + ANA]
     assert params["reach_floor_ns"] == ["team"] and params["reach_floor_s"] == [NOW - 10 * DAY]
     assert "writer != ''" in sql and "toUnixTimestamp(ts)" in sql

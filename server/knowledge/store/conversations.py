@@ -358,7 +358,7 @@ class TurnHome(NamedTuple):
     label_sets: tuple[int, ...] | None = None
 
 
-# not a setting: the copies of one turn `message_home` reads, the request's own first, then
+# not a setting: the copies of one turn `message_home` judges, the request's own first, then
 # its namespace's; a key held by more, none of them one the request reads, reads as held
 _TURN_COPIES_MAX = 64
 
@@ -383,17 +383,20 @@ async def message_home(
     stored in the namespace under the msg_id since does not take its place. A copy another
     reader holds in the shadow reads as absent, so the request stores its own turn under
     the msg_id and learns nothing of the other. A key held by more copies than one read
-    takes (`_TURN_COPIES_MAX`), none of them admitted, reads as held by copies the request
-    does not read: it addresses none of them and writes no further copy. A re-sent append,
-    an import, a save and an unsave find the turn under either name."""
-    copies = await _turn_copies(
+    judges (`_TURN_COPIES_MAX`), none of them admitted, reads as held by copies the request
+    does not read: it addresses none of them, writes no further copy and answers as for a
+    deleted turn. A re-sent append, an import, a save and an unsave find the turn under
+    either name."""
+    read = await _turn_copies(
         org, namespace, agent, thread_id, msg_id, writer=writer, user_id=user_id, ch=ch
     )
+    copies, more = read[:_TURN_COPIES_MAX], len(read) > _TURN_COPIES_MAX
+    in_namespace = any(c["namespace"] == namespace for c in copies)
     shadow = [c for c in copies if c["namespace"] != namespace]
     held = await label_scope.kept_rows(org, namespace, shadow) if shadow else []
-    if len(shadow) < len(copies) and not any(c["own"] for c in held):
+    if in_namespace and not any(c["own"] for c in held):
         return TurnHome(namespace)
-    if not held and len(copies) < _TURN_COPIES_MAX:
+    if not held and not more:
         return None
     sets = tuple(sorted({int(c["label_set_id"]) for c in held}))
     return TurnHome(naming.shadow_of(namespace), sets)
@@ -413,7 +416,8 @@ async def _turn_copies(
     """The name and label columns of each copy of a turn under the names of its thread's
     namespace (`naming.key_names`), one per label set, which `message_home` judges, and
     whether it is the request's own (`own`): written by `writer`, or stored or saved for
-    `user_id`. At most `_TURN_COPIES_MAX`, the request's own first, then the namespace's."""
+    `user_id`. The request's own first, then the namespace's, at most one past
+    `_TURN_COPIES_MAX`, which says the key holds more copies than one read judges."""
     ch = ch or _default_client()
     with own_write_reads():
         return await ch.query_all(
@@ -438,7 +442,7 @@ async def _turn_copies(
                 "mid": msg_id,
                 "writer": writer,
                 "uid": user_id,
-                "copies": _TURN_COPIES_MAX,
+                "copies": _TURN_COPIES_MAX + 1,
             },
         )
 
@@ -769,15 +773,10 @@ async def saved_message_owner(
     `label_sets` (`TurnHome.label_sets`) only the rows of those label sets: in a derived
     shadow, another reader's copy under the same msg_id is not the request's. Under the
     Postgres authority a turn's saved state is its key's head, which every copy of the key
-    shares."""
+    in a derived shadow shares: with `label_sets` its saver is the owner only when it is
+    `user_id` or owns one of those copies, as `_with_head` reads it with `copies`."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
-    if table == "loom.conversations" and pg.enabled():
-        # The head, exact at its commit: its publication may not have landed yet.
-        head = await _head(org, namespace, (thread_id, agent, msg_id))
-        return head.user_id if head is not None and head.is_saved else None
-    ch = ch or _default_client()
-    final = " FINAL" if table == "loom.conversation_embeddings" else ""
     params = {
         "org": org,
         "ns": namespace,
@@ -786,6 +785,27 @@ async def saved_message_owner(
         "mid": msg_id,
         "uid": user_id,
     }
+    ch = ch or _default_client()
+    if table == "loom.conversations" and pg.enabled():
+        # The head, exact at its commit: its publication may not have landed yet.
+        head = await _head(org, namespace, (thread_id, agent, msg_id))
+        if head is None or not head.is_saved:
+            return None
+        if label_sets is None or head.user_id == user_id:
+            return head.user_id
+        with own_write_reads():
+            owned = await ch.query_one(
+                f"""
+                SELECT 1 AS owned FROM loom.conversations
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+                  AND msg_id = {{mid:String}} AND user_id = {{saver:String}} AND {_COPIES}
+                LIMIT 1
+                """,
+                params=_copies({**params, "saver": head.user_id}, label_sets),
+            )
+        return head.user_id if owned else None
+    final = " FINAL" if table == "loom.conversation_embeddings" else ""
     with own_write_reads():
         row = await ch.query_one(
             f"""
@@ -1489,7 +1509,7 @@ async def list_thread(
         """
     if pg.enabled():
         # Each message shows its saver as its user, as a save's rewrite shows it
-        # ClickHouse-only (`turn_saves`).
+        # ClickHouse-only; in a derived shadow, only a copy its saver owns (`turn_saves`).
         user = turn_saves.user_column("c")
         joined = turn_saves.state_join(_thread_bound(key))
         sql = (
@@ -1850,7 +1870,7 @@ async def live_messages(
     if pg.enabled():
         # Each turn's saved state and user are its key's latest version (`turn_saves`).
         user = f"{turn_saves.user_column()} AS user_id"
-        saved = f"states.{turn_saves.SAVED} AS is_saved"
+        saved = f"{turn_saves.saved_column()} AS is_saved"
         joined = turn_saves.state_join(bound)
     params: dict[str, Any] = {"org": org, "agent": agent, "tid": thread_id}
     sql = f"""
@@ -2015,16 +2035,17 @@ _SHORT_EXCERPT_CHARS = 240  # not a setting: stored rows are matched at this len
 def _peer_turns(copies: bool) -> str:
     """Live copies of the thread's turns that search indexes (user and assistant turns,
     and compaction summaries); `full` is the text append embeds. Under the Postgres
-    authority a copy's saved state and user are its key's latest version
-    (`turn_saves`), which a hand-off writes onto the embedding. With `copies`, only the
-    copies of the label sets `_COPIES` binds: in a derived shadow another reader's copy
-    neither holds nor takes a row that keeps its own label set."""
+    authority a copy's saved state and user are its key's latest version, in a derived
+    shadow only on a copy that version's saver owns (`turn_saves`), which a hand-off writes
+    onto the embedding. With `copies`, only the copies of the label sets `_COPIES` binds: in
+    a derived shadow another reader's copy neither holds nor takes a row that keeps its own
+    label set."""
     state, saved, joined = "user_id, is_saved, saved_at", "is_saved", ""
     if pg.enabled():
-        saved = f"states.{turn_saves.SAVED}"
+        saved = turn_saves.saved_column()
         state = (
             f"{turn_saves.user_column()} AS user_id, {saved} AS is_saved,"
-            f" states.{turn_saves.SAVED_AT} AS saved_at"
+            f" {turn_saves.saved_at_column()} AS saved_at"
         )
         joined = turn_saves.state_join(_THREAD_BOUND)
     return f"""
@@ -2208,14 +2229,15 @@ async def turns_to_embed(
     In a namespace any row counts, a retired one too: a turn a compaction or an undo
     removed keeps its retired rows, and under the Postgres authority its rows carry no
     stamp. In a derived shadow only a live row counts (`FINAL`), so a copy whose sibling
-    under the same msg_id held the key's row and was undone is read; compaction never
-    removes a shadow turn, and under the Postgres authority a shadow turn an undo removed
-    is read once, which its repair leaves as deleted. An embedding row's ts is its turn's
-    or later, so the rows that count are read from the walk's place on: the bound on `ts`
-    lets the namespace reads skip the parts before it. `FINAL` prunes no partition by
-    `ts`, which is not in the sort key, so the shadow read is bounded by the sort key
-    instead, to the shadow names of the namespaces read, and skips the granules that hold
-    no such name."""
+    under the same msg_id held the key's row is read once that sibling is undone, by a walk
+    that has not passed it yet: the walk only moves forward, and passes over the copy
+    while the sibling's row is live. Compaction never removes a shadow turn, and under the
+    Postgres authority a shadow turn an undo removed is read once, which its repair leaves
+    as deleted. An embedding row's ts is its turn's or later, so the rows that count are
+    read from the walk's place on: the bound on `ts` lets the namespace reads skip the
+    parts before it. `FINAL` prunes no partition by `ts`, which is not in the sort key, so
+    the shadow read is bounded by the sort key instead, to the shadow names of the
+    namespaces read, and skips the granules that hold no such name."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "since": since,

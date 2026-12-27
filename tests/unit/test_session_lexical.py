@@ -139,7 +139,7 @@ async def test_mine_reads_only_the_callers_writers() -> None:
     )
     sql, params, _ = ch.calls[0]
     assert "writer IN {reach_writers:Array(String)} AND writer != ''" in sql
-    assert (params["reach_everyone"], params["reach_mine_ns"]) == ([], ["ns"])
+    assert (params["reach_everyone"], params["reach_mine_ns"]) == ([], ["ns", "ns~derived"])
     assert params["reach_writers"] == ["human:me@x"]
 
 
@@ -308,7 +308,7 @@ async def test_the_evidence_reads_inside_the_reach_and_its_retention_window() ->
     await S.evidence_count(f, ch=ch)
     sql, params, _ = ch.calls[0]
     assert "writer IN {reach_writers:Array(String)} AND writer != ''" in sql
-    assert params["reach_mine_ns"] == ["ns"] and params["reach_floor_ns"] == ["ns"]
+    assert params["reach_mine_ns"] == ["ns", "ns~derived"] and params["reach_floor_ns"] == ["ns"]
     # the retention window is on the evidence's own time column
     assert "toUnixTimestamp(observed_at) >= transform(toString(namespace)" in sql
 
@@ -448,17 +448,27 @@ async def test_session_writers_count_the_shadow_turns_the_reader_reads(
 async def test_a_session_of_another_readers_shadow_turns_alone_has_no_conversation_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the presence check judges a shadow row by its name alone: a session whose
+    """Fails when the presence checks judge a shadow row by its name alone: a session whose
     only rows are another reader's turns there would read as recorded for a reader of some
     other label set, so its evidence hits would be left out while the conversation search
-    shows that reader none of its turns, and the session would drop out of their search."""
+    shows that reader none of its turns, and the session would drop out of their search;
+    and a ref read of its kept turns would go to the recording, which numbers none of
+    those turns for that reader, and come back empty."""
     ch = LocalCH(
         ddl("conversations"),
+        ddl("memory_evidence"),
         "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
         " content, writer, label_set_id) VALUES"
         " ('o', 'ns~derived', 'a', 's', 'm1', 'user', 'kept', 'human:x', 9)",
+        "INSERT INTO loom.memory_evidence (org, namespace, agent, session_id, source_type,"
+        " role, content) VALUES ('o', 'ns', 'a', 's', 'message', 'user', 'kept')",
     )
     _reads_sets(monkeypatch, 7)
     assert await S.sessions_with_conversations("o", [("ns", "s")], ch=ch) == set()
+    assert await S.session_source("o", ["ns"], "s", ch=ch) == {("ns", "evidence")}
     _reads_sets(monkeypatch, 9)
     assert await S.sessions_with_conversations("o", [("ns", "s")], ch=ch) == {("ns", "s")}
+    assert await S.session_source("o", ["ns"], "s", ch=ch) == {
+        ("ns", "conversation"),
+        ("ns", "evidence"),
+    }

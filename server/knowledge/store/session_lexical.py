@@ -690,15 +690,20 @@ async def session_source(
     `conversation` when it has recorded rows, live or deleted (the rule search serves a
     session by), and `evidence` when it has kept user or assistant turns. A presence
     check that serves no row, so it names the namespaces alone (`key_sql`); the window
-    read applies the whole label condition."""
+    read applies the whole label condition. A row of a namespace's derived shadow counts
+    only where that condition admits it, as `sessions_with_conversations` counts it: a
+    session whose recorded rows are all another reader's turns there is served from its
+    kept turns."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sid": session_id}
-    key = label_scope.key_sql(await label_scope.scope(org, namespaces), params)
+    label = await label_scope.scope(org, namespaces)
+    key = label_scope.key_sql(label, params)
+    held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT namespace, 'conversation' AS source
         FROM loom.conversations
-        WHERE org = {{org:String}} AND {key}
+        WHERE org = {{org:String}} AND {key} AND {held}
           AND thread_id = {{sid:String}}
         UNION ALL
         SELECT DISTINCT namespace, 'evidence' AS source

@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from server.core import naming
+
 _DAY_S = 86_400  # not a setting: the seconds in a day
 
 # Whether a caller may delete a session: "allowed", "part" (they wrote some of it, not all)
@@ -122,13 +124,16 @@ def reach_sql(
     reach: Reach, params: dict[str, Any], *, time_column: str = "", mine: bool = False
 ) -> str:
     """The reach predicate of a statement over `reach`'s namespaces, its values bound into
-    `params`. With `time_column`, a turn before its namespace's retention window is left
-    out too (the term is dropped when no namespace has a window). `mine` keeps only the
-    caller's own turns in every namespace. The arrays are bound, so the statement text is
-    the same for any number of namespaces."""
+    `params`. Each namespace's derived shadow is reached with it: it holds the namespace's
+    turns drawn from per-item reads, which the label condition every such statement takes
+    beside the reach admits to their readers alone. With `time_column`, a turn before its
+    namespace's retention window is left out too (the term is dropped when no namespace
+    has a window); a shadow turn takes no window here, and the sweep holds it to its org's
+    default. `mine` keeps only the caller's own turns in every namespace. The arrays are
+    bound, so the statement text is the same for any number of namespaces."""
     everyone, mine_only = reach.split(mine=mine)
-    params["reach_everyone"] = everyone
-    params["reach_mine_ns"] = mine_only
+    params["reach_everyone"] = _with_shadows(everyone)
+    params["reach_mine_ns"] = _with_shadows(mine_only)
     params["reach_writers"] = list(reach.mine)
     floors = _floors(reach)
     if not time_column or not floors:
@@ -161,6 +166,11 @@ def pg_reach_sql(
     # The window's start of the row's namespace, the epoch for a namespace with none.
     floor = f"(${n + 2}::bigint[])[array_position(${n + 1}::text[], {namespace})]"
     return f"{in_reach} AND {time_column} >= to_timestamp(COALESCE({floor}, 0))"
+
+
+def _with_shadows(namespaces: Iterable[str]) -> list[str]:
+    """Each of `namespaces`, then its derived shadow (`naming.key_names`)."""
+    return [name for ns in namespaces for name in naming.key_names(ns)]
 
 
 def delete_verdict(

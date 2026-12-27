@@ -3014,8 +3014,8 @@ reader holds reads as absent, so the request stores its own turn under the msg_i
 answer tells it nothing of the other. An admitted copy there that the request wrote, or
 that is stored or saved for its user, comes before a copy of the namespace, so a turn
 another writer stores in the namespace under the msg_id later does not take its place. A
-key held by more copies than one read takes, none of them admitted, reads as held: the
-request addresses none of them and writes no further copy. The msg_id is looked up before
+key held by more copies than one read judges, none of them admitted, reads as held: the
+request addresses none of them, writes no further copy and answers `deleted`. The msg_id is looked up before
 the turn's label, so a re-sent turn writes nothing, records no label set and meets none of
 a label's refusals. A save takes the label of every turn it stores: a turn found before the
 thread's lock and gone under it is labelled then, and a turn found and then read as gone
@@ -3028,21 +3028,29 @@ msg_id do in a namespace: while the first copy's row is live, the copy stored se
 no vector (`StoredEmbedding.key_held`), sends its text to no embedder and answers as one
 stored with its own, so its reader finds it by the thread's reads and the lexical search,
 never by the vector search. A row the first copy's undo or erasure retired, or a failed
-embed's placeholder, holds the key for nobody: the repair walk, a re-sent import or a save
-embeds the second copy, and its row is stamped at or past every version under the key
-(`StoredEmbedding.key_version_ts`), so it replaces the retired one. Under the Postgres
-authority a turn's head is keyed without its label set, so the copies of a key in the
-shadow share one. An undo leaves out a key that a live copy outside its batch holds, since
-the head's tombstone would remove that copy too: the caller's copy stays live until its
-session is deleted. The state a request reads of its copy shows no save of another
-reader's, but a save of a copy under a key whose head another reader saved is refused
-`owner_mismatch`, which tells its reader that a saved turn is stored under the key, and a
-copy stored under a key whose head an earlier undo tombstoned reads as removed from its
-write on. The reads of a thread take the label condition on each row, so a shared
-conversation serves a kept turn to its person alone and a labelled one to the readers every
-item admits. A session's numbering numbers the turns of both names together under the
-thread's namespace, and a shadow turn the condition hides is not numbered, so the thread
-counts nothing of it for any other reader: a turn's ref is the reader's, and two readers of
+embed's placeholder, holds the key for nobody: a re-sent import or a save embeds the second
+copy, and so does the repair walk while that copy is ahead of the walk's cursor and inside
+its window (`conversation_embed_repair_window_seconds`). The walk only moves forward and
+passes over the copy while the first one's row is live, so an undo or erasure that lands
+after the walk passed it leaves the copy to a re-sent import or a save. The row it writes is
+stamped at or past every version under the key (`StoredEmbedding.key_version_ts`), so it
+replaces the retired one. Under the Postgres authority a turn's head is keyed without its
+label set, so the copies of a key in the shadow share one. An undo leaves out a key that a
+live copy outside its batch holds, since the head's tombstone would remove that copy too:
+the caller's copy stays live until its session is deleted. A copy there reads the head's
+saver and saved state only when that saver owns it (`turn_saves`): the state a request
+reads of its copy, a thread's reads, an undo's reconcile and the saved owner a stored
+vector takes show no save of another reader's, and a save of a copy stored for no user
+(`-`) shows only in the saver's own reads of that copy's saved state. A save of a copy
+under a key whose head another reader saved is refused `owner_mismatch`, which tells its
+reader that a saved turn is stored under the key, and a copy stored under a key whose head
+an earlier undo tombstoned reads as removed from its write on. A session's reach covers its
+namespace's shadow (`session_reach.reach_sql`), and the reads of a thread and the
+conversation search take the label condition on each row, so a shared conversation serves a
+kept turn to its person alone and a labelled one to the readers every item admits. A
+session's numbering numbers the turns of both names together under the thread's namespace,
+and a shadow turn the condition hides is not numbered, so the thread counts nothing of it
+for any other reader: a turn's ref is the reader's, and two readers of
 a thread with a kept turn number the turns after it apart. A search hit and a ref read name
 the thread's namespace, never the shadow. No derivation reads a shadow turn
 (`labels.derivable`), so no title, summary or extraction holds its text, and compaction

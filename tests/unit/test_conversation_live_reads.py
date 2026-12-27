@@ -269,7 +269,7 @@ DIGESTS = {
     "conversation_turn_numbers": "725182be4be5fd92",
     "conversation_window": "df736562ab3df860",
     "count_thread_msgs": "3070c2c43af3aeaa",
-    "embedding_state": "52b7b0923efa9a9f",
+    "embedding_state": "4df32587638098a4",
     "export_conversations": "0eddae3339b3a76e",
     "export_conversations.user": "d815c39efe319c8b",
     "instance_export._left_behind": "a6bb97e78233e42a",
@@ -505,7 +505,15 @@ def _reads_a_column(select: str, alias: str | None) -> bool:
     )
 
 
-_STATE_BUILDERS = ("saved_sql", "user_is_sql", "saved_by_sql", "state_join", "user_column")
+_STATE_BUILDERS = (
+    "saved_sql",
+    "user_is_sql",
+    "saved_by_sql",
+    "state_join",
+    "user_column",
+    "saved_column",
+    "saved_at_column",
+)
 # Builders whose Postgres statements keep the rows' own columns by design, with why.
 OWN_COLUMNS = {
     # The rows' owners decide a save before its claim; the head replaces their saved

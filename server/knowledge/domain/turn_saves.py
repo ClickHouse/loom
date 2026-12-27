@@ -6,7 +6,9 @@ the saver. Under the Postgres authority the rows keep what their writer wrote, a
 saved state is a Postgres head published to `loom.conversation_states`. A turn is saved
 when its key's latest version there is saved, and its user is that version's `user_id`
 when it names one, else the row's own (docs/architecture/storage-layout.md, "Conversation
-state").
+state"). The head is keyed without a label set, so the copies of a key in a derived shadow
+share one: a row there reads the head's saved state and saver only when that saver owns it
+(`_own_head`).
 
 Each builder takes the mode as `heads` (`pg.enabled()`, which the caller reads) and,
 without it, returns the ClickHouse-only text. `bound` is the projection's WHERE: it binds
@@ -17,6 +19,7 @@ namespace-wide read, to a user's claims or a namespace's saves (`claimed_bound`,
 
 from __future__ import annotations
 
+from server.core import naming
 from server.knowledge.domain.turn_liveness import KEY_LIST, STATES
 
 
@@ -87,8 +90,32 @@ def state_join(bound: str) -> str:
     )
 
 
+def _own_head(alias: str) -> str:
+    """Whether a row read through `state_join` takes its key's latest version (of the table
+    `alias`): every row of a namespace, and in a derived shadow, where each copy of a key
+    shares the head, only a copy whose own user is the head's saver. A save of one reader's
+    copy then shows on no other reader's, as `conversations._with_head` reads it with
+    `copies`; a save of a copy stored for no user ('-') shows on none."""
+    p = f"{alias}." if alias else ""
+    return f"(NOT {naming.shadow_name_sql(f'{p}namespace')} OR states.{SAVER} = {p}user_id)"
+
+
 def user_column(alias: str = "") -> str:
     """The message's user of a row read through `state_join`: the saver its key's latest
-    version names, else the row's own `user_id` (of the table `alias`)."""
+    version names when the row takes that version (`_own_head`), else the row's own
+    `user_id` (of the table `alias`)."""
     p = f"{alias}." if alias else ""
-    return f"if(states.{SAVER} NOT IN ('-', ''), states.{SAVER}, {p}user_id)"
+    own = _own_head(alias)
+    return f"if(states.{SAVER} NOT IN ('-', '') AND {own}, states.{SAVER}, {p}user_id)"
+
+
+def saved_column(alias: str = "") -> str:
+    """The message's saved flag of a row read through `state_join`: its key's latest
+    version's when the row takes that version (`_own_head`), else false."""
+    return f"(states.{SAVED} AND {_own_head(alias)})"
+
+
+def saved_at_column(alias: str = "") -> str:
+    """The message's `saved_at` of a row read through `state_join`: its key's latest
+    version's when the row takes that version (`_own_head`), else NULL."""
+    return f"if({_own_head(alias)}, states.{SAVED_AT}, NULL)"

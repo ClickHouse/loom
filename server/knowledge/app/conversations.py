@@ -926,7 +926,7 @@ async def _vector_held(conversation_repo: Any, msg_row: MessageInsert) -> bool:
     sets = _copy_sets(msg_row)
     if sets is None:
         return False
-    with traced("ch.query.conversation_embedding_state"):
+    with traced("ch.query.conversation_vector_held"):
         return bool(
             await conversation_repo.vector_held(
                 msg_row.org,

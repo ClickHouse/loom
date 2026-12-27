@@ -530,7 +530,9 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
     ch = Recorder()
     await repo.list_thread("o", "ns", None, "t", reach=everyone("ns"), ch=ch)
     [sql] = ch.sql
-    user = "if(states.state_user NOT IN ('-', ''), states.state_user, c.user_id)"
+    # in a derived shadow, only on a copy the saver owns: its copies share the key's head
+    own = "(NOT match(c.namespace, '^.+~derived$') OR states.state_user = c.user_id)"
+    user = f"if(states.state_user NOT IN ('-', '') AND {own}, states.state_user, c.user_id)"
     assert f"SELECT c.* REPLACE ({user} AS user_id) FROM (" in sql
     assert "FROM loom.conversation_states WHERE org = {org:String}" in sql
 
