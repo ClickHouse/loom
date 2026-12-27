@@ -503,14 +503,24 @@ is stored: the snippet and tags leave only in the response, never on the ledger.
 
 A memory citation that matched a decision carries `decision`; every other citation
 carries null. A decision is a read that names its `origin`: a `memory.get` row, a
-`memory.search` hit or a memory hit of `search.query`. A `memory.history` row names
-none, so a citation only such rows hold carries no `decision`. The fields are read off
-every read the answer made that holds the cited version
+`memory.search` hit, a memory hit of `search.query`, or the seed's decision record of a
+`memory.chain` that read the cited version. A `memory.history` row names no origin, so
+it is read as the version of its decision whose `memory_versions` list it
+(`decision_versions`). Its quote is the source of that version's `lineage`, of a known
+origin, that stated it (stance `states`, `changes`, or none from an earlier build) said
+last, else the one that said it again said last: a restatement can come after a later
+version was said. Its origin is that source's, `recorded` when it lists none. It names
+no people: a version serves none, and the row's value is the decision's statement. A
+history row of a key that lists no decision versions carries no `decision`. The fields
+are read off every read the answer made that holds the cited version
 (`server/assistant/domain/decision_citations.py`), each empty where none carried it:
 
-- `origin`: meeting, chat, document or recorded.
-- `source_title`: the title of the source the quote is from, from the first
-  `search.query` hit that names one.
+- `origin`: meeting, chat, email, issue, document or recorded.
+- `source_title`: the title of the source the quote is from. A `search.query` hit's
+  quote and a `memory.history` version's name it and a `memory.get` quote does not, so
+  another read's title counts only when its quote is from the same source, by speaker
+  and said time. A quote that names neither says nothing of its source, so only its own
+  title counts.
 - `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
   for a meeting recorded in several files. A `search.query` hit serves no file count, so
   a quote only such a hit gives reads 0 for the first file. With no quote time,
@@ -519,17 +529,21 @@ every read the answer made that holds the cited version
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
   (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
-  `memory.get` row names them. Every read holds the cited version, so each field comes
-  from its own read of those naming the person: the name from the first, the basis from
-  the first that has one, which a `memory.get` projected to some `fields` leaves out, and
-  resolved when any has the reader's address of the person.
+  `memory.get` row and a `memory.chain` seed's decision record name them; a
+  `memory.history` version names none. Every read holds the cited version, so each field
+  comes from its own read of those naming the person: the name from the first, the basis
+  from the first that has one, which a `memory.get` projected to some `fields` leaves out,
+  and resolved when any has the reader's address of the person.
 - `version`: the memory version, as a decimal string.
+- `state`: `current` or `superseded`, as a `memory.history` read flags the version; ''
+  when no read the citation matched says.
 - `line`: the one line every client shows.
 
 The reads serve the quote unevenly. A `memory.get` row serves it whole, with how
 precisely its time is known (`time_precision`). A `search.query` hit serves where it was
 said (speaker, said time, offset, link and its source's title) without the quoted words
-or `time_precision`. A `memory.search` hit serves no quote. So the quote's fields come
+or `time_precision`, and a `memory.history` version's lineage source serves the same
+without the link's kind. A `memory.search` hit serves no quote. So the quote's fields come
 from the read whose quote is fullest, the first of equals: a `memory.get` row wins over
 the planned search that found the decision before it.
 
@@ -563,9 +577,46 @@ O'Brien, and the line cuts each to 80 characters.
 
 The instructions tell the model which read carries what of a decision's quote, to cite
 the version whose quote it states, to name a decision maker or owner only as a
-`memory.get` row gives them, marked unconfirmed when the basis is `field` or `asserted`,
-and never to infer either. The server builds the line once, so a client shows it and
-never composes one.
+`memory.get` row or a `memory.chain` seed's decision record gives them, marked
+unconfirmed when the basis is `field` or `asserted`, and never to infer either. The
+server builds the line once, so a client shows it and never composes one.
+
+#### Decision answers and change histories
+
+The assistant reads `memory.chain` as a tool (`loom_memory_chain`, labelled "Following
+links"). From a decision, the chain serves the decisions it restates, revises or
+supersedes and those that restate, revise or supersede it, each node naming its
+`memory_key` and, for a decision of another namespace of the answer's set, its
+`namespace`. A link the reader cannot read both ends of is never served nor counted, so
+the answer cannot name a decision it cannot read. Over a set, `memory.get`,
+`memory.history` and `memory.chain` each take the `namespace` of a member, as a document
+read does.
+
+The instructions say: for who owns or decided something, follow the chain in both
+directions from the decision found, read each linked decision with `memory.get` in the
+namespace its node names, compare their `said_at` and answer from the latest; for how
+something changed, read `memory.history` of the decision and of the linked decisions
+and cite every version listed, oldest first, saying which are superseded; mention only
+decisions read.
+
+An answer that cites two or more versions of one decision carries `decision_history`
+on `assistant.ask`, the whole chat response and the `loom.citations` event: one entry
+per decision, each with its `versions` in the order they were said. Two verified
+citations name one decision when they cite one memory key, which a decision revised in
+another scope keeps, or keys a decision link this answer's own `memory.chain` reads
+served joins (`server/assistant/domain/decision_history.py`). A version names its
+citation's 1-based number (`citation`), `memory_key`, `namespace`, `version`,
+`said_at`, `state` and the line every client shows:
+
+```text
+Version 1, superseded: Decision, chat: "Release room", said by "Sam" on 6 Mar 2026
+```
+
+A version cited twice keeps its first citation; versions with equal said times go by
+version, and one whose said time is unknown goes last. An answer carries at most 20
+histories of at most 50 versions each, the first said kept. The histories are built
+from the citations the answer sends, after the outbound screen, so every number names a
+citation the client holds and each line is its citation's line as screened.
 
 Over MCP, the fields a citation copies of the item it matched (`title`, `snippet`,
 `topic`, `tags`, `origin` and `quote`) and its decision's `source_title`, `speaker`,
@@ -576,9 +627,9 @@ speaker are its source document's words. That covers a document's title taken fr
 live row when the read carried none, a decision's statement, which is the `snippet` when
 a memory read's row is the item, and the read text a provider citation span cites, which
 is the `quote` of the citation it verified. A decision's `line` is fenced whole, the
-origin and date Loom writes into it included. A help or sql citation copies no item's
-text and is not fenced over MCP, nor is a live one but for its quote, words of the rows
-it names. A live citation's `operation_title` is the title an admin wrote in
+origin and date Loom writes into it included, as is the same line in a change history's
+version. A help or sql citation copies no item's text and is not fenced over MCP, nor is
+a live one but for its quote, words of the rows it names. A live citation's `operation_title` is the title an admin wrote in
 the live source's approved spec, text written in Loom rather than copied from outside it;
 the assistant lists the same titles in its system block in a `data` fence
 (`context.LIVE_HEADING`), since that block is otherwise its instructions, and a title there
@@ -1608,7 +1659,7 @@ a chart, and adds `help.search` (3 hits) for a question that names Loom or a `LO
 setting. A greeting, a thanks or a question with no word to search for (`?`), which
 `search.query` refuses, plans nothing. The answer is offered the same tools whatever it
 asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`, the analysis
-catalog and SQL tool, Loom's documentation, `memory.get` and `memory.history`, the
+catalog and SQL tool, Loom's documentation, `memory.get`, `memory.history` and `memory.chain`, the
 namespace's inventory and worklist, which the instructions name, and the code tools. When
 the active sources of the answer's namespace declare facet fields, it is also offered
 `knowledge.query` as `loom_knowledge_query`, which counts documents by facet value with a
