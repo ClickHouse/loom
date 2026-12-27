@@ -8,12 +8,12 @@ search its graph cannot serve reading every row of the copy; a graph that served
 its first clusters build was queued, or before any was, turned to the scan once ready
 again after a reset, which turns every search of the namespace into a scan of its whole
 copy; a waiting graph's phase not its clusters build's; the gate applied below the
-threshold, or to a class whose copy is never clustered; a copy below the threshold said
-to want clusters; a `clusters` row's mark not read from either store's row; a fallback
-read for another class than documents, or a namespace's own choice not winning over the
-deployment's; a graph the documents default asks for served past the threshold with no
-verified generation, or not read as a graph whose clusters build and fallback apply, and
-one of the default with no graph asked for read as one, or given a generation.
+threshold, or to a class whose copy holds its ivf scopes' rows alone; a copy below the
+threshold said to want clusters; a `clusters` row's mark not read from either store's row;
+a fallback read for another class than documents, or a namespace's own choice not winning
+over the deployment's; a graph the documents default asks for served past the threshold
+with no verified generation, or not read as a graph whose clusters build and fallback
+apply, and one of the default with no graph asked for read as one, or given a generation.
 """
 
 from __future__ import annotations
@@ -220,7 +220,7 @@ def test_a_graph_not_ready_keeps_its_own_reason() -> None:
     assert (got.phase, got.reason) == ("building", "building")
 
 
-def test_the_gate_reads_no_copy_for_a_class_whose_copy_is_never_clustered() -> None:
+def test_the_gate_reads_no_copy_for_a_class_whose_copy_holds_its_ivf_scopes_rows_alone() -> None:
     values = state.SlotValues(
         {(NS, "method"): vi.HNSW, (NS, "build"): vi.READY},
         vectors={(NS, methods.slot("copy", "memory")): state.SlotVectors("m", THRESHOLD * 10)},

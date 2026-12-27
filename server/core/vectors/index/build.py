@@ -167,7 +167,7 @@ from server.core.table_settings import table_setting
 from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VectorClass, graph_class
+from server.core.vectors.index.classes import WHOLE_COPY_CLASSES, VectorClass, graph_class
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.settings import settings
 
@@ -701,11 +701,11 @@ async def pass_flights(
 async def clusters_rows(spec: IndexSpec, states: Sequence[IndexState]) -> list[dict[str, Any]]:
     """The deployment's `clusters` rows of the spec's index, which keep the progress of
     the clusters builds of its namespaces whose graph is asked for
-    (`IndexState.asks_graph`) in a class whose coded copy is clustered
-    (`methods.SERVED`), since the graph build holds the `build` row. Nothing is read, and
+    (`IndexState.asks_graph`) in a class whose coded copy is clustered whole for its graph
+    (`WHOLE_COPY_CLASSES`), since the graph build holds the `build` row. Nothing is read, and
     none returned, for a spec whose `states` hold no such namespace."""
     cls = graph_class(spec.index_table)
-    if "ivf" not in methods.SERVED[cls] or not any(s.asks_graph() for s in states):
+    if cls not in WHOLE_COPY_CLASSES or not any(s.asks_graph() for s in states):
         return []
     return await index_state.read_slots(spec, [methods.slot("clusters", cls)])
 
