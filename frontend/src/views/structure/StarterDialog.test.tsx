@@ -1,7 +1,8 @@
 /**
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
- * stays available, the ticks sent as `only` with Add as, a pick and a re-plan on Add as
+ * stays available, "1 refused: show it" applying its chip and focusing the refused row, the
+ * ticks sent as `only` with Add as, a pick and a re-plan on Add as
  * that leave the focus on their radio and a Retry that moves it to the summary, no Add
  * while the plan of a new Add as has not answered, only the latest plan's answer shown,
  * the first-types line and the types warning following the ticks, a term the apply
@@ -15,7 +16,7 @@
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyOntology,
   listStarters,
@@ -25,6 +26,7 @@ import {
   type PlanRow,
   planOntology,
 } from "../../api/structure";
+import { keepFocusThroughLoading } from "../../lib/clickUiFixes";
 import { ApiError } from "../../lib/errors";
 import { wait } from "../../lib/wait";
 import { axeViolations } from "../../test/axe";
@@ -112,16 +114,18 @@ const entry = (name: string, source = ""): OntologyEntry =>
 function show(applyReason: string | null = null, entries: OntologyEntry[] = []) {
   const onApplied = vi.fn();
   const onClose = vi.fn();
-  const view = render(
+  render(
     <StarterDialog scope={scope} entries={entries} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />,
   );
-  return { onApplied, onClose, view };
+  return { onApplied, onClose };
 }
 
 async function pick(label: RegExp) {
   await userEvent.click(await screen.findByRole("radio", { name: label }));
   await screen.findByRole("table");
 }
+
+beforeEach(() => keepFocusThroughLoading());
 
 afterEach(() => {
   cleanup();
@@ -136,7 +140,7 @@ describe("StarterDialog", () => {
         first_types: "billing has no entity types yet: after this, extraction types entities and steers verbs.",
       }),
     );
-    const { view } = show();
+    show();
     const option = await screen.findByRole("radio", {
       name: "Engineering: services, libraries, APIs, datastores, teams, incidents and decisions, with ownership and dependencies (4 terms)",
     });
@@ -147,7 +151,7 @@ describe("StarterDialog", () => {
     expect(planOntology).toHaveBeenCalledWith(scope, { starter: "engineering@1", status: "accepted" });
     expect(screen.getByText(/^billing has no entity types yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add 1 term" })).toBeInTheDocument();
-    expect(await axeViolations(view.container)).toEqual([]);
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
   });
 
   // Fails when a refused term is ticked, so the primary is held back, or is sent in `only`.
@@ -182,6 +186,21 @@ describe("StarterDialog", () => {
     expect(onApplied).toHaveBeenCalledWith(
       "Added 2 terms from engineering@1. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
     );
+  });
+
+  // Fails when "1 refused: show it" leaves the table unfiltered or the focus on the button,
+  // where a keyboard or screen reader user hears nothing change.
+  it("applies the Refused chip and focuses the first refused row from the footer", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add"), REFUSED]));
+    show();
+    await pick(/^Engineering/);
+    await userEvent.click(screen.getByRole("button", { name: "1 refused: show it" }));
+    expect(screen.getByRole("button", { name: /^Refused,/ })).toHaveAttribute("aria-pressed", "true");
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/incident"]);
+    await waitFor(() => expect(rows[0]).toHaveFocus());
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
   });
 
   it("plans again when Add as changes and says so after a pending apply", async () => {
@@ -315,6 +334,35 @@ describe("StarterDialog", () => {
     expect(expected).toEqual(customer.expect);
   });
 
+  it.each(["Customer", "Cancel"])("keeps focus on %s when the previous Add fails late", async (target) => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING, CUSTOMER]);
+    vi.mocked(planOntology).mockResolvedValueOnce(plan([row("service", "add")]));
+    if (target === "Customer") {
+      vi.mocked(planOntology).mockResolvedValueOnce(plan([row("account", "add")], { version: "customer@1" }));
+    }
+    let fail: (reason: ApiError) => void = () => {};
+    vi.mocked(applyOntology).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    show();
+    await pick(/^Engineering/);
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+    const next =
+      target === "Customer"
+        ? screen.getByRole("radio", { name: /^Customer/ })
+        : screen.getByRole("button", { name: "Cancel" });
+    if (target === "Customer") {
+      await userEvent.click(next);
+      await screen.findByRole("checkbox", { name: "Add account" });
+    } else {
+      next.focus();
+    }
+    expect(next).toHaveFocus();
+
+    await act(async () => fail(new ApiError({ status: 500, code: "INTERNAL" })));
+    expect(await screen.findByText("Could not add the starter vocabulary.")).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    expect(applyOntology).toHaveBeenCalledTimes(1);
+  });
+
   // Fails when the first-types line reads the plan rather than the ticked rows, so it
   // promises a first entity type that Add no longer writes.
   it("shows the first-types line only while a ticked term adds the first entity type", async () => {
@@ -401,6 +449,30 @@ describe("StarterDialog", () => {
       { kind: "entity_type", name: "service", sha256: SHA },
       { kind: "entity_type", name: "incident", sha256: "b".repeat(64) },
     ]);
+  });
+
+  it("keeps focus on Add when it is reached before the next frame after Retry", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology)
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }))
+      .mockResolvedValue(plan([row("service", "add")]));
+    show();
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+
+    const frames: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
+    try {
+      await userEvent.click(retry);
+      const add = await screen.findByRole("button", { name: "Add 1 term" });
+      add.focus();
+      act(() => {
+        for (const callback of frames.splice(0)) callback(0);
+      });
+      expect(add).toHaveFocus();
+    } finally {
+      frame.mockRestore();
+    }
   });
 
   // Fails when a busy plan waits for a Retry, or tries a third time, or when a busy plan or

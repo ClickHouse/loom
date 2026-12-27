@@ -3,11 +3,12 @@ the statement that counts its rows by owner (docs/architecture/decision-lineage.
 who left).
 
 An owner is matched by the people tags its person keys ride (`decision:owner:<key>`), never
-by a name: two people may share one. A decision is open while its row is served (not
-deleted, superseded or rejected), inside its time (not expired, nor past its stated
-validity) and carries no known outcome, whatever its date and whether a person confirmed
-it. The owner tags are bound in as many parameters as one form field takes (`ch_params`),
-so a directory of many people who left fails no read."""
+by a name: two people may share one. A decision is open while its row is active (not
+deleted, superseded, rejected or conflicted), inside its time (not expired, nor past its
+stated validity) and carries no known outcome, whatever its date and whether a person
+confirmed it: the status every review kind reads, so the queue lists each decision counted
+here. The owner tags are bound in as many parameters as one form field takes
+(`ch_params`), so a directory of many people who left fails no read."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from typing import Any, Final, NamedTuple
 from server.core import ch_params, label_scope, pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
-from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS
+from server.memory.store.reads import CURRENT_ROWS
 
 # not a setting: the orgs one read of the namespace directory takes
 ORGS_READ: Final = 100_000
@@ -52,14 +53,15 @@ ORDER BY oldest_at, person, place"""
 
 def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
     """The predicate of an open decision row whose tags hold one of `owner_tags`: typed
-    `decision`, served now as every read serves it (`SERVED_ROWS`, `CURRENT_ROWS`), with no
-    known outcome. The tags are bound in `params` (`ch_params.has_one_of`), and the `tags`
-    bloom index skips the parts that hold none."""
+    `decision`, active and inside its time (`CURRENT_ROWS`), with no known outcome
+    (`decision_schema.outcome_open` states the same of an active row read). The tags are
+    bound in `params` (`ch_params.has_one_of`), and the `tags` bloom index skips the parts
+    that hold none."""
     held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
     params |= bound
     return (
-        f"memory_type = 'decision' AND {SERVED_ROWS} AND {CURRENT_ROWS}"
-        f" AND NOT has(tags, '{OUTCOME_KNOWN_TAG}') AND {held}"
+        "memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'"
+        f" AND {CURRENT_ROWS} AND NOT has(tags, '{OUTCOME_KNOWN_TAG}') AND {held}"
     )
 
 

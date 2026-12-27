@@ -56,10 +56,14 @@ neither key, and a server that predates them returns neither
 
 `GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
 (`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
-the same name, and `write_labels`, whether a write is labelled with the namespaces its
+the same name, `write_labels`, whether a write is labelled with the namespaces its
 caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
-`ops.capabilities` reports it). A bot's token (an `sa:` subject) gets `flags` too, the
-flags the token carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
+`ops.capabilities` reports it), and `declassifies`, whether the token's own subject has
+labelled outputs to review: it holds the declassify role of a label namespace in use, or
+answers for a target with a derived shadow or `declassify_review`
+([labelled outputs](../architecture/labels.md#labelled-outputs)). A bot's token (an `sa:`
+subject) gets `flags` too, the flags the token carries in the shape `/v1/admin/bots.list`
+lists them: `read_only`, `grants_only`,
 `grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
 `require_audience`, `companion_writer`, `declares_derivation`, `isolates_contexts` and
 `unknown`. A bot token with a flag this server does not enforce, or
@@ -915,12 +919,12 @@ however often it is sent with its key:
   a mirrored document before it is sent stores no answer either and runs again when
   repeated: a list of held values (`knowledge.source.held`) that holds such a document is
   one.
-- A call of an op that is not a content write stores no answer when it served an item
-  whose namespace could not be read: the stored answer would record less than the call
-  served, so a call repeated with the key runs again and marks its run incomplete again
-  ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content write
-  (`memory.set`, `task.create`) stores its answer all the same, since running it again
-  would apply the write a second time.
+- A call that does not write, a content write's dry run included, stores no answer when
+  it served an item whose namespace could not be read: the stored answer would record less
+  than the call served, so a call repeated with the key runs again and marks its run
+  incomplete again ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content
+  write (`memory.set`, `task.create`) stores its answer all the same, since running it
+  again would apply the write a second time.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
@@ -976,9 +980,10 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
 and `knowledge.source.worker.renew`), `source.worker.write`
-(`knowledge.source.worker.commit`, `knowledge.source.worker.put` and
-`knowledge.source.worker.put_identities`), `run.progress` and `default` (`server/core/ratelimit.py`,
-`DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
+(`knowledge.source.worker.commit`, `knowledge.source.worker.put`,
+`knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`),
+`run.progress` and `default` (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Every tier
+that applies to the call must admit it:
 
 | Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

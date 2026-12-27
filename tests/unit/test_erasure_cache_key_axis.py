@@ -482,16 +482,33 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     from server.observability.event_args import IDENTITY_KEYS
 
     ch = _RecCH(count=5)
-    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], ch=ch))
+    naming = ["alice", "alice@example.com"]
+    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], naming, ch=ch))
     assert n == 10
     *scrubs, (wait, _) = ch.commands  # then the spend rollup's wait, with no row to delete
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
+    # A gateway's end user is named by its subject too, and a call answered to the user by
+    # its audience, under any of their spellings.
+    audience = (
+        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+    )
+    by_column = f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience})"
+    # An entry of a call of another caller names the user alone or after `user:`, under a
+    # spelling of the entry list, which is bound apart from the user's spellings.
+    entry = (
+        "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
+        "has(arrayConcat({naming:Array(String)}, "
+        "arrayMap(s -> concat('user:', s), {naming:Array(String)})), lowerUTF8(v))"
+    )
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True
     ):
-        # The user's own calls lose their user_id; a call answered to them keeps its caller's.
+        # The user's own calls lose their user_id; a call answered to them keeps its
+        # caller's, and a call selected by an entry alone keeps its `memory_key` too.
         assert sql.startswith(
-            f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, '<erased>', user_id), memory_key = if(memory_key = '', '', '<erased>'), args = mapApply((k, v) -> (k, if(k IN ("
+            f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, '<erased>', user_id), "
+            f"memory_key = if({by_column} AND memory_key != '', '<erased>', memory_key), "
+            f"args = mapApply((k, v) -> (k, if((({by_column} AND k IN ("
         )
         for key in (
             "memory_key",
@@ -505,21 +522,18 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
             "recall_cause",
         ):
             assert f"'{key}'" in sql, key
-        # A gateway's end user is named by its subject too, and a call answered to the
-        # user by its audience, under any of their spellings.
-        audience = (
-            "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
-        )
+        assert f")) OR ({entry}) OR k = '_sha256') AND v != '', '<erased>', v)), args), " in sql
         assert (
-            "WHERE (org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-            f"OR {audience}))" in sql
+            f"WHERE (org = {{org:String}} AND ({by_column} "
+            f"OR mapExists((k, v) -> {entry}, args)))" in sql
         )
         assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
         assert f"audience = if({audience}, '<erased>', audience)" in sql
-        assert (params["uid"], params["p"], params["spellings"]) == (
+        assert (params["uid"], params["p"], params["spellings"], params["naming"]) == (
             "alice",
             "user:alice",
             ["alice"],
+            naming,
         )
     # the identity tuple never reaches args (event_args strips it); the scrub list is the rest
     assert not (set(memory_steps.ARGS_SCRUB_KEYS) & IDENTITY_KEYS)

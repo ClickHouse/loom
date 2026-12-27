@@ -499,6 +499,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
@@ -852,10 +853,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "entity.erase_person",
         (("OTHER", "INSERT"), (D, "loom.entity_pairs"), (D, "loom.entity_records")),
     ),
-    # The reminders and questions that name the user, then the lines kept for them.
+    # The reminders and questions that name the user, then the answers kept for them on
+    # others' questions, blanked in place, then the lines kept for them.
     (
         "tasks.person_delete",
-        (("OTHER", "INSERT"), (D, "loom.tasks"), (U, "loom.tasks"), (D, "loom._migration_lock")),
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.tasks"),
+            (U, "loom.tasks"),
+            (U, "loom.tasks"),
+            (D, "loom._migration_lock"),
+        ),
     ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
@@ -907,6 +915,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),

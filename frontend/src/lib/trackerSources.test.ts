@@ -587,7 +587,9 @@ describe("a tracker on Loom's store", () => {
       org: "dev",
       ns_roles: { team: "writer", docs: "admin" },
     };
-    const granted = [row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })];
+    // list_mine says it read the token's roles (`token_roles_read`) where it answers them
+    const answered = (rows: MyNamespaceEntry[]) => Object.assign(rows, { token_roles_read: true });
+    const granted = answered([row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })]);
     expect(readNamespaceChoices(scoped, granted, [])).toEqual(["docs"]);
     // each row is offered by its own role, not by another row of the same namespace
     const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
@@ -606,11 +608,11 @@ describe("a tracker on Loom's store", () => {
     expect(
       readNamespaceChoices(
         delegated,
-        [row("team", { token_role: "viewer" }), row("docs", { token_role: "admin" })],
+        answered([row("team", { token_role: "viewer" }), row("docs", { token_role: "admin" })]),
         [],
       ),
     ).toEqual(["docs"]);
-    // a scoped token's roles list_mine could not read are unknown, not none: the server decides
+    // a scoped token's roles list_mine did not read are unknown, not none: the server decides
     const unread = Object.assign(
       [
         row("team", { token_role: null }),
@@ -620,6 +622,12 @@ describe("a tracker on Loom's store", () => {
       { token_roles_read: false },
     );
     expect(readNamespaceChoices(scoped, unread, [])).toEqual(["ops", "team"]);
-    expect(readNamespaceChoices(scoped, Object.assign([...unread], { token_roles_read: true }), [])).toEqual([]);
+    expect(readNamespaceChoices(scoped, [...unread], [])).toEqual(["ops", "team"]);
+    expect(readNamespaceChoices(scoped, answered([...unread]), [])).toEqual([]);
+    // a `*` admin claim on a token that also names a namespace is capped there at its grant
+    const star: WhoAmI = { ...orgAdmin, roles: ["admin"], namespaces: ["*", "ops"] };
+    expect(readNamespaceChoices(star, [row("team", { role: "viewer" }), row("ops", { role: "viewer" })], [])).toEqual([
+      "team",
+    ]);
   });
 });

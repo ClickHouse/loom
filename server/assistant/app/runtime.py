@@ -110,6 +110,7 @@ from server.memory.app import run_reads
 from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.event_args import RESULT_PREFIX
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -1207,7 +1208,7 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
         )
     else:
         answer.citations, answer.unknown_names, answer.support = [], [], NONE
-    _note_trail(text, answer)
+    _note_trail(ticket.work, text, answer)
     if _may_keep_proven(ticket, answer.state):
         _keep_proven(ticket, answer.run_id, checked.receipts, answer.citations)
     if answer.state is not None:
@@ -1246,23 +1247,25 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
     )
 
 
-def _note_trail(text: str, answer: Answer) -> None:
-    """Put the checked answer's quality trail on its ledger row and count it in
-    `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. An answer held for the outbound screen is graded as the
-    model wrote it, as its row's searches and coverage are taken before the screen; its
-    row's outcome (`completion.build`) is the answer as sent. A mirrored answer's checks
-    run as private work, which notes and counts nothing. Never raises."""
+def _note_trail(work: request_work.RequestWork | None, text: str, answer: Answer) -> None:
+    """Put the checked answer's quality trail among the ledger facts of `work`, its
+    ticket's request work bag (`ledger_facts`), and count it in `loom.answer.support`: a
+    citation or a name failed its check when a citation is unverified or a name unknown.
+    An answer held for the outbound screen is graded as the model wrote it, as its row's
+    searches and coverage are taken before the screen; its row's outcome
+    (`completion.build`) is the answer as sent. A mirrored answer's row is marked and keeps
+    none of its facts, and its checks run as private work, which counts nothing. Never
+    raises."""
     try:
         abstained = is_abstention(text)
-        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        request_work.note_answer_trail(
-            trail.trail_args(
-                text, support=answer.support, abstained=abstained, check_failed=failed_check
-            )
+        check_failed = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        columns = trail.trail_args(
+            text, support=answer.support, abstained=abstained, check_failed=check_failed
         )
+        if work is not None:
+            work.answer_facts.update({k.removeprefix(RESULT_PREFIX): v for k, v in columns.items()})
         metrics.record_answer_support(
-            grade=answer.support, check_failed=failed_check, abstain=abstained
+            grade=answer.support, check_failed=check_failed, abstain=abstained
         )
     except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
         log.warning("assistant answer: trail not recorded: %s", type(e).__name__)
@@ -1270,11 +1273,12 @@ def _note_trail(text: str, answer: Answer) -> None:
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:
     """Write the record of an answer that streamed whole, so its run takes a label;
-    whether it was written. A recorded answer is offered to the online judge
-    (`_offer_to_judge`). A mirrored answer is private to its session and never recorded. A
-    record lost to an unfolded asker, a live replica below the table's migration, an
-    erasure that may have passed the answer, the time bound or a failed write is logged and
-    counted, and never fails the answer."""
+    whether it was written. A recorded answer credits the items it quoted against its run
+    (`answer_record.credit_quotes`) and is offered to the online judge (`_offer_to_judge`).
+    A mirrored answer is private to its session and never recorded. A record lost to an
+    unfolded asker, a live replica below the table's migration, an erasure that may have
+    passed the answer, the time bound or a failed write is logged and counted, and never
+    fails the answer."""
     if answer.mirrored:
         return False
     if ticket.asker_labeler is None:
@@ -1296,6 +1300,7 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     if not recorded:
         metrics.record_answer_record_failure()
         return False
+    answer_record.credit_quotes(event, asker=ticket.asker_labeler)
     _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
     return True
 

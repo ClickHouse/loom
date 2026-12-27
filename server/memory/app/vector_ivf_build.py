@@ -114,11 +114,14 @@ TRAIN_SECONDS: Final = 30.0
 # How long a failed build stays failed before it begins again, from its last write.
 # not a setting: each attempt moves every copy row.
 FAILED_RETRY_SECONDS: Final = 24 * 3600
-# The codes multiplier's cap: the bound of its setting.
+# The codes multiplier's cap.
+# not a setting: the bound of its setting (`vector_ivf_codes_multiplier`).
 MAX_CODES_MULTIPLIER: Final = 100
-# The rows a rewrite batch reads at most, and the vector values it holds at most.
-# not a setting: they bound a batch's memory, about 32 MiB.
+# The rows a rewrite batch reads at most (`batch_rows`).
+# not a setting: it bounds a batch's memory.
 BATCH_ROWS_MAX: Final = 2_048
+# The vector values a rewrite batch holds at most (`batch_rows`).
+# not a setting: with BATCH_ROWS_MAX it bounds a batch's memory, about 32 MiB.
 BATCH_VALUES: Final = 1_024 * 1_024
 # How long after a batch begins its insert may still start, so its statements end
 # inside the fill limit an erasure waits out. not a setting: derived from that limit

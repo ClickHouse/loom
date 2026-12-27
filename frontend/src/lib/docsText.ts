@@ -668,11 +668,18 @@ export const DOCS_TEXT = {
   "ui.structure.origin": "Origin",
   "ui.structure.origin.all": "All",
   "ui.structure.origin.namespace": "Set in {namespace}",
+  "ui.structure.origin.org": "From org {org}",
+  // The org scope's own terms are the org's.
+  "ui.structure.origin.org_own": "Set in org {org}",
   "ui.structure.origin.seed": "From the seed",
   // The first-run block, shown while the namespace sets nothing: every namespace lists the seed.
   "ui.structure.empty": "{namespace} has no terms of its own yet.",
   "ui.structure.empty_live": "No accepted or pending term.",
   "ui.structure.empty_origin.namespace": "No term set in {namespace}.",
+  "ui.structure.empty_origin.org": "No term from org {org}.",
+  "ui.structure.empty_origin.org_own": "No term set in org {org}.",
+  "ui.structure.empty_changed": "No term changed by org {org} in the last 7 days.",
+  "ui.structure.empty_org": "Org {org} has no terms of its own yet.",
   "ui.structure.empty_origin.seed": "No term from the seed.",
   "ui.structure.empty_retired": "No retired, rejected or hidden term.",
   "ui.structure.terms": "{n} terms",
@@ -875,13 +882,16 @@ export const DOCS_TEXT = {
   "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
   // What a row does with a seed term (`namespace.set_inherited_ontology`), and its toasts.
   "ui.structure.inherited.follow": "Follow the seed",
+  "ui.structure.inherited.follow_org": "Follow the org",
   "ui.structure.inherited.hide": "Hide in {namespace}",
   "ui.structure.inherited.show": "Show again",
   "ui.structure.inherited.use_for_memory_facts": "Use for memory facts",
   "ui.structure.inherited.stop_using_for_memory_facts": "Stop using for memory facts",
-  "ui.structure.inherited.inherit_memory_facts": "Inherit memory-facts use",
+  // Offered only while the org layer is in play (`inheritedActions`).
+  "ui.structure.inherited.inherit_memory_facts": "Inherit memory-facts use from org {org}",
   "ui.structure.inherited_show_named": "Show {name} again",
   "ui.structure.inherited_done.follow": "{name} follows the seed again in {namespace}.",
+  "ui.structure.inherited_done.follow_org": "{name} follows the org again in {namespace}.",
   "ui.structure.inherited_done.hide": "{name} is hidden in {namespace}.",
   "ui.structure.inherited_done.show": "{name} applies in {namespace} again.",
   "ui.structure.inherited_done.show_pending": "{name} is pending in {namespace} again; accept it to use it.",
@@ -889,6 +899,9 @@ export const DOCS_TEXT = {
   "ui.structure.inherited_done.stop_using_for_memory_facts":
     "{name} is no longer used for memory facts in {namespace}.",
   "ui.structure.inherited_done.inherit_memory_facts": "{name} takes the seed's memory-facts use in {namespace} again.",
+  // While the org layer is in play, what is inherited is the org's use.
+  "ui.structure.inherited_done.inherit_memory_facts_org":
+    "{namespace} inherits {name}'s memory-facts use from org {org} again.",
   "ui.structure.inherited_done.copy": "{name} keeps its copy in {namespace} again.",
   "ui.structure.inherited_unsupported":
     "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.",
@@ -1140,6 +1153,84 @@ export const DOCS_TEXT = {
   // Delivery to agents: the list's notes, a row's word, the save and accept toasts, and why a
   // term is not delivered (the try op's `why`, worded as the CLI words it).
   "ui.structure.delivered": "Delivered to agents",
+  // The org admin's switch between the namespace's vocabulary and the org's.
+  "ui.structure.scope_label": "Vocabulary of",
+  "ui.structure.origin_org": "Org",
+  "ui.structure.org_copy": "{namespace}'s copy: later org changes do not reach it",
+  "ui.structure.org_retired": "Retired at the org: it applies nowhere here",
+  "ui.structure.org_make_own": "Make it {namespace}'s own term",
+  "ui.structure.made_own": "{name} is {namespace}'s own term now.",
+  "ui.structure.scope_org": "Org {org}",
+  "ui.structure.scope_org_help":
+    "Every namespace of {org} inherits these terms; each namespace can follow, copy or hide them.",
+  // An org-scope save's confirm, opened once its dry run said where the change reaches.
+  "ui.structure.reach_title": "Save {name} for {n} namespaces?",
+  "ui.structure.reach_title_one": "Save {name} for 1 namespace?",
+  "ui.structure.reach_none": "No namespace keeps a copy of it, hides it or holds one of its spellings.",
+  "ui.structure.reach_save": "Save for the org",
+  // The org scope's Show reach: each row counts the namespaces its term does not reach as it is.
+  "ui.structure.reach_show": "Show reach",
+  "ui.structure.reach_copied": "{n} copied",
+  "ui.structure.reach_hidden": "{n} hidden",
+  "ui.structure.reach_shadowed": "{n} shadowed",
+  "ui.structure.reach_counts_none": "No namespace copies, hides or shadows it",
+  "ui.structure.reach_shadow_unchecked":
+    "Shadowing is not counted: the namespaces hold too many distinct spellings to check.",
+  // What the org changed in its vocabulary in the last 7 days, as a namespace reads it.
+  "ui.structure.org_changes_label": "Changes by org {org}",
+  "ui.structure.org_changes": "Org {org} changed {n} terms in the last 7 days.",
+  "ui.structure.org_changes_one": "Org {org} changed 1 term in the last 7 days.",
+  "ui.structure.org_changes_more": "{n} more changes are not listed.",
+  "ui.structure.org_changes_more_one": "1 more change is not listed.",
+  "ui.structure.org_change.added": "Added {name}",
+  "ui.structure.org_change.changed": "Changed {name}",
+  "ui.structure.org_change.retired": "Retired {name}",
+  "ui.structure.org_change.hidden": "Hid {name}",
+  "ui.structure.org_change_by": "by {by}, {ago}",
+  // A tracker or code namespace's Structure tab.
+  "ui.structure.not_memory": "Structure is shown for a memory or tracker namespace.",
+  "ui.structure.not_memory_org": "Pick a memory or tracker namespace to edit {org}'s vocabulary.",
+  // The org notice's Show them, and the chip it sets above the list.
+  "ui.structure.org_changes_show": "Show them",
+  "ui.structure.org_changes_listed":
+    "{n} are listed; {m} were retired or hidden at org {org}, or are hidden in {namespace}.",
+  "ui.structure.org_changes_listed_one":
+    "1 is listed; {m} were retired or hidden at org {org}, or are hidden in {namespace}.",
+  "ui.structure.changed_chip": "Changed in the last 7 days",
+  "ui.structure.changed_chip_remove": "Remove filter: changed in the last 7 days",
+  // A seed relation's memory-facts use the namespace chose, while the org layer is in play.
+  "ui.structure.memory_facts_own_org": "Set in {namespace}; org changes to it do not reach {namespace}.",
+  // A copy of an org term the org changed after it, and its comparison.
+  "ui.structure.org_changed_copy": "The org changed {name} after this copy",
+  "ui.structure.org_changed_copy_by": "The org changed {name} after this copy (by {by})",
+  "ui.structure.org_change_review": "Review org change",
+  "ui.structure.org_change_review_named": "Review org change to {name}",
+  "ui.structure.org_change_title": "Org {org} changed {name}",
+  "ui.structure.org_change_body":
+    "{namespace} keeps its own copy of {name}, which the org's change does not reach. Follow the org to take the org's fields, or keep the copy.",
+  "ui.structure.org_change_field": "Field",
+  "ui.structure.org_change_mine": "This copy",
+  "ui.structure.org_change_org": "The org's",
+  "ui.structure.org_change_none": "none",
+  "ui.structure.org_change_yes": "yes",
+  "ui.structure.org_change_keep": "Keep this copy",
+  "ui.structure.org_change_kept": "Kept {namespace}'s copy of {name}.",
+  // The term dialog's line under an org term, and a former copy's.
+  "ui.structure.org_follows_line": "Follows org {org}; hide it in {namespace} from the row menu.",
+  "ui.structure.org_copy_line": "{namespace}'s copy of org {org}'s {name}; hide it in {namespace} from the row menu.",
+  "ui.structure.org_pending_line": "Pending at org {org}; an org admin accepts it.",
+  "ui.structure.org_off_line.retired": "Retired at org {org}.",
+  "ui.structure.org_off_line.hidden": "Hidden at org {org}.",
+  "ui.structure.follow_org_confirm":
+    "{namespace}'s description, aliases and usage notes for {name} are replaced by the org's. {namespace}'s code refs, entity kind and added aliases stay; memory-facts use does not change.",
+  "ui.structure.former_copy_line": "Copy of {name}, which org {org} retired; it keeps applying in {namespace}.",
+  "ui.structure.relation_seed_copy_org":
+    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a copy for org {org}; every namespace that follows it then uses the copy's fields, not later changes to the seed.",
+  // The org scope's bulk Accept: its confirm is the reach of the plan.
+  "ui.structure.bulk.reach_title": "Accept {n} terms from {starter} for {reached}?",
+  "ui.structure.bulk.reach_title_one": "Accept 1 term from {starter} for {reached}?",
+  "ui.structure.reach_namespaces": "{n} namespaces",
+  "ui.structure.reach_namespaces_one": "1 namespace",
   "ui.structure.delivery_off":
     "Delivery to agents is off on this server; an operator turns it on (vocabulary_section_tokens).",
   "ui.structure.delivery_capped":

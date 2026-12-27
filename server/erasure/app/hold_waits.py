@@ -67,8 +67,8 @@ DONE_KEPT_DAYS: Final = 90
 _EXPIRED_PAGE: Final = 10_000  # not a setting: done rows one call deletes
 WAITING, DONE = "waiting", "done"
 
-# The namespaces whose released documents had vector copies in this block (`index_due`):
-# one rebuild each.
+# The namespaces whose released documents had vector copies in this block, or may have them
+# after a step or a read that failed (`index_due`): one rebuild each.
 _INDEX_DUE: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
     "loom_hold_waits_index_due", default=None
 )
@@ -76,9 +76,10 @@ _INDEX_DUE: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
 
 @contextmanager
 def index_due() -> Iterator[set[str]]:
-    """A block whose runners note the namespaces whose erased documents had vector copies
-    (`note_index_due`): the set they noted, for the block's one rebuild of each. A runner of
-    `run_released` runs in one, the leg's rebuild its own."""
+    """A block whose runners note the namespaces whose erased documents had vector copies,
+    or may have them after a step or a read that failed (`note_index_due`): the set they
+    noted, for the block's one rebuild of each. A runner of `run_released` runs in one, the
+    leg's rebuild its own."""
     due: set[str] = set()
     token = _INDEX_DUE.set(due)
     try:
@@ -89,7 +90,8 @@ def index_due() -> Iterator[set[str]]:
 
 def note_index_due(namespace: str) -> None:
     """Ask for the block's one document-index rebuild of `namespace`: a runner whose
-    documents have vector copies. RuntimeError outside an `index_due` block."""
+    documents have vector copies, or may have them after a step or a read that failed.
+    RuntimeError outside an `index_due` block."""
     due = _INDEX_DUE.get()
     if due is None:
         raise RuntimeError("note_index_due outside an index_due block")
@@ -488,14 +490,41 @@ async def _run_docs(
 ) -> None:
     """The erasure's document steps for exactly `docs`, under their include filter, and the
     namespace's removal from a pre-copy, then their residue: ReleaseLeft naming each
-    document a row of is left of."""
+    document a row of is left of. The index rebuild is asked for (`note_index_due`) when
+    the documents have a vector copy before the steps, or after them: a fill statement of
+    the index build that read their chunks before `chunks.supersede` deleted them can write
+    their rows after the first read, and the steps' `chunk_ivf.recentre` waits out every
+    such statement before it deletes anything (`saga_steps.wait_out_fill`), so the second
+    read finds what they wrote, in the staging table or, past the build's swap, the index
+    table. Steps or a second read that fail after a first read with no vector ask for the
+    rebuild unread."""
     from server.erasure.app import saga_steps
 
     keys = await steps_held.release_keys(org, namespace, docs, user_id=user_id)
+    released = {uri for _, uri in keys.filter.docs}
     # A user's runner deletes the user's chunks only, so only their vectors need the rebuild.
-    if await steps_held.released_have_vectors(org, namespace, docs, user_id=user_id):
+    seen = await steps_held.released_have_vectors(org, namespace, docs, user_id=user_id)
+    if seen:
         note_index_due(namespace)
-    await _document_steps(org, namespace, keys.filter, erasure_id=erasure_id, user_id=user_id)
+    try:
+        await _document_steps(org, namespace, keys.filter, erasure_id=erasure_id, user_id=user_id)
+        if (
+            released
+            and not seen
+            and await steps_held.released_have_vectors(
+                org, namespace, sorted(released), user_id=user_id
+            )
+        ):
+            note_index_due(namespace)
+    except BaseException:
+        # Steps that stopped part way, or a second read that failed, may leave chunks
+        # deleted that a fill statement still writes the vectors of. A label-reached
+        # erasure's rerun no longer finds these documents, so its block asks for the
+        # rebuild unread; the release leg leaves the page's rows waiting, and its next run
+        # of them reads both tables before its steps and after them.
+        if released and not seen:
+            note_index_due(namespace)
+        raise
     scope: str = user_id or namespace
     spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
     # Neither the index table nor its staging table is counted: a vector of the documents
@@ -509,7 +538,6 @@ async def _run_docs(
         skip=("loom.chunk_vectors", "loom.chunk_vectors_staging"),
         spellings=spellings,
     )
-    released = {uri for _, uri in keys.filter.docs}
     still = {u for u in docs if u not in released}  # held again since the row was read
     left = sorted({u for u, n in residue.items() if n} | still)
     if left:

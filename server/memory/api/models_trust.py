@@ -119,10 +119,14 @@ class ReviewEntry(BaseModel):
     actor: str
     # When, UTC.
     at: datetime
-    # True when the reviewer's verified email was on the item's participant list.
+    # True when the reviewer took part in the item: one of their verified emails or
+    # verified aliases was among its people's recorded emails, or one of their person keys
+    # among theirs or its speaker's.
     participant: bool
-    # correct: the names of the fields the correction changed (outcome, reasoning,
-    # alternatives); withdraw: ["as_admin"] when a namespace admin undid another's mark.
+    # correct (an accepted proposed revision is one): the names of the fields it changed
+    # (outcome, reasoning, alternatives, decision_maker, owner, due); confirm: the people
+    # fields it turned reviewed (decision_maker, owner, due); withdraw: ["as_admin"] when a
+    # namespace admin undid another's mark.
     fields: list[str] = Field(default_factory=list)
     # correct only: the decision's text before and after the correction, as memory.history
     # serves those versions (redactions applied); null when that version is no longer
@@ -168,6 +172,61 @@ class ReviewEntry(BaseModel):
             withdraws=r.withdraws,
             source_class=next((copied[h] for h in versions if h in copied), ""),
         )
+
+
+# A field a proposed revision changes, as its display text compares.
+RevisionField = Literal["outcome", "reasoning", "alternatives", "decision_maker", "owner", "due"]
+
+
+class RevisionSource(BaseModel):
+    """The document whose statement proposed a revision."""
+
+    # Its title; '' when you cannot read the namespace that holds it.
+    title: str = ""
+    # Where it came from: meeting, chat, email, issue or document.
+    origin: Origin = "document"
+    # The recording's share link, else the document's own link; '' when none is known or
+    # you cannot read it.
+    link: str = ""
+
+
+class RevisionChange(BaseModel):
+    """One field a proposed revision changes, as display text."""
+
+    field: RevisionField
+    # The field as the current version holds it; '' when empty, and on a list that serves
+    # no words of the decision (its sensitivity is high).
+    current: Annotated[str, CONTENT] = ""
+    # The field as the revision would hold it; '' as `current`.
+    proposed: Annotated[str, CONTENT] = ""
+
+
+class ProposedRevisionOut(BaseModel):
+    """A version of a confirmed decision that a later statement made, waiting for a writer
+    to accept (it becomes the current version, confirmed as written) or decline it."""
+
+    @model_serializer(mode="wrap")
+    def _omit_fresh(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.stale:
+            data.pop("stale", None)
+        return data
+
+    # The id decision.review's accept and decline take.
+    proposed_revision_id: str
+    # The version it would replace.
+    base_record_id: str
+    # When its statement was said, UTC; null when unknown.
+    said_at: datetime | None = None
+    # True when the decision changed after it was proposed: it can only be declined, and a
+    # change it holds is made by correcting the decision. Left out when false.
+    stale: bool = False
+    # The document that stated it.
+    source: RevisionSource = Field(default_factory=RevisionSource)
+    # The quotes it rests on; each `text` '' where the read serves no words of the decision.
+    quotes: list[QuoteOut] = Field(default_factory=list)
+    # The fields it changes against the current version, in a fixed order.
+    changes: list[RevisionChange] = Field(default_factory=list)
 
 
 # The people fields a decision row serves beside `decision_maker`, each left out of the
@@ -309,6 +368,8 @@ DECISION_TRUST_FIELDS = ("origin", "confirmation", "check_flags", *PEOPLE_SERVED
 _ASKED_FOR = (
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",

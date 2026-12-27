@@ -380,9 +380,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
     namespace: str
     name: str
     # `needs_reconnect`, `blocked`, `revoked` or `upstream_disabled`; on a `none` answer
-    # also `qualification_required`: a mirrored source whose per-document permissions are
-    # not proven, by a worker that does not put the access probe or after a probe that
-    # failed. Its turns go on, each copy read through its own access list.
+    # also `qualification_required`: a mirrored source other than a push source whose
+    # per-document permissions are not proven, by a worker that does not put the access
+    # probe or after a probe that failed. Its turns go on, each copy read through its own
+    # access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -392,7 +393,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `claimed`: a turn is the caller's; `none`: nothing to do now.
     status: str
     # With `none`: seconds until the caller's next source is due, 15 at least and the
-    # deployment's sync interval at most.
+    # deployment's sync interval at most; 15 to a claim that names a source another turn
+    # of it holds.
     retry_after_s: int = 0
     # With `claimed`: the turn's proof, sent with every commit. A secret of the turn.
     claim: str = ""
@@ -1084,8 +1086,7 @@ class _TurnCall(BaseModel):
 
 class KnowledgeSourceWorkerDocument(BaseModel):
     """The fields of one uploaded document: a put's, and each entry's of a put_batch,
-    which widens `mime_type` and `payload_encoding` to a document type's bytes. Each of
-    the two names the encodings it takes."""
+    which widens `mime_type` to a document type's bytes."""
 
     model_config = _PRIVATE
 
@@ -1154,7 +1155,11 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    payload_encoding: str = Field("identity", description="How `payload` carries the text.")
+    # Every encoding an upload may name; a put narrows it, and a put_batch entry
+    # redeclares it with its own description.
+    payload_encoding: Literal["identity", "gzip", "base64"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
     access: AccessListIn | None = Field(
         None,
         description="Who may read the document, as the upstream listed it: required on a "

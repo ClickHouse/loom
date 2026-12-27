@@ -16,6 +16,7 @@ import yaml
 
 from server.core.errors import BackendUnavailableError
 from server.identity.api.models_ontology_files import NamespaceExportOntologyInput
+from server.identity.app import namespace_ontology as onto
 from server.identity.app import ontology_files
 from server.identity.app.namespace_ontology import RefView, entry_sha256
 from server.identity.domain import ontology_hash
@@ -44,16 +45,24 @@ def read(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     sent: list[dict[str, Any]] = []
 
     async def read_entries(
-        org: str, namespace: str, *, kind: str | None, status: str | None
+        org: str, namespace: str, *, kind: str | None, status: str | None, with_org: bool
     ) -> list[dict[str, Any]]:
-        sent.append({"org": org, "namespace": namespace, "kind": kind, "status": status})
+        sent.append(
+            {
+                "org": org,
+                "namespace": namespace,
+                "kind": kind,
+                "status": status,
+                "org_too": with_org,
+            }
+        )
         return [CUSTOMER, CAUSED_BY, LATER]
 
     async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> RefView:
         assert sorted(refs) == sorted(CUSTOMER["code_refs"])
         return RefView(frozenset({READ}), {READ: "acme/billing", HIDDEN: "acme/secret"})
 
-    monkeypatch.setattr(ontology_files.store, "read_entries", read_entries)
+    monkeypatch.setattr(onto.store, "read_entries", read_entries)
     monkeypatch.setattr(ontology_files, "ref_view", ref_view)
     return sent
 
@@ -64,7 +73,9 @@ async def test_an_export_reads_every_row_and_leaves_out_what_the_caller_cannot_r
     out = await ontology_files.handle_namespace_export_ontology(
         NamespaceExportOntologyInput(org="acme", namespace="billing")
     )
-    assert read == [{"org": "acme", "namespace": "billing", "kind": None, "status": None}]
+    assert read == [
+        {"org": "acme", "namespace": "billing", "kind": None, "status": None, "org_too": True}
+    ]
     assert (out.format, out.terms) == ("yaml", 2)
     assert (out.partial.code_refs_hidden, out.partial.unreadable) == (1, ["metric/revenue"])
     assert "acme/secret" not in out.document and "secret.py" not in out.document

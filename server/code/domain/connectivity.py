@@ -1,4 +1,4 @@
-"""Query-local relevance over a bounded call graph. Only the bridge bonus uses direction."""
+"""Query-local relevance and directed connections over a bounded call graph."""
 
 from __future__ import annotations
 
@@ -103,6 +103,44 @@ def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: i
     )
 
 
+def _parents(
+    root: str, adjacent: dict[str, dict[str, float]], calls: Container[tuple[str, str]]
+) -> dict[str, set[str]]:
+    """Predecessors on every shortest directed path, including through other seeds."""
+    parents: dict[str, set[str]] = defaultdict(set)
+    seen = {root}
+    frontier = {root}
+    for _ in range(4):  # at most two hops on either side of a meeting
+        following: set[str] = set()
+        for u in frontier:
+            for v in adjacent[u]:
+                if v not in seen and (u, v) in calls:
+                    parents[v].add(u)
+                    following.add(v)
+        seen.update(following)
+        frontier = following
+        if not frontier:
+            break
+    return parents
+
+
+def unique_interior(
+    graph: Neighborhood, calls: Container[tuple[str, str]], source: str, target: str
+) -> tuple[str, ...]:
+    """Ordered helpers only when the complete neighborhood gives one shortest route."""
+    if graph.partial or source not in graph.seeds or target not in graph.seeds:
+        return ()
+    parents = _parents(source, graph.adjacent, calls)
+    path = []
+    while target != source:
+        if len(parents[target]) != 1:
+            return ()
+        (target,) = parents[target]
+        if target != source:
+            path.append(target)
+    return tuple(reversed(path))
+
+
 def directed_bridges(
     seeds: list[str], adjacent: dict[str, dict[str, float]], calls: Container[tuple[str, str]]
 ) -> set[str]:
@@ -110,24 +148,8 @@ def directed_bridges(
     roots = set(seeds)
     bridges: set[str] = set()
     for root in seeds:
-        # Traverse through other matches. A route through a third seed can be
-        # shorter than a detour through two candidate functions.
-        parents: dict[str, set[str]] = defaultdict(set)
-        seen = {root}
-        frontier = {root}
-        ends: set[str] = set()
-        for _ in range(4):  # at most two hops on either side of a meeting
-            following: set[str] = set()
-            for u in frontier:
-                for v in adjacent[u]:
-                    if v not in seen and (u, v) in calls:
-                        parents[v].add(u)
-                        following.add(v)
-            ends.update(following & roots)
-            seen.update(following)
-            frontier = following
-            if not frontier:
-                break
+        parents = _parents(root, adjacent, calls)
+        ends = roots & parents.keys()
         # Traverse the predecessor DAG once, without enumerating paths.
         while ends:
             ends = {u for v in ends for u in parents[v] if u != root}

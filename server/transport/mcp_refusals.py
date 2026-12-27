@@ -17,7 +17,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Final
+
+# The step of a refusal whose row carries `consent_link`, which MCP leaves out: the person
+# the call acts for gets the link from the client that holds the delegation.
+CONSENT_STEP: Final = "Ask the person the call acts for to consent again, then retry."
 
 
 def refusal_body(e: BaseException) -> dict[str, Any] | None:
@@ -59,10 +63,12 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
     """A 401 or a 5xx the server raised with a code (a LoomServerError such as OVERLOADED
     or BACKEND_TIMEOUT, or an HTTPException whose detail names one): its wire detail plus
     `status`, the body HTTP answers with, less a `consent_link`: that link goes to the
-    person the call acts for, never into a model's context. None for anything else. It
-    stays a JSON-RPC error, but one that names its code and hint instead of reading as an
-    internal error."""
+    person the call acts for, never into a model's context, so a reason whose row carries
+    it names `CONSENT_STEP` in place of the row's step, which shows the link. None for
+    anything else. It stays a JSON-RPC error, but one that names its code and hint instead
+    of reading as an internal error."""
     from server.core.errors import NOT_REFUSALS, status_and_detail
+    from server.core.refusals import REFUSALS_BY_REASON
 
     got = status_and_detail(e)
     if got is None:
@@ -73,6 +79,9 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
     if not isinstance(detail, dict) or not detail.get("code"):
         return None
     body = {k: v for k, v in detail.items() if k != "consent_link"}
+    row = REFUSALS_BY_REASON.get(str(body.get("reason") or ""))
+    if row is not None and row.code == body.get("code") and "consent_link" in row.carries:
+        body["next_step"] = CONSENT_STEP
     return _with_retry_after({**body, "status": status}, headers)
 
 

@@ -447,6 +447,23 @@ async def test_a_held_copy_at_the_rows_revision_is_neither_put_nor_read() -> Non
     assert report.counts == {**_NO_COUNTS, "listed": 1, "unchanged": 1}
 
 
+async def test_a_file_fetched_before_the_item_floor_with_no_copy_is_neither_put_nor_read() -> None:
+    """Fails when a file with no copy that its listing names with no time is put, read or
+    counted by its media type once its fetch answers a time before the claim's floor: the
+    server stores nothing of it, so its put would be answered `unchanged` at every turn.
+    Fails too when a file that holds a copy is not put."""
+    server, files = _FileServer(), _Files({"a": b"the bytes of a", "b": b"the bytes of b"})
+    server.item_floor = "2026-06-01T00:00:00.000Z"  # after the time every fetch answers
+    server.hold("b", "r-before", "an earlier copy of b")
+
+    report = await _file_turn(server, files)
+
+    assert files.fetched == ["a", "b"] and files.opened == ["b"]
+    assert [put["document_id"] for put in server.sent("put")] == ["b", "b"]
+    assert report.kept_out == 1
+    assert report.counts == {**_NO_COUNTS, "listed": 2, "uploaded": 1, "objects_document": 1}
+
+
 @pytest.mark.parametrize(
     ("status", "counted"),
     [

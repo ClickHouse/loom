@@ -46,3 +46,8 @@ export const NOT_SERVED = "This server does not serve this setting yet.";
 
 /** What a tab no setting fills yet says. */
 export const NOTHING_TO_SET = "Nothing to set here yet.";
+
+/** What the Governance tab of a repository's namespace says in place of the rows: what a
+ *  namespace's tab holds, and why a namespace that holds a code index shows none of it. */
+export const REPOSITORY_GOVERNANCE =
+  "On a namespace, Governance holds the attribution opt-out, the labelling of people's writes, the labels and the decision categories. This one holds a repository's code index, so none of them is set here.";

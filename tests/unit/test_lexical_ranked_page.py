@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import bm25
 from server.knowledge.app import lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.domain import ranked_page
@@ -147,7 +148,8 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
         "SELECT namespace, source_uri, chunk_idx, doc_version, arraySum("
     )
     assert "AS lexical, reinterpretAsUInt64(lexical) AS lexical_bits FROM loom.chunks" in sql
-    assert "arrayMap(tok -> countEqual(words, tok), {toks:Array(String)})" in sql
+    assert bm25.token_counts_sql("words", "{toks:Array(String)}") in sql
+    assert "countEqual" not in sql
     assert "* length(words) / {avgdl:Float32}" in sql
     # A candidate holds a query token among the words the score counts, and has text.
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql

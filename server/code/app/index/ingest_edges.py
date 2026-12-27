@@ -309,6 +309,8 @@ async def _derive_edges(
 
             edges, misses = await off_loop(script_calls, pf, edges, misses)
         parser_count = len(edges)
+        if pf.lang == "go" and lane_context:
+            edges.extend(lane_context.get("go_range_reads", ()))
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
@@ -339,7 +341,7 @@ async def _language_pass_edges(
     edges: list[Edge],
     names: _EdgeNames,
 ) -> list[Edge]:
-    """`edges` with the file's language passes added (Java's pass rewrites them)."""
+    """Apply the file's language passes to the parser edges."""
     if pf.lang == SQL_LANG and _statement_records_on():
         edges.extend(await _sql_object_edges(repo, org, ns, pf))
     elif pf.lang == "python" and _py_islands_on():
@@ -358,6 +360,10 @@ async def _language_pass_edges(
         edges.extend(await _lane_site_edges(repo, org, ns, pf))
     if pf.lang == "java":
         edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
+    if pf.lang == "go" and edges:
+        from server.code.domain.extract.lang_go import go_type_uses
+
+        edges = await off_loop(go_type_uses, pf, edges)
     if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
         edges.extend(await _simple_lane_edges(repo, org, ns, pf))
     return edges
@@ -622,6 +628,136 @@ async def _go_service_context(
 _EMBED_PATHS_CAP = 4000
 
 
+def _go_receiver_rows(
+    pf: ParsedFile,
+    name_table: dict[str, list[tuple[str, str, str]]],
+    rows: list[dict[str, Any]],
+    own: str,
+    packages: dict[str, str],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Keep signatures by ID and only unambiguous receiver declarations by name."""
+    from server.code.domain.extract.go_implementors import (
+        agreed_receiver_rows,
+        declaration_signature,
+        receiver_dependencies,
+        receiver_owners,
+        type_element,
+    )
+    from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
+
+    # The compiler keeps its own ID, but the parser signature names types
+    # relative to its dotted package, even on a joined compiler row.
+    rows = [
+        {**r, "qualified_name": r["parser_name"]}
+        if r.get("parser_name")
+        and r.get("signature_tier") == "treesitter"
+        and len(r.get("tier_ids") or ()) == 2
+        else r
+        for r in rows
+    ]
+    tagged = any(" [go:build " in s.signature for s in pf.symbols) or any(
+        r["kind"] != "function" and " [go:build " in str(r.get("signature") or "") for r in rows
+    )
+    needed, reached = receiver_dependencies(pf, rows) if tagged else ({}, set())
+    # An untagged dependency can supply the embeds for a tagged alias.
+    scoped = {qn.rpartition("::")[2] for qn in reached}
+    for name in {r["name"] for r in rows if r["kind"] in ("type", "struct")}:
+        if any(kind == "interface" for _, _, kind in name_table.get(name, ())):
+            scoped.add(name)
+    keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
+    by_id = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        kind, qn = row["kind"], row["qualified_name"]
+        symbol_id = str(row["symbol_id"])
+        signature = str(row.get("signature") or "")
+        declaration = declaration_signature(signature)
+        by_id[symbol_id] = declaration
+        # Only the promotion walk needs a single owner across packages.
+        # Element and field maps retain the actual package qualifier.
+        if kind in ("struct", "type") and row["name"] in scoped and not type_element(signature):
+            required = needed.get(row["name"])
+            if qn not in keep or (required and required != {qn}):
+                continue
+        if kind in ("struct", "type", "const", "var", "field"):
+            # Preserve unrelated rows. A qualifier in a newly enabled chain
+            # belongs to its declaring file, which may import another package.
+            if qn in reached and "." in declaration:
+                row = {**row, "unresolved": True}
+            # The qualified field map checks the owner's package. The
+            # lookup by ID alone cannot prove a promoted field is local.
+            if (
+                kind == "field"
+                and qn in reached
+                and (row.get("unresolved") or qn.partition("::")[0] != own)
+            ):
+                by_id[symbol_id] = UNRESOLVED_RECEIVER
+            groups.setdefault(qn, []).append(row)
+    return by_id, agreed_receiver_rows(pf, name_table, groups)
+
+
+async def _go_rows(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    wanted: list[tuple[str, str]],
+) -> tuple[list[dict[str, Any]], dict[tuple[int, str], str], list[Edge]]:
+    """Check additional Go method paths in one bounded batch, preserving earlier reads."""
+    from server.code.domain.extract.go_range_fields import (
+        range_candidates,
+        range_elements,
+        range_owner,
+    )
+    from server.code.domain.extract.go_receivers import factory_receivers, verified_method_keys
+
+    factories = await off_loop(factory_receivers, pf, table) if b")." in pf.source else {}
+    extra: list[tuple[str, str]] = []
+    if factories and len(wanted) < 500:
+        known = set(wanted) | verified_method_keys(pf, [])
+        extra = list(dict.fromkeys(k for _, k in factories.values() if k not in known))[
+            : 500 - len(wanted)
+        ]
+    lookup = None
+    if wanted and len(wanted) + len(extra) < 500 and b"range" in pf.source:
+        try:
+            candidate = await off_loop(range_candidates, pf, table, wanted)
+            if candidate:
+                combined = list(dict.fromkeys(extra + candidate.extra))
+                if len(wanted) + len(combined) <= 500:
+                    lookup = candidate
+                    extra = combined
+        except Exception as exc:  # noqa: BLE001 — optional range analysis cannot drop ordinary edges
+            logger.warning("code ingest: Go range analysis failed for %s: %s", pf.path, exc)
+    keys = wanted[:500] + extra
+    if extra:
+        rows = await repo.symbols_by_keys(org, ns, keys, independent=extra)
+    else:
+        rows = await repo.symbols_by_keys(org, ns, keys) if keys else []
+    verified = verified_method_keys(pf, rows) if factories or lookup else set()
+    sites = {site: t for site, (t, k) in factories.items() if k in verified}
+    reads: list[Edge] = []
+    if lookup:
+        try:
+            request = await off_loop(range_owner, pf, lookup, rows, verified)
+            if request:
+                row, targets = request
+                cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
+                text = await _git_text(org, ns, row["path"], cap)
+                if text:
+                    found, reads = await off_loop(
+                        range_elements, row, lookup.sites, text, table, targets, pf
+                    )
+                    sites.update(found)
+        except Exception as exc:  # noqa: BLE001 — sibling failure must preserve the caller's edges
+            logger.warning("code ingest: Go range declarations failed for %s: %s", pf.path, exc)
+    if extra:
+        original = set(wanted[:500])
+        rows = [r for r in rows if (r["qualified_name"], r["symbol_id"]) in original]
+    return rows, sites, reads
+
+
 async def _go_lane_context(
     repo: CodeRepo,
     org: str,
@@ -638,10 +774,9 @@ async def _go_lane_context(
         candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
+        receiver_bindings,
         struct_embeds,
         type_alias_target,
-        type_element,
-        value_type,
     )
     from server.code.domain.extract.lang_go import go_package_context
 
@@ -662,40 +797,40 @@ async def _go_lane_context(
             "go",
         )
     wanted = candidate_method_keys(pf, name_table)
+    rows, sites, reads = await _go_rows(repo, org, ns, pf, name_table, wanted)
+    if reads:
+        lane_context["go_range_reads"] = reads
     if wanted:
-        # At most 500 keys a file, so one file's read stays bounded
-        rows = await repo.symbols_by_keys(org, ns, wanted[:500])
-        lane_context["go_method_sigs"] = {
-            str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
-        }
+        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
+        packages = lane_context["go_clauses"] | lane_context["go_packages"]
+        lane_context["go_method_sigs"], rows = await off_loop(
+            _go_receiver_rows,
+            pf,
+            name_table,
+            rows,
+            own,
+            packages,
+        )
         # The types each bound struct embeds, from its row
         embeds = {
             str(r["qualified_name"]): struct_embeds(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "struct"
+            if r.get("kind") == "struct" and not r.get("unresolved")
         }
         lane_context["go_struct_embeds"] = {qn: e for qn, e in embeds.items() if e}
-        # This package's consts / vars by declared type, and the element type of every
-        # named container the file's types name
-        own = next((s.qualified_name.partition("::")[0] for s in pf.symbols), "")
-        lane_context["go_value_types"] = {
-            str(r["name"]): value_type(str(r.get("signature") or ""))
-            for r in rows
-            if r.get("kind") in ("const", "var")
-            and str(r["qualified_name"]).partition("::")[0] == own
-            and value_type(str(r.get("signature") or ""))
-        }
-        lane_context["go_type_elems"] = {
-            str(r["name"]): type_element(str(r.get("signature") or ""))
-            for r in rows
-            if r.get("kind") == "type" and type_element(str(r.get("signature") or ""))
-        }
+        lane_context["go_value_types"], lane_context["go_type_elems"] = receiver_bindings(
+            rows, own, packages
+        )
         # `type Dynamic = Variant` — the typed rung follows it
         lane_context["go_type_aliases"] = {
             str(r["qualified_name"]): type_alias_target(str(r.get("signature") or ""))
             for r in rows
-            if r.get("kind") == "type" and type_alias_target(str(r.get("signature") or ""))
+            if r.get("kind") == "type"
+            and not r.get("unresolved")
+            and type_alias_target(str(r.get("signature") or ""))
         }
+    if sites:
+        lane_context.setdefault("go_type_elems", {}).update(sites)
     return lane_context
 
 

@@ -326,10 +326,11 @@ async def write_summary(
 async def _transcript_list(
     src: KnowledgeSource, transcript_uri: str, transcript: Mapping[str, str]
 ) -> access_list.AccessList:
-    """The access list of the stored transcript copy `transcript`: `unread` for a namespace
-    source's, whose copies every reader of the namespace reads; else the one its read
-    took, or read now, since an incremental turn's copies hold none. A copy gone meanwhile
-    answers an unread list, which admits nobody."""
+    """The access list of the stored transcript copy `transcript`. A namespace source's
+    copies carry no list (`unread`), since every reader of the namespace reads them. A
+    mirrored source's copy has the list its read took, or one read now, since an
+    incremental turn's copies hold none; such a copy gone meanwhile answers an unread
+    list, which admits nobody."""
     if not recording_mirrored(src):
         return access_list.UNREAD
     raw = transcript.get("access_json")

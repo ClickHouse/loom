@@ -797,15 +797,14 @@ async def test_an_unlisted_tool_and_a_json_rpc_error_raise() -> None:
 
 async def test_a_consent_refusal_raises_delegation_required_without_its_link() -> None:
     """A 401 whose reason is `delegation_required` comes as a JSON-RPC error that names the
-    code: the tool call raises `DelegationRequired` carrying the link, and no message holds
-    it."""
-    link = "https://loom.example/consent/abc"
+    code and, as the server sends it over MCP, no `consent_link`: the tool call raises
+    `DelegationRequired` with an empty link."""
 
     def refuse(params: dict[str, Any], n: int) -> httpx.Response:
         data = {
             "code": "AUTH_INVALID",
             "reason": "delegation_required",
-            "consent_link": link,
+            "next_step": "Ask the person the call acts for to consent again, then retry.",
             "status": 401,
         }
         error = {"code": -32000, "message": "loom_search failed. AUTH_INVALID", "data": data}
@@ -815,9 +814,8 @@ async def test_a_consent_refusal_raises_delegation_required_without_its_link() -
     tools = agent.tools(toolset="context")
     with pytest.raises(DelegationRequired) as raised:
         await tools.execute("loom_search", {"query": "q"})
-    assert raised.value.consent_link == link
+    assert raised.value.consent_link == ""
     assert raised.value.reason == "delegation_required"
-    assert link not in str(raised.value)
     await agent.close()
 
 

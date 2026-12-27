@@ -12,7 +12,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import fail_closed
+from server.auth import fail_closed, reach
 from server.auth.context import set_current_auth
 from server.core import request_work
 from server.core.errors import (
@@ -26,6 +26,7 @@ from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.app.decision_trust import CallerIds
 from server.memory.domain import event_refs, trust
 from server.memory.domain.lineage import CheckFlag, LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, REFUSAL_COPY
@@ -34,6 +35,7 @@ from server.memory.store import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
 from server.transport.arg_check import ignored_block
 from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
 from tests.unit.test_memory_verify import _sha, _token
@@ -97,7 +99,7 @@ def _facts(*emails: str, uri: str = "zoom://m") -> ItemFacts:
 class _Op:
     """decision.review's reads beyond the records and the lease (`_World`): the namespace
     holding the id, the decision's edge, its meeting's facts, the callers' spellings and
-    who writes the namespace; the attestation writes land on the head."""
+    person keys and who writes the namespace; the attestation writes land on the head."""
 
     def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         self.world = world
@@ -108,6 +110,7 @@ class _Op:
         self.later: ItemFacts | None = None  # a later document's, which the edge may quote
         self.facts_reads: list[list[str]] = []
         self.writers: set[str] = {BEN, CARL, BOT}
+        self.person_keys: dict[str, tuple[str, ...]] = {}  # subject -> their person keys
         self.grant_unread = False  # the write grant read fails
         self.writes: list[dict[str, Any]] = []
         self.fail_writes: list[Exception] = []
@@ -129,9 +132,10 @@ class _Op:
                 return {op.later.source_uri: op.later}
             return {op.facts.source_uri: op.facts} if op.facts is not None else {}
 
-        async def caller_aliases(org: str, actor: str) -> list[str]:
+        async def caller_ids(org: str, actor: str) -> CallerIds:
             subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
-            return [subject, subject.split("@")[0]] if subject else []
+            spellings = (subject, subject.split("@")[0]) if subject else ()
+            return CallerIds(spellings, frozenset(op.person_keys.get(subject, ())))
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             if op.grant_unread:
@@ -169,7 +173,7 @@ class _Op:
         monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
         monkeypatch.setattr(dr.discussion_reads, "item_facts", item_facts)
-        monkeypatch.setattr(dr, "caller_aliases", caller_aliases)
+        monkeypatch.setattr(dr, "caller_ids", caller_ids)
         monkeypatch.setattr(dr, "row_reach", row_reach)
         monkeypatch.setattr(dr, "fallback_origins", fallback_origins)
         monkeypatch.setattr(mv, "write_attestation", write)
@@ -231,6 +235,134 @@ def test_the_op_authorizes_on_the_row_and_is_hidden_from_agents() -> None:
     assert decl.skip_namespace_authz and decl.row_scoped and decl.audit and decl.idempotent
     assert decl.required_role is Role.VIEWER
     assert "decision.review" in _MCP_HIDDEN_OPS and "decision.review" in _INSTEAD
+
+
+async def test_an_audience_is_echoed_when_it_does_not_narrow_and_refused_when_it_does(
+    op: _Op,
+) -> None:
+    """decision.review answers the decision's stored people, so it takes an audience as
+    every content read does: the caller's own person is served and echoed, and an audience
+    that narrows the read is refused 403 `audience_unsupported` before the handler runs, as
+    for the other decision writes."""
+    decl = OPERATIONS_BY_NAME["decision.review"]
+    self_audience = reach.Audience("user", name="ben@acme.com", sent="user:ben@acme.com")
+    with reach.bound(reach.Reach(org="o", person="ben@acme.com", audience=self_audience)):
+        out = gates.echoed(decl, await _review(BEN))
+    assert out.audience == "user:ben@acme.com" and out.changed
+    body = DecisionReviewInput(
+        org="o", namespace="ns", memory_id=MID, action="confirm", audience="group:g"
+    )
+    group = reach.Audience("group", name="g", sent="group:g")
+    with (
+        reach.bound(reach.Reach(org="o", audience=group)),
+        pytest.raises(AuthInsufficientError) as refused,
+    ):
+        gates.read_scope(decl, _token("ben@acme.com"), body)
+    assert refused.value.status_code == 403
+    assert refused.value.to_detail()["reason"] == "audience_unsupported"
+
+
+async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_missing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision mined from a mirrored document is held in its namespace's derived shadow
+    under a label set that carries the document (a per-item row). decision.review reads it
+    by `live_head_by_id`, whose `WHOLE_NAMESPACE` is the read scope of user and session
+    only: the store keeps the row through the request's label scope, which reads a set that
+    carries items only when the item check admits them, and under `include_per_item:
+    false` the check the knowledge plane installs admits none (`source_access.prepare`
+    serves no mirrored copy). The review answers 404 as for an id no namespace holds and
+    writes nothing; with the field unset and the document's list admitting the caller, the
+    same review finds the row."""
+    from server.auth import authz, namespace_labels
+    from server.auth.context import current_auth
+    from server.auth.namespace_labels import ShadowSet, ShadowSets
+    from server.core import label_scope, naming, per_item_scope
+    from server.core.label_scope import ItemRef, ItemsChecked, LabelScope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.knowledge.app import item_check
+    from server.memory import store as memory_repo
+    from server.memory.app import id_namespace
+
+    mirror = "acl-" + "a" * 24
+    doc = ItemRef(mirror, "https://docs.example.com/plan")
+    shadow = naming.shadow_of("ns")
+    mined = _decision(namespace=shadow, label_set_id=21)
+    op.world.heads[MID] = mined
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        # A set of the document alone, which names no namespace a gate decides.
+        return {s: ShadowSets((ShadowSet(21, (), 101, 1),) if s == shadow else ()) for s in shadows}
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        return [(101, doc.mirror, doc.source_uri)] if 101 in ids else []
+
+    async def by_id(memory_id: str, *, org: str, namespace: str, **kw: Any) -> MemoryRow | None:
+        # The store's statement keeps a row as `label_scope.admits` does.
+        assert kw["scope"] is WHOLE_NAMESPACE
+        held = await label_scope.scope(org, [namespace])
+        return mined if memory_id == MID and label_scope.admits(mined, held) else None
+
+    async def loader(org: str, targets: Any) -> LabelScope:
+        return await namespace_labels._with_shadows(org, LabelScope(targets=targets))
+
+    async def collections_of(org: str, mirrors: Any) -> dict[str, str]:
+        return dict.fromkeys(mirrors, "docs")
+
+    async def reach_all(org: str, name: str, role: Any = None) -> bool:
+        return True
+
+    answers: list[ItemsChecked | None] = []
+
+    async def checked(org: str, items: Any) -> ItemsChecked | None:
+        # The check the knowledge plane installs, with what it answered.
+        answers.append(await item_check.check(org, items))
+        return answers[-1]
+
+    async def admitting(org: str, items: Any) -> ItemsChecked:
+        return ItemsChecked(frozenset(items))
+
+    monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    monkeypatch.setattr(item_check, "collections_of", collections_of)
+    monkeypatch.setattr(authz, "row_reach", reach_all)
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    label_scope.install(loader)
+    decl = OPERATIONS_BY_NAME["decision.review"]
+
+    def body(**sent: Any) -> DecisionReviewInput:
+        return DecisionReviewInput(
+            org="o", namespace="ns", memory_id=MID, action="confirm", if_match_sha256=SHA, **sent
+        )
+
+    _as(BEN)
+    try:
+        refused = body(include_per_item=False)
+        gates.per_item(decl, current_auth(), refused, transport="http")
+        assert per_item_scope.current().items is per_item_scope.Items.NONE
+        with pytest.raises(NotFoundError) as hidden:
+            await dr.handle_decision_review(refused)
+        op.held.clear()
+        with pytest.raises(NotFoundError) as missing:
+            await dr.handle_decision_review(refused)
+        assert answers and all(a == ItemsChecked(frozenset()) for a in answers)
+        assert hidden.value.status_code == 404
+        assert hidden.value.to_detail() == missing.value.to_detail()
+        assert (op.world.records, op.world.leases, op.writes) == ([], [], [])
+
+        op.held[MID] = "ns"
+        monkeypatch.setattr(label_scope, "_item_check", admitting)
+        found = body()
+        gates.per_item(decl, current_auth(), found, transport="http")
+        assert per_item_scope.current().items is per_item_scope.Items.ADMITTED
+        out = await dr.handle_decision_review(found)
+    finally:
+        per_item_scope.clear()
+    # The handler names the row's own namespace; the transport presents a shadow the
+    # request's label scope let in as its target (`label_scope.present_answer`).
+    assert out.changed and out.namespace == shadow and [w["actor"] for w in op.writes] == [BEN]
 
 
 def test_the_four_review_actions_are_taken_and_other_fields_are_named_ignored() -> None:
@@ -327,6 +459,24 @@ async def test_a_meetings_participant_confirms_with_read_access(op: _Op) -> None
     assert (await _review(ANA)).check_flags_reviewed == 0
 
 
+@pytest.mark.parametrize("by", ["participant", "speaker"])
+async def test_a_participant_known_by_a_person_key_alone_confirms(op: _Op, by: str) -> None:
+    """Fails when a reader whose email the chat recorded nowhere is refused while a person
+    key of theirs is one of its participants' or its outcome quote's speaker's, or when a
+    reader with no such key is not refused as one who took no part."""
+    op.writers.clear()
+    op.person_keys["ana@acme.com"] = ("k-ana",)
+    keys = frozenset({"k-ana"} if by == "participant" else ())
+    op.facts = replace(_facts(), participant_keys=keys)
+    op.edge = replace(_edge("chat"), speaker_keys=("k-ana",) if by == "speaker" else ())
+    out = await _review(ANA)
+    (record,) = op.world.records
+    assert record.participant and out.participant
+    with pytest.raises(AuthInsufficientError) as e:
+        await _review(CARL)
+    assert e.value.to_detail()["reason"] == "not_participant"
+
+
 async def test_a_confirm_checks_the_flags_of_the_meeting_that_stated_the_text(op: _Op) -> None:
     """A chat restated a meeting decision and speaks for it: the flags the meeting set on
     the text are served, so a confirm checks them."""
@@ -343,7 +493,8 @@ async def test_a_confirm_checks_the_flags_of_the_meeting_that_stated_the_text(op
         ("meeting", ("dan@acme.com",), "not_participant"),
         ("chat", ("dan@acme.com",), "not_participant"),
         ("meeting", (), "no_participant_emails"),
-        ("document", ("ana@acme.com",), "writer_required"),
+        ("email", ("dan@acme.com",), "not_participant"),
+        ("document", (), "no_participant_emails"),
     ],
 )
 async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(
@@ -364,15 +515,16 @@ async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(
     [
         ("document", "meeting", "ana@acme.com", ""),
         ("meeting", "meeting", "dan@acme.com", "not_participant"),
-        ("meeting", "document", "ana@acme.com", "writer_required"),
+        ("meeting", "document", "ana@acme.com", ""),
+        ("meeting", "document", "dan@acme.com", "not_participant"),
     ],
 )
 async def test_a_later_source_that_speaks_judges_the_review(
     op: _Op, cited: str, later: str, attended: str, reason: str
 ) -> None:
     """A later source restated the decision and its edge speaks: the review is judged on
-    its origin and on its own attendee list, read after the cited document's, as the
-    review queue offers it, whatever the cited document's origin and attendees."""
+    its origin and on its own people, read after the cited document's, as the review
+    queue offers it, whatever the cited document's origin and people."""
     op.writers.clear()
     op.facts = _facts() if cited == "document" else _facts("ana@acme.com")
     op.later = _facts(attended, uri="zoom://later")
