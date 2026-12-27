@@ -472,3 +472,52 @@ async def test_a_session_of_another_readers_shadow_turns_alone_has_no_conversati
         ("ns", "conversation"),
         ("ns", "evidence"),
     }
+
+
+# Under the Postgres authority, one msg_id of thread `t` held twice in the shadow of `ns`: a
+# turn kept for x (label set 9) and r's turn (label set 7), whose key's one head is x's save.
+_TWO_COPIES = (
+    "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role, content,"
+    " ts, user_id, writer, label_set_id) VALUES"
+    " ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'kept', '2026-01-01 10:00:00', 'x',"
+    " 'human:x', 9),"
+    " ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'labelled', '2026-01-01 10:01:00', 'r',"
+    " 'human:r', 7)"
+)
+_X_SAVED = (
+    "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, user_id,"
+    " is_saved, saved_at, ts, version) VALUES ('o', 'ns~derived', 't', 'a', 'm1', 'x', true,"
+    " '2026-01-01 10:05:00', '2026-01-01 10:00:00', 1)"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+@pytest.mark.parametrize(
+    ("sets", "saved_only", "user_id", "found"),
+    [
+        ((7,), True, None, []),
+        ((9,), True, None, ["human:x"]),
+        ((7, 9), True, None, ["human:x"]),
+        ((7, 9), False, "x", ["human:x"]),
+        ((7, 9), False, "r", ["human:r"]),
+    ],
+)
+async def test_under_postgres_a_search_shows_no_save_of_another_readers_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    sets: tuple[int, ...],
+    saved_only: bool,
+    user_id: str | None,
+    found: list[str],
+) -> None:
+    """Fails when the saved-only or the user predicate of a session search reads a shadow
+    key's head on every copy of the key: once x saves their kept copy, r's saved-only
+    search would find r's unsaved copy, which tells r that another reader saved that turn,
+    and a search narrowed to x would count r's copy as x's."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _reads_sets(monkeypatch, *sets)
+    ch = LocalCH(ddl("conversations"), ddl("conversation_states"), _TWO_COPIES, _X_SAVED)
+    f = await S.load_label(_filter(saved_only=saved_only, user_id=user_id))
+    rows = await S.rank_conversations(f, None, window=10, order="recent", ch=ch)
+    assert [r["writer"] for r in rows] == found

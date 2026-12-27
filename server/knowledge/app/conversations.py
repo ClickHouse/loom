@@ -846,8 +846,9 @@ async def _store_turn(
     (`_record_label`), then its vector. An import looks again under the thread lock, so two
     concurrent callers cannot both find it absent and both write it, and finishes the turn
     stored meanwhile instead. A turn whose key another reader's copy holds in a derived
-    shadow (`StoredEmbedding.key_held`) sends its text to no embedder and answers as one
-    stored with its own vector."""
+    shadow (`StoredEmbedding.key_held`) sends its text to no embedder and answers as any
+    new turn does: an append `pending`, as if its vector were queued, and an import
+    `indexed`, so the answer shows nothing of that copy."""
     org, agent, thread_id = msg_row.org, msg_row.agent, msg_row.thread_id
     msg_id, msg_ts, user_id = msg_row.msg_id, msg_row.ts, msg_row.user_id
     assert msg_ts is not None, "an appended turn carries its own ts"
@@ -858,10 +859,11 @@ async def _store_turn(
         )
         if never_embedded:
             return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=never_embedded)
-        if await _vector_held(conversation_repo, msg_row):
-            return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, indexed=True)
-        # The answer waits for the message row alone; its vector follows it.
-        queued = _embed_after_answer(conversation_repo, msg_row)
+        # The answer waits for the message row alone; its vector follows it. A turn whose
+        # key's one row is another reader's copy's takes none and answers as one whose
+        # vector is queued.
+        held = await _vector_held(conversation_repo, msg_row)
+        queued = held or _embed_after_answer(conversation_repo, msg_row)
         state = await _after_answer_state(org, msg_ts, store_due=queued)
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=state)
     held = False

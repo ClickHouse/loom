@@ -123,7 +123,7 @@ async def conversation_reads(org: str, namespaces: Collection[str]) -> AsyncIter
     if not pg.enabled() or window <= 0:
         yield
         return
-    names = {name for ns in namespaces for name in naming.key_names(ns)}
+    names = naming.every_key_name(namespaces)
     try:
         recent = await states.marked_within(org, names, window + 1)
     except Exception:  # noqa: BLE001 — a failed probe reads sequentially, never stale

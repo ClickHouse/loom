@@ -16,6 +16,7 @@ import pytest
 
 from server.core import instances, label_scope, request_work
 from server.core.errors import DerivationPendingError, OverloadedError, ValidationError
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_conversations import (
     ConversationAppendInput,
     ConversationImportInput,
@@ -511,9 +512,11 @@ async def test_a_turn_under_a_key_another_readers_copy_holds_embeds_nothing(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """Fails when an append or an import of a new turn whose key another reader's copy holds
-    in the shadow still sends its text to the embedder: no vector of the turn is stored
-    there, so the provider call is paid for nothing, and an append would answer `pending`
-    for a vector that never lands. The turn answers `indexed`, as a save of it does."""
+    in the shadow still sends its text to the embedder, whose vector is not stored there,
+    so the provider call is paid for nothing; or when its answer differs from a new turn's
+    under a free key: an append that answered `indexed` at once would tell a reader who
+    guessed a thread and a text that another reader holds a turn with that text. An append
+    answers `pending`, as one whose vector is queued, and an import `indexed`."""
     person_read(1)
     world.admitted = frozenset({P1})
     turns = _Turns(monkeypatch)
@@ -542,7 +545,10 @@ async def test_a_turn_under_a_key_another_readers_copy_holds_embeds_nothing(
         at = datetime.now(UTC) - timedelta(days=1)
         out = await app.handle_conversation_import(ConversationImportInput(**turn, ts=at))
     _assert_kept(turns, out)
-    assert (out.indexed, out.not_indexed) == (True, "")
+    if op == "append":
+        assert (out.indexed, out.not_indexed) == (False, "pending")
+    else:
+        assert (out.indexed, out.not_indexed) == (True, "")
 
 
 async def test_a_turn_refused_before_its_write_records_no_label_set(
@@ -824,6 +830,47 @@ async def test_a_turns_key_reads_keep_to_the_copies_the_request_reads(
     assert not await repo.vector_held("acme", SHADOW, "t", "m1", label_sets=(7,), **vector)
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_reconcile_judges_a_row_by_its_own_copys_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a shadow reconcile reads the text a row was built from across label sets:
+    r's copy under the same agent and msg_id would stand for x's, the row's 240-character
+    cut would match no longer text, and the row would be retired instead of passed to x's
+    copy under another agent, which holds the text it was built from."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    said = {person: f"what {person} said " * 30 for person in ("r", "x")}
+    ch = KeptCH(
+        tmp_path,
+        ddl("conversations"),
+        ddl_less_vector_codec("conversation_embeddings"),
+        # r's copy sorts first, where a read across label sets takes its text
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " content, ts, user_id, label_set_id, tombstoned_at) VALUES"
+        f" ('acme', 'team~derived', 'a', 't', 'm1', 'user', '{said['r']}',"
+        " '2026-01-01 10:00:00', 'r', 7, NULL),"
+        f" ('acme', 'team~derived', 'a', 't', 'm1', 'user', '{said['x']}',"
+        " '2026-01-01 10:01:00', 'x', 9, '2026-01-02 00:00:00'),"
+        f" ('acme', 'team~derived', 'b', 't', 'm1', 'user', '{said['x']}',"
+        " '2026-01-01 10:02:00', 'x', 9, NULL)",
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, content_excerpt, embedding_model, embedding_dim, user_id, label_set_id, ts)"
+        f" VALUES ('acme', 'team~derived', 'a', 't', 'm1', 'user', '{said['x'][:240]}', 'fake',"
+        " 2, 'x', 9, '2026-01-01 10:01:00')",
+    )
+    when = datetime(2026, 1, 2)
+    await repo.tombstone_embeddings(
+        "acme", SHADOW, "a", "t", msg_ids=["m1"], when=when, label_sets=(9,), ch=ch
+    )
+    rows = await ch.query_all(
+        "SELECT agent, label_set_id, tombstoned_at IS NULL AS live"
+        " FROM loom.conversation_embeddings FINAL"
+    )
+    assert [tuple(r.values()) for r in rows] == [("b", 9, 1)]
+
+
 # Under the Postgres authority, the head of `_COPIES`' key: x saved their kept copy.
 _X_SAVED = (
     "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, user_id,"
@@ -839,9 +886,10 @@ async def test_under_postgres_a_shadow_copy_shows_no_save_of_another_readers_cop
     """Fails when a read of a shadow copy's user or saved state takes its key's head whoever
     saved it: every copy of the key in the derived shadow shares one head, so once x saves
     their kept copy, r's thread read would show r's copy as x's, an undo's reconcile would
-    pass x's save onto the vector row r's copy takes, and a vector stored for r's copy would
-    be marked saved for x. x's copy, and a request that addresses every copy, show it. A
-    thread read serves each reader the copy it reads, and a reader of neither none."""
+    pass x's save onto the vector row r's copy takes, a vector stored for r's copy would be
+    marked saved for x, and x's saved messages would show r's text. x's copy, and a request
+    that addresses every copy, show it. A thread read serves each reader the copy it reads,
+    and a reader of neither none."""
     from server.core import pg
     from server.knowledge.store import pg_conversation_states
 
@@ -856,6 +904,12 @@ async def test_under_postgres_a_shadow_copy_shows_no_save_of_another_readers_cop
     assert await users() == []
     assert await users(7) == [("labelled", "r")]
     assert await users(9) == [("kept", "x")]
+    # x's saved messages, to a reader of both copies: x's copy alone, not r's newer text
+    _reads_sets(monkeypatch, 7, 9)
+    saved = await repo.list_saved_messages(
+        "acme", "team", "*", scope=WHOLE_NAMESPACE, user_id="x", listed=100, ch=ch
+    )
+    assert [(r["msg_id"], r["content"]) for r in saved] == [("m1", "kept")]
     # the copies of one label set an undo of another agent's turn may pass its row to
     peers = {
         "org": "acme",
@@ -1124,6 +1178,26 @@ async def test_an_undo_of_one_readers_import_leaves_another_readers_vector_row(
     x, y = (_as(monkeypatch, p).label_set_id for p in ("x", "y"))
     assert await _live(ch, "conversations") == [("x", x, 1), ("y", y, 0)]
     assert await _live(ch, "conversation_embeddings FINAL") == [("x", x, 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_kept_turn_an_undo_removed_reads_as_removed_to_its_writer_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the removed turns `memory.set_from_messages` leaves out are read in the
+    namespace alone: y's kept turn, which y's undo tombstoned in the shadow, would read as
+    never stored, and a later import of y's session would extract memories from it again.
+    x's live copy under the same msg_id is no removal of x's."""
+    ch = _readers(monkeypatch, tmp_path)
+    await _undo_one_of_two_imports(monkeypatch, ch, "y", y_ago=timedelta(days=1))
+
+    async def writers(org: str, me: str) -> tuple[str, ...]:
+        return (me,)
+
+    monkeypatch.setattr(app, "my_writer_list", writers)
+    for person, removed in (("y", {"m1"}), ("x", set())):
+        monkeypatch.setattr(app, "session_owner", lambda person=person: f"human:{person}")
+        assert await app.removed_turns("acme", "team", "a", "t", ["m1"]) == removed
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")

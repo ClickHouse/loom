@@ -3025,26 +3025,29 @@ an undo reads and changes only the copies the request admits; an undo reconciles
 rows of its own copies alone and passes none of them to another reader's copy. Two copies
 under one msg_id in the shadow share that key's vector row, as two agents' turns under one
 msg_id do in a namespace: while the first copy's row is live, the copy stored second writes
-no vector (`StoredEmbedding.key_held`), sends its text to no embedder and answers as one
-stored with its own, so its reader finds it by the thread's reads and the lexical search,
-never by the vector search. A row the first copy's undo or erasure retired, or a failed
-embed's placeholder, holds the key for nobody: a re-sent import or a save embeds the second
-copy, and so does the repair walk while that copy is ahead of the walk's cursor and inside
-its window (`conversation_embed_repair_window_seconds`). The walk only moves forward and
-passes over the copy while the first one's row is live, so an undo or erasure that lands
-after the walk passed it leaves the copy to a re-sent import or a save. The row it writes is
-stamped at or past every version under the key (`StoredEmbedding.key_version_ts`), so it
-replaces the retired one. Under the Postgres authority a turn's head is keyed without its
-label set, so the copies of a key in the shadow share one. An undo leaves out a key that a
-live copy outside its batch holds, since the head's tombstone would remove that copy too:
-the caller's copy stays live until its session is deleted. A copy there reads the head's
-saver and saved state only when that saver owns it (`turn_saves`): the state a request
-reads of its copy, a thread's reads, an undo's reconcile and the saved owner a stored
-vector takes show no save of another reader's, and a save of a copy stored for no user
-(`-`) shows only in the saver's own reads of that copy's saved state. A save of a copy
-under a key whose head another reader saved is refused `owner_mismatch`, which tells its
-reader that a saved turn is stored under the key, and a copy stored under a key whose head
-an earlier undo tombstoned reads as removed from its write on. A session's reach covers its
+no vector (`StoredEmbedding.key_held`), sends its text to no embedder and answers as any
+new turn does (an append `pending`, an import or a save `indexed`), so the answer shows
+nothing of the first copy, and its reader finds it by the thread's reads and the lexical
+search, never by the vector search. A row the first copy's undo or erasure retired, or a
+failed embed's placeholder, holds the key for nobody: a re-sent import or a save embeds the
+second copy, and so does the repair walk while that copy is ahead of the walk's cursor and
+inside its window (`conversation_embed_repair_window_seconds`). The walk only moves forward
+and passes over the copy while the first one's row is live, so an undo or erasure that
+lands after the walk passed it leaves the copy to a re-sent import or a save. The row it
+writes is stamped at or past every version under the key
+(`StoredEmbedding.key_version_ts`), so it replaces the retired one. Under the Postgres
+authority a turn's head is keyed without its label set, so the copies of a key in the
+shadow share one. An undo leaves out a key that a live copy outside its batch holds, since
+the head's tombstone would remove that copy too: the caller's copy stays live until its
+session is deleted. A copy there reads the head's saver and saved state only when that
+saver owns it (`turn_saves`): the state a request reads of its copy, a thread's reads, an
+undo's reconcile and the saved owner a stored vector takes, and the saved, saved-by and
+user predicates of the session search, the saved-message reads and a thread's turn check,
+show no save of another reader's; a save of a copy stored for no user (`-`) shows only in
+the saver's own reads of that copy's saved state. A save of a copy under a key whose head
+another reader saved is refused `owner_mismatch`, which tells its reader that a saved turn
+is stored under the key, and a copy stored under a key whose head an earlier undo
+tombstoned reads as removed from its write on. A session's reach covers its
 namespace's shadow (`session_reach.reach_sql`), and the reads of a thread and the
 conversation search take the label condition on each row, so a shared conversation serves a
 kept turn to its person alone and a labelled one to the readers every item admits. A
@@ -3067,7 +3070,10 @@ shadow's turns, the writers of those the caller reads (`session_lexical.session_
 a turn another reader holds there neither refuses a caller who wrote every other turn nor
 clears the session's `deletable`, so the answer tells the caller nothing of it, and it is
 erased with the session. `conversation.undo_import` reads, counts and tombstones a batch
-under both names.
+under both names, a page of whole turns a call, which holds at most
+`UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
+rows apart. The removed turns a transcript's extraction leaves out are read under both
+names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
 
 That erasure is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): the writer of a shadow turn the

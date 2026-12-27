@@ -132,8 +132,8 @@ def reach_sql(
     default. `mine` keeps only the caller's own turns in every namespace. The arrays are
     bound, so the statement text is the same for any number of namespaces."""
     everyone, mine_only = reach.split(mine=mine)
-    params["reach_everyone"] = _with_shadows(everyone)
-    params["reach_mine_ns"] = _with_shadows(mine_only)
+    params["reach_everyone"] = naming.every_key_name(everyone)
+    params["reach_mine_ns"] = naming.every_key_name(mine_only)
     params["reach_writers"] = list(reach.mine)
     floors = _floors(reach)
     if not time_column or not floors:
@@ -166,11 +166,6 @@ def pg_reach_sql(
     # The window's start of the row's namespace, the epoch for a namespace with none.
     floor = f"(${n + 2}::bigint[])[array_position(${n + 1}::text[], {namespace})]"
     return f"{in_reach} AND {time_column} >= to_timestamp(COALESCE({floor}, 0))"
-
-
-def _with_shadows(namespaces: Iterable[str]) -> list[str]:
-    """Each of `namespaces`, then its derived shadow (`naming.key_names`)."""
-    return [name for ns in namespaces for name in naming.key_names(ns)]
 
 
 def delete_verdict(

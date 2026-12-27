@@ -163,8 +163,9 @@ NOT_REWRITTEN: Final[Mapping[str, str]] = MappingProxyType(
         "loom.memory_records": _RECORD_VERSIONS,
         "loom.conversations": (
             "a turn carries no namespace entry: one drawn from per-item reads holds its "
-            "items and its reader's kept entry (`labels.turn_label`), which only its items' "
-            "lists and its reader decide, so no declassification lifts it"
+            "items' label set (`labels.turn_label`), with its reader's kept entry when it is "
+            "kept for that reader, which only its items' lists and its reader decide, so no "
+            "declassification lifts it"
         ),
     }
     | dict.fromkeys(

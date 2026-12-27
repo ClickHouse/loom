@@ -614,9 +614,9 @@ class StoredEmbedding(BaseModel):
     key_any_vector: int = 0
     # Live rows under this key and model that hold a vector, of a label set the request does
     # not read (`_HELD`): the key's one row is another reader's live copy's, which a row
-    # written for this turn would replace. A store writes none and answers as if it had, so
-    # the answer shows nothing of that copy. A row that copy's undo or erasure retired, or a
-    # failed embed's placeholder, holds the key for nobody.
+    # written for this turn would replace. A write stores none and answers as one that
+    # stores its own would, so the answer shows nothing of that copy. A row that copy's undo
+    # or erasure retired, or a failed embed's placeholder, holds the key for nobody.
     key_held: int = 0
     # The newest version under this key and model of any copy, retired ones included: a row
     # written for this turn must replace it, another reader's retired row among them.
@@ -1904,31 +1904,29 @@ async def removed_msg_ids(
     """Those of `msg_ids` whose turn in one agent's thread, written by one of `writers`,
     was removed and left its tombstone (`conversation.undo_import`, a compaction): the
     turns conversation.import answers `deleted` for, read on the rows its existence check
-    reads. A turn a session delete or an erasure purged has no row left and is not among
-    them. Another writer's turn is never read: its removal would answer whether it held a
-    given text."""
+    reads, under both names of the thread's namespace (`naming.key_names`), since its
+    derived shadow holds the turns an import drew from per-item reads. A turn a session
+    delete or an erasure purged has no row left and is not among them. Another writer's
+    turn is never read: its removal would answer whether it held a given text."""
     wanted = sorted({m for m in msg_ids if m})
     if not wanted or not writers:
         return set()
     ch = ch or _default_client()
-    removed = turn_liveness.tombstoned_sql(
-        _THREAD_BOUND + " AND agent = {agent:String} AND msg_id IN {mids:Array(String)}",
-        heads=pg.enabled(),
+    turns = (
+        "org = {org:String} AND namespace IN {nss:Array(String)} AND thread_id = {tid:String}"
+        " AND agent = {agent:String} AND msg_id IN {mids:Array(String)}"
     )
+    removed = turn_liveness.tombstoned_sql(turns, heads=pg.enabled())
     with own_write_reads():
         rows = await ch.query_all(
             f"""
             SELECT DISTINCT msg_id FROM loom.conversations
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND thread_id = {{tid:String}} AND agent = {{agent:String}}
-              AND msg_id IN {{mids:Array(String)}}
-              AND writer IN {{writers:Array(String)}}
-              AND {removed}
+            WHERE {turns} AND writer IN {{writers:Array(String)}} AND {removed}
             LIMIT {{n:UInt32}}
             """,
             params={
                 "org": org,
-                "ns": namespace,
+                "nss": naming.key_names(namespace),
                 "agent": agent,
                 "tid": thread_id,
                 "mids": wanted,
@@ -2095,12 +2093,13 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
     empty).
 
     The copy must hold the text the row's vector was built from (`embedded`). A row
-    holding the 240-character cut of its own agent's message (a tombstoned one keeps
-    its content) is taken as built from that message's longer cut, as append built it;
-    a re-embed built it from the 240 characters, which the row cannot show, so a peer
-    sharing only those does not take it. One holding exactly 240 characters with no
-    such message to check could have been built from more, so it passes to nobody
-    (`known = 0`)."""
+    holding the 240-character cut of its own agent's message (a tombstoned one keeps its
+    content; with `copies`, only a message of the label sets `_COPIES` binds, so another
+    reader's copy under the same agent and msg_id is not taken for it) is taken as built
+    from that message's longer cut, as append built it; a re-embed built it from the 240
+    characters, which the row cannot show, so a peer sharing only those does not take it.
+    One holding exactly 240 characters with no such message to check could have been
+    built from more, so it passes to nobody (`known = 0`)."""
     keep = "p.matched = 1 AND e.known = 1"
     own = "s.found = 1 AND u.content_excerpt = substringUTF8(s.src, 1, {short:UInt32})"
     return (
@@ -2119,7 +2118,8 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
         " LEFT JOIN (SELECT agent, msg_id, 1 AS found,"
         " any(substringUTF8(content, 1, {embedded:UInt32})) AS src FROM loom.conversations"
         " WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
-        " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
+        + (f" AND {_COPIES}" if copies else "")
+        + " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
         " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
         " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
         " FROM (" + _peer_turns(copies) + ") GROUP BY msg_id, full) AS p"

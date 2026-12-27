@@ -28,31 +28,51 @@ def _latest(bound: str, having: str) -> str:
     return f"SELECT {KEY_LIST} FROM {STATES} WHERE {bound} GROUP BY {KEY_LIST} HAVING {having}"
 
 
+# Rows of a namespace: every row takes its key's head. A row of a derived shadow, where each
+# copy of a key shares the head, takes it only when its own user is the head's saver
+# (`_own_head`).
+_IN_NAMESPACE = f"NOT {naming.shadow_name_sql()}"
+
+
+def _holder(user: str) -> str:
+    """`user` in a derived shadow, where a row takes its key's head only when it is stored
+    for that head's saver (`_own_head`), else '', since every row of a namespace takes it:
+    over a row's `user_id` and over a head's, the term both sides of an IN compare."""
+    return f"if({naming.shadow_name_sql()}, {user}, '')"
+
+
 def saved_sql(bound: str, *, heads: bool) -> str:
     """The saved rows: the row's flag ClickHouse-only, and under the Postgres authority a
-    key whose latest version within `bound` is saved."""
+    key whose latest version within `bound` is saved, in a derived shadow only on the
+    copy of that version's saver (`_own_head`)."""
     if not heads:
         return "is_saved"
-    return f"({KEY_LIST}) IN ({_latest(bound, 'argMax(is_saved, version)')})"
+    held = (
+        f"SELECT {KEY_LIST}, {_holder('argMax(user_id, version)')} FROM {STATES}"
+        f" WHERE {bound} GROUP BY {KEY_LIST} HAVING argMax(is_saved, version)"
+    )
+    return f"({KEY_LIST}, {_holder('user_id')}) IN ({held})"
 
 
 def user_is_sql(param: str, bound: str, *, heads: bool) -> str:
     """The rows of the user `param` (a placeholder such as '{uid:String}'): the row's
-    `user_id` ClickHouse-only, and under the Postgres authority also a key whose latest
-    version within `bound` names the user. A row of another user is never claimed (a save
-    checks the rows' owners first), so the row's own user needs no second test."""
+    `user_id` ClickHouse-only, and under the Postgres authority also, in a namespace, a key
+    whose latest version within `bound` names the user. A row of a derived shadow takes its
+    key's head only when it is stored for that head's user (`_own_head`), so its own
+    `user_id` answers alone. A row of another user is never claimed (a save checks the
+    rows' owners first), so the row's own user needs no second test."""
     own = f"user_id = {param}"
     if not heads:
         return own
     claimed = _latest(bound, f"argMax(user_id, version) = {param}")
-    return f"({own} OR ({KEY_LIST}) IN ({claimed}))"
+    return f"({own} OR ({_IN_NAMESPACE} AND ({KEY_LIST}) IN ({claimed})))"
 
 
 def saved_by_sql(param: str, bound: str) -> str:
     """Under the Postgres authority, the rows whose key's latest version within `bound` is
-    saved by the user `param`."""
+    saved by the user `param`, in a derived shadow only that user's own copy (`_own_head`)."""
     saved = _latest(bound, f"argMax(is_saved, version) AND argMax(user_id, version) = {param}")
-    return f"({KEY_LIST}) IN ({saved})"
+    return f"(({KEY_LIST}) IN ({saved}) AND ({_IN_NAMESPACE} OR user_id = {param}))"
 
 
 def claimed_bound(scope: str, param: str) -> str:

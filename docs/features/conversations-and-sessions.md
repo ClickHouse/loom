@@ -120,9 +120,10 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   `kept`) asks for one, and `applied` says when it was served otherwise. A save of a turn
   kept for its writer names them by their login handle, as the saved-message reads and
   `conversation.unsave_message` find it. Such a turn under a msg_id whose vector another
-  reader's live such turn already holds gets no vector of its own: an append, an import
-  or a save of it answers `indexed: true`, which shows nothing of the other turn, and
-  search finds it by its words.
+  reader's live such turn already holds gets no vector of its own. Its answer is the one
+  any new turn gets, so it shows nothing of the other turn: an append answers
+  `not_indexed: "pending"`, and an import, a save or a later re-send `indexed: true`.
+  Search finds it by its words.
   In a shared conversation the other readers do not read such a turn, and their reads of
   the thread do not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 

@@ -1,10 +1,10 @@
 """`conversation.undo_import`: a call tombstones the next page of one import batch (the
-caller's live, unsaved turns of it in the namespace and its derived shadow, at most ten
-threads and one bound parameter of keys) under every page thread's lease, with the
-embeddings reconciled before and after its one waited mutation and the title of each
-thread it emptied blanked after it; the call that reads the last page blanks the titles a
-failed call left; a dry run counts the batch's distinct turns, and the threads an apply
-changes."""
+caller's live, unsaved turns of it in the namespace and its derived shadow, whole turns of
+at most ten threads, twenty page keys and one bound parameter of keys) under every page
+thread's lease, with the embeddings reconciled before and after its one waited mutation
+and the title of each thread it emptied blanked after it; the call that reads the last
+page blanks the titles a failed call left; a dry run counts the batch's distinct turns,
+and the threads an apply changes."""
 
 from __future__ import annotations
 
@@ -270,6 +270,37 @@ async def test_undo_pages_threads_and_reports_more(
     ]
     assert len(ch.alters) == 3 and _live(rows) == set()
     assert ch.alters[0]["tids"] == [f"t{i:02d}" for i in range(10)]
+
+
+async def test_undo_pages_whole_turns_of_a_bounded_count_of_page_keys(
+    monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
+) -> None:
+    """Fails when a page takes every label set of one thread's copies in the shadow: each
+    is a page key whose embeddings are reconciled apart, so one call's statements would
+    grow with the copies a thread holds; or when a page ends between a turn's copies,
+    whose tombstone takes them all while the call reconciles the embeddings of those it
+    took alone."""
+    rows = [
+        Row("ingest-cli", "t1", f"m{i:02d}", namespace=name, label_set_id=i + 1)
+        for i in range(30)
+        for name in ("n", SHADOW)
+    ]
+    ch = _install(monkeypatch, rows, leases)
+    cap = conversation_undo.UNDO_PAGE_KEYS_PER_CALL
+    outs = [await _undo() for _ in range(2)]
+    # the namespace's key and one shadow key a turn
+    first = cap - 1
+    assert [(o.turns_removed, o.more) for o in outs] == [(first, True), (30 - first, False)]
+    assert _live(rows) == set()
+    ids = [f"m{i:02d}" for i in range(first)]
+    assert ch.alters[0]["keys"] == [("ingest-cli", "t1", m) for m in ids]
+    reconciled = [state for event, state in ch.events if event == "reconcile"]
+    assert reconciled[:cap] == [
+        ("n", "ingest-cli", "t1", tuple(ids), None),
+        *((SHADOW, "ingest-cli", "t1", (m,), (i + 1,)) for i, m in enumerate(ids)),
+    ]
+    # each page key reconciled before and after its call's mutation
+    assert len(reconciled) == 2 * cap + 2 * (1 + 30 - first)
 
 
 async def test_undo_dry_run_counts_without_tombstoning(

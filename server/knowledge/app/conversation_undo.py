@@ -25,10 +25,13 @@ from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_threads
 from server.memory.app.provenance import session_owner
 
-# not a setting: bounds one request's embedding reconciles (two per page key: a thread
-# under each name that holds its turns, by its copies' label set), and the titles it blanks
-# that an earlier call left
+# not a setting: bounds the threads one request tombstones, and the titles it blanks that
+# an earlier call left
 UNDO_THREADS_PER_CALL: Final = 10
+# not a setting: bounds one request's embedding reconciles, two per page key (a thread under
+# each name that holds its turns, by its copies' label set); page_of ends a page before a
+# turn that adds a key past it
+UNDO_PAGE_KEYS_PER_CALL: Final = 20
 # not a setting: bounds the page read; page_of cuts it to one bound parameter
 UNDO_TURNS_PER_CALL: Final = 1000
 # not a setting: bounds one call's scans for the titles an earlier call left, under the
@@ -43,10 +46,11 @@ async def handle_conversation_undo_import(
     input: ConversationUndoImportInput,
 ) -> ConversationUndoImportOutput:
     """Count the batch's live turns and the threads an apply changes (`dry_run`), or
-    tombstone its next page: at most UNDO_THREADS_PER_CALL threads and the keys one bound
-    parameter carries. The call that reads the last page also blanks the titles an earlier
-    call that stopped after its mutation left on threads it emptied. `more` asks the
-    caller to send the same input again."""
+    tombstone its next page: whole turns of at most UNDO_THREADS_PER_CALL threads and
+    UNDO_PAGE_KEYS_PER_CALL page keys, whose keys one bound parameter carries. The call
+    that reads the last page also blanks the titles an earlier call that stopped after its
+    mutation left on threads it emptied. `more` asks the caller to send the same input
+    again."""
     writers = list(await my_writer_list(input.org, session_owner()))
     out = ConversationUndoImportOutput(batch_id=input.batch_id)
     if not writers:
@@ -72,7 +76,9 @@ async def handle_conversation_undo_import(
         rows = await batches.batch_page(
             input.org, input.namespace, writers, input.batch_id, turns=UNDO_TURNS_PER_CALL
         )
-    page = batches.page_of(rows, max_threads=UNDO_THREADS_PER_CALL)
+    page = batches.page_of(
+        rows, max_threads=UNDO_THREADS_PER_CALL, max_keys=UNDO_PAGE_KEYS_PER_CALL
+    )
     turns = batches.page_turns(page)
     taken = len(turns)
     removed, threads = taken, len({(agent, tid) for agent, tid, _ in turns})

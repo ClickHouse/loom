@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 from server.core import naming, pg
@@ -232,11 +234,17 @@ async def batch_size(
     return {"turns": int(row.get("turns") or 0), "threads": int(row.get("threads") or 0)}
 
 
-def page_of(rows: Sequence[Mapping[str, Any]], *, max_threads: int) -> dict[PageKey, list[str]]:
-    """The leading rows whose keys fit one bound parameter, stopping before a thread
-    (agent, thread_id) past `max_threads`, grouped by `PageKey`: a thread's turns under
-    each name that holds them, by their copies' label set. The page read orders by (agent,
-    thread_id, msg_id, namespace, copy_set), so a thread's rows are contiguous."""
+def page_of(
+    rows: Sequence[Mapping[str, Any]], *, max_threads: int, max_keys: int
+) -> dict[PageKey, list[str]]:
+    """The leading turns of `rows`, grouped by `PageKey`: a thread's turns under each name
+    that holds them, by their copies' label set. A turn is taken with all its rows, so its
+    copies' embeddings are reconciled in the call that tombstones them; the page stops
+    before a turn whose rows do not all fit one bound parameter, one of a thread (agent,
+    thread_id) past `max_threads`, or one that adds a page key past `max_keys`, since each
+    page key's embeddings are reconciled apart. A first turn is taken whatever it holds.
+    The page read orders by (agent, thread_id, msg_id, namespace, copy_set), so a turn's
+    rows, and a thread's, are contiguous."""
     keys = [
         (
             str(r["agent"]),
@@ -247,13 +255,22 @@ def page_of(rows: Sequence[Mapping[str, Any]], *, max_threads: int) -> dict[Page
         )
         for r in rows
     ]
+    fit = len(fitting(keys))
     page: dict[PageKey, list[str]] = {}
     threads: set[tuple[str, str]] = set()
-    for agent, tid, mid, name, copy_set in fitting(keys):
-        if (agent, tid) not in threads and len(threads) == max_threads:
+    read = 0
+    for (agent, tid, mid), turn in groupby(keys, key=itemgetter(0, 1, 2)):
+        held = [(name, agent, tid, copy_set) for *_, name, copy_set in turn]
+        read += len(held)
+        if page and (
+            read > fit
+            or ((agent, tid) not in threads and len(threads) == max_threads)
+            or len(page.keys() | set(held)) > max_keys
+        ):
             break
         threads.add((agent, tid))
-        page.setdefault((name, agent, tid, copy_set), []).append(mid)
+        for key in held:
+            page.setdefault(key, []).append(mid)
     return page
 
 

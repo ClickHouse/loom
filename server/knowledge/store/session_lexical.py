@@ -495,7 +495,7 @@ async def sessions_with_conversations(
     if not pairs:
         return set()
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "pairs": _with_shadows(pairs)}
+    params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
     label = await label_scope.scope(org, {ns for ns, _ in pairs})
     held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
@@ -508,12 +508,6 @@ async def sessions_with_conversations(
         params=params,
     )
     return {(naming.target_of(str(r["namespace"])), str(r["thread_id"])) for r in rows}
-
-
-def _with_shadows(pairs: Collection[tuple[str, str]]) -> list[tuple[str, str]]:
-    """`pairs` (namespace, session id) with each session again under its namespace's
-    derived shadow, which holds the session's turns drawn from per-item reads."""
-    return sorted({(name, sid) for ns, sid in pairs for name in naming.key_names(ns)})
 
 
 def _conversation_turns(sessions: str, carried: str, names: str) -> str:
@@ -592,7 +586,7 @@ async def session_writers(
     if not pairs:
         return {}
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "pairs": _with_shadows(pairs)}
+    params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
     names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
     held = f"(NOT {naming.shadow_name_sql()} OR {names})"
     rows = await ch.query_all(
@@ -635,10 +629,10 @@ async def conversation_turn_numbers(
     pairs = {(ns, sid) for ns, sid, _ in keys}
     params: dict[str, Any] = {
         "org": org,
-        "pairs": _with_shadows(pairs),
+        "pairs": naming.under_every_key_name(pairs),
         "keys": sorted(set(keys)),
         # The turns of `keys` under either name of their thread's namespace.
-        "held": sorted({(n, sid, mid) for ns, sid, mid in keys for n in naming.key_names(ns)}),
+        "held": naming.under_every_key_name(keys),
     }
     names, key = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
     turns = _conversation_turns(
