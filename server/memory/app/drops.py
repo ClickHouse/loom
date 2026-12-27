@@ -20,7 +20,7 @@ Contract:
 Stages wired: extract.parse, extract.judge, extract.truncate, extract.verify, extract.scope
 (a scoped fact held until the whole fleet keeps scopes apart, `fleet_not_ready`, or with no
 free key of its own, `no_free_key`), write, entity.extract, consolidate.merge,
-records.field, chunk.split, learnings.file, restates.mark, set.verdict (a new key's step
+records.field, chunk.split, learnings.file, restates.mark, set.verdict (a memory.set's step
 after its answer that failed, `step_failed`, or was cancelled at shutdown, `cancelled`), the
 `op` of a written 'high' row whose fence failed or ran with its commit's outcome unknown
 (`high_fence`), and link_suggestions: a coding capture that writes no suggestion job

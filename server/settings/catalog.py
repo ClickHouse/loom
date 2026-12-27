@@ -5002,7 +5002,7 @@ class MemorySettings(BaseModel):
     # MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none,
     # and their read is not sent.
     memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
-    # How many writes of new keys a process may have answered, or be storing, before their
+    # How many `memory.set` writes a process may have answered, or be storing, before their
     # verdict under ClickHouse alone: each counts from before its insert until its check
     # ends. A write past it waits for its verdict, so a writer faster than the checks is
     # slowed. 0: every write waits.

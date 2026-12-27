@@ -237,9 +237,10 @@ async def test_a_stub_fill_stores_the_texts_memory_set_stores(
 async def test_the_stub_a_revision_answered_before_its_step_fills_as_the_step_would(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A key's next value stores a stub of its document at the row's version and leaves it
-    to the worker when its step is lost (`set_after_answer._document_stub`). The fill stores
-    the texts and vectors the step would, one version above the row."""
+    """A key's next value stores a held stub of its document at the row's version
+    (`set_after_answer._document_stub`), which the release of a step that ends before its
+    document writes again with no hold, one version above (`_leave_to_worker`). The fill
+    stores the texts and vectors the step would, one version above that."""
     embedder = _Embedder()
     run = _Pass(monkeypatch, embedder)
     value = "the staging cluster drains before a deploy"
@@ -251,9 +252,24 @@ async def test_the_stub_a_revision_answered_before_its_step_fills_as_the_step_wo
         input=SimpleNamespace(memory_type="semantic", value=value, memory_key="deploy_window"),
         serialized_value=memory_row["value"],
         memory_row=memory_row,
+        memory_id=memory_row["memory_id"],
     )
-    stub = set_after_answer._document_stub(write, embedder.model_name, held=False)  # type: ignore[arg-type]
-    assert stub is not None
+    held = set_after_answer._document_stub(write, embedder.model_name)  # type: ignore[arg-type]
+    assert held is not None
+    freed: list[dict[str, Any]] = []
+
+    async def stored(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [held]
+
+    async def insert(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
+        freed.extend(rows)
+        return rows
+
+    monkeypatch.setattr(M, "live_embedding_rows_for_key", stored)
+    monkeypatch.setattr("server.memory.store.embeddings.insert_embedding_rows", insert)
+    await set_after_answer._leave_to_worker(write, object())  # type: ignore[arg-type]
+    [stub] = freed
+    assert stub["embed_retry_at"] is None and stub["version"] == memory_row["version"] + 1
     run.stubs.append(stub)
     run.heads.append(_head(memory_row))
 
@@ -264,7 +280,7 @@ async def test_the_stub_a_revision_answered_before_its_step_fills_as_the_step_wo
     assert {c: filled[c] for c in TEXT_AND_VECTOR_COLUMNS} == {
         c: written[c] for c in TEXT_AND_VECTOR_COLUMNS
     }
-    assert filled["version"] == memory_row["version"] + 1
+    assert filled["version"] == stub["version"] + 1
 
 
 @pytest.mark.asyncio

@@ -1314,6 +1314,21 @@ def _live_head(monkeypatch, **update: Any) -> MemoryRow:
     return head
 
 
+def _stored_documents(monkeypatch, ch: Any) -> None:
+    """The key's search documents as a read under FINAL finds them among `ch`'s inserts: the
+    newest of each scope and model, the one inserted last where two share a version."""
+
+    async def live(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        newest: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in _documents(ch):
+            slot = (row["scope"], row["embedding_model"])
+            if slot not in newest or row["version"] >= newest[slot]["version"]:
+                newest[slot] = row
+        return list(newest.values())
+
+    monkeypatch.setattr(memory_repo, "live_embedding_rows_for_key", live)
+
+
 @pytest.mark.asyncio
 async def test_a_keys_next_value_answers_pending_over_a_stub_of_its_document(monkeypatch) -> None:
     """Fails when a write over a live key waits for its verdict; when the replaced value's
@@ -1385,12 +1400,13 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_frees_its_s
     monkeypatch, ends: str
 ) -> None:
     """Fails when a step that ends before its document leaves the stub held: no search would
-    serve the key until the hold ends. The stub is written again, due, one version above the
-    held one, where the worker's read of each key's newest stub finds it; a queue of the row
+    serve the key until the hold ends. The stub as stored is written again, due, one version
+    above, where the worker's read of each key's newest stub finds it; a queue of the row
     would find the held stub and write nothing."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
+    _stored_documents(monkeypatch, ch)
 
     async def embed(*_: Any, **__: Any) -> None:
         if ends == "failed":
@@ -1418,9 +1434,11 @@ async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
 ) -> None:
     """Fails when a step that stops after its document is in, at its read of the row after
     the insert, frees the stub over the document: no search would serve the key until the
-    worker embedded it again."""
+    worker embedded it again. The row is queued, which writes nothing over a document of its
+    content."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
+    _stored_documents(monkeypatch, ch)
     document_head = set_after_answer._document_head
     reads: list[Any] = []
 
@@ -1436,9 +1454,48 @@ async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
     _live_head(monkeypatch)
     out = await write_mod.handle_memory_set(_new())
     await after_write.drain(timeout_s=0.2 if ends == "cancelled" else 2.0)
-    assert queued == [] and len(reads) == 2
+    assert queued == [[out.memory_id]] and len(reads) == 2
     [_, _, (_, [document])] = ch.inserts
     assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_whose_every_document_is_dropped_frees_its_stubs_newest_copy(
+    monkeypatch,
+) -> None:
+    """Another op keeps changing the row, so the insert drops each document the step sends,
+    and each change copies the held stub, hold and all, above the row's version, as a lock
+    or a label does. Fails when the step frees a stub below the newest copy, or one it built
+    rather than the one stored: the worker's read of each key's newest stub would still find
+    it held."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    _stored_documents(monkeypatch, ch)
+
+    def changed(status: str) -> Any:
+        def change_and_copy() -> None:
+            _change(ch, status=status)
+            [row] = ch.heads.values()
+            stub = _documents(ch)[-1]
+            copy = {**stub, "status": status, "verified": 1, "version": row["version"]}
+            ch.inserts.append(("loom.memory_embeddings", [copy]))
+
+        return change_and_copy
+
+    statuses = ["conflicted", "active", "conflicted"]
+    _before_insert(monkeypatch, lambda: None, *(changed(s) for s in statuses))
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    copy, freed = _documents(ch)[-2:]
+    assert queued == [] and copy["version"] == out.version + 30
+    assert freed["embed_retry_at"] is None and copy["embed_retry_at"] is not None
+    assert (freed["version"], freed["status"], freed["verified"]) == (
+        copy["version"] + 1,
+        "conflicted",
+        1,
+    )
+    assert [d["embedding_dim"] for d in _documents(ch)] == [0] * 5
 
 
 @pytest.mark.asyncio
