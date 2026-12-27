@@ -923,6 +923,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:delete_owned_keys",
             "server.knowledge.store.item_links:derivation_records",
+            # the lineage writer's read of the decisions whose lineage links a purge rewrites
+            # (`item_links_read.lineage_holders`)
+            "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
         ),
         _WRITE,
@@ -969,6 +972,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:write": (
+        "a Postgres record write's read, under the key's record lock, of the head it replaces "
+        "with its writer's label fields: it folds onto the head only when `admits` passes "
+        "(`records._served_head`), restates over another writer's labelled head "
+        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
+        "label"
+    ),
     "server.memory.store.records:key_heads": (
         "a finding's keyed head read: its record write decides on every row, and the links "
         "read and the confirmation read none of a namespace whose rows the request's label "

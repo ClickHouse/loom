@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -29,7 +28,6 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 NS = v.NS
-RESTING = "kb/uploads.md"  # a document resting on the retries decision
 
 
 @pytest.fixture
@@ -65,54 +63,6 @@ async def _drop(org: str, model: v.Model, uri: str, namespace: str = NS) -> Any:
     report = await v.mine(org, namespace, uri, v.BACKUPS, settle=False)
     model.gone = set()
     return report
-
-
-def _links_open(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
-    """Every live server writes and checks a document's `decisions:` links, and the
-    decision-link pass reads this org alone, from fresh state."""
-    from server.core import org_registry
-    from server.knowledge.app import anchor_reconcile, decision_gate, decision_link_pass
-    from server.settings import settings
-
-    async def links_open() -> bool:
-        return True
-
-    async def this_org(*_refused: Any) -> list[str]:
-        return [org]  # a pass checks no other test's org
-
-    async def none_refused() -> list[str]:
-        return []
-
-    monkeypatch.setattr(decision_gate, "links_open", links_open)
-    monkeypatch.setattr(decision_link_pass, "_orgs", this_org)
-    monkeypatch.setattr(anchor_reconcile, "_orgs", this_org)
-    for name, fresh in (
-        ("_SEEN", OrderedDict()),
-        ("_THROUGH", {}),
-        ("_FAILS", {}),
-        ("_FAILED_NOW", set()),
-        ("_LAST_CURSOR", None),
-    ):
-        monkeypatch.setattr(decision_link_pass, name, fresh)
-    monkeypatch.setattr(org_registry, "work_refused", none_refused)
-    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
-    monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
-
-
-async def _link_state(org: str) -> str:
-    """The state of RESTING's `rests_on` edge once a decision-link pass ran."""
-    from server.core.ch import get_client
-    from server.knowledge.app import decision_link_pass
-
-    out = await decision_link_pass.run()
-    assert "idle" not in out, out
-    (row,) = await get_client().query_all(
-        "SELECT toString(state) AS state FROM loom.document_links FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
-        " AND kind = 'rests_on' AND tombstoned_at IS NULL",
-        {"org": org, "ns": NS, "uri": RESTING},
-    )
-    return str(row["state"])
 
 
 async def _changed(org: str) -> tuple[str, str]:
@@ -156,9 +106,9 @@ async def test_a_source_that_drops_the_version_it_stated_alone_retires_it(
     key = v.key()
     v1, v2 = await _changed(org)
     before = await v.ordinal(org, NS, key)
-    _links_open(monkeypatch, org)
-    await v.add(org, NS, RESTING, f"---\ndecisions:\n  - {key}\n---\n# Uploads\n\nWrites retry.\n")
-    assert await _link_state(org) == "live"
+    v.links_open(monkeypatch, org)
+    await v.rest_on(org, NS, key)
+    assert await v.link_state(org, NS) == "live"
     # A second source of the change, which still states it, keeps it.
     report = await v.mine(org, NS, "design/b2.md", v.doc(v.FIVE))
     assert v.action(report, key) == "restated", report.records
@@ -175,7 +125,7 @@ async def test_a_source_that_drops_the_version_it_stated_alone_retires_it(
     assert (await v.head(org, NS, key)).value == v.statement(recs[v1])
     assert (await v.as_of(org, NS, key, None)).record_id == v1
     assert list(await v.edges_of(org, NS, key)) == ["design/a.md"]
-    assert await _link_state(org) == "revised"
+    assert await v.link_state(org, NS) == "revised"
 
 
 async def test_a_source_that_states_a_decision_otherwise_names_its_change_alone(

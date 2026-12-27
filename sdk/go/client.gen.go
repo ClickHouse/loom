@@ -7193,6 +7193,9 @@ type TermsView = wire.TermsView
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis = wire.TestedHypothesis
 
+// TextCitation is a model used by Loom operations.
+type TextCitation = wire.TextCitation
+
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
 
@@ -10874,7 +10877,9 @@ func (s KnowledgeService) Catalog(ctx context.Context, opts ...Option[KnowledgeC
 }
 
 // CitationsCheck calls knowledge.citations.check.
-func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CitationsCheck(ctx context.Context, opts ...Option[KnowledgeCitationsCheckInput]) (*KnowledgeCitationsCheckOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -17164,7 +17169,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
-	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
+	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}, {"client_state", ""}, {"code_challenge", ""}, {"platform_user_hint", ""}, {"return_url", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
@@ -17211,6 +17216,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.get":                             {{"include_embedding_models", ""}, {"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.get_by_id":                       {{"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].valid_to", "valid_to_written"}},
+	"memory.list":                            {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.search":                          {{"entity_type", ""}, {"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
@@ -17413,7 +17419,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.instructions_plan":               {{"audience", "audience"}},
 	"memory.keys":                            {{"reply_offset", ""}},
 	"memory.lineage":                         {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.list":                            {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.move":                            {{"audience", "audience"}},
 	"memory.outline":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.owner_report":                    {{"reply_offset", ""}},

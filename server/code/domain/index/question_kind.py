@@ -49,6 +49,11 @@ _CHANGE_TITLE_RE = re.compile(
 _ISSUE_REF_RE = re.compile(r"#\d{3,}|\b\d+\.\d+(\.\d+)?\b")
 
 
+def mentions_incident(query: str) -> bool:
+    """A question can mention a symptom even if its title is interrogative."""
+    return bool(_INCIDENT_WORD_RE.search(query))
+
+
 def question_kind(query: str) -> str:
     """`responsibility` | `incident` | `other` for a prose query."""
     q = (query or "").strip()
@@ -57,7 +62,7 @@ def question_kind(query: str) -> str:
     low = q.lower()
     interrogative = bool(_INTERROGATIVE_RE.match(q)) or q.endswith("?")
     responsibility_phrase = bool(_RESPONSIBILITY_PHRASE_RE.search(low))
-    incident_word = bool(_INCIDENT_WORD_RE.search(low))
+    incident_word = mentions_incident(low)
     change_title = bool(_CHANGE_TITLE_RE.match(q))
     issue_ref = bool(_ISSUE_REF_RE.search(q))
     if interrogative or responsibility_phrase:

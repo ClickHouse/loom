@@ -1,6 +1,7 @@
 """The key's revision a decision version is stamped with: read inside the write's own
-consistency (`ch.sequential_reads_active`) by `decision_current.retire_versions` and by a
-history version's write, which keeps the ordinal where it is."""
+consistency (`ch.sequential_reads_active`) by `decision_current.retire_versions`, by a
+removal's version purge before it deletes a record, and by a history version's write,
+which keeps the ordinal where it is."""
 
 from __future__ import annotations
 
@@ -17,7 +18,14 @@ from server.core.errors import PreconditionFailedError
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision, decision_current
 from server.memory.app import records as records_app
-from server.memory.domain.decision_people import People, PersonRef, people_tags, read_people
+from server.memory.domain.decision_people import (
+    People,
+    PersonRef,
+    people_tags,
+    read_people,
+    to_record,
+)
+from server.memory.domain.decision_removal import VersionPlan, VersionStep
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import WriterRecord, records
 from server.memory.store.records import KindRecord, RecordHistory
@@ -53,6 +61,8 @@ class _Reads:
         self.ordinal_scopes: list[bool] = []
         self.restamps: list[dict[str, Any]] = []
         self.closed: list[Any] = []
+        # The removals each closed record was written with.
+        self.closed_removals: list[tuple[str, ...]] = []
         # The (event type, subject) of each audit row, and each row move asked for.
         self.audits: list[tuple[str, Any]] = []
         self.moves: list[str] = []
@@ -72,8 +82,9 @@ class _Reads:
             self.restamps.append(dict(changes))
             return 0 if self.moved else len(changes)
 
-        async def closed(inp: Any) -> str:
+        async def closed(inp: Any, removals: Any = ()) -> str:
             self.closed.append(inp)
+            self.closed_removals.append(tuple(removals))
             return "rid-closed"
 
         async def nothing(*a: Any, **kw: Any) -> None:
@@ -195,7 +206,7 @@ async def test_a_history_version_keeps_the_ordinal_and_is_stitched_by_said_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     inp = DecisionRecordInput(
         org="o",
@@ -229,11 +240,35 @@ async def test_a_history_version_over_a_moved_version_before_it_writes_nothing(
     overlap, and a placement read again would write the history version twice."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.moved = True
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     with pytest.raises(PreconditionFailedError):
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert len(reads.restamps) == 1 and reads.closed == []
+
+
+def _decision_row(reach_removed: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        reach_removed=list(reach_removed),
+    )
+
+
+async def test_a_history_version_carries_the_removals_of_the_decisions_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version said before the current one is stored without the removals the
+    decision's row carries: its record holds the decision's category and scenario, which a
+    record read would then serve to a reader the removals leave out."""
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    row = _decision_row(reach_removed=("h#1:hr",))
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
+    assert reads.closed_removals == [("h#1:hr",)]
 
 
 def reads_record(rid: str) -> str:
@@ -379,9 +414,308 @@ async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     `memory.record.query` about a time inside its interval would serve it."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.blacklisted = {"half the limit"}
-    row = SimpleNamespace(org="o", namespace="ns", memory_key=KEY, memory_id=MID, tags=[])
+    row = _decision_row()
     writer = WriterRecord(*ME, reads_record("v3"), _at(3))
     with pytest.raises(HTTPException) as refused:
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert refused.value.status_code == 422
     assert reads.restamps == [] and reads.closed == []
+
+
+def _purge_plan(**kw: Any) -> VersionPlan:
+    """A removal's plan that purges the active v2 and keeps v1 as the current version."""
+    steps = (VersionStep("v1", "keep", True), VersionStep("v2", "purge", False))
+    fields: dict[str, Any] = {
+        "cause": "retention",
+        "terms": False,
+        "steps": steps,
+        "current": "v1",
+        "active": "v2",
+        "move_row": True,
+        "scrub": (7,),
+        "stale_tags": (),
+        "proposals": ("p1",),
+        "kept": (),
+        "dropped": (),
+        "released": (),
+    }
+    return VersionPlan(**{**fields, **kw})
+
+
+def _purge_steps(monkeypatch: pytest.MonkeyPatch, reads: _Reads) -> list[tuple[Any, ...]]:
+    """The writes `purge_versions` makes, each with how many ordinal reads came before
+    it."""
+    from server.memory.app import decision_purge
+
+    steps: list[tuple[Any, ...]] = []
+
+    async def purge(org: str, ns: str, key: str, ids: Any, schemas: Any, **kw: Any) -> None:
+        steps.append(("records", list(ids), len(reads.ordinal_scopes)))
+
+    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        steps.append(("redact", sorted(versions), len(reads.ordinal_scopes)))
+        return 0
+
+    async def proposals(org: str, key: Any, ids: Any, **kw: Any) -> None:
+        steps.append(("proposals", list(ids), len(reads.ordinal_scopes)))
+
+    async def bump(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_purge, "purge_kind_records", purge)
+    monkeypatch.setattr(decision_purge, "redact_decision_versions", redact)
+    monkeypatch.setattr(decision_purge.store, "delete_proposals", proposals)
+    monkeypatch.setattr(decision_purge.namespace_write_marks, "bump", bump)
+    return steps
+
+
+async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the purge of a removal's versions reads the key's ordinal outside the
+    write's own consistency, or after it deleted the record holding the highest revision:
+    the current version would then take a revision a confirmation already holds."""
+    from server.memory.app import decision_purge
+
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
+    steps = _purge_steps(monkeypatch, reads)
+    key = ("ns", *ME, KEY)
+    await decision_purge.settle_versions("o", key, _purge_plan())
+    assert reads.ordinal_scopes == [True]
+    (changes,) = reads.restamps
+    assert (changes["v1"].status, changes["v1"].record_json["revision"]) == ("active", 5)
+    assert changes["v2"].status == "superseded"
+    # v2 is held for its purge with an empty interval, so no time selects it.
+    assert changes["v2"].valid_to == _at(2).replace(tzinfo=None)
+    assert changes["v1"].valid_to is None
+    # The row moves to v1 before anything is deleted.
+    assert reads.moves == ["v1"] and steps == []
+    await decision_purge.purge_versions("o", key, _purge_plan())
+    # The row's versions go before their records, and every write after the ordinal read.
+    assert steps == [("redact", [7], 1), ("records", ["v2"], 1), ("proposals", ["p1"], 1)]
+    ((_event, subject),) = reads.audits
+    assert subject["purged_record_ids"] == ["v2"] and subject["retired_record_ids"] == []
+
+
+async def test_a_version_to_purge_between_two_is_held_with_an_empty_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a superseded version left for its purge keeps its interval: while the
+    purge waits for the mutation tables, `memory.record.query` about a time inside it
+    would answer the removed document's text rather than the version before it. Once
+    empty, a replay writes nothing more to it."""
+    from server.memory.app import decision_purge
+
+    held = [_held("v1", 1, to=2), _held("v2", 2, to=3), _held("v3", 3, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep", True),
+            VersionStep("v2", "purge", False),
+            VersionStep("v3", "keep", True),
+        ),
+        current="v3",
+        active="v3",
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    (changes,) = reads.restamps
+    assert sorted(changes) == ["v1", "v2"]
+    assert changes["v2"].valid_to == _at(2).replace(tzinfo=None)
+    assert changes["v2"].status is records_app.UNSET
+    assert changes["v1"].valid_to == _at(3).replace(tzinfo=None)
+
+    settled = [_held("v1", 1, to=3), _held("v2", 2, to=2), held[2]]
+    reads = _Reads(monkeypatch, settled, ordinal=4)
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    assert reads.restamps == []
+
+
+async def test_a_version_purge_that_finds_the_row_s_head_left_purges_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the records of a version still served by the row's head are purged: the
+    head was written since the plan's read, and the next pass plans again."""
+    from server.memory.app import decision_purge
+
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
+    steps = _purge_steps(monkeypatch, reads)
+
+    async def head_left(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(decision_purge, "redact_decision_versions", head_left)
+    with pytest.raises(PreconditionFailedError):
+        await decision_purge.purge_versions("o", ("ns", *ME, KEY), _purge_plan())
+    assert steps == []
+
+
+def _with(r: KindRecord, people: People | None = None, **extra: Any) -> KindRecord:
+    """`r` holding `people` and the `extra` record keys in its record."""
+    record = {**json.loads(r.record_json), **to_record(people or People()), **extra}
+    return r._replace(record_json=json.dumps({k: v for k, v in record.items() if v is not None}))
+
+
+def _kept_restamps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The kept versions' restamps `settle_versions` asks for: (changes, keywords)."""
+    from server.memory.app import decision_purge
+
+    calls: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
+        calls.append((dict(changes), kw))
+        return len(changes)
+
+    monkeypatch.setattr(decision_purge, "restamp_records", restamp)
+    return calls
+
+
+# The owner a removed tracker issue gave (its assignee field) and a due date it stated.
+_ISSUE_OWNER = People(owner=PersonRef("Dana", ("pk-dana",)), owner_basis="field")
+_ISSUE_DUE = People(due=T0.date(), due_basis="stated", due_text="by Friday")
+
+
+async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version a person stood behind keeps the owner its removed author's
+    issue gave it, when that strip is written as an insert (its lower rows would keep the
+    name), when it deletes conflict rows that never held the owner, or when a version
+    whose record only takes the `source_gone` mark loses its record-time history."""
+    from server.memory.app import decision_purge
+
+    held = [
+        _held("v0", 1, to=2),
+        _with(_held("v1", 2, to=3), _ISSUE_OWNER),
+        _held("v2", 3, "active"),
+    ]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    steps = _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    cleared: list[list[str]] = []
+
+    async def clear_tags(org: str, key: Any, tags: Any) -> int:
+        cleared.append(sorted(tags))
+        return 1
+
+    monkeypatch.setattr(decision_purge, "clear_tags", clear_tags)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v0", "keep_source_gone", False, source_gone=True, frozen="outcome"),
+            VersionStep("v1", "keep_source_gone", False, ("owner",), True, "pinned"),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        stale_tags=("decision:owner:pk-dana",),
+        proposals=(),
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    (scrubbed, scrub_kw), (marked, mark_kw) = restamps
+    assert list(scrubbed) == ["v1"] and scrub_kw == {"scrub": True, "conflict_keys": ["pk-dana"]}
+    v1 = scrubbed["v1"]
+    assert v1.read_version == 102 and v1.record_json["source_gone"] is True
+    assert all(v1.record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))
+    assert list(marked) == ["v0"] and mark_kw == {"scrub": False, "conflict_keys": None}
+    assert marked["v0"].record_json == {**json.loads(held[0].record_json), "source_gone": True}
+    # The owner's tag leaves the extractor's row, and nothing is deleted.
+    assert cleared == [["decision:owner:pk-dana"]]
+    assert steps == []
+
+
+async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a kept version that loses the due date its removed author stated keeps
+    a conflict row holding it: no person key reaches a due date's conflict."""
+    from server.memory.app import decision_purge
+
+    held = [_with(_held("v1", 1, to=2), _ISSUE_DUE), _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep_source_gone", True, ("due",), frozen="outcome"),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        proposals=(),
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    ((changes, kw),) = restamps
+    assert kw == {"scrub": True, "conflict_keys": None}
+    assert all(changes["v1"].record_json[k] is None for k in ("due", "due_basis", "due_text"))
+    assert "source_gone" not in changes["v1"].record_json
+
+
+async def test_an_emptied_owner_named_without_keys_takes_every_conflict_row_naming_its_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a kept version that loses an owner its removed author named, with no
+    person key, keeps a conflict row holding that name: no person key reaches it."""
+    from server.memory.app import decision_purge
+
+    named = People(owner=PersonRef("Ana"), owner_basis="stated")
+    held = [_with(_held("v1", 1, to=2), named), _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep_source_gone", True, ("owner",), frozen="pinned"),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        proposals=(),
+    )
+    await decision_purge.settle_versions("o", ("ns", *ME, KEY), plan)
+    ((changes, kw),) = restamps
+    assert kw == {"scrub": True, "conflict_keys": None}
+    assert all(changes["v1"].record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))
+
+
+async def test_a_version_whose_source_is_back_loses_its_source_gone_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an edge turned live at a document that is back leaves the version it
+    supports marked `source_gone`, or when the unmark scrubs its record-time history or
+    touches a version the edge does not support."""
+    from server.memory.domain.lineage import LineageEdge
+
+    held = [
+        _with(_held("v1", 1, to=2), source_gone=True),
+        _with(_held("v2", 2, "active"), source_gone=True),
+    ]
+    reads = _Reads(monkeypatch, held, ordinal=2)
+    back = LineageEdge(
+        org="o",
+        key=("ns", *ME, KEY),
+        doc_namespace="docs",
+        source_uri="a.md",
+        memory_id=MID,
+        section="",
+        doc_revision=1,
+        origin="doc",
+        item_type="",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="kept",
+        cause="deleted",
+        kept_by="pinned",
+        pass_id="",
+        record_ids=("v1",),
+        stance="states",
+    )
+    assert await decision_current.unmark_source_gone("o", "ns", KEY, [back])
+    (changes,) = reads.restamps
+    assert list(changes) == ["v1"] and changes["v1"].read_version == 101
+    assert "source_gone" not in changes["v1"].record_json
+    assert await decision_current.unmark_source_gone("o", "ns", KEY, [])
+    assert len(reads.restamps) == 1

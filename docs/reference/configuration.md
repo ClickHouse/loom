@@ -475,7 +475,7 @@ Resource limits (rlimits) for each process of a sandboxed repository job (clone,
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_SANDBOX_CPU_SECONDS` | `int` | `7200` |  | CPU seconds one process of a sandboxed repository job may use. |
-| `LOOM_CODE_SANDBOX_MEMORY_MB` | `int` | `16384` |  | Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit. |
+| `LOOM_CODE_SANDBOX_MEMORY_MB` | `int` | `16384` |  | Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit. At least 1024: a tier job's heap is capped at three quarters of it, which stays above code_scip_jvm_heap_mb's floor of 512. |
 | `LOOM_CODE_SANDBOX_MAX_PIDS` | `int` | `2048` |  | Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower). |
 | `LOOM_CODE_SANDBOX_REQUIRED` | `bool` | `False` |  | Set by deployments that ship the sandbox profiles: a repository job refuses to run rather than run unsandboxed, and /v1/health reports the missing sandbox as an error. False: without the sandbox, jobs fall back to plain processes as "Without the sandbox" in code-index-operations.md says. |
 | `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` | `bool` | `False` |  | True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. It also lets that host add a branch of an operator entry whose remote is a path on the server; what such a branch runs there, under either value, is in "Without the sandbox" in code-index-operations.md. Refused at load without code_self_service_platform_admin_only, where a request can carry no principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False: an entry with a network remote needs the sandbox, and so does adding any entry. |
@@ -779,12 +779,12 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow. |
+| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | Recheck callers of changed symbols and importers of changed Java, Python, JavaScript or TypeScript files. A competing Kotlin or Scala file also triggers a Java import check. Each ingest pass drains the overflow. |
 | `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES` | `int` | `200` |  | Dependent files re-extracted per commit; the overflow queues for the drain. |
 | `LOOM_CODE_INGEST_DEPENDENTS_CONCURRENCY` | `int` | `4` |  | Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster. |
 | `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` | `int` | `5000` |  | Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A drain stages at least one path from a cursor even when the queue size is zero. |
 | `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` | `int` | `2000` | live | Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share. |
-| `LOOM_CODE_CLOSURE_REPAIR_ENABLED` | `bool` | `True` |  | Closure repair: a bare function name the commit added with exactly ONE live definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several definitions leave them declined. Capped per commit. |
+| `LOOM_CODE_CLOSURE_REPAIR_ENABLED` | `bool` | `True` |  | Bind unresolved calls at 0.6 when a name the commit adds has one live definition in the repository. With dependent repair on, Java callers go through the parser to check imports and overloads. Capped per commit. |
 | `LOOM_CODE_CLOSURE_REPAIR_MAX_NAMES` | `int` | `500` |  | Added and removed names per commit closure repair considers; the rest are skipped. |
 | `LOOM_CODE_CLOSURE_REPAIR_MAX_SITES` | `int` | `2000` |  | Unresolved call sites closure repair reads per commit for the names it binds. |
 
@@ -1251,6 +1251,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_CORRECTIONS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole. |
+
+### Citation checks
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_CITATION_LINK_ROWS_READ` | `int` | `2000000` | live | Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`. |
 
 ### Chunking
 
@@ -1867,6 +1873,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS` | `int` | `24000` | live | Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap. |
 | `LOOM_MEMORY_DECISION_EXTRACT_RESTATEMENT_TOP_K` | `int` | `20` | live | Closest decision keys a candidate is checked against for a pinned or attested restatement under another key (cosine only); the fetch caps at 500 rows. |
 | `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` | `int` | `50` | live | Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place). |
+| `LOOM_MEMORY_DECISION_OWNER_INACTIVE_ALERT_DAYS` | `int` | `14` | live | Days an open decision's owner may have left (account deactivated or removed) before the decision counts toward the LoomDecisionOwnersInactive alert's gauge. |
 
 ### Fact-leg reads of memory_embeddings
 
@@ -1974,7 +1981,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_ENTITY_FOLLOW_TOP_K` | `int` | `6` | live | Rows retrieved for each followed bridge entity. |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_TOP_K` | `int` | `5` | live | Passages the knowledge.search leg appends to the synthesis window. |
 | `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `bool` | `True` | live | memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row. |
-| `LOOM_MEMORY_ASK_PRECEDENTS` | `bool` | `False` | live | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one. A per-request precedents field overrides. |
+| `LOOM_MEMORY_ASK_PRECEDENTS` | `bool` | `False` | live | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages while memory_ask_exclude_unverified_external is on. A per-request precedents field overrides. |
 | `LOOM_MEMORY_ASK_PRECEDENTS_MAX_AGE_HOURS` | `int` | `0` | live | Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides. |
 | `LOOM_MEMORY_ASK_PRECEDENTS_NAMESPACES` | `str` | `''` | live | Comma-separated fnmatch globs the precedent flag applies to; '' = every namespace. Scope it to namespaces whose traffic is real repeats (e.g. "support-*"): on a shared server a paired A/B would answer its second arm from the first. |
 | `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` | `int` | `1` | live | With precedents on, an eligible precedent is served before retrieval when no plane its namespaces read was written since (loom.namespace_write_marks), the blacklist is unchanged and every cited row is live with the same hash; never under the Postgres authority, whose heads ClickHouse's marks can trail. Hours a precedent stays servable on that fast path (a bound on rank drift, not staleness); 0 = no bound. |
@@ -2397,7 +2404,7 @@ Rate limits: per-actor and per-traffic-class buckets, shared across web workers.
 | `LOOM_RATELIMIT_SUBJECT_FRACTION` | `float` | `1.0` | live | Per-credential rate-limit bucket, keyed (org, the token's own subject or its end-user issuer), as a fraction of the org limit, drawn before any gate work with the org bucket. A refused call gets its org token back but not this one, so a token that earns only refusals empties its own bucket, not its org's. 1.0 = the org bucket's size; a trusted caller draws none. |
 | `LOOM_RATELIMIT_ON_ERROR` | `'refuse' \| 'admit_interactive' \| 'admit'` | `'refuse'` | live | On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a person's own interactive reads) or admit (every call). |
 | `LOOM_RATELIMIT_SHARED` | `'auto' \| 'on' \| 'off'` | `'auto'` |  | Share rate buckets across one server's web workers via a memory-mapped file, so a keep-alive client pinned to one worker sees the full rate. auto = when web_workers > 1; on = always; off = per-process buckets whose rate is divided by replicas × workers. |
-| `LOOM_RATELIMIT_SHARED_PATH` | `str` | `''` |  | Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py). The file is 0600 and never opened through a symlink. Set it for two servers sharing one cap. |
+| `LOOM_RATELIMIT_SHARED_PATH` | `str` | `''` |  | Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py). The file is 0600 and never opened through a symlink. Set it for two servers sharing one cap, on a tmpfs: on disk a write to it can wait on the journal. |
 | `LOOM_RATELIMIT_SHARED_SLOTS` | `int` | `16384` |  | Table slots (32 bytes each). Every process of a server must agree; a mismatch falls back to per-process buckets and shows in /v1/health. |
 | `LOOM_RATELIMIT_CLASS_FRACTIONS` | `str` | `'{"bench": 0.5}'` |  | JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket). |
 | `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` | `int` | `256` |  | Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers), never below tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it. |

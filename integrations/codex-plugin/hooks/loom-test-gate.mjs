@@ -75,11 +75,11 @@ import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { readAllLines } from "../lib/transcript.mjs";
 import {
   adviceFiles,
-  adviceLines,
   advicePayload,
   checkoutPython,
   commentOnlyDiff,
   decideBlock,
+  editDiffs,
   gateDepth,
   gatePayload,
   gateSignature,
@@ -111,7 +111,7 @@ async function advise(payload, token) {
   if (!files.length) return null;
   const repo = await resolveIndexedRepo(root, { consumer: "claude-code-testgate" });
   if (!repo.indexed) return null;
-  const lines = await adviceLines(payload, files, { root, repo, token, depth: DEPTH });
+  const lines = await editDiffs(root).adviceLines(payload, files, { repo, token, depth: DEPTH });
   return advicePayload(lines.map((l) => l.text).join("\n"));
 }
 

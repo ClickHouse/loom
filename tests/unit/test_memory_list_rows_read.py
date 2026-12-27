@@ -49,7 +49,7 @@ async def test_a_page_of_dropped_rows_still_says_how_many_it_read(
     monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
     monkeypatch.setattr(memory_repo, "served_rows", served)
     out = await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="*", limit=2, offset=2)
+        MemoryListInput(org="o", namespace="n", agent="*", limit=2, offset=2), None
     )
     assert (out.entries, out.truncated, out.rows_read) == ([], True, 2)
 
@@ -103,7 +103,9 @@ async def test_a_row_whose_value_was_not_read_is_left_out_of_the_located_page(
     monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
     monkeypatch.setattr(memory_repo, "served_rows", served)
     monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", overlay)
-    out = await mq._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="*", limit=2))
+    out = await mq._handle_memory_list(
+        MemoryListInput(org="o", namespace="n", agent="*", limit=2), None
+    )
     assert [(e.memory_key, e.value) for e in out.entries] == [("a", "value of a")]
     assert (out.truncated, out.rows_read) == (True, 2)
     assert checked == [["a"]]
@@ -124,6 +126,8 @@ async def test_a_row_read_with_no_value_is_served(
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
     monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", overlay)
-    out = await mq._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="*", limit=2))
+    out = await mq._handle_memory_list(
+        MemoryListInput(org="o", namespace="n", agent="*", limit=2), None
+    )
     assert [(e.memory_key, e.value) for e in out.entries] == [("empty", None)]
     assert (out.truncated, out.rows_read) == (False, 1)

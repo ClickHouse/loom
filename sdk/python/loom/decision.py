@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom._decision_filters import DecisionOrigin, add_decision_filters
 from loom.memory import SourceClass
 from loom.run import current_run_id
 
@@ -153,11 +154,23 @@ class DecisionClient:
         top_k: int = 5,
         with_outcome_only: bool = False,
         namespaces: Sequence[str] | None = None,
+        owner: str | None = None,
+        decision_maker: str | None = None,
+        origin: DecisionOrigin | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> dict[str, Any]:
         """Returns {precedents: [DecisionRow...], embedding_model}; each row names its
         `namespace`. `namespaces`: other namespaces you can read to search too, up to 10;
         `top_k` counts the precedents of all of them. A server that searches only the
-        agent's namespace raises `NotAppliedError`."""
+        agent's namespace raises `NotAppliedError`.
+
+        `owner` and `decision_maker` keep a person's decisions, the person named by a
+        person address (`entity:<kind>/<key>`) or an email, never a name; `origin` keeps
+        one origin (`meeting`, `chat`, `email`, `issue`, `document` or `recorded`), and
+        `since` and `until` (timezone-aware) bound when a decision was said. `top_k`
+        counts the decisions the filters keep. A server that does not apply a filter
+        raises `NotAppliedError`."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -171,6 +184,14 @@ class DecisionClient:
             raise TypeError("namespaces takes a list of namespaces, not one string")
         if namespaces:
             payload["namespaces"] = list(namespaces)
+        add_decision_filters(
+            payload,
+            owner=owner,
+            decision_maker=decision_maker,
+            origin=origin,
+            since=since,
+            until=until,
+        )
         return await self._agent.transport.post("/v1/decision.precedents", payload)
 
     async def outcome(

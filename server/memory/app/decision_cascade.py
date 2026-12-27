@@ -22,7 +22,12 @@ org's decision attestations in line with their review records and stores an upgr
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
 pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
 extractor from the decision maker of the records an older build mined, for at most
-MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
+MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it. Once the ring's
+cursor and counts are stored, the pass counts the open decisions whose owner left past
+the alert days over every org of the namespace directory it may take, for their gauge and
+a log line that names where they wait (`decision_owners.aged_open`), round-robin from the
+cursor's `owners_after` until OWNERS_STOP_SHARE of the deadline, so a ring cut at
+STOP_SHARE still counts them."""
 
 from __future__ import annotations
 
@@ -54,6 +59,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage,
     decision_lineage_links,
+    decision_owners,
     decision_purge,
     decision_review,
 )
@@ -61,6 +67,8 @@ from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
     act_deletes,
+    act_versions,
+    by_version,
     retire_for_privacy,
     verdict_of,
 )
@@ -102,6 +110,9 @@ DISCOVERY_EVERY: Final = timedelta(hours=6)
 DISCOVERY_RETRY: Final = timedelta(minutes=30)  # after a failed discovery
 FORCED_SWEEP_EVERY: Final = timedelta(hours=6)
 STOP_SHARE: Final = 0.8  # no namespace starts past 80% of the deadline
+OWNERS_STOP_SHARE: Final = 0.95  # no org's owners count starts past 95% of the deadline
+# not a setting: the namespaces the owners count's log line names, the most decisions first
+OWNERS_LOGGED: Final = 20
 NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's pass holds
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads and decides
@@ -119,6 +130,10 @@ PUBLIC: Final = frozenset(
         "backfilled",
         "namespaces",
         "review_records_backfilled",
+        "versions_purged",
+        "versions_retired",
+        "owners_capped_orgs",
+        "owners_unread_orgs",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -162,9 +177,8 @@ class SweepResult:
         now = time.time()
         for row in rows:
             self.left += 1
-            gone = [_gone_epoch(e, now) for e in row.edges if not e.live]
-            if gone:
-                self.oldest_left_at = min(self.oldest_left_at or now, *gone)
+            if (gone := _gone_since(row, now)) is not None:
+                self.oldest_left_at = min(self.oldest_left_at or now, gone)
 
     def wait_purge(self, rows: Sequence[Candidate], heads: Mapping[str, MemoryRow]) -> None:
         """`leave(rows)`, and lower `purge_waiting_since` to their heads' tombstones (now
@@ -174,13 +188,30 @@ class SweepResult:
         for row in rows:
             head = heads.get(row.memory_key)
             at = head.tombstoned_at if head is not None else None
-            since = as_aware_utc(at).timestamp() if at is not None else now
-            self.purge_waiting_since = min(self.purge_waiting_since or since, since)
+            self._purge_since(as_aware_utc(at).timestamp() if at is not None else now)
+
+    def wait_version_purge(self, row: Candidate) -> None:
+        """`leave([row])` for a served decision whose versions' purge waits for the
+        mutation tables, and lower `purge_waiting_since` to when the oldest gone document
+        behind it left (now with none): its head is not tombstoned, so the removal of
+        that document starts the wait."""
+        self.leave([row])
+        now = time.time()
+        gone = _gone_since(row, now)
+        self._purge_since(now if gone is None else gone)
+
+    def _purge_since(self, since: float) -> None:
+        self.purge_waiting_since = min(self.purge_waiting_since or since, since)
 
 
 def _gone_epoch(edge: Any, now: float) -> float:
     """When a candidate edge's document left: its tombstone, now with no row."""
     return as_aware_utc(edge.superseded_at).timestamp() if edge.superseded_at is not None else now
+
+
+def _gone_since(row: Candidate, now: float) -> float | None:
+    """When the oldest gone document behind `row` left (`_gone_epoch`); None with none."""
+    return min((_gone_epoch(e, now) for e in row.edges if not e.live), default=None)
 
 
 _SEEN: OrderedDict[tuple[str, str], _Seen] = OrderedDict()  # LRU, at most SEEN_MAX
@@ -222,8 +253,8 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _UNPARSABLE.set(set())
         # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace],
         # "review_after": org, "maker": {"org": org, "after": [namespace, record id]} or
-        # {"done_at": epoch}}: under 1,024 characters, an org and a namespace being at most
-        # 128 each.
+        # {"done_at": epoch}, "owners_after": org}: under 1,024 characters, an org and a
+        # namespace being at most 128 each.
         cursor = json_object(pass_context.resume_cursor())
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
@@ -271,6 +302,7 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _record_lags(lags, ring, reached)
         pass_context.set_cursor(json.dumps(cursor))
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
+        await _owners_gauge(refused, cursor, started + OWNERS_STOP_SHARE * deadline)
         rec.outcome = dict(counts)
         return rec.outcome
 
@@ -362,6 +394,59 @@ def _record_lags(
             waiting.append(now - seen.purge_waiting_since)
     metrics_gauges.set_lineage_lag(metrics_gauges.CASCADE_LAG, max(terms, default=0.0))
     metrics_gauges.set_lineage_lag(metrics_gauges.DECISION_PURGE_LAG, max(waiting, default=0.0))
+
+
+async def _owners_gauge(refused: Collection[str], cursor: dict[str, Any], stop_at: float) -> None:
+    """Publish `loom.decision.owners_inactive`: the open decisions whose owner left past the
+    alert days, over every org of the namespace directory the pass may take
+    (`decision_owners.gauge_orgs`), one org at a time, round-robin across passes from the
+    cursor's `owners_after`, until `stop_at` (monotonic), and log the org and namespace each
+    waits in, the OWNERS_LOGGED with the most first. A pass out of time counts the orgs it
+    left in `owners_unread_orgs`, marks no pass behind (a gauge earns no shorter
+    interval), and publishes the sum of the orgs it read when above 0, a floor, as the
+    alert asks only whether any wait; a 0 would claim the orgs left hold none, so it
+    publishes nothing. A read that fails is noted and publishes nothing. The gauge goes
+    quiet an hour after the last count published. An org whose directory holds more people
+    who left than one read takes adds its floor, counted in `owners_capped_orgs`: a lasting
+    state no operator clears is no failed leg."""
+    now = utc_now()
+    found: dict[tuple[str, str], int] = {}
+    capped = 0
+    try:
+        orgs = await decision_owners.gauge_orgs(refused)
+        last = str(cursor.get("owners_after") or "")
+        first = bisect.bisect_right(orgs, last) if last else 0
+        ring = [*orgs[first:], *orgs[:first]]
+        unread = len(ring)
+        for org in ring:
+            pass_context.check_stop()
+            if time.monotonic() > stop_at:
+                break
+            counts, is_floor = await decision_owners.aged_open(org, now)
+            capped += is_floor
+            found.update(((org, namespace), n) for namespace, n in counts.items())
+            unread -= 1
+            cursor["owners_after"] = org
+            pass_context.set_cursor(json.dumps(cursor))
+    except Exception as e:  # noqa: BLE001 — the owners gauge must not fail the cascade's pass
+        pass_context.note_failure(e, "owners_inactive")
+        return
+    if not unread:
+        cursor.pop("owners_after", None)
+        pass_context.set_cursor(json.dumps(cursor))
+    total = sum(found.values())
+    if total or not unread:
+        metrics_gauges.set_decision_owners_inactive(total)
+    pass_context.public_counts(owners_capped_orgs=capped, owners_unread_orgs=unread)
+    if found:
+        places = sorted(found.items(), key=lambda place: (-place[1], place[0]))
+        more = len(places) - OWNERS_LOGGED
+        log.info(
+            "%s: open decisions whose owner left past the alert days, by org/namespace: %s%s",
+            WORKER,
+            ", ".join(f"{org}/{ns} {n}" for (org, ns), n in places[:OWNERS_LOGGED]),
+            f" and {more} more" if more > 0 else "",
+        )
 
 
 async def _namespaces(
@@ -682,17 +767,44 @@ async def _decide_batch(
     res: SweepResult,
 ) -> None:
     """Decide each key and act; the deletes run their phase 1 together, then their purge
-    unless the mutation tables are behind. The keys whose act changed what their lineage
-    keeps send their lineage link sets together once every act is done (`_relink`)."""
+    unless the mutation tables are behind. Once every live server keeps one record per
+    mined decision, a served decision some of whose documents a removal took is judged
+    version by version first (`act_versions`): its row moves off what goes at once, as a
+    delete's phase 1 takes the row out of every read, and its purge waits too while the
+    mutation tables are behind. The whole decision's verdict runs only when no version
+    stays. The keys whose act changed what their lineage keeps send their lineage link
+    sets together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []
+    versions_ready: bool | None = None
+    behind = False
     for row in rows:
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
-        verdict = verdict_of(batch, row.memory_key, authors, others, now)
-        if verdict is None:
-            res.leave([row])  # a served row whose author was not read
+        verdict, frozen = verdict_of(batch, row.memory_key, authors, others, now)
+        if verdict is not None and by_version(batch, row.memory_key):
+            if versions_ready is None:
+                versions_ready = await decision_gates.versions_ready()
+                behind = versions_ready and await decision_purge.mutations_behind()
+            if versions_ready:
+                # The plan keeps what a person stands behind unless a provider's terms
+                # took its source, so no protection rule judges its writes, as none
+                # judges the delete's.
+                with protection.exempt("source_purge"):
+                    verdict = await act_versions(
+                        batch,
+                        row.memory_key,
+                        verdict,
+                        frozen,
+                        now,
+                        behind=behind,
+                        removed=_privately_removed(batch, row.memory_key, verdict),
+                    )
+        if verdict is None and row.memory_key in batch.purge_waits:
+            res.wait_version_purge(row)
+        elif verdict is None:
+            res.leave([row])  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))
         elif verdict.action not in RELINKED:
@@ -737,14 +849,20 @@ async def _act_privately(
     settles only once no link row names a removed item; once the erase landed, a set
     after the act that is not sent waits for the key's next lineage event. Before the
     gates open no link row is written, and the act runs alone. The sets are the
-    cascade's (`CASCADE_ACTOR`); the act writes as it does alone."""
+    cascade's (`CASCADE_ACTOR`); the act writes as it does alone, and a step of it that
+    takes the decision's review lease runs under the one held (`batch.leased`)."""
     if not await decision_lineage_links.ready():
         return await act(batch, memory_key, verdict)
     try:
         async with decision_lineage_links.holding(batch.org, batch.namespace, memory_key) as held:
             with pipeline_actor(CASCADE_ACTOR):
                 await held.send(without=removed, erase=True)
-            if not await act(batch, memory_key, verdict):
+            batch.leased.add(memory_key)
+            try:
+                acted = await act(batch, memory_key, verdict)
+            finally:
+                batch.leased.discard(memory_key)
+            if not acted:
                 return False
             try:
                 with pipeline_actor(CASCADE_ACTOR):

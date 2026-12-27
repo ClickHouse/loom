@@ -2016,7 +2016,9 @@ removals alone). Under filters or removals that keep more, the read asks for
 also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
 fact statement: the supplemental legs of a search (its sub-queries and set-expansion
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
-namespaces and record nothing. A scope whose `hnsw` is the
+namespaces and record nothing. Nor do the reads that count the namespaces a request's
+audience cut, which serve none of their rows: under an audience, coverage names the
+vector method only of the namespaces the audience reads. A scope whose `hnsw` is the
 class default, with no method row, has no graph and is ranked by the scan with no
 reason. A namespace admin sets each scope's row with `knowledge.vector_search_set`,
 `vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues

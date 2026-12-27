@@ -733,6 +733,7 @@ def record(plan: MemoryLegPlan) -> None:
     """Record how the fact statement of a search's own leg ranked its namespace, in the
     request's report (`vector_index_read.reporting`): a later leg over the namespace
     replaces an earlier one, and a skip that is no part of how the method works is named
-    in `degraded`. The statement of a supplemental leg, or of a pass merged into its
-    parent's answer, records nothing (`SearchQuery.reports_vector_leg`)."""
+    in `degraded`. The statement of a supplemental leg, of a pass merged into its parent's
+    answer, or of the count of a namespace the request's audience cut, records nothing
+    (`SearchQuery.reports_vector_leg`)."""
     vector_index_read.record(vector_index_read.Plan((plan.leg,)), op="memory.search")

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from itertools import batched
+from math import ceil
 from typing import Any, NamedTuple
 
 from starlette.exceptions import HTTPException
@@ -23,8 +25,8 @@ from server.embedding.embedder import served_model_label
 from server.observability import degradations
 from server.settings import settings
 
-_BATCHES = 4  # not a setting: batches per read, including retries
-_MAX_SYMBOLS = _BATCHES * EDGE_READ_IDS_MAX
+_MAX_READS = 8  # not a setting: edge and owner reads together, including retries
+_MAX_SYMBOLS = (_MAX_READS - 1) * EDGE_READ_IDS_MAX
 _MAX_SITES = 4096  # not a setting: total rows across both tiers, before deduplication
 _SECONDS = 0.1  # not a setting: the optional reads share this deadline
 type Row = dict[str, Any]
@@ -37,15 +39,27 @@ class _Node(NamedTuple):
     row: Row
 
 
+@dataclass
+class _ReadBudget:
+    deadline: float
+    left: int = _MAX_READS
+    reserved: int = 1  # Even a single link needs an owner read.
+
+    def charge(self) -> None:
+        if self.left <= self.reserved or time.monotonic() >= self.deadline:
+            raise TimeoutError
+        self.left -= 1
+
+
 def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
     nodes: dict[str, _Node] = {}
+    tied: dict[str, _Node] = {}
     seen: set[str] = set()
     for i, file in enumerate(files):
         test = is_test_path(file["path"])
         positions = {
-            (r["qualified_name"], r["start_line"]): j
+            (r["qualified_name"], r["start_line"], r["end_line"]): j
             for j, r in enumerate(file["declarations"])
-            if r["tier"] == "treesitter"
         }
         for row in rows.get(file["path"], ()):
             if row["tier"] != "treesitter":
@@ -55,9 +69,17 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
             if not sid or sid in seen:
                 return {}
             seen.add(sid)
-            j = positions.get((row["qualified_name"], row["start_line"]))
+            # A current declaration does not certify a call site at an older revision.
+            if row["indexed_commit"] != file["indexed_commit"]:
+                continue
+            j = positions.get((row["qualified_name"], row["start_line"], row["end_line"]))
             if j is not None and not test:
-                nodes[sid] = _Node(i, j, row)
+                # The listing has already checked name, kind, path and revision.
+                dest = tied if file["declarations"][j]["tier"] == "scip" else nodes
+                dest[sid] = _Node(i, j, row)
+    # Optional ties must leave enough reads to verify every node.
+    if len(nodes) + len(tied) <= min(_MAX_SYMBOLS, _MAX_READS // 2 * EDGE_READ_IDS_MAX):
+        nodes.update(tied)
     return nodes
 
 
@@ -87,12 +109,14 @@ async def _verified_owners(
 
 
 async def _read(
-    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node]
+    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node], budget: _ReadBudget
 ) -> dict[int, set[Link]] | None:
     observations: set[tuple[str, str, str]] = set()
     disputed: set[str] = set()
     remaining = _MAX_SITES
-    for ids in batched(nodes, EDGE_READ_IDS_MAX):
+    # Adjacent source IDs share granules of the by_from projection.
+    sources = sorted(nodes) if len(nodes) > EDGE_READ_IDS_MAX else nodes
+    for ids in batched(sources, EDGE_READ_IDS_MAX):
         edges = await repo.edges_for_symbols(
             org,
             ns,
@@ -101,6 +125,7 @@ async def _read(
             edge_kinds=["calls", "inherits"],
             with_revision=True,
             min_confidence=0.9,
+            ordered=False,
             limit=remaining + 1,
         )
         remaining -= len(edges)
@@ -144,6 +169,11 @@ async def _read(
             else:
                 observations.add((edge["from_symbol_id"], edge["to_symbol_id"], kind))
     endpoints = {sid for a, b, _ in observations for sid in (a, b)} - disputed
+    edge_batches = ceil(len(nodes) / EDGE_READ_IDS_MAX)
+    owner_batches = ceil(len(endpoints) / EDGE_READ_IDS_MAX)
+    if edge_batches + owner_batches > _MAX_READS or owner_batches > budget.left:
+        return None
+    budget.reserved = 0
     verified = await _verified_owners(repo, org, ns, nodes, endpoints) if endpoints else set()
     links: dict[int, set[Link]] = {}
     for caller, callee, kind in observations:
@@ -158,34 +188,47 @@ async def _read(
     return links
 
 
-async def attach(
+def _project(files: list[Row], nodes: dict[str, _Node], links: dict[int, set[Link]]) -> list[Row]:
+    """Use the actual parser declaration only at a verified link endpoint."""
+    result = [
+        {
+            **file,
+            "declarations": list(file["declarations"]),
+            "links": [list(t) for t in sorted(links.get(i, ()))],
+        }
+        for i, file in enumerate(files)
+    ]
+    ends: set[tuple[int, int]] = set()
+    for i, group in links.items():
+        for a, j, b, _ in group:
+            ends.update(((i, a), (j, b)))
+    for i, j, row in nodes.values():
+        if (i, j) in ends and files[i]["declarations"][j]["tier"] == "scip":
+            result[i]["declarations"][j] = {k: row[k] for k in files[i]["declarations"][j]}
+    return result
+
+
+async def linked_files(
     repo: CodeRepo,
     org: str,
     ns: str,
     files: list[Row],
     rows: dict[str, list[Row]],
-) -> None:
+) -> list[Row] | None:
     if len(rows) < 2:
-        return
-    remaining = _BATCHES * 2
-    deadline = time.monotonic() + _SECONDS
-
-    def charge() -> None:
-        nonlocal remaining
-        if not remaining or time.monotonic() >= deadline:
-            raise TimeoutError
-        remaining -= 1
+        return None
+    budget = _ReadBudget(time.monotonic() + _SECONDS)
 
     with code_span("files.links") as span:
         nodes = _nodes(files, rows)
         if len(nodes) > _MAX_SYMBOLS or len({n.file for n in nodes.values()}) < 2:
-            return
+            return None
         try:
             with (
                 degradations.scoped(),
                 ch.stops_when_cut(),
                 ch.sequential_reads(),
-                ch.checked_read_attempts(charge),
+                ch.checked_read_attempts(budget.charge),
                 ch.statement_timeout(_SECONDS),
                 ch.statement_ceilings(
                     max_rows_to_read=250_000,
@@ -195,16 +238,19 @@ async def attach(
                     max_memory_usage=64 << 20,
                 ),
             ):
-                async with asyncio.timeout(deadline - time.monotonic()):
-                    links = await _read(repo, org, ns, nodes)
-                if links is None or not degradations.keepable() or time.monotonic() >= deadline:
+                async with asyncio.timeout(budget.deadline - time.monotonic()):
+                    links = await _read(repo, org, ns, nodes, budget)
+                if (
+                    links is None
+                    or not degradations.keepable()
+                    or time.monotonic() >= budget.deadline
+                ):
                     span_attrs(span, route="withheld")
-                    return
+                    return None
         except (PermissionError, HTTPException):
             raise
         except Exception:  # noqa: BLE001 — an unavailable graph leaves the declarations intact
             span_attrs(span, route="unavailable")
-            return
-        for i, file in enumerate(files):
-            file["links"] = [list(link) for link in sorted(links.get(i, ()))]
+            return None
         span_attrs(span, results=sum(map(len, links.values())))
+        return _project(files, nodes, links)
