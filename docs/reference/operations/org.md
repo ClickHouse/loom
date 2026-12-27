@@ -380,7 +380,7 @@ List the org's vocabulary: its own terms, which every namespace of the org inher
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 | `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
-| `with_reach` | `bool` | `False` | Also count the namespaces that copy, hide or shadow each term; reads the whole org's vocabulary. |
+| `with_reach` | `bool` | `False` | Also count, on each listed term the org layer holds a row of, the namespaces that copy, hide or shadow it; reads the whole org's vocabulary. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -497,7 +497,7 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
 | `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
 | `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
-| `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
+| `if_match_sha256` | `str \| None` | `None` | The sha256 org.list_ontology served for the term, or 'absent' for a term the org sets nothing of: refused (409) when it changed since; null checks nothing. |
 | `dry_run` | `bool` | `False` | Check the term as a save would and answer where it reaches (reach), without saving it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -511,10 +511,10 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `name` | `str` | The name registered (echoes the request). |
 | `status` | `str` | The status stored (echoes the request). |
 | `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
-| `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it, for a decision relation's name the namespace's own row (listed with origin `namespace`); null from a server a release behind. |
+| `entry` | `_OntologyEntry \| None` | The entry as org.list_ontology now serves it, for a decision relation's name the org's own row (listed with origin `org`); null from a server a release behind. |
 | `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
-| `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the namespace's own terms. |
+| `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the org's own terms. |
 | `dry_run` | `bool` | True when nothing was saved. |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 

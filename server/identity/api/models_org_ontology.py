@@ -14,6 +14,7 @@ from typing import Any, ClassVar, Literal, cast
 from pydantic import BaseModel, Field, create_model
 
 from server.identity.api.models_namespace_catalog import (
+    SHA256_OR_ABSENT,
     NamespaceListOntologyInput,
     NamespaceListOntologyOutput,
     NamespaceRegisterOntologyInput,
@@ -93,6 +94,16 @@ OrgRegisterOntologyInput = _org_input(
     saving it.""",
     # above the org there is only the seed, which a build fixes
     drop=("if_match_inherited_sha256",),
+    if_match_sha256=(
+        str | None,
+        Field(
+            default=None,
+            pattern=SHA256_OR_ABSENT,
+            description="The sha256 org.list_ontology served for the term, or 'absent' for a "
+            "term the org sets nothing of: refused (409) when it changed since; null checks "
+            "nothing.",
+        ),
+    ),
     dry_run=(
         bool,
         Field(
@@ -108,16 +119,16 @@ OrgListOntologyInput = _org_input(
     "OrgListOntologyInput",
     """List the org's vocabulary: its own terms, which every namespace of the org
     inherits, and its use and hiding of the seed relations. Org admins only. with_reach also
-    counts the namespaces that copy, hide or shadow each term, reading the whole org's
-    vocabulary.""",
+    counts, on each term the org layer holds a row of, the namespaces that copy, hide or
+    shadow it, reading the whole org's vocabulary.""",
     drop=("origin", "counts"),
     fitted=True,
     with_reach=(
         bool,
         Field(
             default=False,
-            description="Also count the namespaces that copy, hide or shadow each term; reads "
-            "the whole org's vocabulary.",
+            description="Also count, on each listed term the org layer holds a row of, the "
+            "namespaces that copy, hide or shadow it; reads the whole org's vocabulary.",
         ),
     ),
 )
@@ -231,6 +242,12 @@ class Reach(BaseModel):
 
 
 class OrgRegisterOntologyOutput(NamespaceRegisterOntologyOutput):
+    # The entry as org.list_ontology now serves it, for a decision relation's name the org's
+    # own row (listed with origin `org`); null from a server a release behind.
+    entry: _OntologyEntry | None = None
+    # On a seed relation: whether the saved row follows the seed's relation fields or
+    # keeps a copy of them; null on the org's own terms.
+    layer_effect: Literal["follows", "copies"] | None = None
     # True when nothing was saved.
     dry_run: bool = False
     # With dry_run, where the change reaches; null otherwise.
@@ -243,7 +260,8 @@ class OrgSetInheritedOntologyOutput(NamespaceSetInheritedOntologyOutput):
 
 
 class OrgOntologyEntry(_OntologyEntry):
-    # With with_reach, the namespaces that copy, hide or shadow the term; null otherwise.
+    # With with_reach, on a term the org layer holds a row of, the namespaces that copy,
+    # hide or shadow it; null otherwise.
     copied_in: NamespaceSample | None = None
     hidden_in: NamespaceSample | None = None
     shadowed_in: NamespaceSample | None = None

@@ -345,15 +345,17 @@ _PRAGMA = re.compile(r"noqa\b|type:\s*ignore\b")
 
 def _class_comments(cls: type) -> dict[str, str]:
     """Field name → the comment written above it (and after it) in the model's source,
-    for the class and every base class defined under server/. A model built from another's
-    fields (`fields_from`, as `models_org_ontology._org_input` builds one) has no class
-    statement of them, so their comments are read in that other model first."""
+    for the class and every base class defined under server/, a subclass's comment over its
+    base's. A model built from another's fields (`fields_from`, as
+    `models_org_ontology._org_input` builds one) has no class statement of them, so that
+    other model and its bases are read last: its own comment on a field wins over a base
+    both models share."""
     import inspect
 
     out: dict[str, str] = {}
     source = getattr(cls, "fields_from", None)
     copied = reversed(source.__mro__) if isinstance(source, type) else ()
-    for klass in [*copied, *reversed(cls.__mro__)]:
+    for klass in [*reversed(cls.__mro__), *copied]:
         module = getattr(klass, "__module__", "")
         if not module.startswith("server."):
             continue

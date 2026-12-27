@@ -6,6 +6,7 @@ an org plan or apply with where it reaches."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -496,11 +497,12 @@ async def test_a_reach_links_only_the_namespaces_the_caller_reads(
     assert asked == [["ops", "payments", "support"]]
 
 
-# What only the org op takes, beside the fields it copies from its namespace twin.
-_ORG_ONLY = {
-    "org.register_ontology": "dry_run",
-    "org.list_ontology": "with_reach",
-    "org.set_inherited_ontology": "action",
+# The fields each org op declares itself, beside the ones it copies from its namespace twin:
+# its own, or a twin's field with the org's meaning.
+_ORG_DECLARED = {
+    "org.register_ontology": {"dry_run", "if_match_sha256"},
+    "org.list_ontology": {"with_reach"},
+    "org.set_inherited_ontology": {"action"},
 }
 
 
@@ -518,13 +520,46 @@ def test_every_input_field_of_an_org_op_has_a_meaning_in_the_reference(name: str
 @pytest.mark.parametrize("name", ORG_OPS)
 def test_an_org_input_field_has_its_namespace_twin_s_http_schema(name: str) -> None:
     """Fails when the HTTP schema describes an org input field otherwise than its namespace
-    twin's, or a field only the org op takes carries no description."""
+    twin's, or a field the org op declares itself carries no description."""
     mine = OPERATIONS_BY_NAME[name].input_model.model_json_schema()["properties"]
     twin = OPERATIONS_BY_NAME[name.replace("org.", "namespace.")].input_model
     theirs = twin.model_json_schema()["properties"]
-    only = _ORG_ONLY.get(name)
-    assert {k: v for k, v in mine.items() if k != only} == {k: theirs[k] for k in mine if k != only}
-    assert only is None or mine[only]["description"]
+    own = _ORG_DECLARED.get(name, set())
+    assert {k: v for k, v in mine.items() if k not in own} == {
+        k: theirs[k] for k in mine if k not in own
+    }
+    assert all(mine[k]["description"] for k in own)
+
+
+def test_the_org_register_s_precondition_keeps_its_twin_s_bounds_and_names_the_org() -> None:
+    """Fails when the org register's if_match_sha256 accepts another value than its twin's,
+    or its meaning names a namespace's list."""
+    field = "if_match_sha256"
+    mine = models.OrgRegisterOntologyInput.model_json_schema()["properties"][field]
+    theirs = NamespaceRegisterOntologyInput.model_json_schema()["properties"][field]
+    assert {k: v for k, v in mine.items() if k != "description"} == theirs
+    assert "org.list_ontology" in mine["description"]
+    assert "the org sets nothing of" in mine["description"]
+
+
+# Fields an org op's reference still words for a namespace: an org plan's and apply's
+# first_types is always null, and the org register refuses code_refs, as its op line says.
+_NAMESPACE_WORDED = {"first_types", "code_refs"}
+
+
+@pytest.mark.parametrize("name", ORG_OPS)
+def test_no_org_field_meaning_speaks_of_the_namespace(name: str) -> None:
+    """Fails when the org reference describes a field as acting on the namespace, as the
+    meaning copied from a namespace op does, where the org op acts on the org."""
+    from scripts.codegen import docs_reference
+
+    op = OPERATIONS_BY_NAME[name]
+    rows = [
+        *docs_reference._field_rows(op.input_model, True),
+        *docs_reference._field_rows(op.output_model, False),
+    ]
+    worded = [r for r in rows if re.search(r"\bthe namespace(?!s)\b", r)]
+    assert [r for r in worded if r.split("`")[1] not in _NAMESPACE_WORDED] == []
 
 
 @pytest.mark.parametrize("name", ORG_OPS)

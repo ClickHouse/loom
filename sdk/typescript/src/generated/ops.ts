@@ -27318,7 +27318,7 @@ export interface OrgListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   names?: string[];
   files_source?: string | null;
-  /** Also count the namespaces that copy, hide or shadow each term; reads the whole org's vocabulary. */
+  /** Also count, on each listed term the org layer holds a row of, the namespaces that copy, hide or shadow it; reads the whole org's vocabulary. */
   with_reach?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27474,6 +27474,7 @@ export interface OrgRegisterOntologyInput {
   entity?: EntitySpec | null;
   parent_type?: string | null;
   derived?: DerivedIn | null;
+  /** The sha256 org.list_ontology served for the term, or 'absent' for a term the org sets nothing of: refused (409) when it changed since; null checks nothing. */
   if_match_sha256?: string | null;
   /** Check the term as a save would and answer where it reaches (reach), without saving it. */
   dry_run?: boolean;
