@@ -4950,8 +4950,18 @@ settings:
   # knowledge_source_sync_cap_share: 0.25
 
   # Seconds a chat, issue or email thread waits after its last message before it is
-  # mined; 0 mines at once. A thread already waiting keeps its time. [live]
+  # mined; 0 mines at once. A source's mining options may set its own
+  # (`quiet_period_s`). A thread already waiting keeps its time. [live]
   # knowledge_mining_quiet_period_seconds: 21600
+
+  # USD a source's decision mining may spend in a UTC day, unless the source sets its
+  # own; a spent budget queues its documents for the next day, and 0 pauses mining.
+  # [live]
+  # knowledge_source_mining_daily_budget_usd: 25.0
+
+  # Days a source's oldest document queued for its spent mining budget may wait before
+  # LoomDecisionMiningBudgetSpent fires. [live]
+  # knowledge_mining_queue_alert_days: 3
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]

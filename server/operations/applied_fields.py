@@ -234,7 +234,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that stores a source's card answers it in `card`. A server a release behind
     # stores neither `discover_org_wide` nor `profile` and names each in `ignored_args`,
     # which alone tells for `profile`: a dry run answers none. A server that checks a
-    # source's tier answers `tier_check`.
+    # source's tier answers `tier_check`. A server a release behind stores no `mining`
+    # options and names the field in `ignored_args`, which alone tells.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -250,6 +251,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
         "profile": "",
+        "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
     },
@@ -300,6 +302,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "profile": "",
         "dry_run": "",
+        "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
     },

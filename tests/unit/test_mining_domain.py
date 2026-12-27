@@ -1,6 +1,6 @@
 """Which sources mine decisions and when a document is mined (`server.knowledge.domain.
 mining`), with the mining options a source's controls row stores
-(`source_controls.mining_switch`, `mining_json_of`)."""
+(`source_controls.mining_switch`, `mining_json_of`, `MiningOptions.quiet_s`)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from server.knowledge.domain import mining
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
-from server.knowledge.domain.source_controls import mining_switch
+from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.test_knowledge_sources import ATTESTED, FOLDER
 from tests.unit.test_source_uri_prefix import _assigned
@@ -110,6 +110,21 @@ def test_a_controls_row_gives_its_mining_options_and_an_unreadable_one_none() ->
     assert controls_domain.mining_json_of(row, **of) == ON
     assert controls_domain.mining_json_of(None, **of) == ""
     assert controls_domain.mining_json_of({**row, "retention_scope": "nonsense"}, **of) == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "quiet"),
+    [
+        ("", 21_600),
+        ('{"quiet_period_s": 600}', 600),
+        ('{"quiet_period_s": 0}', 0),
+        ('{"quiet_period_s": -1}', 21_600),
+        ('{"quiet_period_s": true}', 21_600),
+        ('{"quiet_period_s": "600"}', 21_600),
+    ],
+)
+def test_a_source_s_quiet_period_is_its_own_else_the_deployment_s(raw: str, quiet: int) -> None:
+    assert MiningOptions.parse(raw).quiet_s(21_600) == quiet
 
 
 @pytest.mark.parametrize("origin", sorted(mining.THREAD_ORIGINS))

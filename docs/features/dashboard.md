@@ -3639,7 +3639,14 @@ with the same badges; a badge whose read fails is hidden.
 
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
-projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
+projection failures, for an org admin), **Decision mining spend** (for an org admin) and
+**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
+decisions from each source cost today and over the last 7 days, in UTC, and its
+**Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
+try's included, whatever model calls it made), with an **All sources** row first and
+"Removed source" for a source the registry no longer names
+([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+**Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
 not counted, and the section says so), **This namespace's memory** and, once the namespace
@@ -3658,9 +3665,9 @@ journal](../architecture/governance-journal.md#verification)). A platform or org
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page
-opens; `?tab=` naming a section (`workers`,
-`projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
-tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
+opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`, `repairs`,
+`extraction`, `opmix`, `namespace` or `consolidations`) opens its tab scrolled to it, and
+`?tab=repairs` also unfolds the repairs.
 
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it

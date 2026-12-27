@@ -21,15 +21,19 @@ read it counts for neither filter, and `degraded` names `knowledge: decisions_un
 copy of a source past the withhold bound (`copy_freshness`) is no candidate, as no leg
 reads it; one whose stamps could not be read is, as a leg that reads them later may serve
 it. A later page of the search reads the links of the documents it serves again alone.
+The filters read mirrored copies under the plan of their own links read
+(`item_links_read.scope_for`), and a `linked_to` item in a namespace outside it under a
+second one. The terms carry those plans, and every search run that takes the terms
+continues them before its first read (`ReadPlan.follow`).
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import batched
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import pg
 from server.core.ch import caller_shaped, class_timeout_s, plain_reads, query_tag
@@ -53,6 +57,9 @@ from server.knowledge.domain.sources import source_id_tag
 from server.knowledge.store import item_links as store
 from server.settings import LINK_NODES_MAX_SETTING, settings
 
+if TYPE_CHECKING:
+    from server.knowledge.app.source_access import ReadPlan
+
 # not a setting: candidates read per page
 WITNESS_CANDIDATES: Final = 1_000
 # not a setting: pages one filter reads
@@ -74,6 +81,9 @@ class LinkFilterTerms:
     linked: tuple[Address, ...] | None = None
     # `not_linked`: the candidates holding a visible link; () leaves none out.
     unlinked: tuple[Address, ...] = ()
+    # The plans the filters read mirrored copies under, which a search that takes the
+    # terms continues (`ReadPlan.follow`); no part of the terms' value.
+    plans: tuple[ReadPlan, ...] = field(default=(), compare=False, repr=False)
 
     def __deepcopy__(self, memo: dict[int, object]) -> LinkFilterTerms:
         # Immutable: a deep copy of the input it rides on shares it rather than copying
@@ -118,17 +128,18 @@ async def compile_link_filters(
         if not namespaces or not await fleet_at_cached(LINK_STORE_MIGRATION):
             return LinkFilterTerms(None if lt is None else ())
         scope = await item_links_read.scope_for(input.org, input.namespace, also=namespaces)
+        plans = [scope.plan]
         limit = settings.knowledge_links_traverse_max_nodes
         linked = None
         if lt is not None:
-            linked = await _linked_to(input, scope, lt, lt_pairs, skip, limit)
+            linked = await _linked_to(input, scope, lt, lt_pairs, skip, limit, plans)
         unlinked: tuple[Address, ...] = ()
         if nl is not None and among is not None:
             unlinked = await _holding_among(scope, nl, nl_pairs, skip, among)
         elif nl is not None:
             candidates = _candidates(input, scope, namespaces, selection)
             unlinked = await _not_linked(scope, nl, nl_pairs, skip, candidates, limit)
-    return LinkFilterTerms(linked, unlinked)
+    return LinkFilterTerms(linked, unlinked, tuple(plans))
 
 
 def _pairs(
@@ -183,17 +194,20 @@ async def _linked_to(
     pairs: Sequence[tuple[str, str]],
     skip: Sequence[str],
     limit: int,
+    plans: list[ReadPlan],
 ) -> tuple[Address, ...]:
     """The live documents the visible links of the item at `lt.address` reach, none
     stored under a relation `skip` names, each the copy the read resolved its end to. The
     item's namespace widens `scope` for this read alone, so the links `not_linked` counts
-    do not depend on it. More than `limit` links refuse; an entity end is no document."""
+    do not depend on it, and the plan of the widened scope joins `plans`. More than
+    `limit` links refuse; an entity end is no document."""
     at = await _item_namespace(input, lt)
     if at is None:
         return ()
     if at not in scope.namespaces:
         also = {*scope.namespaces, at}
         scope = await item_links_read.scope_for(scope.org, input.namespace, also=also)
+        plans.append(scope.plan)
     forms = [(at, form) for form in document_addresses(lt.address)]
     seeds, _ = await item_links_read.seed_refs(scope, forms)
     if not seeds:

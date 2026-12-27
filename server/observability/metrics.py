@@ -241,6 +241,7 @@ _listing_tokens: Any = None
 _mcp_requests: Any = None
 _knowledge_windows: Any = None
 _mining_held: Any = None
+_decision_mining_spend: Any = None
 _tier_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
@@ -1631,8 +1632,15 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 
 
 def _init_mining_held_instruments(meter: Any) -> None:
-    """Unmined chat documents the decision mining worker holds back, by why."""
-    global _mining_held
+    """Unmined chat documents the decision mining worker holds back, by why, and what its
+    model calls spend, by kind."""
+    global _mining_held, _decision_mining_spend
+    _decision_mining_spend = meter.create_counter(
+        name="loom.decision.mining.spend_usd",
+        description="USD the decision mining worker's model calls spent, counted against each "
+        "source's daily mining budget, by kind (mining, lineage)",
+        unit="USD",
+    )
     # A level, set by the mining pass of the process that runs the sharded workers'
     # deployment-wide part, 0 on every other and on one that stops running the worker.
     _mining_held = meter.create_gauge(
@@ -5230,6 +5238,17 @@ def set_mining_held(*, notice: int, no_entry: int) -> None:
     try:
         _mining_held.set(notice, attributes={"reason": "notice"})
         _mining_held.set(no_entry, attributes={"reason": "no_entry"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_mining_spend(kind: str, usd: float) -> None:
+    """`loom.decision.mining.spend_usd` += `usd` for one document's mining: `kind` is
+    `mining` (the extraction's calls) or `lineage` (the placement's). Never raises."""
+    if _decision_mining_spend is None or usd <= 0:
+        return
+    try:
+        _decision_mining_spend.add(usd, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
