@@ -1679,14 +1679,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 - **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads:
   the revisions through the namespace's generation whose delivery still owes a searched
-  target, owed or parked, but for one owing only a search document whose vectors follow its
-  write's answer, which the overlay has no vector to score by (`pg_memory._VECTORS_FOLLOW`),
-  and on self-managed replicas those whose clear left an unconfirmed marker ([confirmed
-  publication](#confirmed-publication)), each with the journal row a lane would send for it,
-  its key's head and the vectors its writer staged (`pg_memory.gap`). The gap statement
-  reads the deliveries, merging two legs by `seq`, the owed deliveries through
-  `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`: the two
-  predicates are disjoint and together are every delivery not settled, so the read needs no
+  target, and on self-managed replicas those whose clear left an unconfirmed marker
+  ([confirmed publication](#confirmed-publication)), each with the journal row a lane would
+  send for it, its key's head and the vectors its writer staged (`pg_memory.gap`). An owed
+  delivery that owes only a search document whose vectors follow its write's answer is left
+  out, since the overlay has no vector to score it by (`pg_memory._VECTORS_FOLLOW`); a
+  parked one is read, so a search reports it (`writes_parked`). The gap statement reads the
+  deliveries, merging two legs by `seq`, the owed deliveries whose vectors do not follow
+  through `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`:
+  the two predicates are disjoint and each reads its partial index, so the read needs no
   index of its own. It reads each namespace's markers in the same snapshot, one backward
   probe of their primary key, each with the seq and commit time of the revision it names; a
   marked target counts as owed, and a revision both owed and marked is one row. It reads no

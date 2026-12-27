@@ -1038,12 +1038,12 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. An ordinary new memory that answered at its commit is not: until the
-  step after its answer stores its search document no search scores it or waits for it
-  ([after the answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On
-  self-managed replicas a sent write that no confirm has yet seen on every replica is scored
-  from Postgres too, and counts toward that cap; the search waits for its confirm only when
-  it cannot score it ([confirmed
+  those not parked. A search neither scores nor waits for an ordinary new memory that
+  answered at its commit, until the step after its answer stores its search document ([after
+  the answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On self-managed
+  replicas a sent write that no confirm has yet seen on every replica is scored from
+  Postgres too, and counts toward that cap; the search waits for its confirm only when it
+  cannot score it ([confirmed
   publication](../../architecture/storage-authority.md#confirmed-publication)). A write
   ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
   operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a

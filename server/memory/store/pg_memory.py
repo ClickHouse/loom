@@ -2405,12 +2405,13 @@ _HEAD_OBJECT = (
     + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
     + ")"
 )
-# Each namespace's gap: its deliveries not settled, the owed ones (memory_deliveries_owed)
-# and the parked ones (memory_deliveries_parked) merged by seq. `owing`, the barrier's test
-# of the namespace: whether the owed leg found a row, read before the merge's bound cuts it.
-# On a replicated ClickHouse its markers follow (`_GAP_MARKERS`), each with its id in
-# `marker`. The journal is left to `_GAP_SENT`: a statement on it plans and locks every
-# partition, so it would cost every search, most of which find no gap.
+# Each namespace's gap: the owed deliveries whose vectors do not follow their answer
+# (memory_deliveries_owed) and the parked ones (memory_deliveries_parked), merged by seq.
+# `owing`, the barrier's test of the namespace: whether the owed leg found a row, read
+# before the merge's bound cuts it. On a replicated ClickHouse its markers follow
+# (`_GAP_MARKERS`), each with its id in `marker`. The journal is left to `_GAP_SENT`: a
+# statement on it plans and locks every partition, so it would cost every search, most of
+# which find no gap.
 _SEARCH_GAP = f"""
 SELECT n.namespace, g.generation, due.seq, due.committed_at, due.targets, due.parked,
     due.owing, NULL::bigint AS marker
@@ -2482,10 +2483,11 @@ async def gap(
     """The gap of each of `namespaces`: every revision committed so far that still owes
     ClickHouse its memory row or search document, parked ones included, with what a lane
     would send for it and its key's head; one that points at no journal row
-    (`PAYLOAD_CLEARED`), or that owes only a document whose vectors follow its answer, which
-    the overlay could not score (`_VECTORS_FOLLOW`), is left out. A namespace with more than
-    `cap` deliveries is in `over` while one is owed and not parked (the barrier's test),
-    else in `parked`. With `listing` (a replicated ClickHouse), also each namespace's newest
+    (`PAYLOAD_CLEARED`), or an owed one that owes only a document whose vectors follow its
+    answer, which the overlay could not score (`_VECTORS_FOLLOW`), is left out; a parked one
+    is read, for a search to report (`writes_parked`). A namespace with more than `cap`
+    deliveries is in `over` while one is owed and not parked (the barrier's test), else in
+    `parked`. With `listing` (a replicated ClickHouse), also each namespace's newest
     markers, and on self-managed replicas the revisions they name, overlaid when they fit
     the cap with the deliveries. storage-authority.md, "Search".
 

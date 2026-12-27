@@ -308,18 +308,20 @@ async def test_a_held_document_is_confirmed_with_the_send_and_one_not_built_is_n
     replicas: _Replicas, lane: dict[str, Any]
 ) -> None:
     """A document ClickHouse already held, such as one a `memory.set` stored after its
-    answer, was read on one replica. A lane's confirm looks for it under the model of the
-    copy found, and clears it unmarked once every replica shows it, marked before; a help
-    sends no confirm and marks it. One whose key's head moved on was never sent: no
-    marker."""
-    held, moved = _row("held", 3), _row("moved", 4)
+    answer, was read on one replica. A lane's confirm looks for it in a search document's
+    scope and under the model of the copy found: it clears it with no marker once every
+    replica shows it, and with one when the confirm's budget ends first; a help sends no
+    confirm and marks it. One whose key's head moved on was never sent: no marker."""
+    held = {k: v for k, v in _row("held", 3).items() if k not in ("scope", "embedding_model")}
+    document = {**held, "scope": "private", "embedding_model": "older-model"}
+    moved = _row("moved", 4)
     lane["held"] = {pg_publish.document_key(held): "older-model"}
     lane["moved"] = {2}
     claims = [_claim(held, 1, pg_memory.SEARCH_DOC), _claim(moved, 2, pg_memory.SEARCH_DOC)]
-    replicas.land(0, "memory_embeddings", {**held, "embedding_model": "older-model"})
+    replicas.land(0, "memory_embeddings", document)
     for confirm, shown_on_both in ((False, False), (True, False), (True, True)):
         if shown_on_both:
-            replicas.land(1, "memory_embeddings", {**held, "embedding_model": "older-model"})
+            replicas.land(1, "memory_embeddings", document)
         lane["cleared"].clear()
         assert await pg_delivery._publish(claims, confirm=confirm) == 2
         held_confirmed = pg_memory.SEARCH_DOC if shown_on_both else 0
