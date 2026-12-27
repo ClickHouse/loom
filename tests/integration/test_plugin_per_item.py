@@ -354,9 +354,9 @@ def _session(
     with `lineage` the sessions that descend from it, with `surfaces` the steps the hooks'
     other surfaces read in, a `loom: work` of each name of `work` and an edit of pull
     request `pr` (the driver's when 0) among them, and with `flush` the turn and end that
-    have its flusher write the repository's conventions row;
-    in a checkout whose origin is `origin` (the driver's when ''), of the plugins of the
-    `integrations/` tree `root` (this one when None); its report."""
+    have its flusher write the repository's conventions row; in a checkout whose origin is
+    `origin` (the driver's when ''), of the plugins of the `integrations/` tree `root`
+    (this one when None); its report."""
     tmp.mkdir(parents=True, exist_ok=True)
     result, report = tmp / "search.json", tmp / "report.json"
     result.write_text(json.dumps(world["searches"][searched]))
@@ -961,7 +961,8 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
-    work, pr = (surfaces["brief"]["name"],), _pr_of_its_own(world, surfaces)
+    work = (surfaces["brief"]["name"],)
+    pr = _pr_of_its_own(world, surfaces)
     session = _session(world, plugin, NOTES, tmp_path, peritem, surfaces=True, work=work, pr=pr)
     packs = _packs(session["requests"], peritem)
     reads = [r for r in session["requests"] if _op(r) in SURFACES]
