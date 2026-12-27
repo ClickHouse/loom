@@ -771,6 +771,82 @@ async def test_unified_search_keeps_a_requested_predecessor_on_a_later_page(
         assert shown == (found if qualifies else ["first"])
 
 
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("state", ["live", "deleted", "edited", "stale", "chain"])
+async def test_a_refill_cannot_vouch_for_a_skipped_successor(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    state: str,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from tests.unit._search_plan import plan_of
+
+    async def empty(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.6)
+    monkeypatch.setattr(PageStore, "query_all", empty, raising=False)
+    _hold(world, first=(HERE,), new=(HERE,), spare=(HERE,), old=(HERE,))
+    world.heads["old"] = {"status": "superseded"}
+    if state == "chain":
+        decision_versions["new"] = "first"
+        world.heads["new"] = {"status": "superseded"}
+    first, new, spare, old = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            first,
+            memory_type="decision",
+            content_excerpt="AccountSweep stores invoices.",
+            distance=0.09,
+            rank_score=0.91,
+        ),
+        replace(
+            new,
+            memory_type="decision",
+            status="superseded" if state == "chain" else "active",
+            distance=0.7 if state == "chain" else 0.12,
+            rank_score=0.88,
+        ),
+        replace(spare, memory_type="decision", distance=0.16, rank_score=0.84),
+        replace(old, memory_type="decision", status="superseded", distance=0.90, rank_score=0.10),
+    ]
+    page = ""
+    shown: list[str] = []
+    for _ in range(4):
+        plan = plan_of(
+            SearchInput(
+                org="o",
+                namespace="ns",
+                query="AccountSweep",
+                top_k=1,
+                include_superseded=True,
+                page=page,
+            )
+        )
+        out = await handle_memory_search(fanout._memory_input(plan))
+        served = fanout._served_memory(plan, fanout._searched("memory", out))
+        payload = {"memory": served.section}
+        fanout.answer_first(
+            payload, "ns", named=served.named, moved=served.moved, earlier=served.earlier
+        )
+        shown.extend(row["memory_key"] for row in payload["memory"]["results"])
+        if not page:
+            assert shown == ["first"]
+            if state in ("deleted", "chain"):
+                world.heads["new"] = {"status": "deleted"}
+            elif state == "edited":
+                world.heads["new"] = {"version": 2, "content_sha256": "changed"}
+            elif state == "stale":
+                _stale_key(monkeypatch, "new")
+        elif _keys(out) == ["spare"] and state != "live":
+            assert out.stale_dropped == 1
+        if not out.next_page:
+            break
+        page = out.next_page
+    assert shown == (["first", "new", "spare", "old"] if state == "live" else ["first", "spare"])
+
+
 @pytest.mark.parametrize("first_size", [1, 2])
 @pytest.mark.parametrize("missing", ["none", "answer", "link", "other_user", "unseen"])
 def test_a_page_follows_only_visible_links_back_to_a_qualifying_answer(

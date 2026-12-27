@@ -270,6 +270,41 @@ def _earlier_successors(
     return tuple(answers + replaced_facts(links, answers))
 
 
+async def _page_successors(
+    input: MemorySearchInput,
+    payload: dict[str, Any],
+    offset: int,
+    readable: set[str],
+    denied: set[int],
+) -> tuple[dict[str, Any], ...]:
+    """An offset can pass a deleted answer while filling an earlier page.
+    Recheck just the earlier answers and links using the same admission rules.
+    The first page stores only the identities of rows it actually served.
+    """
+    positions = set(payload.get("answer_positions") or ())
+    if not positions:
+        return ()
+    start = len(payload.get("first_page_scope") or ())
+    rows = payload.get("hits") or []
+    earlier = [
+        i
+        for i, row in enumerate(rows[:offset], start)
+        if i not in denied and (i in positions or row.get("superseded_by"))
+    ]
+    if earlier:
+        checked: list[int] = []
+        await _parked_slice(
+            input.model_copy(update={"top_k": len(earlier)}),
+            {**payload, "hits": [rows[i - start] for i in earlier]},
+            0,
+            readable,
+            served_at=checked,
+            checking_history=True,
+        )
+        denied = denied | (set(earlier) - {earlier[i] for i in checked})
+    return _earlier_successors(payload, offset, readable, denied)
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -359,7 +394,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     out._page_filters = PageFilters.from_payload(payload)
     out._page_query = str(payload.get("query") or "")
     if any(h.superseded_by for h in hits):
-        out._page_successors = _earlier_successors(payload, offset, readable, denied)
+        out._page_successors = await _page_successors(input, payload, offset, readable, denied)
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
@@ -526,6 +561,7 @@ async def _parked_slice(
     *,
     served_at: list[int] | None = None,
     label_denied: Collection[int] = (),
+    checking_history: bool = False,
 ) -> tuple[list[_MemorySearchHit], int, int]:
     """Up to `top_k` readable, still-served hits from `offset`; the next offset (-1 at the
     end) and how many were stale. Checked in two windows at most: `top_k` readable rows,
@@ -618,8 +654,9 @@ async def _parked_slice(
                 hits.append(hit)
                 if served_at is not None:
                     served_at.append(at)
-    await flag_replaced(input, hits)
-    _note_row_labels(input.namespace, hits)
+    if not checking_history:
+        await flag_replaced(input, hits)
+        _note_row_labels(input.namespace, hits)
     return hits, (j if j < len(rows) else -1), dropped
 
 
