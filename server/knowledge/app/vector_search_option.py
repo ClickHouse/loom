@@ -520,10 +520,10 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
 
 
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
-    """The namespace's coded copy: `ready`, since it holds every chunk vector of the
-    namespace (`vector_copy_state`), with the namespace's live chunk rows of the serving
-    `model` (`rows`), and when its `copy/documents` row says it began and became ready.
-    None for a derived shadow, which has no copy, and for a namespace with no live chunk."""
+    """The namespace's coded copy: `ready`, since it is complete (`vector_copy`,
+    `vector_copy_state`), with the namespace's live chunk rows of the serving `model`
+    (`rows`), and when its `copy/documents` row says it began and became ready. None for a
+    derived shadow, which has no copy, and for a namespace with no live chunk."""
     if not rows or not vector_copy.holds(namespace):
         return None
     held = await index_state.read_slots(

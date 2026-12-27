@@ -751,12 +751,13 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
     which carry the step's tag, or with none of those pending, any other writer's, behind
     which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
-    in all. An own mutation still running then fails the run with `MutationStillRunning`,
-    and a key the purge after the wait still leaves unconfirmed fails it with
-    `MutationsAhead`. Both count the attempt: a mutation that keeps failing, or other
-    writers' that never leave the tables idle, end the saga abandoned for a person to see.
-    With none of them left, the step purges once more, then fails, and the saga runs it
-    again, which finds the key by its history."""
+    in all. An own mutation that keeps failing fails the run with `MutationFailed`
+    (`wait_for_mutation`), one still running when the wait runs out with
+    `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
+    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
+    writer's that keeps failing, or other writers' that never leave the tables idle, end
+    the saga abandoned for a person to see. With none of them left, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:

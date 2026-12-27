@@ -1624,9 +1624,9 @@ async def _call_reach(
     refused before any call (`mcp_auth._audience_header_refused`), so no argument
     conflicts with one. Returns both, or the refusal as a tool result: VALIDATION_FAILED
     (`audience_unresolved`, and `audience_required` for a bot that must name an audience
-    and named none), AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a
-    token pinned to one user's rows); for a bot row that cannot be read, the error a gate's
-    503 gets."""
+    and named none), AUTH_INSUFFICIENT (`audience_bound`, `audience_not_permitted` for a
+    public client reading for another person, or `audience_user_rows` for a token pinned
+    to one user's rows); for a bot row that cannot be read, the error a gate's 503 gets."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:

@@ -54,6 +54,7 @@
       "clarification",
       "completion",
       "coverage",
+      "decision_history",
       "history_used",
       "id",
       "model",
@@ -962,7 +963,7 @@
               "title": "Offset Ms"
             },
             "origin": {
-              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "description": "Where the decision came from: meeting, chat, email, issue, document or recorded.",
               "enum": [
                 "meeting",
                 "chat",
@@ -1029,6 +1030,17 @@
               "default": "",
               "description": "Who said the decision's quote, as the source labels them.",
               "title": "Speaker",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
               "type": "string"
             },
             "version": {
@@ -1519,6 +1531,22 @@
           "title": "Coverage",
           "type": "object"
         },
+        "DecisionHistory": {
+          "description": "One decision's cited versions, in the order they were said.\n\nThe answer's citations name one decision by one memory key, or by keys a decision link\nit read joins.",
+          "properties": {
+            "versions": {
+              "description": "The versions in the order they were said, one with no said time last, at most 50.",
+              "items": {
+                "$ref": "#/$defs/HistoryVersion"
+              },
+              "maxItems": 50,
+              "title": "Versions",
+              "type": "array"
+            }
+          },
+          "title": "DecisionHistory",
+          "type": "object"
+        },
         "DocSetWindow": {
           "description": "The dates a document set kept its documents between.",
           "properties": {
@@ -1626,6 +1654,63 @@
             "reason"
           ],
           "title": "HeldBack",
+          "type": "object"
+        },
+        "HistoryVersion": {
+          "description": "One cited version of a decision in its change history.",
+          "properties": {
+            "citation": {
+              "description": "The 1-based number of the citation it rests on in `citations`.",
+              "minimum": 1,
+              "title": "Citation",
+              "type": "integer"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows: `Version <n>[, <state>]: <decision line>`.",
+              "title": "Line",
+              "type": "string"
+            },
+            "memory_key": {
+              "description": "The decision's memory key.",
+              "title": "Memory Key",
+              "type": "string"
+            },
+            "namespace": {
+              "default": "",
+              "description": "The namespace the version was read in.",
+              "title": "Namespace",
+              "type": "string"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the version's quote was said, ISO UTC; '' when unknown.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "current or superseded, as its read gave it; '' when it did not.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version cited, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "citation",
+            "memory_key"
+          ],
+          "title": "HistoryVersion",
           "type": "object"
         },
         "KindCoverage": {
@@ -2205,6 +2290,15 @@
           ],
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
+        },
+        "decision_history": {
+          "description": "The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default.",
+          "items": {
+            "$ref": "#/$defs/DecisionHistory"
+          },
+          "maxItems": 20,
+          "title": "Decision History",
+          "type": "array"
         },
         "history_used": {
           "$ref": "#/$defs/AssistantHistoryUsed",
@@ -3039,6 +3133,7 @@
         ],
         "clarification": null,
         "coverage": null,
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3402,6 +3497,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3692,6 +3788,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3918,6 +4015,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -4236,6 +4334,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -4625,6 +4724,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,

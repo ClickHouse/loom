@@ -2734,7 +2734,12 @@ async def _relabel_rows(org: str, namespace: str, uri: str, label: Mapping[str, 
     # Last, as a derive writes its record after its rows.
     if record is not None and (record.label_set_id, tuple(record.reach_removed)) != wanted:
         await store.relabel_record(
-            org, namespace, uri, label_set_id=wanted[0], reach_removed=wanted[1], now_ns=now_ns
+            org,
+            namespace,
+            uri,
+            label_set_id=cols["label_set_id"],
+            reach_removed=cols["reach_removed"],
+            now_ns=now_ns,
         )
 
 

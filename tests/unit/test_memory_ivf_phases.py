@@ -3,8 +3,8 @@ coded copy held in memory: a training numbered above every cluster id the copy h
 the rewrite of the fresh tier and an earlier generation's ids into the trained
 clusters, the recall check that serves the generation or fails the build and goes on
 across passes, the prune of the generations below the serving one, a purge that begins
-the build again, the upkeep that moves a ready copy's fresh tier, and the sweep of the
-namespaces that left `ivf`.
+the build again, the upkeep that moves a ready copy's fresh tier, the band a copy takes
+at its first training, and the sweep of the namespaces that left `ivf`.
 
 A defect these fail on: a generation whose ids overlap a cluster the copy holds; a row
 left outside the generation's clusters, or held twice after a turn stopped between a
@@ -15,9 +15,12 @@ past the clamp; a check the pass's budget cut that reads a sampled vector's exac
 neighbours again in the next pass, or keeps them in the build row once it served; old
 generations kept while the fresh tier's moves keep rewriting the build row; a purge
 that leaves a generation serving or its centroids stored; a ready copy's fresh tier
-left out of its clusters; and a sweep that stops at the first namespace whose delete
-fails, runs past the pass's budget, reads the copy with no budget left, begins again
-from the first namespace after the budget cut it, or costs the pass its turns.
+left out of its clusters; a training that asks for a band again while its copy holds
+one, offers a band another copy holds, or leaves a row outside the band; a move of a
+row of another band in its own cluster that deletes the row it moved there; and a sweep
+that stops at the first namespace whose delete fails, runs past the pass's budget, reads
+the copy with no budget left, begins again from the first namespace after the budget cut
+it, costs the pass its turns, or keeps the band of a namespace that left `ivf`.
 """
 
 from __future__ import annotations
@@ -65,6 +68,7 @@ def _row(group: int, i: int, leg: str, cid: int) -> dict[str, Any]:
         "version": 1,
         "leg": leg,
         "cid": cid,
+        "band": 0,
         "embedding": vector,
     }
 
@@ -108,9 +112,19 @@ class _World:
         # The probes and multiplier of each clustered read, and whether it finds nothing.
         self.reads: list[tuple[int, int]] = []
         self.miss = False
+        # The bands each allocation was offered beside, and what it answers.
+        self.offered: list[set[int]] = []
+        self.held_by = ""
+        # The `band` rows written: value and detail.
+        self.band_rows: list[tuple[str, dict[str, Any]]] = []
 
-    def in_range(self, ids: tuple[int, int]) -> list[dict[str, Any]]:
-        return [r for r in self.rows if ids[0] <= r["cid"] <= ids[1]]
+    def in_range(self, ids: tuple[int, int], band: int | None = None) -> list[dict[str, Any]]:
+        """The rows of the clusters `ids`, of `band` alone when one is named."""
+        return [
+            r
+            for r in self.rows
+            if ids[0] <= r["cid"] <= ids[1] and (band is None or r["band"] == band)
+        ]
 
     def state(self, build: str, **detail: Any) -> vi.IndexState:
         """The namespace's build row as a pass reads it, its method row an hour old."""
@@ -160,8 +174,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return [{"value": w.generation[0], "detail": w.generation[1]}]
 
     async def write_slot(spec: Any, org: str, ns: str, slot: str, value: str, **kw: Any) -> None:
+        if slot == ivf_build.FACTS.band_slot:
+            w.band_rows.append((value, json.loads(kw["detail"])))
+            return
         assert slot == ivf_build.FACTS.generation_slot
         w.generation = (value, json.loads(kw["detail"]))
+
+    async def allocate_band(table: str, *, held: Any) -> tuple[int, str | None]:
+        assert table == ivf_build.FACTS.table_name
+        w.offered.append(set(held))
+        if w.held_by:
+            return 0, w.held_by
+        return next(b for b in range(64, 640, 8) if b not in held), None
 
     async def latest_generation(*args: Any) -> int:
         return max(w.generations, default=0)
@@ -183,19 +207,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def sample_vectors(*args: Any, rows: int, **kw: Any) -> np.ndarray:
         return np.asarray([r["embedding"] for r in w.rows[:rows]], dtype=np.float16)
 
-    async def rewrite_rows(*args: Any, ids: tuple[int, int], rows: int, **kw: Any) -> list[Any]:
-        outside = [dict(r) for r in w.rows if not ids[0] <= r["cid"] <= ids[1]]
+    async def rewrite_rows(
+        *args: Any, ids: tuple[int, int], band: int, rows: int, **kw: Any
+    ) -> list[Any]:
+        placed = w.in_range(ids, band)
+        outside = [dict(r) for r in w.rows if r not in placed]
         return sorted(outside, key=lambda r: (r["cid"], _key(r)))[:rows]
 
-    async def held_in_range(*args: Any, ids: tuple[int, int], keys: Any, **kw: Any) -> set[Any]:
-        return {_key(r) for r in w.in_range(ids)} & set(keys)
+    async def held_in_range(
+        *args: Any, ids: tuple[int, int], band: int, keys: Any, **kw: Any
+    ) -> set[Any]:
+        return {_key(r) for r in w.in_range(ids, band)} & set(keys)
 
     async def insert_moved(copy: Any, rows: list[dict[str, Any]], **kw: Any) -> None:
         w.rows += rows
 
     async def delete_moved(*args: Any, moved: Any, **kw: Any) -> None:
         gone = set(moved)
-        w.rows = [r for r in w.rows if (r["cid"], _key(r)) not in gone]
+        w.rows = [r for r in w.rows if (r["cid"], r["band"], _key(r)) not in gone]
 
     async def recall_sample(*args: Any, leg: str, vectors: int, **kw: Any) -> list[Any]:
         return [(_key(r), r["embedding"]) for r in w.rows if r["leg"] == leg][:vectors]
@@ -241,6 +270,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         ("candidates", candidates),
     ):
         monkeypatch.setattr(store, name, fake)
+    monkeypatch.setattr(budget, "allocate_band", allocate_band)
     monkeypatch.setattr(
         build, "record_failed", lambda table, reason: w.failed.append((table, reason))
     )
@@ -251,8 +281,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-def _env() -> ivf_build.Pass:
-    return ivf_build.Pass(ivf_build.FACTS, model=MODEL, dim=DIM, flights=budget.Flights())
+def _env(**bands: int) -> ivf_build.Pass:
+    """A pass whose read found the bands named, by namespace of the org."""
+    held = {(ORG, ns): band for ns, band in bands.items()}
+    return ivf_build.Pass(
+        ivf_build.FACTS, model=MODEL, dim=DIM, flights=budget.Flights(), bands=held
+    )
 
 
 class _Embedder:
@@ -296,17 +330,17 @@ async def test_a_trained_generation_takes_every_row_and_serves_once_its_recall_p
 async def test_a_rewrite_stopped_between_its_insert_and_its_delete_holds_no_row_twice(
     world: _World,
 ) -> None:
-    """A turn stopped once it inserted a batch into its clusters, before it deleted the
-    rows it moved: the next turn deletes them and inserts none again."""
+    """A turn stopped once it inserted a batch into its clusters and band, before it
+    deleted the rows it moved: the next turn deletes them and inserts none again."""
     world.serve(1, (6, 8))
     cents = await ivf_build._Turn(world.state(vi.CLUSTERING), _env()).centroids(1, {})
     assert cents is not None
-    stopped = [store.moved_row(store.FACTS, r, 6) for r in world.rows[:7]]
+    stopped = [store.moved_row(store.FACTS, r, 6, 64) for r in world.rows[:7]]
     world.rows += stopped
-    turn = ivf_build._Turn(world.state(vi.CLUSTERING), _env())
+    turn = ivf_build._Turn(world.state(vi.CLUSTERING), _env(team=64))
 
     assert await ivf_build.move_rows(turn, cents, (6, 8), value=vi.CLUSTERING) is True
-    assert len(world.rows) == ROWS and len(world.in_range((6, 8))) == ROWS
+    assert len(world.rows) == ROWS and len(world.in_range((6, 8), 64)) == ROWS
     assert len({_key(r) for r in world.rows}) == ROWS
     assert all(r in world.rows for r in stopped)
 
@@ -440,16 +474,80 @@ async def test_a_ready_copy_moves_its_fresh_tier_once_it_holds_a_clusters_rows(
     assert {value for value, _d, _s in world.builds} == {vi.READY}
 
 
+async def test_a_first_training_takes_the_lowest_free_band_and_moves_every_row_into_it(
+    world: _World,
+) -> None:
+    """Another namespace holds the band from 64: the copy's first training takes the band
+    from 72, records it in its `band` row, and its rewrite moves every row into it, the
+    old cluster's and the fresh tier's. A later training keeps the band and asks for none."""
+    trained = world.state(vi.CLUSTERING, phase=vi.PHASE_TRAIN, rows=ROWS)
+    env = _env(other=64)
+
+    assert await ivf_build.turn(trained, env) == vi.READY
+    assert world.offered == [{64}]
+    assert world.band_rows == [("72", {"band_held_by": ""})]
+    assert env.bands == {(ORG, "other"): 64, (ORG, NS): 72}
+    (g,) = world.generations
+    ids = world.generations[g].ids
+    assert len(world.in_range((int(ids[0]), int(ids[-1])), 72)) == len(world.rows) == ROWS
+    assert len({_key(r) for r in world.rows}) == ROWS
+
+    again = world.state(vi.CLUSTERING, phase=vi.PHASE_TRAIN, rows=ROWS)
+    assert await ivf_build.turn(again, env) == vi.READY
+    assert world.offered == [{64}] and len(world.band_rows) == 1
+    ids = world.generations[max(world.generations)].ids
+    assert len(world.in_range((int(ids[0]), int(ids[-1])), 72)) == ROWS
+
+
+async def test_a_training_the_part_budget_holds_keeps_its_rows_in_their_shared_bucket(
+    world: _World,
+) -> None:
+    """With no room in the part budget the copy is clustered in its shared bucket, its
+    `band` row naming the setting that held it, and its next training asks again."""
+    world.held_by = "LOOM_VECTOR_INDEX_PART_BUDGET"
+    env = _env()
+
+    trained = world.state(vi.CLUSTERING, phase=vi.PHASE_TRAIN, rows=ROWS)
+    assert await ivf_build.turn(trained, env) == vi.READY
+    assert world.band_rows == [("0", {"band_held_by": world.held_by})]
+    assert {r["band"] for r in world.rows} == {0} and len(world.rows) == ROWS
+
+    again = world.state(vi.CLUSTERING, phase=vi.PHASE_TRAIN, rows=ROWS)
+    assert await ivf_build.turn(again, env) == vi.READY
+    assert world.offered == [set(), set()]
+
+
+async def test_a_row_of_another_band_in_its_own_cluster_moves_into_the_band_and_stays(
+    world: _World,
+) -> None:
+    """Every row in its cluster of the serving generation, of no band (clustered before
+    the copy took one): a move takes each into the band under the same cluster, and the
+    delete of its former row by cluster, band and key leaves the row it moved."""
+    _clustered(world)
+    world.serve(1, (6, 8))
+    before = sorted((r["cid"], _key(r)) for r in world.rows)
+    turn = ivf_build._Turn(world.state(vi.READY), _env(team=64))
+    cents = await turn.centroids(1, {})
+    assert cents is not None
+
+    assert await ivf_build.move_rows(turn, cents, (6, 8), value=vi.READY) is True
+    assert {r["band"] for r in world.rows} == {64}
+    assert sorted((r["cid"], _key(r)) for r in world.rows) == before
+
+
 class _Sweep:
     """Three namespaces whose memory copy holds rows: one still `ivf`, one whose method
-    row left it long ago, and one with no state row."""
+    row left it long ago, and one with no state row; and the `band` rows a pass reads,
+    none unless a case names them."""
 
     def __init__(
         self, monkeypatch: pytest.MonkeyPatch, *, failing: str = "", spends: str = ""
     ) -> None:
         self.deleted: list[str] = []
-        self.emptied: list[str] = []
+        # The state rows emptied: namespace and slot.
+        self.emptied: list[tuple[str, str]] = []
         self.reads: list[tuple[str, str]] = []
+        self.bands: dict[tuple[str, str], int] = {}
         # Whether the pass's budget is spent: once the namespace `spends` is cleared.
         self.spent = False
 
@@ -466,23 +564,49 @@ class _Sweep:
         async def delete_other_generations(org: str, ns: str, *args: Any, **kw: Any) -> None:
             pass
 
-        async def write_slot(spec: Any, org: str, ns: str, *args: Any, **kw: Any) -> None:
-            self.emptied.append(ns)
+        async def write_slot(
+            spec: Any, org: str, ns: str, slot: str, value: str, **kw: Any
+        ) -> None:
+            assert (value, kw["detail"]) == ("", "{}")
+            self.emptied.append((ns, slot))
+
+        async def read_slots(spec: Any, slots: Any, **kw: Any) -> list[dict[str, Any]]:
+            assert list(slots) == [ivf_build.FACTS.band_slot]
+            return [
+                {"org": org, "namespace": ns, "value": str(band), "detail": {}}
+                for (org, ns), band in self.bands.items()
+            ]
 
         monkeypatch.setattr(store, "namespaces", namespaces)
         monkeypatch.setattr(store, "delete_namespace", delete_namespace)
         monkeypatch.setattr(vector_centroids, "delete_other_generations", delete_other_generations)
         monkeypatch.setattr(index_state, "write_slot", write_slot)
+        monkeypatch.setattr(index_state, "read_slots", read_slots)
 
     @staticmethod
-    def states() -> list[vi.IndexState]:
+    def states(*others: str) -> list[vi.IndexState]:
+        """`kept` set to `ivf`, and `left` and each of `others` set to `hnsw` a day ago."""
         old = 24 * 3600 * 1000
         return [
             vi.index_state({"org": ORG, "namespace": "kept", "method": vi.IVF}),
-            vi.index_state(
-                {"org": ORG, "namespace": "left", "method": "hnsw", "method_age_ms": old}
+            *(
+                vi.index_state(
+                    {"org": ORG, "namespace": ns, "method": "hnsw", "method_age_ms": old}
+                )
+                for ns in ("left", *others)
             ),
         ]
+
+    async def sweep(
+        self, states: list[vi.IndexState], **kw: Any
+    ) -> tuple[Counter[str], tuple[str, str] | None]:
+        return await ivf_build.sweep(ivf_build.FACTS, states, bands=self.bands, **kw)
+
+    @staticmethod
+    def cleared(*namespaces: str) -> list[tuple[str, str]]:
+        """The state rows a sweep empties for each of `namespaces`, in order."""
+        slots = (ivf_build.FACTS.generation_slot, ivf_build.FACTS.band_slot)
+        return [(ns, slot) for ns in namespaces for slot in slots]
 
 
 async def test_the_sweep_clears_the_namespaces_that_left_ivf_past_one_whose_delete_fails(
@@ -491,20 +615,37 @@ async def test_the_sweep_clears_the_namespaces_that_left_ivf_past_one_whose_dele
     sweep = _Sweep(monkeypatch, failing="left")
     later = time.monotonic() + 60
 
-    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    outcome, cut = await sweep.sweep(sweep.states(), deadline=later)
     assert (dict(outcome), cut) == ({"errors": 1, "swept": 1}, None)
     assert sweep.deleted == ["unstated"] and sweep.emptied == []
 
     sweep = _Sweep(monkeypatch)
-    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    outcome, cut = await sweep.sweep(sweep.states(), deadline=later)
     assert (dict(outcome), cut) == ({"swept": 2}, None)
-    assert sweep.deleted == ["left", "unstated"] and sweep.emptied == ["left"]
+    assert sweep.deleted == ["left", "unstated"] and sweep.emptied == sweep.cleared("left")
 
     sweep = _Sweep(monkeypatch)
     spent = time.monotonic() - 1
-    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=spent)
+    outcome, cut = await sweep.sweep(sweep.states(), deadline=spent)
     assert (dict(outcome), cut) == ({}, store.FIRST_NAMESPACE)
     assert sweep.deleted == [] and sweep.reads == []
+
+
+async def test_the_sweep_frees_the_band_of_each_namespace_that_left_ivf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`kept` holds the band from 64, `left` the band from 72, and `gone`, whose copy rows
+    went without the sweep, the band from 80: the sweep empties the `band` rows of the
+    two that left `ivf`, the second though the copy holds none of its rows, and the
+    bands the pass holds after it are `kept`'s alone."""
+    sweep = _Sweep(monkeypatch)
+    sweep.bands = {(ORG, "kept"): 64, (ORG, "left"): 72, (ORG, "gone"): 80}
+
+    outcome, cut = await sweep.sweep(sweep.states("gone"), deadline=time.monotonic() + 60)
+    assert (dict(outcome), cut) == ({"swept": 3}, None)
+    assert sweep.deleted == ["gone", "left", "unstated"]
+    assert sweep.emptied == sweep.cleared("gone", "left")
+    assert sweep.bands == {(ORG, "kept"): 64}
 
 
 async def test_a_sweep_the_budget_cut_goes_on_from_the_namespace_it_stopped_at(
@@ -516,14 +657,12 @@ async def test_a_sweep_the_budget_cut_goes_on_from_the_namespace_it_stopped_at(
         ivf_build, "time", SimpleNamespace(monotonic=lambda: later + 1 if sweep.spent else 0.0)
     )
 
-    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    outcome, cut = await sweep.sweep(sweep.states(), deadline=later)
     assert (dict(outcome), cut) == ({"swept": 1}, (ORG, "left"))
     sweep.spent = False
-    outcome, cut = await ivf_build.sweep(
-        ivf_build.FACTS, sweep.states(), deadline=later, after=(ORG, "left")
-    )
+    outcome, cut = await sweep.sweep(sweep.states(), deadline=later, after=(ORG, "left"))
     assert (dict(outcome), cut) == ({"swept": 1}, None)
-    assert sweep.deleted == ["left", "unstated"] and sweep.emptied == ["left"]
+    assert sweep.deleted == ["left", "unstated"] and sweep.emptied == sweep.cleared("left")
     assert sweep.reads == [store.FIRST_NAMESPACE, (ORG, "left")]
 
 

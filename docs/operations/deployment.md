@@ -676,8 +676,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The `chunks` line
-   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
-   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   moves the other way, off the codec: once every server process runs migration 441,
+   `chunks.embedding` needs the vectors of access mirrors and derived shadows alone:
+   every other one of the copy's width, of a
+   [model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in
+   `chunk_ivf`, and no search reads the rest
    ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
    plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
