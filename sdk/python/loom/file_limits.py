@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
-from itertools import pairwise
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -44,13 +43,36 @@ def _limit(opening: list[str]) -> str:
     return ""
 
 
+_BINDING = re.compile(r"(?:\w+ )?\w+ = \w+(?:\(\))?;")
+_CASE = re.compile(r"case [A-Za-z_]\w*:")
+
+
 def _calls(opening: list[str]) -> Iterator[tuple[str, str]]:
-    for previous, line in pairwise(opening):
-        # A comment, text block or nested scope could contain a different call.
-        if re.search(r'/\*|"""|->|\b(?:new|class|interface|enum|record)\b', line):
+    """Only the first call, either directly or at the start of a switch arm."""
+    i = 1
+    while i < len(opening):
+        line = opening[i]
+        if _BINDING.fullmatch(line) or line == "do {":
+            i += 1
+        elif re.fullmatch(r"if \(\w+ (?:==|!=) \w+\) \{", line):
+            # A conditional assignment can refresh the value being dispatched.
+            # Do not look for the limit check inside an arbitrary condition.
+            if (
+                i + 2 >= len(opening)
+                or opening[i + 2] != "}"
+                or not _BINDING.fullmatch(opening[i + 1])
+            ):
+                return
+            i += 3
+        elif re.fullmatch(r"switch \([A-Za-z_]\w*\) \{", line):
+            if i + 1 >= len(opening) or not _CASE.fullmatch(opening[i + 1]):
+                return
+            i += 2
             break
-        if previous.endswith(("{", "}", ";", ":")) and (call := _CALL.fullmatch(line)):
-            yield call[1], call[2]
+        else:
+            break
+    if i < len(opening) and (call := _CALL.fullmatch(opening[i])):
+        yield call[1], call[2]
 
 
 def limit_checks(

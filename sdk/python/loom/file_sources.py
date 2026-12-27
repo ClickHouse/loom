@@ -270,7 +270,7 @@ class _Limit(NamedTuple):
     name: str
     path: str
     bound: tuple[bytes, ...]
-    argument: bytes | None
+    argument: tuple[bytes, ...]
     context: set[bytes]
 
 
@@ -313,10 +313,21 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
         or (not trace and set(words) != scope)
     ):
         return None
-    argument = tuple(_terms(detail))
-    if trace and not argument:
-        return None
-    return _Limit(name, path, bound, argument[-1] if trace else None, context)
+    # A description of the bound can precede the item. All other qualifiers
+    # must match the same argument, in order, even when mentioned elsewhere.
+    argument = tuple(_terms(detail)) if trace else ()
+    if trace:
+        if (
+            len(argument) > 2
+            and argument[1] in bound
+            and re.match(r"\w+ (?:an? |the )?\w+ly ", detail)
+        ):
+            argument = argument[1:]
+        if len(argument) > 1 and argument[0] in bound:
+            argument = argument[1:]
+        if not argument:
+            return None
+    return _Limit(name, path, bound, argument, context)
 
 
 def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
@@ -451,14 +462,16 @@ _REFERENCE = re.compile(
 _CONTRAST = re.compile(r"\b(?:even +though|though|whereas|but|yet)\b", re.I)
 
 
-def _limit_terms(
-    catalog: FileCatalog, sources: Mapping[str, str]
-) -> Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[bytes]]:
-    limits: dict[tuple[str, str, tuple[bytes, ...]], set[bytes]] = defaultdict(set)
+_LimitIndex = Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[tuple[bytes, ...]]]
+
+
+def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitIndex:
+    limits: dict[tuple[str, str, tuple[bytes, ...]], set[tuple[bytes, ...]]] = defaultdict(set)
     for name, path, bound, argument in limit_checks(catalog, sources):
         args = limits[name, path, tuple(_terms(bound))]
         if tokens := tuple(_terms(argument.rsplit(".", 1)[-1])):
-            args.add(tokens[-1])
+            args.add(tokens)
+            args.add(tokens[-1:])
     return MappingProxyType({k: frozenset(v) for k, v in limits.items()})
 
 
@@ -725,7 +738,7 @@ class SourceCatalog:
 
     _copies: Mapping[bytes, str] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
-    _limits: Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[bytes]] = field(repr=False)
+    _limits: _LimitIndex = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request

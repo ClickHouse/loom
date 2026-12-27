@@ -1599,3 +1599,45 @@ def test_a_guard_must_not_ignore_an_error_code_or_event_order(question):
         extra="const status = 404\n",
     )
     assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "reserve(Queue.OUTGOING_ITEM);",
+        "reserve(Queue.SAVED_ITEM);\n    enqueue(Queue.INCOMING_ITEM);",
+        "reserve(Queue.NOT_INCOMING_ITEM);",
+        "reserve(Queue.INCOMING_RECORD);\n    reserve(Queue.OUTGOING_ITEM);",
+    ],
+)
+def test_a_limit_argument_matches_all_its_qualifiers_on_the_same_call(call):
+    local, _ = _writers(call=call)
+    assert not local.shortlist(_TRACE, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "flush();\n  }\n  public void readItem() {\n    reserve(Queue.INCOMING_ITEM);",
+        "if (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "if (false) {\n    } else if (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "if (1 == 2) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "return;\n    reserve(Queue.INCOMING_ITEM);",
+        "do {\n      continue;\n      reserve(Queue.INCOMING_ITEM);\n    } while (more);",
+        "switch (event) {\n      case BEGIN:\n        break;\n        reserve(Queue.INCOMING_ITEM);\n    }",
+        "while (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "if (open)\n      return;\n    else {\n      return;\n    }\n    reserve(Queue.INCOMING_ITEM);",
+        "return; // nothing left\n    reserve(Queue.INCOMING_ITEM);",
+    ],
+)
+def test_a_dead_call_or_adjacent_method_cannot_explain_the_check(call):
+    local, _ = _writers(call=call)
+    assert not local.shortlist(_QUOTA, expected_commit=_COMMIT)
+    assert not local.shortlist(_TRACE, expected_commit=_COMMIT)
+
+
+def test_an_event_loop_may_dispatch_a_private_limit_check_from_a_case():
+    local, _ = _writers(
+        call="int kind = event;\n    do {\n      switch (kind) {\n        case ARRIVED:\n          reserve(Queue.INCOMING_ITEM);\n          break;\n      }\n    } while (pending);"
+    )
+    assert local.shortlist(_TRACE, expected_commit=_COMMIT) == (_BATCH,)
