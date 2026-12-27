@@ -40,8 +40,12 @@ of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_with
 `purge_due` slot.
 
 With the vector index memory budget at 0 every index is turned off for the deployment:
-every org reads as having no indexed namespace (`budget.switched_off`), and no state
-statement is sent for a write or a search.
+every org reads as having no indexed namespace (`budget.switched_off`), no build runs,
+and a write's index targets (`indexed_namespaces`, `index_targets`) send no statement.
+A memory write still reads the org's cached state (`slot_values`) to find its `ivf`
+scopes, whose coded copies keep taking rows. A removal on any plane still reads it too,
+and writes the purge request of a namespace whose method is `ivf`, or of any namespace
+when the state cannot be read, as with the index on (`request_purge`).
 
 Under the Postgres authority the state of a spec that says `state_in_postgres` (the
 document index's) is Postgres's alone: each function here sends `pg_state`'s statement
@@ -85,6 +89,7 @@ from server.core.vectors.index.domain import (
     GRAPH_BUILDS,
     GRAPH_BYTES,
     HNSW,
+    IVF,
     METHOD,
     MOVE_HOLDING,
     PURGE,
@@ -101,13 +106,17 @@ from server.core.vectors.index.domain import (
     IndexSpec,
     IndexState,
     Move,
+    asks_clusters,
     build_targets,
     by_upgrade,
+    clustered_reset,
     detail_of,
     discovery_lists,
     graphs_of,
     index_state,
     keeps_old_graph,
+    reset_pending,
+    reset_version,
     row_move,
     scope_prefix,
     slot_value,
@@ -302,6 +311,12 @@ class StateSql(NamedTuple):
     # fills each namespace whole under the namespace-wide rows: one row of scope '' per
     # namespace of the deployment (`budget_states`).
     whole_build_states: str
+    # What the `ivf` build of the spec's coded copy reads (`copy_states`): of a spec with
+    # scopes, one row of scope '' per namespace under its namespace-wide rows, its method
+    # `ivf` while a scope's is (`_copy_state_sql`), of the deployment and of one
+    # namespace; of any other spec, `build_states` and `build_state`.
+    copy_states: str
+    copy_state: str
     # The graph bytes the builds recorded for the indexes a search may load (of a
     # build unit whose graph is asked for, ready, or ready once and catching up, and the
     # graph a build or a move to another method keeps serving), summed over the
@@ -413,18 +428,27 @@ def build_state_sql(spec: IndexSpec) -> str:
     )
 
 
+def _scope_methods_sql(spec: IndexSpec, scopes: Sequence[str]) -> list[str]:
+    """The method of each of `scopes` over a namespace's rows: its own `method` row
+    unless it is empty, else the namespace's."""
+    bare = f"anyIf(value, slot = '{METHOD}')"
+    return [
+        f"if({own} != '', {own}, {bare})"
+        for own in (f"anyIf(value, slot = '{unit_slot(spec, METHOD, s)}')" for s in scopes)
+    ]
+
+
 def _followed_method_sql(spec: IndexSpec) -> str:
     """The method of an index that follows scopes, over a namespace's rows
     (`domain.follows_method`): `hnsw` while a followed scope's method is, each one's own
-    `method` row unless it is empty, else the namespace's; else the first that names
-    one."""
-    bare = f"anyIf(value, slot = '{METHOD}')"
-    each = [
-        f"if({own} != '', {own}, {bare})"
-        for own in (f"anyIf(value, slot = '{unit_slot(spec, METHOD, s)}')" for s in spec.follows)
-    ]
+    `method` row unless it is empty, else the namespace's; else `ivf` while one's is;
+    else the first that names one."""
+    each = _scope_methods_sql(spec, spec.follows)
     firsts = ", ".join(f"{m} != '', {m}" for m in each)
-    return f"multiIf(has([{', '.join(each)}], '{HNSW}'), '{HNSW}', {firsts}, '')"
+    held = ", ".join(each)
+    return (
+        f"multiIf(has([{held}], '{HNSW}'), '{HNSW}', has([{held}], '{IVF}'), '{IVF}', {firsts}, '')"
+    )
 
 
 def _following_state_sql(spec: IndexSpec) -> str:
@@ -443,6 +467,29 @@ def _following_state_sql(spec: IndexSpec) -> str:
         + _build_fields(
             lambda kind: f"slot = '{spec.slot(kind)}'",
             f"argMaxIf(JSONExtractString(detail, 'reason'), written_at, {resets})",
+        )
+        + f" FROM ({_AGED} FROM {t} FINAL<where>) "
+        "GROUP BY org, namespace ORDER BY org, namespace"
+    )
+
+
+def _copy_state_sql(spec: IndexSpec) -> str:
+    """`build_state_sql` of the `ivf` build of a spec with scopes (`IndexSpec.scopes`),
+    whose one coded copy holds every scope's rows (`methods.build_scope`): one row of
+    scope '' per namespace, under the namespace's own `build`, `reset`, `purge` and
+    `purge_due` rows (`IndexSpec.slot`), its method `ivf` while a scope's is
+    (`domain.asks_clusters`), else '', as old as the newest `method` row it reads. A
+    scope's own reset builds its graph alone: the copy reads the namespace's."""
+    t = spec.state_table
+    held = ", ".join(_scope_methods_sql(spec, spec.scopes))
+    return (
+        f"SELECT org, namespace, if(has([{held}], '{IVF}'), '{IVF}', '') AS method, "
+        f"minIf(age_ms, {slot_is(unit_slots(spec, METHOD))}) AS method_age_ms, "
+        f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{RESET}') AS reset, "
+        f"anyIf({_PENDING_DETAIL}, slot = '{RESET}') AS reset_pending, "
+        + _build_fields(
+            lambda kind: f"slot = '{spec.slot(kind)}'",
+            f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}')",
         )
         + f" FROM ({_AGED} FROM {t} FINAL<where>) "
         "GROUP BY org, namespace ORDER BY org, namespace"
@@ -564,6 +611,7 @@ def sql(spec: IndexSpec) -> StateSql:
     build, purge, purge_due = spec.slot(BUILD), spec.slot(PURGE), spec.slot(PURGE_DUE)
     fill_wait = fill_wait_sql(t, slot=unit_slots(spec, BUILD), limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = build_state_sql(spec)
+    copied = _copy_state_sql(spec) if spec.scopes else build_state
     newest = (
         f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND slot = '<slot>')"
@@ -621,6 +669,10 @@ def sql(spec: IndexSpec) -> StateSql:
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
         whole_build_states=_whole_build_state_sql(spec).replace("<where>", ""),
+        copy_states=copied.replace("<where>", ""),
+        copy_state=copied.replace(
+            "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
+        ),
         graph_bytes_held=_graph_bytes_held_sql(spec),
         graph_bytes_held_whole=_graph_bytes_held_sql(spec, whole=True),
         write_build=write_layered_sql(t, build),
@@ -830,12 +882,46 @@ async def budget_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list
     """What the budget weighs of the spec's builds: `build_states`, and while a process
     that builds the namespaces whole is live (`whole_builds_live`), that build of
     each namespace, as a unit of scope '', so the graph it loads and its build in flight
-    count beside this build's units. Never a build's turns: no unit of scope '' is one
-    of a spec with scopes."""
+    count beside this build's units; once none is, the `ivf` builds of a spec with
+    scopes (`clustered_states`), whose slots in flight count too. Never a build's turns:
+    no unit of scope '' is one of a spec with scopes."""
     states = await build_states(spec, ch=ch)
     if await whole_builds_live(spec):
-        states += await whole_build_states(spec, ch=ch)
-    return states
+        return states + await whole_build_states(spec, ch=ch)
+    return states + await clustered_states(spec, ch=ch)
+
+
+async def copy_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
+    """What the `ivf` build of the spec's coded copy reads of every namespace of the
+    deployment (`StateSql.copy_states`): of a spec with scopes, whose one copy holds
+    every scope's rows, a unit of scope '' per namespace under its namespace-wide rows,
+    whose method is `ivf` while a scope's is; of any other spec, `build_states`."""
+    if not spec.scopes:
+        return await build_states(spec, ch=ch)
+    rows = await (ch or _default_client()).query_all(sql(spec).copy_states)
+    return [index_state(row) for row in rows]
+
+
+async def copy_state(
+    spec: IndexSpec, org: str, namespace: str, *, ch: _CHClient | None = None
+) -> IndexState:
+    """`copy_states` of one namespace, read now; every slot empty when it holds no row."""
+    if not spec.scopes:
+        return await build_state(spec, org, namespace, ch=ch)
+    rows = await (ch or _default_client()).query_all(
+        sql(spec).copy_state, params={"org": org, "ns": namespace}
+    )
+    return index_state(rows[0] if rows else {"org": org, "namespace": namespace})
+
+
+async def clustered_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
+    """The `ivf` builds of a spec with scopes (`copy_states`) whose method is `ivf`,
+    which its units' states do not hold: the budget counts their slots in flight
+    (`budget.in_flight`). None, and no read, of any other spec, whose units' states hold
+    its `ivf` builds."""
+    if not spec.scopes:
+        return []
+    return [s for s in await copy_states(spec, ch=ch) if s.method == IVF]
 
 
 async def whole_build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
@@ -1154,13 +1240,16 @@ class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
     (`slot_value`), the `(namespace, slot)` of each `build` row whose build keeps the
     graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`), of each
-    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), and the move each
+    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), the move each
     `build` row checks while the method it moves from serves (`moves`,
-    `domain.row_move`); the namespaces whose graph is asked for (`graphs`,
+    `domain.row_move`), and of each `ready` `build` row an `ivf` build wrote under its
+    namespace's current reset (`clustered`, `domain.clustered_reset`,
+    `domain.reset_version`); the namespaces whose graph is asked for (`graphs`,
     `domain.graphs_of`), and those past the graph minimum the discovery's row lists with
     their back-fill unsettled (`waiting`) or their graph past the memory budget
     (`over_budget`, `domain.discovery_lists`). None parses the detail of another slot's
-    row."""
+    row, but a `reset` row's that names an erasure's drop to come, read for a namespace
+    with such a row."""
 
     def __init__(
         self,
@@ -1169,6 +1258,7 @@ class SlotValues(dict[tuple[str, str], str]):
         by_upgrade: Iterable[tuple[str, str]] = (),
         moves: Mapping[tuple[str, str], Move] | None = None,
         *,
+        clustered: Iterable[tuple[str, str]] = (),
         graphs: Iterable[str] = (),
         waiting: Iterable[str] = (),
         over_budget: Iterable[str] = (),
@@ -1177,6 +1267,7 @@ class SlotValues(dict[tuple[str, str], str]):
         self.serving_graphs = frozenset(serving_graphs)
         self.by_upgrade = frozenset(by_upgrade)
         self.moves: Mapping[tuple[str, str], Move] = moves or {}
+        self.clustered = frozenset(clustered)
         self.graphs = frozenset(graphs)
         self.waiting = frozenset(waiting)
         self.over_budget = frozenset(over_budget)
@@ -1200,16 +1291,38 @@ class SlotValues(dict[tuple[str, str], str]):
             for key, row in keyed
             if row.get("value") in MOVE_HOLDING and (move := row_move(row)) is not None
         }
+        resets = {key: row for key, row in keyed if key[1].split("/", 1)[0] == RESET}
+        clustered = [
+            key
+            for key, row in keyed
+            if (built := clustered_reset(row)) is not None and built == _unit_reset(resets, *key)
+        ]
         listed = discovery_lists(rows)
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
             (key for key, row in keyed if keeps_old_graph(row, builds)),
             (key for key, row in keyed if by_upgrade(row)),
             moves,
+            clustered=clustered,
             graphs=graphs_of(rows, spec).asked if graphs is None else graphs,
             waiting=listed.waiting,
             over_budget=listed.over_budget,
         )
+
+
+def _unit_reset(
+    resets: Mapping[tuple[str, str], Mapping[str, Any]], namespace: str, build: str
+) -> int | None:
+    """The version of the reset the build unit whose `build` row is the slot `build`
+    reads (`domain.reset_version`): the namespace's `reset`, or the newer of it and the
+    unit's own (`reset/<class>/<scope>`, `IndexSpec.own_reset`) where the state holds
+    one; None while the namespace's is an erasure's with its drop to come."""
+    shared = reset_version(resets.get((namespace, RESET), {}))
+    own = resets.get((namespace, RESET + build.removeprefix(BUILD)))
+    if shared is None or own is None or build == BUILD:
+        return shared
+    mine = reset_version(own)
+    return None if mine is None else max(shared, mine)
 
 
 @dataclass(frozen=True)
@@ -1559,22 +1672,58 @@ async def request_reset_every_index(
     await write_reset_every_index(spec, detail=json.dumps({"reason": reason}), actor=actor, ch=ch)
 
 
+async def request_reset_every_clustered(
+    spec: IndexSpec, reason: str, *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """Ask for every `ivf` build of the deployment to begin again: one `reset` row for
+    each namespace whose `ivf` build is asked for (`domain.asks_clusters`: a build unit
+    reads `ivf`, by its own `method` row or the namespace's) and whose newest reset is
+    no erasure's with its drop to come, as `request_reset_every_index` writes for
+    `hnsw`. No read routes by the clusters of a class whose copy holds the rows of `ivf`
+    scopes alone until the build is `ready` again (`domain.clustered_reset`)."""
+    rows = await read_slots(spec, [*unit_slots(spec, METHOD), RESET], ch=ch)
+    pending = {
+        (r["org"], r["namespace"])
+        for r in rows
+        if r["slot"] == RESET and reset_pending(r["detail"])
+    }
+    values: dict[tuple[str, str], dict[tuple[str, str], str]] = {}
+    for r in rows:
+        key = (str(r["org"]), str(r["namespace"]))
+        values.setdefault(key, {})[(key[1], str(r["slot"]))] = str(r["value"] or "")
+    by_org: dict[str, list[str]] = {}
+    for (org, namespace), of_ns in sorted(values.items()):
+        if (org, namespace) not in pending and asks_clusters(spec, of_ns, namespace):
+            by_org.setdefault(org, []).append(namespace)
+    for org, namespaces in sorted(by_org.items()):
+        await request_reset(spec, org, sorted(namespaces), reason, actor=actor, ch=ch)
+
+
 async def _has_method(spec: IndexSpec, org: str, namespace: str) -> bool:
-    """Whether a purge request of the namespace is written: the index is on for the
-    deployment and the org's state gives the namespace a `method` row of any build unit
-    (`unit_slots`) or a graph that is asked for (`indexed_namespaces`), or cannot be read.
-    Any other namespace has no writer copying a row into an index, and a set or the
-    build's discovery that later asks for its graph first writes a reset and a `queued`
-    build row, whose build drops the partitions once every writer reads them."""
-    if switched_off():
-        return False
+    """Whether a purge request of the namespace is written: the org's state gives the
+    namespace a `method` row of any build unit (`unit_slots`) or a graph that is asked
+    for (`indexed_namespaces`), or cannot be read. Any other namespace has no writer
+    copying a row into an index, and a set or the build's discovery that later asks for
+    its graph first writes a reset and a `queued` build row, whose build drops the
+    partitions once every writer reads them. With every index turned off for the
+    deployment only a `method` row that says `ivf` counts, for every spec, and an
+    unreadable state still writes the request: memory's coded copies take that
+    namespace's rows whatever the budget, and only their build, once the budget returns,
+    deletes what they hold of removed rows, while every graph build drops its
+    partitions. A documents namespace whose method is `ivf` gets the request it gets
+    with the index on."""
     state = await _state(spec, org)
-    methods = unit_slots(spec, METHOD)
-    return (
-        state is None
-        or namespace in state.indexed
-        or any(r.get("namespace") == namespace and r.get("slot") in methods for r in state.rows)
-    )
+    if state is None:
+        return True
+    slots = unit_slots(spec, METHOD)
+    methods = [
+        r.get("value")
+        for r in state.rows
+        if r.get("namespace") == namespace and r.get("slot") in slots
+    ]
+    if switched_off():
+        return IVF in methods
+    return bool(methods) or namespace in state.indexed
 
 
 async def request_restore_reset(spec: IndexSpec, *, actor: str) -> None:
@@ -1590,11 +1739,12 @@ async def request_purge(
     spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
 ) -> None:
     """Ask for the namespace's index to be built again at its next audit: a writer
-    deleted source rows whose vector copies the index still holds. Nothing while the
-    index is turned off for the deployment: the build then drops every partition. Nor
-    for a namespace the org's state gives no `method` row and no graph asked for: no
-    writer copies a row into it (`_has_method`). An unreadable state writes the
-    request. A failed write raises, so the caller's delete is not answered as done."""
+    deleted source rows whose vector copies the index still holds. Nothing for a
+    namespace the org's state gives no `method` row and no graph asked for: no writer
+    copies a row into it; nor, while the index is turned off for the deployment, for one
+    whose method is not `ivf`: the build then drops every partition (`_has_method`). An
+    unreadable state writes the request. A failed write raises, so the caller's delete
+    is not answered as done."""
     if not await _has_method(spec, org, namespace):
         return
     await _write_purge(spec, org, namespace, actor=actor, ch=ch)

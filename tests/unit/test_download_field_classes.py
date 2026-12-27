@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import field_access
+from server.auth import fail_closed, field_access
 from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
 from server.knowledge.app import field_masking
 from server.knowledge.store import field_classes as store
@@ -34,6 +34,8 @@ SHA = hashlib.sha256(ORIGINAL).hexdigest()
 class _Classes:
     def __init__(self) -> None:
         self.held = Held(False)
+        # The classes are read while a role they rest on cannot be: the read notes it.
+        self.unverified = False
         self.values = [store.ItemValue(NAMESPACE, ADDRESS, "customer", "ACME-7", "keyword")]
 
 
@@ -46,6 +48,8 @@ def classes(monkeypatch: pytest.MonkeyPatch) -> _Classes:
         return OrgClasses.build(declared)
 
     async def held(org: str, namespace: str) -> Held:
+        if c.unverified:
+            fail_closed.note_unreadable()
         return c.held
 
     async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[store.ItemValue]:
@@ -91,6 +95,31 @@ def test_the_original_of_a_document_with_a_classed_value_is_refused(
     assert detail["code"] == "AUTH_INSUFFICIENT"
     assert detail["reason"] == "field_class_not_granted"
     assert ORIGINAL not in r.content
+
+
+def test_the_original_answers_unavailable_where_a_role_could_not_be_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, classes: _Classes
+) -> None:
+    """The original of a document with a classed value answers 503
+    `field_classes_unavailable` with its retry hint, and none of its bytes, where the
+    classes were read while a role they rest on could not be; the text download of the
+    same address is served masked."""
+    classes.unverified = True
+    _serve(monkeypatch, _row(blob_path=SHA, blob_size=len(ORIGINAL)), {SHA: ORIGINAL})
+
+    r = client.get(URL)
+
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"] if "detail" in r.json() else r.json()
+    assert detail["code"] == "BACKEND_UNAVAILABLE"
+    assert detail["reason"] == "field_classes_unavailable"
+    assert detail["retry_after_s"] == 5 and r.headers["Retry-After"] == "5"
+    assert ORIGINAL not in r.content
+
+    _serve(monkeypatch, _row(title="ACME-7 digest", content="Disk 91% for ACME-7 on node-3."))
+    text = client.get(URL)
+    assert text.status_code == 200, text.text
+    assert text.text == f"Disk 91% for {MASKED} on node-3."
 
 
 @pytest.mark.parametrize("case", ["holds the class", "no classed value"])

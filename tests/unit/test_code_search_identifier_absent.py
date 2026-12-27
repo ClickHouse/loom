@@ -90,10 +90,10 @@ class _Repo:
             for path in paths
         }
 
-    async def symbols_by_name(self, org, ns, name, limit=10):
+    async def symbols_by_name(self, org, ns, name, limit=10, *, path_prefix=""):
         self.calls.append("symbols")
         self.symbol_names.append(name)
-        if name in self.symbols:
+        if name in self.symbols and "src/Common/ErrorCodes.cpp".startswith(path_prefix):
             return [
                 {
                     "symbol_id": f"sym:{name}",
@@ -171,6 +171,47 @@ def test_symbol_miss_with_no_mentioning_file_abstains_before_any_leg() -> None:
     assert repo.probe_scope.pattern == "_CITrendsService_GetFailingTests_Handler"
     assert repo.probe_scope.case_sensitive is True
     assert "generated" in res.abstain_reason
+
+
+@pytest.mark.parametrize("name", ["/.stream::Reader::Read", "io-core.reader::Reader.run"])
+@pytest.mark.parametrize("suffix", [True, False])
+def test_package_lookup_miss_or_suffix_keeps_the_original_search(name: str, suffix: bool) -> None:
+    # The fake stores matches under DB::ErrorCodes, never the requested scope.
+    repo = _Repo(files_mentioning=0, symbols={name: "function"} if suffix else {})
+    res = _search(repo, name)
+    assert repo.symbol_names == [name]
+    assert res.route.startswith("hybrid") and not res.constrained
+    assert "probe" not in repo.calls and "lexical" in repo.calls and "vector" in repo.calls
+    assert res.retrieval_work["embedding_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["where is io-core::Read", "io-core", "io-core:Read", "proj::try-it", "../io-core::Read"],
+)
+def test_punctuation_alone_never_triggers_a_package_read(query: str) -> None:
+    repo = _Repo(files_mentioning=0)
+    res = _search(repo, query)
+    assert not repo.symbol_names
+    assert res.route.startswith("hybrid")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"min_fan_in": 1},
+        {"sort_by": "fan_in"},
+        {"page_offset": 1},
+        {"exclude_unit_ids": ["seen"]},
+        {"focus_paths": ["one.go"]},
+        {"report": "Which calls should I inspect?"},
+    ],
+)
+def test_package_read_never_replaces_a_requested_ranking(options: dict[str, Any]) -> None:
+    repo = _Repo(files_mentioning=0)
+    _search(repo, "/.stream::Reader::Read", **options)
+    assert not repo.symbol_names
+    assert "lexical" in repo.calls and "vector" in repo.calls
 
 
 def test_symbol_miss_with_a_mentioning_file_runs_the_hybrid_legs() -> None:

@@ -391,9 +391,23 @@ built, no search reads one, and `knowledge.vector_search_set` refuses a memory `
 with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
 build of value vectors alone, and a dry run prices the graph by those rows.
 
+Migration 469 adds the coded copies a memory scope set to `ivf` reads, `loom.memory_ivf`
+and `loom.memory_chunk_ivf`, which no build before it knows. Until every live process runs
+it, `knowledge.vector_search_set` refuses a memory `ivf` with `rollout_incomplete`, and a
+save of `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` as `ivf` or `hnsw` is refused
+(`fleet_not_ready`). After it, a namespace admin sets a memory scope's method to `ivf`;
+the `memory_vector_index` worker fills and clusters the namespace's copies, which hold
+the rows of both scopes, and searches scan the namespace until that build is ready
+([the memory coded copies](../architecture/clickhouse.md#the-memory-coded-copies)).
+
+```bash
+loom knowledge vector-search set ivf --namespace support --class memory --scope private --apply
+loom knowledge vector-search set ivf --namespace support --class memory --scope shared --apply
+```
+
 ## Memory graphs build per scope
 
-From migration 466, which has no statement, each memory scope of a namespace, `private`
+From migration 470, which has no statement, each memory scope of a namespace, `private`
 and `shared`, has a graph of its own, built under its own state rows
 (`build/memory/<scope>`, `reset/memory/<scope>`) and set with
 `knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
@@ -403,7 +417,7 @@ memory set answers `rollout_incomplete`. Its writes still copy each
 memory's index row into the graph the previous build serves for the namespace, and its
 memory budget counts that graph and that build. Once none is live, every memory graph
 is built again per scope, and a scope's searches scan until its graph is ready. Each
-memory namespace whose method reads a scan has both scopes turned off once then, since
+memory namespace whose method reads a scan or `ivf` has both scopes turned off once then, since
 neither scope has a `build` row of its own yet: the build drops each scope's partitions
 and writes its `off` row, two turn-offs for each such namespace. A namespace-wide memory
 `method` row written before stays the method of each scope with no row of its own; no
@@ -411,7 +425,9 @@ set writes that row any more. The graph of the
 namespace's memory chunks is built while either scope's method is `hnsw`. A set that
 turns it on, `hnsw` on a scope while the other holds a scan, builds it again, and so
 does a set that queues a scope's build while the chunk build failed; `hnsw` on the
-second scope leaves it serving.
+second scope leaves it serving. A scope set to `ivf` holds no graph: one build fills
+the namespace's coded copies for both scopes under the namespace-wide `build` row,
+which the build's hourly sweep keeps while a scope's method is `ivf`.
 
 While the previous build serves beside this one:
 
@@ -423,7 +439,7 @@ While the previous build serves beside this one:
   here.
 
 So set memory scopes only after the previous build has stopped serving
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 933).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 939).
 
 ## Document namespaces kept on their scan
 
@@ -1963,6 +1979,17 @@ ORDER BY chunks DESC
 
 The same test on `content_excerpt` of `loom.memory_embeddings FINAL`, with
 `tombstoned_at IS NULL`, lists the memory namespaces.
+
+## MCP protocol revisions
+
+`/mcp` serves the stateless `2026-07-28` revision beside the session revisions
+([revisions](../reference/mcp.md#revisions)). A replica of an earlier release answers a
+`2026-07-28` request 400 with error `-32022` naming its session revisions, and a client
+that then sends `initialize` is served by either release. That replica does not know
+`mcp_protocol_versions` and serves its own revisions whatever the override holds, and it
+reads `mcp_toolset` at startup alone, where this release adopts a change of either live.
+So change either setting (`loom settings set`) only once every replica runs this release
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 935).
 
 ## Upgrade procedure
 
@@ -3632,14 +3659,14 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
-Before rolling back to a build below migration 466, which builds each namespace's memory
+Before rolling back to a build below migration 470, which builds each namespace's memory
 graph whole under the namespace-wide `method` and `build` rows, its chunk graph by that
 `method` row alone, and none for a scope's own row, write a `reset` over every memory
 namespace once only the previous build serves.
 That build then builds each graph again from an empty partition, and its searches scan
 until it is ready: this build built and dropped the partitions per scope, which the
 namespace-wide `build` row vouches for none of
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 933). The statement skips
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 939). The statement skips
 a namespace whose newest `reset` is an erasure's with its partition drop to come: a reset
 written over it would let a build begin before the drop and hide the drop from the
 erasure. That erasure's own reset gives the namespace the same rebuild.
@@ -3760,7 +3787,11 @@ running. Before rolling back below migration 444, also wait until
 know the staging tables, and its erasure does not reach them (rule 886). Before rolling
 back below migration 458, also wait until `SELECT count() FROM loom.memory_chunk_vectors`
 and `SELECT count() FROM loom.memory_chunk_vectors_staging` answer 0: the build before
-does not know them, and its erasure does not reach them (rule 922). The chosen
+does not know them, and its erasure does not reach them (rule 922). Before rolling back
+below migration 469, set each memory scope that names `ivf` to another method and wait
+until `SELECT count() FROM loom.memory_ivf` and `SELECT count() FROM loom.memory_chunk_ivf`
+answer 0, which the `ivf` build's hourly sweep deletes: the build before does not know
+them, and its erasure does not reach them (rule 938). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
@@ -4362,6 +4393,22 @@ Follow its lines:
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
+- `rollback_task_lines`, below the release that stores task and run lines with their
+  per-item entries (migration 466), fails while a task, a task event, a run, a run intent,
+  a run board row or a run check carries such a line: the older build reads no line, so it
+  serves a task outcome, reason, progress note, run board line, final response, run
+  summary or check output kept for its author, or labelled for the readers its items
+  admit, to every reader of the inbox or run. Under the Postgres memory authority it also
+  reads the tasks Postgres holds and the task events its outbox has not sent yet. Erase
+  those tasks and runs first, or roll forward instead.
+- `rollback_question_lines`, below the release that stores a question's line and readers
+  (migration 468), fails while a question or a question's event carries a line with items
+  or readers, or a question holds an answer its row's line does not carry, kept for
+  another identity than the question's or drawn from items the question does not carry:
+  the older build reads a question with no check of either, so it serves a question kept
+  for its person, or labelled for the readers its items admit, and such an answer, to
+  every reader of the inbox. Under the Postgres memory authority it also reads the
+  questions Postgres holds. Erase those questions first, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

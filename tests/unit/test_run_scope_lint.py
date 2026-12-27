@@ -33,6 +33,7 @@ ALLOW: dict[str, str] = {
     # `_build_where`) as arguments; they compose, they do not filter.
     "_fact_leg_sql": "vector_search's SQL phase: receives the `where` list _build_where built there (run included)",
     "_nearest_within_sql": "bm25_hybrid's neighbour test inside _fact_leg_sql: receives that statement's own PREWHERE and WHERE (run included)",
+    "replaced_facts_sql": "the facts a page's rows replaced: its read of the embedding rows receives the WHERE _build_where built in bring_replaced (run included)",
     "head_test_sql": (
         "the fact leg's head set: each identity's newest version under the leg's identity "
         "tests (its PREWHERE, the agent and model tests and `identity_bounds`); "
@@ -40,6 +41,7 @@ ALLOW: dict[str, str] = {
     ),
     "_probe_key_reuse": "the key-axis corpus-shape probe: key reuse over the whole namespace, no rows read out",
     "_chunk_candidates_sql": "receives the chunk leg's predicates (run included) as a string",
+    "_chunk_graph_sql": "stage 1 over the chunks a graph proposed: receives the chunk leg's predicates (run included) as a string",
     "_chunk_overlap_join": (
         "the entity-overlap join over the parents' embedding rows: joined onto chunks the "
         "chunk leg's identity terms (run included, from _chunk_identity_pred) already scope"
@@ -50,6 +52,10 @@ ALLOW: dict[str, str] = {
         "a keys-only existence probe (`SELECT 1 … LIMIT 1` over memory_key) "
         "scoped by the same org/namespace identity predicate as the key-match arm it guards; "
         "it returns no row content and only decides whether the run-scoped arm statement is issued"
+    ),
+    "retrieval/summaries.py:session_rows": (
+        "the statement fetch_session_summaries hands the class index, for a graph's "
+        "candidates or the scan: its WHERE is the `where_sql` built there (run included)"
     ),
     # Point reads by memory identity, not a search window.
     "fetch_current_state_observation": "single-attribute current-state read over a named key set",

@@ -3,7 +3,8 @@
 The facts ride the answer's request work bag (`RequestWork.answer_facts`), which the
 ledger flattens onto the row as `out_<key>` (`event_args.request_work_columns`): the op
 transport's row and the chat route's row each write with that bag current, so both carry
-them, whatever the request body held. A mirrored answer's row is marked and keeps none of
+them, whatever the request body held. The answer's quality trail joins them once its
+checks ran (`runtime._note_trail`). A mirrored answer's row is marked and keeps none of
 them (`event_args.marked_request_args`).
 """
 

@@ -45,6 +45,7 @@ from pydantic import (
 from server.core import claim_conditions, star_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import configured_provider
+from server.core.mcp_revisions import check_revisions
 from server.core.numbers import parse_budget_value
 from server.core.ttl_cache import parse_entries as parse_cache_entries
 from server.settings._env import (
@@ -447,6 +448,19 @@ class AuthSettings(BaseModel):
     # Lifetime of an OAuth access token, in seconds; at most a day, which bounds access
     # after the IdP deactivates someone (only a refresh asks it).
     oauth_access_token_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    # Longest a fetched public client's metadata document is kept, in seconds: its
+    # Cache-Control max-age is cut to this, and an answer with none is kept a minute.
+    oauth_client_metadata_max_age_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
+    # Seconds a fetch of a public client's metadata document may take, its whole answer read
+    # included; past it the registration or the authorization is refused.
+    oauth_client_metadata_fetch_timeout_s: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=30.0
+    )
+    # Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either
+    # spelling) whose public client metadata documents may be fetched although they resolve
+    # to a private, loopback or link-local address; each must be in outbound_hosts_allowlist
+    # too. "" = none.
+    oauth_client_metadata_private_hosts: str = ""
     # Seconds a password set-up link stays valid, at most a week (it sets a password once).
     password_link_ttl_seconds: int = Field(default=86400, ge=300, le=7 * 86400)
     # Seconds between passes of the always-on sweep that drops sign-in state
@@ -522,6 +536,18 @@ class AuthSettings(BaseModel):
         return {
             s.strip().lower() for s in (self.oidc_jit_email_domains or "").split(",") if s.strip()
         }
+
+    def oauth_client_metadata_private_host_set(self) -> frozenset[str]:
+        return ascii_host_set(self.oauth_client_metadata_private_hosts)
+
+    @model_validator(mode="after")
+    def _check_client_metadata_private_hosts(self) -> AuthSettings:
+        refusal = host_list_refusal(
+            "LOOM_OAUTH_CLIENT_METADATA_PRIVATE_HOSTS", self.oauth_client_metadata_private_hosts
+        )
+        if refusal:
+            raise ValueError(refusal)
+        return self
 
     @model_validator(mode="after")
     def _check_oidc_backchannel(self) -> AuthSettings:
@@ -1075,9 +1101,10 @@ class AuthSettings(BaseModel):
     # Share of max_in_flight_requests in flight at which background requests (the source
     # worker protocol, work handed off after a session) get 429; at least the batch share.
     admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
-    # Held calls in flight: task.watch, assistant answers, knowledge.download and
-    # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
-    # limit.
+    # Held calls in flight: task.watch, assistant answers, knowledge.download, task.pull /
+    # task.updates long-polls and MCP subscriptions/listen streams, which hold one until
+    # their last frame (up to 10 minutes). Past it a long-poll waits as a request and a
+    # listen stream gets 429. 0 = no limit.
     max_in_flight_held: Annotated[int, LIVE] = Field(default=1024, ge=0)
     # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
     # body that needs more gets 413. 0 = no limit.
@@ -3580,14 +3607,15 @@ class KnowledgeSettings(BaseModel):
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
     # The default vector search method of memories: `exact`, `codes_first` (exact on a
-    # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
-    # memory search and the write-time conflict check's candidate read rank a scope with
-    # no `method` row by it, and `hnsw` by the scan: a graph is built only for a scope whose
-    # own `method/memory/<scope>` row says `hnsw`, or, with none, the namespace-wide `method`
-    # row. The main fact leg reads codes first unless it is `exact`.
-    vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
-        "codes_first"
-    )
+    # table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process
+    # serves them). A memory search and the write-time conflict check's candidate read
+    # rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or
+    # clusters are built only for a scope whose own `method/memory/<scope>` row names
+    # them, or, with none, the namespace-wide `method` row. The main fact leg reads codes
+    # first unless it is `exact`.
+    vector_method_default_memory: Annotated[
+        Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
+    ] = "codes_first"
     # The default vector search method of a code branch's chunks and file cards: `exact`,
     # `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a
     # namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only
@@ -4133,6 +4161,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=60, le=604_800
     )
+    # Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a
+    # collection's recall_per_item is '': any caller, people (a person's own calls) or off (none).
+    knowledge_recall_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
+    # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+    # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''.
+    knowledge_bulk_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
@@ -4415,9 +4449,6 @@ class KnowledgeSettings(BaseModel):
     knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
         default=500, ge=10, le=10_000
     )
-    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
-    # rest are dropped and counted under their rule (`cap`).
-    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
     # 100 past the first 100 costs one more GraphQL query, and the rest count as
     # `commits_omitted`. A change derives no stored pull request again: each takes the new
@@ -4427,6 +4458,9 @@ class KnowledgeSettings(BaseModel):
     # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
     # room selection leaves are counted, not listed.
     knowledge_boards_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
+    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+    # rest are dropped and counted under their rule (`cap`).
+    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
@@ -4756,7 +4790,8 @@ class McpSettings(BaseModel):
     # MCP transport auth mode (the endpoint exposes one tool per wire op, so an
     # anonymous prober could otherwise enumerate every tool):
     #   "required"        — every JSON-RPC method requires a bearer.
-    #   "discovery_only"  — initialize/tools/list/ping open; tools/call needs auth.
+    #   "discovery_only"  — initialize/tools/list/ping open; tools/call and
+    #                       subscriptions/listen need auth.
     #   "open"            — no auth on any method; a non-loopback bind refuses it.
     # Any other value fails at load: a mistyped mode must not boot as some mode.
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
@@ -4791,8 +4826,12 @@ class McpSettings(BaseModel):
     #                 roster lists; the other experimental ops stay callable by name,
     #                 and _MCP_HIDDEN_OPS are never listed, the two upload ops under
     #                 mcp_code_upload_tools aside.
-    # An unknown value is "core".
-    mcp_toolset: str = "core"
+    # An unknown value is "core". A 2026-07-28 connection's listen stream says when the
+    # change reaches its listing.
+    mcp_toolset: Annotated[str, LIVE] = "core"
+    # MCP revisions served, comma-separated; empty serves all this build speaks. Leaving
+    # out 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper.
+    mcp_protocol_versions: Annotated[str, LIVE] = ""
     # tools/list schema profile: "standard" (curated prose + inputSchema),
     # "full" (+ outputSchema) or "compact" (first paragraph, argument tree).
     # Per request: `?schema_profile=`.
@@ -4830,6 +4869,12 @@ class McpSettings(BaseModel):
     # the skill routes to; never on the Claude Code plugin's connection. Off: the
     # extension is not declared and `skills/list` and `skills/get` are unknown methods.
     mcp_skills_enabled: bool = True
+
+    @field_validator("mcp_protocol_versions")
+    @classmethod
+    def _check_protocol_versions(cls, value: str) -> str:
+        """Only a revision this build speaks may be served, each named once."""
+        return check_revisions(value)
 
 
 # ===== Memory =================================================================
@@ -8462,11 +8507,12 @@ class RateLimitSettings(BaseModel):
     # the share of tenant_max_concurrent_requests comes to. An org's own cap
     # (/v1/admin/tenant_inflight.set) may be lower.
     tenant_min_in_flight_per_process: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Held calls (task.watch, knowledge.download, assistant answers and moved
-    # task.pull / task.updates long-polls) one org may have in flight at once,
-    # deployment-wide; each process holds its share, at least 1. A long-poll or a
-    # watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a
-    # request and a stream gets 429 RATE_LIMITED. 0 = no cap.
+    # Held calls one org may have in flight at once, deployment-wide: task.watch,
+    # knowledge.download, assistant answers, moved task.pull / task.updates long-polls and
+    # MCP subscriptions/listen streams, which hold one until their last frame (up to 10
+    # minutes). Each process holds its share, at least 1. A long-poll or a watch re-reads
+    # ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream
+    # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
     # Share of each per-process pool (request and held slots, body bytes, uploads,
     # ClickHouse slots) that only orgs holding at most an eighth of that share may take;

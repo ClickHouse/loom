@@ -3623,7 +3623,10 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
     hooks = replace(
         memory_build.MEMORY.hooks, drop_partitions=drop_partitions, check_stop=lambda: None
     )
-    plane = replace(memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+    # The plane's own turns alone: the `ivf` turns after them read the fleet and the copy.
+    plane = replace(
+        memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"), after_pass=None
+    )
 
     assert await engine.run_once(plane) == {vi.OFF: 1}
     tables = [MEMORY_INDEX.staging_table, MEMORY_INDEX.index_table]

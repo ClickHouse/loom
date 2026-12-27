@@ -120,11 +120,13 @@ for the erasure's second reset.
 
 A namespace whose method row holds a scan (`brute_force`, `exact` or `codes_first`) is
 taken to `off`: its partitions are dropped once every writer and every search has read
-the row. One with no override (no method row, or a cleared one, `default`) whose build
-row is neither `off` nor a move's and whose graph the build does not build, because none
-is asked for, its class default is no longer `hnsw`, or a process below
-`vi.DEFAULT_GRAPH_MIGRATION` is live, which reads such a graph as none, turns it
-off and writes no index row for it, is taken to `off` as `disable` takes it. On the
+the row; so is a memory scope whose method is `ivf`, whose clusters the namespace's one
+`ivf` build fills under the namespace-wide `build` row (`_scan_off`). One with no
+override (no method row, or a cleared one, `default`) whose build row is neither `off`
+nor a move's and whose graph the build does not build, because none is asked for, its
+class default is no longer `hnsw`, or a process below `vi.DEFAULT_GRAPH_MIGRATION` is
+live, which reads such a graph as none, turns it off and writes no index row for it, is
+taken to `off` as `disable` takes it. On the
 plane whose pass checks moves (`methods.moves_checked`: the documents namespace-wide
 scope), a move to `exact`, `codes_first` or `ivf` (`IndexState.move`) is taken there
 only once that pass checked its recall (`Plane.after_pass`) and wrote it `ready`, from
@@ -134,8 +136,12 @@ period from the move's start. A failed move's partitions are dropped once its gr
 stopped serving, and its row stays `failed`. A move whose row a graph turn that read the
 state before the set wrote over is queued again from the `method` row, the scan serving
 until its check passes (`lost_move`). An `ivf` row is otherwise not turned off: its
-build owns the `build` row, and begins only from none, `off` or its own. Every other
-plane turns a method row that asks for no graph `off` whatever its `build` row says.
+build owns the `build` row, and begins only from none, `off` or its own on the documents
+plane, and from any row on a plane that checks no move (memory's): the chunk graph the
+hourly sweep drops once the `ivf` build's row has replaced it (`_clustered`), and a
+memory scope's graph is its own unit's, turned off as above.
+Every other plane turns a method row that asks for no graph `off` whatever its `build`
+row says.
 
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose graph is asked for is
@@ -228,6 +234,16 @@ _MUTATIONS_SINCE = "mutations_since"
 _HOLDS_PARTITIONS = (vi.BUILDING, vi.HELD, vi.READY, vi.FAILED)
 # The method row values a graph is dropped for: a scan.
 _TURNED_OFF: Final = frozenset({vi.BRUTE_FORCE, vi.EXACT, vi.CODES_FIRST})
+
+
+def _scan_off(state: IndexState) -> bool:
+    """Whether a build unit's method takes its graph off as a scan does (`_TURNED_OFF`):
+    a scan, or `ivf` on a scope's own unit (`IndexSpec.scopes`), whose `build` row no
+    `ivf` build writes: the namespace's one `ivf` build clusters the scope's rows under
+    the namespace-wide row (`methods.build_scope`)."""
+    return state.method in _TURNED_OFF or (bool(state.scope) and state.method == vi.IVF)
+
+
 # Why the build began (`_Turn.begin`), as `loom.vector_index.builds` counts it: the
 # audit row of its first ready graph names it.
 _BEGAN = "began"
@@ -681,8 +697,10 @@ async def pass_flights(
     refused: list[str] | None,
 ) -> budget.Flights:
     """The builds in flight of the orgs that take work: those the build rows of every
-    index hold (`states`, the plane's, and `others`)."""
-    every = {**others, plane.spec: states}
+    index hold (`states`, the plane's, and `others`), and the `ivf` builds of a plane
+    whose scopes build apart, which its units' states do not hold
+    (`state.clustered_states`)."""
+    every = {**others, plane.spec: [*states, *await index_state.clustered_states(plane.spec)]}
     return budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )
@@ -1964,9 +1982,9 @@ async def rewrite(
 
 
 async def turn_off(plane: Plane, state: IndexState) -> str:
-    """Drop the partitions of a build unit whose method row holds a scan (`_TURNED_OFF`)
-    and write `off`, once every writer and every search has read the method and no fill
-    statement can still commit."""
+    """Drop the partitions of a build unit whose method row holds a scan, or `ivf` of a
+    scope (`_scan_off`), and write `off`, once every writer and every search has read the
+    method and no fill statement can still commit."""
     return await _off(plane, state, state.method_age_ms)
 
 
@@ -2023,18 +2041,22 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     of whose builds runs in the staging table any more: what a pass stopped between a
     swap or a failure and its drop left. With the index turned off for the deployment,
     drop again the partitions of every build unit the build turned off: a process that
-    had not read the setting may have written index rows since. On a plane whose pass
-    checks moves, drop the index table's partitions of every namespace whose `build` row
-    is an `ivf` build's own (`_clustered`) and that holds index rows: the release before
-    this one took a queued move to `ivf` for its own build and left the graph's rows
-    behind. One read of the index table finds the namespaces that hold rows, and whether
-    each holds a `method` row (`Plane.indexed`). Of a spec whose scopes build apart from
-    a migration on (`IndexSpec.scopes_migration`), delete each namespace-wide `build` row
-    a process below it wrote, read from that slot alone (`state.read_slots`): no build
-    unit reads or rewrites it, and its cursor is a copy of a source key; the pass sweeps
-    only once no such process is live (`_older_build_holds`). How many namespaces and
-    units it cleared."""
-    moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
+    had not read the setting may have written index rows since. Drop the index table's
+    partitions of every namespace whose `build` row is an `ivf` build's own
+    (`_clustered`) and that holds index rows: on the chunk plane, whose pass checks no
+    move, the graph a move to `ivf` replaced, whose rows no write sends once the method
+    names `ivf`; on the documents plane, the graph the release before this one left
+    behind a queued move to `ivf` it took for its own build. No unit of a spec with
+    scopes is such a namespace: a scope whose method is `ivf` turns its graph off as a
+    scan does (`_scan_off`). One read of the index table finds the namespaces that hold
+    rows, and whether each holds a `method` row (`Plane.indexed`). Of a spec whose
+    scopes build apart from a migration on (`IndexSpec.scopes_migration`), delete each
+    namespace-wide `build` row of a namespace none of whose units reads `ivf`, read from
+    that slot alone (`state.read_slots`): no build unit reads or rewrites it, a process
+    below that migration wrote it or the `ivf` build left it, and its cursor is a copy of
+    a source key; a namespace whose units read `ivf` keeps it for its `ivf` build
+    (`methods.build_scope`). The pass sweeps only once no such process is live
+    (`_older_build_holds`). How many namespaces and units it cleared."""
     swept = 0
     held = {(s.org, s.namespace) for s in states if s.build not in ("", vi.OFF)}
     indexed = await plane.indexed()
@@ -2059,14 +2081,16 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace, state.scope)
     for state in states:
-        if moves and (state.org, state.namespace) in indexed and _clustered(state):
+        if (state.org, state.namespace) in indexed and _clustered(state):
             await _drop_partitions(plane, state.org, state.namespace, plane.spec.index_table)
             swept += 1
     if plane.spec.scopes_migration:
         # One delete, and one wait for its mutation, of each org's rows.
+        clustering = {(s.org, s.namespace) for s in states if s.method == vi.IVF}
         of_org: dict[str, list[str]] = {}
         for row in await index_state.read_slots(plane.spec, (vi.BUILD,)):
-            of_org.setdefault(str(row["org"]), []).append(str(row["namespace"]))
+            if (row["org"], row["namespace"]) not in clustering:
+                of_org.setdefault(str(row["org"]), []).append(str(row["namespace"]))
         for org, namespaces in sorted(of_org.items()):
             await _delete_build_row(plane, org, sorted(namespaces), vi.BUILD)
             swept += len(namespaces)
@@ -2214,13 +2238,12 @@ def _turned_off(
     state: IndexState, built: Collection[tuple[str, str, str]], *, disabled: bool
 ) -> bool:
     """Whether the pass turns a build unit off (`turn_off`, `disable`): its `build` row is
-    not `off` and its method row holds a scan (`_TURNED_OFF`), or says `hnsw` with every
-    index turned off for the deployment (`disabled`); or it holds no override and a
+    not `off` and its method row holds a scan, or `ivf` of a scope (`_scan_off`), or says
+    `hnsw` with every index turned off for the deployment (`disabled`); or it holds no
+    override and a
     `build` row that is neither none nor `off`, of a graph turned off for the deployment
     or one the pass does not build (`built`, `_default_asked`)."""
-    if state.build != vi.OFF and (
-        state.method in _TURNED_OFF or (disabled and state.method == vi.HNSW)
-    ):
+    if state.build != vi.OFF and (_scan_off(state) or (disabled and state.method == vi.HNSW)):
         return True
     return (
         state.method in vi.NO_OVERRIDE
@@ -2299,7 +2322,7 @@ async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, i
             outcome[WAITING_FLEET] += len(offs)
         offs, swept = [], False
     for state in offs:
-        if state.method in _TURNED_OFF:
+        if _scan_off(state):
             outcome[await turn_off(plane, state)] += 1
         else:
             # Turned off for the deployment, or a graph of the class default no longer

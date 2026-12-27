@@ -679,9 +679,9 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     dropped a row or source of sends no set, when one it found unchanged and linked
     sends its set again on every mining, or when one left unchanged or with its outcome
     known that no set holding this document's link was sent for does not; or when one it
-    flags, one whose comparison with the link scopes was deferred, or one found unchanged
-    by a run that could not read which are linked, sends a set that would clear its
-    mark."""
+    flags, one whose comparison with the link scopes was deferred, or one of this
+    document's decisions left standing by a run that could not read which are linked,
+    restated or given a version included, sends a set that would clear its mark."""
     report = _report(
         *((f"k-{a}", a) for a in ("written", "revised", "restated", "version", "history")),
         ("k-proposal", "proposal"),
@@ -696,7 +696,8 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     report.replaced = ["k-old -> k-written"]
     state = de._Kept(max_per_section=3)
     unlinked = ("k-unlinked", "k-known", "k-flagged")
-    state.edges = {k: _edge("docs/standup.md") for k in ("k-linked", *unlinked)}
+    own = ("k-linked", "k-restated", "k-version", *unlinked)
+    state.edges = {k: _edge("docs/standup.md") for k in own}
     state.unlinked = dict.fromkeys(unlinked, T0)
 
     changed = {"k-written", "k-revised", "k-restated", "k-version", "k-history"}
@@ -706,7 +707,8 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     state.undecided = {"k-unlinked", "k-revised"}
     assert not {"k-unlinked", "k-revised"} & de._linked_keys(report, state)
     state.undecided, state.unlinked = set(), None
-    assert de._linked_keys(report, state) == changed | dropped | {"k-new-edge"}
+    own_standing = {"k-restated", "k-version"}
+    assert de._linked_keys(report, state) == (changed - own_standing) | dropped | {"k-new-edge"}
 
 
 class _Sends:

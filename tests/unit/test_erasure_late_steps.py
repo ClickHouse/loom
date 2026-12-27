@@ -237,9 +237,11 @@ def test_the_agent_runs_step_drops_the_runs_claims_too() -> None:
     assert "namespace IN {ns:Array(String)}" in ch.commands[0][0]
     assert ch.commands[0][1] == {"org": "o", "ns": ["a"]}
     ch = _StubCH()
-    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ch=ch))
-    assert _tables(ch) == ["loom.agent_run_claims", "loom.agent_runs"]
-    assert all("user_id = {uid:String}" in sql for sql, _ in ch.commands)
+    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ["alice"], ch=ch))
+    assert _tables(ch) == ["loom.agent_run_claims", "loom.agent_runs", "loom.agent_runs"]
+    *deletes, (scrub, params) = ch.commands
+    assert all("user_id = {uid:String}" in sql for sql, _ in deletes)
+    assert predicates.KEPT_LINE in scrub and params["spellings"] == ["alice"]
 
 
 def test_under_postgres_the_agent_runs_step_sends_keeper_no_delete(
@@ -250,8 +252,8 @@ def test_under_postgres_the_agent_runs_step_sends_keeper_no_delete(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _StubCH(count=3)
     assert asyncio.run(ledger_steps.delete_agent_runs_by_namespace("o", ["a", "b"], ch=ch)) == 3
-    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ch=ch))
-    assert _tables(ch) == ["loom.agent_runs", "loom.agent_runs"]
+    asyncio.run(ledger_steps.delete_agent_runs_by_user("o", "alice", ["alice"], ch=ch))
+    assert _tables(ch) == ["loom.agent_runs", "loom.agent_runs", "loom.agent_runs"]
 
 
 def test_the_postgres_run_claims_step_deletes_the_scopes_claims_and_marks_itself(

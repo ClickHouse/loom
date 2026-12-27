@@ -786,7 +786,9 @@ async def _decide_batch(
         if verdict is not None and by_version(batch, row.memory_key):
             if versions_ready is None:
                 versions_ready = await decision_gates.versions_ready()
-                behind = versions_ready and await decision_purge.mutations_behind()
+            # Read again for each key until they are behind: a plan's purge adds mutations.
+            if versions_ready and not behind:
+                behind = await decision_purge.mutations_behind()
             if versions_ready:
                 # The plan keeps what a person stands behind unless a provider's terms
                 # took its source, so no protection rule judges its writes, as none

@@ -500,9 +500,8 @@ async def centroids_restored(by_class: Mapping[str, Plane]) -> bool:
     recovery time too, and prints each scope that lacks its centroids to stderr."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import domain as vi
-    from server.core.vectors.index import methods
+    from server.core.vectors.index import methods, vector_centroids
     from server.core.vectors.index import state as index_state
-    from server.knowledge.store import vector_centroids
 
     plane = by_class.get(IVF_CLASS)
     if plane is None:

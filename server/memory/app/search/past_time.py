@@ -28,9 +28,9 @@ is, not an option of the request.
 
 It leaves what a search with no time field leaves as the record of a read: the receipt
 of each hit served with its text, and one exposure-ledger row. Nothing else is written.
-Its vector leg reads no graph: the request's report names it as the scan, with
-`version_resolved` for a scope whose graph would serve a search with no time field
-(`memory_vector_leg.past_leg`).
+Its vector leg reads no graph or copy: the request's report names it as the scan, with
+`version_resolved` for a scope whose graph or clusters would serve a search with no time
+field (`memory_vector_leg.past_leg`).
 """
 
 from __future__ import annotations

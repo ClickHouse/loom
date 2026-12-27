@@ -1473,10 +1473,12 @@ state with reason `unknown`. A readable one is listed in the namespaces that may
 mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
 at a time without `FINAL`), each kept only when the caller reads it, before the cap of
 200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
-mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
-two repositories lists under both, and a decision mark of one of the repository's own
-documents (`repo-doc:<id>:`), since a decision part names no repository.
+`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
+and noted as `identity: mark_namespaces_unverified`. Every repository filter
+(`document_marks._repo_term`) keeps a mark with an open part in the repository
+(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
+decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
+decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the

@@ -22,14 +22,13 @@ import pytest
 from server.auth import authz, machines
 from server.core import instances
 from server.core.schema import preflight
-from server.core.vectors.index import budget, methods
+from server.core.vectors.index import budget, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VectorClass
 from server.knowledge.app import vector_index_read
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build

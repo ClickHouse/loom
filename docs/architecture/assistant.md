@@ -1801,8 +1801,9 @@ first match wins:
    `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
    `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
    candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
-   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
-   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   namespaces a `taken_up` search reads included; `memory.history`, its rows and a
+   decision's versions; `knowledge.search`, its live sources' hits included; a
+   `knowledge.get` of several documents (those found); `namespace.worklist`, the
    rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
    reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
    flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its
@@ -2540,9 +2541,9 @@ offline stand-in), its family differs from the assistant model's, and
 passes the trust thresholds. A family is read from the model's bare name, after a route
 prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a name starting
 with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or `chatgpt`, and
-otherwise the provider the model runs on. Two families served under one provider count as
-different only when one of the bare names starts so: two other models on `bedrock` read as
-one family. While the sample rate is above 0 and the judge is not ready, Health shows
+otherwise the provider the model runs on. Two models served under one provider read as
+different families only when one of their bare names starts with one of those prefixes:
+two other models on `bedrock` read as one family. While the sample rate is above 0 and the judge is not ready, Health shows
 `answer_judge_unready` with the reason and its fix. The `answer_judge` block of
 `/v1/health` gives whether the judge is on and ready, the reason, the fingerprint in
 force, the sample rate and this process's queue and counts. `loom.answer_judge.judgments`
@@ -2623,8 +2624,9 @@ as sent. A row whose answer lost its one verified citation to the screen carries
 `out_support` `supported` with `out_outcome` `ok_unsupported`, and one whose answer the
 screen withheld, `out_outcome` `no_answer`. An answer that ends before its checks run (a
 provider error, the deadline, the output bound) has no trail and is not counted. A
-mirrored answer has none either: its checks run as private work, which puts nothing on
-the row's bag and records no metric. The figures are counts and closed words, never text.
+mirrored answer has none either: its row is marked and keeps none of the answer's facts,
+the trail among them, and its checks run as private work, which records no metric. The
+figures are counts and closed words, never text.
 `loom.answer.support` counts the same answers by `grade`, `check_failed` and `abstain`,
 with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.

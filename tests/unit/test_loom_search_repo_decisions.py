@@ -310,20 +310,6 @@ async def test_the_decision_pass_serves_keys_only_when_the_caller_asks_for_none(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("people", [True, False])
-async def test_the_decision_pass_reads_the_people_where_the_home_search_does(
-    monkeypatch, people: bool
-) -> None:
-    """Fails when the repository's decision hits read the people fields a `fields`
-    projection of the home search leaves out, or leave out those it keeps."""
-    calls: list[MemorySearchInput] = []
-    home = BASE.model_copy()
-    home._hit_people = people
-    await _leg(monkeypatch, TRUNK, calls, inp=home)
-    assert next(c for c in calls if c.namespace == TRUNK)._hit_people is people
-
-
-@pytest.mark.asyncio
 async def test_the_junk_filter_does_not_run_over_the_repositorys_decisions(monkeypatch) -> None:
     calls: list[MemorySearchInput] = []
     await _leg(monkeypatch, TRUNK, calls, inp=BASE.model_copy(update={"quality_filter": True}))

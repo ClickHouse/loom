@@ -96,9 +96,9 @@ def _all() -> dict[str, str]:
 
 
 def _params(after: str, upto: str | None = None, scope: str = "private") -> dict[str, Any]:
-    out: dict[str, Any] = {**SPAN, "scope": scope, "after": repo._cursor(after)}
+    out: dict[str, Any] = {**SPAN, "scope": scope, "after": repo.parse_cursor(after)}
     if upto is not None:
-        out["upto"] = repo._cursor(upto)
+        out["upto"] = repo.parse_cursor(upto)
     return out
 
 
@@ -155,7 +155,13 @@ def test_a_walk_moves_along_the_cursor_and_counts_dead_rows(tmp_path: Path) -> N
     ch.row("k3", 2, axis=3)  # a second version of one cursor value
     ch.row("other-scope", 1, agent="_shared", scope="shared")  # no row of the private walk
     end = ch.run(
-        repo.BATCH_END, org="o", ns="n", model="m", scope="private", after=repo._cursor(""), n=2
+        repo.BATCH_END,
+        org="o",
+        ns="n",
+        model="m",
+        scope="private",
+        after=repo.parse_cursor(""),
+        n=2,
     )[0]
     assert end["upto"] == ["private", "a", "u", "s", "k2"] and int(end["n"]) == 2
     tail = ch.run(
@@ -164,7 +170,7 @@ def test_a_walk_moves_along_the_cursor_and_counts_dead_rows(tmp_path: Path) -> N
         ns="n",
         model="m",
         scope="private",
-        after=repo._cursor(_cursor("private", "a", "k2")),
+        after=repo.parse_cursor(_cursor("private", "a", "k2")),
         n=9,
     )[0]
     assert tail["upto"] == ["private", "a", "u", "s", "k3"] and int(tail["n"]) == 2

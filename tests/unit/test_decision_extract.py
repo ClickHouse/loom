@@ -2527,6 +2527,28 @@ async def test_the_restatement_search_makes_no_model_call(monkeypatch) -> None:
     assert world.recorded
 
 
+def test_a_record_body_leaves_out_the_fields_left_empty_at_their_defaults() -> None:
+    """Fails when the request a run prints carries `owner: ""`, `due: null` or
+    `evidence: []`: an SDK counts a field present as sent, so the body sent to a server
+    that does not take those fields reads as not applied. An empty value set in place of
+    another default (`files: []`) stays, and so does a default that is not empty."""
+    from server.memory.api.models_decision import DecisionRecordInput
+
+    inp = DecisionRecordInput(
+        org="o",
+        namespace="n",
+        agent="extractor",
+        category="deploy",
+        scenario="Roll back or hotfix?",
+        reasoning="The hotfix is untested.",
+        outcome="Roll back",
+        files=[],
+    )
+    body = de.record_body(inp)
+    assert not {"owner", "due", "evidence", "depends_on", "tags", "source_class"} & body.keys()
+    assert (body["files"], body["stage"], body["user_id"]) == ([], "decided", "-")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("declared", "stored"), [("external", "external"), (None, "derived")])
 async def test_the_restatement_search_names_the_class_of_the_decision_it_restates(

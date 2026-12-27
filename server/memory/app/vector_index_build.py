@@ -18,6 +18,11 @@ The namespace's memory chunks take an index of their own, `loom.memory_chunk_vec
 namespace's two memory scopes (`IndexSpec.follows`): it gets an index while either
 scope's method is `hnsw`, a scope's reset builds it again, and it keeps its own `build`
 and purge rows (`IndexSpec.own_slots`).
+
+A namespace one of whose memory scopes reads `ivf` takes the `ivf` build of its coded
+copy `loom.memory_ivf`, which holds both scopes' rows, and while neither reads `hnsw`
+that of `loom.memory_chunk_ivf` in place of the chunk graph (`vector_ivf_build`): each
+plane's pass runs it after its `hnsw` turns, in the same budget.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
+from server.memory.app import vector_ivf_build
 from server.memory.domain import chunk_vector_index as chunk_index
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, MEMORY_INDEX
@@ -70,6 +76,7 @@ MEMORY = build.Plane(
     worn=memory_index.worn,
     indexes=INDEX_SPECS,
     indexed=repo.indexed,
+    after_pass=vector_ivf_build.run_facts,
     leg_of=memory_index.leg_of,
 )
 
@@ -103,6 +110,7 @@ MEMORY_CHUNKS = build.Plane(
     worn=chunk_index.worn,
     indexes=INDEX_SPECS,
     indexed=chunk_repo.indexed,
+    after_pass=vector_ivf_build.run_chunks,
 )
 
 
@@ -134,6 +142,20 @@ async def graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> i
     dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
     memories = await repo.graph_rows(org, namespace, scope=scope, model=_model(), dim=dim)
     return memories + await chunk_graph_rows(org, namespace) if chunks else memories
+
+
+async def copy_rows(org: str, namespace: str) -> int:
+    """The rows the namespace's coded copy `loom.memory_ivf` holds once filled, a row of
+    each leg of each head of both scopes, as each scope's graph would
+    (`methods.build_scope`): what `knowledge.vector_search_set` prices a memory scope's
+    clusters by."""
+    dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
+    model = _model()
+    counts = [
+        await repo.graph_rows(org, namespace, scope=scope, model=model, dim=dim)
+        for scope in MEMORY_INDEX.scopes
+    ]
+    return sum(counts)
 
 
 async def chunk_graph_rows(org: str, namespace: str) -> int:

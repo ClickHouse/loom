@@ -56,6 +56,8 @@ LISTED = {
     "label",
     "audience_groups",
     "redirect_uris",
+    "public_client",
+    "client_id_url",
     "reads_as",
     "reads_as_complete",
     "updated_by",

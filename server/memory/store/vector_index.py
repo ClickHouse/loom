@@ -55,6 +55,7 @@ from server.core.vectors.index.domain import (
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.domain.vector_copy import COPY_TABLE, copy_rows
 from server.memory.domain.vector_index import (
     COPIED_COLUMNS,
     KEY_LEG_MIGRATION,
@@ -65,7 +66,7 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
-from server.memory.store import index_store
+from server.memory.store import copy_writes, index_store
 
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table
@@ -90,19 +91,18 @@ _NAMED_KEY = "scope_name, agent, user_id, session_id, memory_key, version, leg_n
 _CURSOR = "(toString(scope), agent, user_id, session_id, memory_key)"
 _CURSOR_TYPE = "Tuple(String, String, String, String, String)"
 _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
-_RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
+# A batch's range of the walk, which the memory copy's back-fill walks too (`vector_copy`).
+RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
 # The row predicate's fixed terms (`vector_index.servable`), then the model and width
-# the build names.
-_SERVABLE = (
+# the build names; the memory copy's heads take the same terms.
+SERVABLE = (
     "tombstoned_at IS NULL AND "
     + served_status_sql()
     + " AND memory_type NOT IN ("
     + ", ".join(f"'{t}'" for t in excluded_from_unfiltered_search())
     + ") AND embedding_model = {model:String}"
 )
-_INDEXABLE = (
-    f"{_SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
-)
+_INDEXABLE = f"{SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
 # Each leg's vector column, and the heads that take a row of it: a key row only beside a
 # value row, for a key vector of the build's width.
 _VECTOR: Final[Mapping[Leg, str]] = {"value": "embedding", "key": "memory_key_embedding"}
@@ -114,11 +114,15 @@ _OF_SOURCE = "org = {org:String} AND namespace = {ns:String} AND scope = {scope:
 _SOURCE = f"loom.memory_embeddings FINAL WHERE {_OF_SOURCE}"
 
 # Where a batch that starts after `after` ends: the cursor of the last of the next `n`
-# source rows of the model, and how many there were.
-BATCH_END = (
+# source rows of the model, and how many there were, of the scope a build unit walks, or
+# of both scopes of the namespace, which the memory copy's back-fill walks (`batch_end`).
+_BATCH_END = (
     f"SELECT max(c) AS upto, count() AS n FROM (SELECT {_CURSOR} AS c "
-    f"FROM loom.memory_embeddings WHERE {_OF_INDEX} AND c > {{after:{_CURSOR_TYPE}}} "
-    "ORDER BY c LIMIT {n:UInt32})"
+    "FROM loom.memory_embeddings WHERE <of> AND c > {after:<type>} ORDER BY c LIMIT {n:UInt32})"
+).replace("<type>", _CURSOR_TYPE)
+BATCH_END = _BATCH_END.replace("<of>", _OF_INDEX)
+NAMESPACE_BATCH_END = _BATCH_END.replace(
+    "<of>", "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
 )
 
 
@@ -132,9 +136,9 @@ def _missing_rows(table: str, expiring: bool) -> str:
     return (
         "FROM loom.memory_embeddings FINAL ARRAY JOIN "
         f"arrayFilter(l -> l = 'value' OR ({_KEY_WIDTH}), ['value', 'key']) AS leg_name "
-        f"WHERE {_OF_SOURCE} AND {_RANGE} AND {_INDEXABLE}{unexpired} "
+        f"WHERE {_OF_SOURCE} AND {RANGE} AND {_INDEXABLE}{unexpired} "
         f"AND ({_VERSION}, leg_name) NOT IN ("
-        f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
+        f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {RANGE})"
     )
 
 
@@ -170,7 +174,7 @@ def _counts(span: str, expiring: bool) -> str:
     are two), their dead rows: those whose version is not the servable head of its key,
     and with `expiring` the rows `{grace}` seconds past their expiry, the time a TTL
     merge may take to remove them, which are never dead (`COUNT_NAMES`)."""
-    dead = f"({_VERSION}) NOT IN (SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {_SERVABLE})"
+    dead = f"({_VERSION}) NOT IN (SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {SERVABLE})"
     return (
         f"SELECT count() AS n, uniqExact({_KEY}) AS keys, {count_columns(dead, expiring)} "
         f"FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
@@ -182,7 +186,7 @@ def _counts(span: str, expiring: bool) -> str:
 # are gone lie there. By whether the range has an end and whether the namespace's rows
 # expire.
 _COUNTS: Final = {
-    (tail, expiring): _counts(_AFTER if tail else _RANGE, expiring)
+    (tail, expiring): _counts(_AFTER if tail else RANGE, expiring)
     for tail in (False, True)
     for expiring in (False, True)
 }
@@ -410,45 +414,58 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
 
 class Targets(NamedTuple):
     """Where a batch's index rows go: the model and width each build unit of an org,
-    (namespace, scope), takes index rows of, by org, and whether a version takes its key
-    row beside its value row (`key_leg`)."""
+    (namespace, scope), takes index rows of, by org, whether a version takes its key row
+    beside its value row (`key_leg`), and the (org, namespace) pairs one of whose memory
+    scopes takes `ivf`, whose rows of both scopes the coded copy `loom.memory_ivf` holds
+    (`copies`)."""
 
     orgs: dict[str, dict[tuple[str, str], tuple[str, int]]]
     key_leg: bool = False
+    copies: frozenset[tuple[str, str]] = frozenset()
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
-    """The index targets of the orgs of a batch of `loom.memory_embeddings` rows, from
-    each org's cached state (`index_state.index_targets`), the orgs read concurrently,
-    and, when one takes rows, the key leg's gate (`key_leg`). While a process that
-    builds each namespace whole is live (`index_state.whole_builds_live`, read once for
-    the batch and only when an org has a scope whose method is `hnsw`), a scope with no
-    target of its own takes the one of the graph that process serves for it, so that
-    process's searches propose the batch's keys too. An org whose state cannot be read
-    takes none: the build's walk copies its rows. With the index turned off for the
-    deployment no statement is sent. A caller that holds locks to write the batch reads
-    these once before it takes them, to warm the caches, and again inside them right
-    before the index insert, which reads no state of its own."""
-    if switched_off():
-        return Targets({})
+    """The index and copy targets of the orgs of a batch of `loom.memory_embeddings`
+    rows, from each org's cached state (`index_state.index_targets`,
+    `copy_writes.ivf_namespaces`), the orgs read concurrently, and, when one takes rows,
+    the key leg's gate (`key_leg`). While a process that builds each namespace whole is
+    live (`index_state.whole_builds_live`, read once for the batch and only when an org
+    has a scope whose method is `hnsw`), a scope with no target of its own takes the one
+    of the graph that process serves for it, so that process's searches propose the
+    batch's keys too. An org whose state cannot be read takes none: the build's walk, and
+    the `ivf` build's audit, copy its rows. With the index turned off for the deployment
+    the copies' targets alone are read. A caller that holds locks to write the batch
+    reads these once before it takes them, to warm the caches, and again inside them
+    right before the index insert, which reads no state of its own."""
     orgs = sorted({str(r["org"]) for r in rows})
-    found = await asyncio.gather(*(index_state.index_targets(MEMORY_INDEX, org) for org in orgs))
-    indexed = [(org, t) for org, t in zip(orgs, found, strict=True) if t is not None]
-    if not indexed:
+    copies = await copy_writes.ivf_namespaces(rows, MEMORY_INDEX)
+    targets: dict[str, dict[tuple[str, str], tuple[str, int]]] = {}
+    if not switched_off():
+        found = await asyncio.gather(
+            *(index_state.index_targets(MEMORY_INDEX, org) for org in orgs)
+        )
+        indexed = [(org, t) for org, t in zip(orgs, found, strict=True) if t is not None]
+        if indexed:
+            whole = await index_state.whole_builds_live(MEMORY_INDEX)
+            chosen = ((org, t.whole if whole else t.own) for org, t in indexed)
+            targets = {org: of_org for org, of_org in chosen if of_org}
+    if not targets and not copies:
         return Targets({})
-    whole = await index_state.whole_builds_live(MEMORY_INDEX)
-    chosen = ((org, t.whole if whole else t.own) for org, t in indexed)
-    targets = {org: of_org for org, of_org in chosen if of_org}
-    return Targets(targets, await key_leg()) if targets else Targets({})
+    return Targets(targets, await key_leg(), copies)
 
 
 async def write_index_rows(
     rows: Sequence[dict[str, Any]], targets: Targets, *, ch: _CHClient | None = None
 ) -> None:
-    """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
-    itself: every row that meets the row predicate, of a build unit `targets` names, with
-    its key row when `targets` takes the key leg (`read_targets`,
-    `vector_index.index_rows`)."""
+    """The copy and index rows of a batch of `loom.memory_embeddings` rows, sent before
+    the batch itself: every row that meets the row predicate, of a build unit `targets`
+    names, with its key row when `targets` takes the key leg (`read_targets`,
+    `vector_index.index_rows`), and of a namespace whose copy takes its rows
+    (`vector_copy.copy_rows`). Copy rows go in the fresh tier, which the namespace's `ivf`
+    build moves into its clusters."""
+    if targets.copies:
+        copies = copy_rows(rows, namespaces=targets.copies, key_leg=targets.key_leg)
+        await copy_writes.insert_copy_rows(COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.orgs.items():
         of_rows = (r for r in rows if r["org"] == org)
@@ -468,12 +485,23 @@ async def key_leg() -> bool:
 # --- The index build ---
 
 
-def _cursor(raw: str) -> tuple[str, str, str, str, str]:
+def parse_cursor(raw: str) -> tuple[str, str, str, str, str]:
     """A walk's cursor as the statements bind it; the start for ''."""
     if not raw:
         return ("", "", "", "", "")
     scope, agent, user_id, session_id, memory_key = json.loads(raw)
     return str(scope), str(agent), str(user_id), str(session_id), str(memory_key)
+
+
+async def batch_end(
+    org: str, namespace: str, *, model: str, after: str, rows: int, ch: _CHClient | None = None
+) -> tuple[str, bool]:
+    """The cursor a batch of about `rows` source rows of both scopes of the namespace
+    after `after` ends at, and whether it is the namespace's last, as the memory copy's
+    back-fill walks them (`vector_copy.FACTS`); a build unit walks its scope's alone
+    (`ScopeStore.batch_end`). ('', True) when no row follows `after`."""
+    params = {"org": org, "ns": namespace, "model": model, "after": parse_cursor(after)}
+    return await index_store.batch_end(NAMESPACE_BATCH_END, params, rows, ch)
 
 
 def _key(row: Mapping[str, Any]) -> Key:
@@ -515,7 +543,7 @@ class ScopeStore:
     ) -> tuple[str, bool]:
         """The cursor a batch of about `rows` source rows after `after` ends at, and
         whether it is the scope's last. ('', True) when no row follows `after`."""
-        params = {**self._of(org, namespace, model), "after": _cursor(after)}
+        params = {**self._of(org, namespace, model), "after": parse_cursor(after)}
         return await index_store.batch_end(BATCH_END, params, rows, ch)
 
     def _range(
@@ -524,8 +552,8 @@ class ScopeStore:
         return {
             **self._of(org, namespace, model),
             "dim": dim,
-            "after": _cursor(after),
-            "upto": _cursor(upto),
+            "after": parse_cursor(after),
+            "upto": parse_cursor(upto),
             **expiry_params(days),
         }
 
@@ -588,11 +616,11 @@ class ScopeStore:
         `created_at`, those past it by `grace_s` too (`expired`)."""
         params: dict[str, Any] = {
             **self._of(org, namespace, model),
-            "after": _cursor(after),
+            "after": parse_cursor(after),
             **expiry_params(days, grace_s),
         }
         if upto is not None:
-            params["upto"] = _cursor(upto)
+            params["upto"] = parse_cursor(upto)
         return await index_store.walk_counts(_COUNTS[upto is None, days > 0], params, ch)
 
     async def _partitions(
@@ -865,7 +893,7 @@ async def kept_count(
     `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads with those
     columns, so a count stopped part way would hold the rows of the agents and users
     that sort first."""
-    where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
+    where = " AND ".join([SERVABLE, "embedding_dim > 0", *terms])
     sql = (
         "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
         f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
