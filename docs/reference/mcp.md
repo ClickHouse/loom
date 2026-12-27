@@ -25,8 +25,9 @@ and others) with `loom install` or by hand is in
 
 The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
-Query parameters on the URL select what `tools/list` shows for that connection, and one
-bounds its replies:
+Query parameters on the URL select what `tools/list` shows for that connection, one
+bounds its replies, and one says what the profile the session primer inlines reads of
+per-item content:
 
 - `?toolset=` picks the roster that is listed ([Toolsets](#toolsets)). Default:
   `LOOM_MCP_TOOLSET` (`core`).
@@ -34,6 +35,13 @@ bounds its replies:
   number from 1 to 1,000,000; a call's own `reply_chars` can lower it, never raise it
   ([reply budget](read-envelope.md#reply-budget)). A `tools/call` on a URL whose value is
   not such a number is refused `INVALID_PARAMS`.
+- `?include_per_item=` is what the profile the session primer inlines reads of per-item
+  content (documents read through their own access lists, and rows derived from them):
+  `own` (the default) the rows the token wrote, `false` none, `true` every one the
+  caller's per-item check admits within each collection's `recall_per_item`. The value
+  is read in any case, `on`, `yes` and `1` as `true` and `off`, `no` and `0` as `false`;
+  any other value reads as none named. A tool call on the connection reads its own
+  `include_per_item`.
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`, which an answer's `structuredContent` validates
@@ -165,6 +173,13 @@ user's sections and the ones written for the namespace under no user. A token wh
 read scope needs a user or a session the handshake cannot name (`own_user` with no
 pin, or `own_session`) gets no profile section, and reads its profile with
 `profile.render` or `context.pack` on a call that names them.
+
+The primer reads the profile on its own, as a `recall` read that serves per-item content
+only as the connection's `?include_per_item=` asks: with none named, a section that
+carries per-item content is inlined only when the token wrote it
+([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
+When the read leaves out sections the caller may read, the profile ends with one line that
+counts them and names `profile.render`, which serves them.
 
 Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
@@ -317,8 +332,10 @@ before it takes a slot. A stream writes no ledger row.
 the connection lists (`toolset`), in canonical form: lower-cased, its parts joined with
 `+` and each named once, or the deployment's default when `?toolset=` names none it
 serves. `reply_chars` is the connection's `?reply_chars=` ceiling, or `null` when the URL
-sends none or one the server cannot read. A client that asked for a toolset reads here
-whether it got it: the SDKs' toolset helper refuses a connection whose echo differs.
+sends none or one the server cannot read, and `include_per_item` is its
+`?include_per_item=` as read (`"own"`, `true` or `false`), or `null` likewise. A client
+that asked for a toolset reads here whether it got it: the SDKs' toolset helper refuses a
+connection whose echo differs.
 
 ## Authentication
 
@@ -647,7 +664,8 @@ the session revisions.
   A call acting in no org, or in one the token may not act in (a plane's org, when the
   call names none), resolves nothing and suggests nothing: every name it gives is
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
-  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  `<repository or namespace>@<branch>`, which a code call, `knowledge.vector_search_set` and
+  `knowledge.vector_search_status` resolve on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
   A repository or a `<repository>@<branch>` spelled in `namespace` is at most 128
   characters, as every namespace a call names is; a call past that sends the namespace
@@ -1269,7 +1287,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 707,606 | 707.6 | 176,901 |
+| `all`, `full` | 89 | 707,670 | 707.7 | 176,917 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,928 | 171.9 | 42,982 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
@@ -1546,6 +1564,11 @@ so during a rolling upgrade only the token limits the connection: point a client
   a `memory.ask` consistency row under deferred consistency; and the model response
   cache. An assistant call opens no MCP session run, and its `initialize` and `loom`
   prompt write no profile-read row: its primer inlines no profile.
+- **Per-item content follows the answer.** An `assistant.ask` that sends
+  `include_per_item` sets it on every call of an op that takes the field, whatever the
+  model sent, and in the body of each read it makes for itself, such as the catalogue a
+  corpus answer lists, so an answer asked with `false` reads no per-item content. An op
+  that takes no `include_per_item` reads as it does elsewhere.
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
   with `explain: false`, so its hits carry no per-hit score breakdown. A
@@ -1687,21 +1710,22 @@ arguments."` followed by each field error, every unknown key with the field
   directory read that failed, a rate limiter that failed) is a fault whose message starts
   `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
   for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
-  For a tool that is no op, `<op>` is `tools/call` or `loom_activate`. An unexpected fault
-  carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
-  Loom administrator. For an operation that can change state, it also sets
-  `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
-  The server logs the traceback under the request ID. A request's `id` is a string of
-  valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII character escaped, or
-  an integer of at most 128 bits written without a fraction or an exponent. The string
-  `loom-transport` is the transport's own id: a request must not use it. A request whose
-  `id` is outside this rule runs nothing and answers invalid request `-32600` under the
-  id `loom-transport`, the id a parse error also carries. A batch's answers keep the order
-  of the entries that get one: every entry but an object with no `id` and a
-  `notifications/initialized` or `notifications/cancelled` message that is not refused. A
-  refusal under that id is paired with its request by its position among them. An error
-  names a method, tool, op, org, prompt, resource or protocol version the caller sent only
-  when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
+  For a tool that is no op, `<op>` is `tools/call` or `loom_activate`, or `loom_op` for a
+  `loom_op` call that names no operation it routes. An unexpected fault carries
+  `INTERNAL_ERROR` and a `next` step to share the request ID with a Loom administrator.
+  For an operation that can change state, it also sets `outcome_unknown: true` and asks
+  the caller to verify what was saved before retrying. The server logs the traceback under
+  the request ID. A request's `id` is a string of valid UTF-8 and at most 4,096 bytes as
+  JSON with every non-ASCII character escaped, or an integer of at most 128 bits written
+  without a fraction or an exponent. The string `loom-transport` is the transport's own
+  id: a request must not use it. A request whose `id` is outside this rule runs nothing
+  and answers invalid request `-32600` under the id `loom-transport`, the id a parse error
+  also carries. A batch's answers keep the order of the entries that get one: every entry
+  but an object with no `id` and a `notifications/initialized` or
+  `notifications/cancelled` message that is not refused. A refusal under that id is paired
+  with its request by its position among them. An error names a method, tool, op, org,
+  prompt, resource or protocol version the caller sent only when the name is not empty, is
+  valid UTF-8 and is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
   listed is given as `(name not shown)`, or its field is left out: an unknown tool's
   refusal then has no `tool` field and an unsupported protocol version's error no
@@ -1710,8 +1734,7 @@ arguments."` followed by each field error, every unknown key with the field
   nothing written as an escape, and gives a name whose quoted form is more than 2,046
   bytes as `(name not shown)`
   ([the error envelope](./errors.md#the-error-envelope-over-http)). Two messages hold
-  fixed words where the method stands:
-  `The request 'params' must be an object` and
+  fixed words where the method stands: `The request 'params' must be an object` and
   `missing bearer token (the request requires auth …)`.
 
 The two eras answer some errors apart:

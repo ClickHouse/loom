@@ -531,9 +531,13 @@ for an hour), saying what searches read meanwhile, or while it waits for ClickHo
 apply those deletes (`deletes_pending`). Its `ivf` block adds `clusters_capped_by`
 (`router` or `sample_memory` when the clusters are fewer than the rows ask for),
 `probes`, `codes_multiplier`, `checked_recall_strict` (ties not counted) and, for an
-admin, the band of the coded copy's partitions the namespace shares. The command prints
-the clusters on the scope's line, and under it one line of what they hold, with `upkeep
-due` while `recentre_due` holds; the dashboard shows that line in the same words:
+admin, the band of the coded copy's partitions the namespace shares. `generation`,
+`clusters`, `fresh_rows` and `recentre_due` are read at each call, while `configured`,
+`serving` and `phase` are the answering replica's state, which it reads again within
+about 30 seconds, as a search does: for that long after a generation is served, an
+answer can hold the new `generation` beside the earlier `phase`. The command prints the
+clusters on the scope's line, and under it one line of what they hold, with `upkeep due`
+while `recentre_due` holds; the dashboard shows that line in the same words:
 
 ```text
   whole namespace: configured ivf; serving ivf, 240 clusters; ready
