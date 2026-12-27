@@ -572,7 +572,10 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     name, implementation = definition_reference(query)
     if name != query:
         return implementation
-    if re.search(r"(?<![.:])\bimplement(?:s|ed|ation)?\b(?![.:])", query, re.I):
+    # An interface can itself be named Implementation.
+    leaf = row["symbol"].rsplit("::", 1)[-1]
+    prose = re.sub(rf"\b{re.escape(leaf)}\b", "", query) if leaf.isidentifier() else query
+    if re.search(r"(?<![.:])\bimplement(?:s|ed|ation)?\b(?![.:]\w)", prose, re.I):
         return True
     return (
         not named
@@ -597,10 +600,16 @@ def _concrete_match(
     row = next(r for r in rows if r["path"] == proposed[0])
     if row.get("via") != "both" or not (pair := _function_names(row)):
         return None
-    name = _parts(pair[1])
+    name = _spelling(pair[1], all_words=True)
     subject = _parts(files[contract].rsplit(".", 1)[-1])
-    words = {_root(w) for w in re.findall("[a-z]{3,}", query.lower()) if w not in _COMMON_WORDS}
-    if not name & subject or not name - subject or not name <= words:
+    # A second file can repeat the subject and a different noun from the request.
+    # Require the complete operation in order, including the words of the type.
+    words = _spelling(query.lower(), all_words=True)
+    if (
+        not subject
+        or not subject < set(name)
+        or not any(words[i : i + len(name)] == name for i in range(len(words) - len(name) + 1))
+    ):
         return None
     return _locations(query, proposed) if _supports_question(query, rows, proposed[0]) else None
 

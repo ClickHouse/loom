@@ -321,6 +321,42 @@ async def test_a_concrete_function_needs_more_than_the_words_in_the_type(verb, e
     assert tool_files(query, "code-lib", preview) == (None, expected)
 
 
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where is the Implementation interface declared?", ("src/implementation.ts",)),
+        ("Where is the `Implementation` type defined?", ("src/implementation.ts",)),
+        ("Show me the Implementation implementation.", ()),
+    ],
+)
+async def test_an_implementation_type_keeps_its_own_name(question, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface Implementation {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/implementation.ts", symbol="src.implementation::Implementation")
+    preview["results"] = [row]
+    answer = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(question, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize("name", ["batchLimits", "batchRateLimits"])
+async def test_an_incidental_noun_cannot_promote_another_function(name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"][1].update(
+        symbol=f"src.backend::{name}",
+        body=f"1\texport function {name}() {{\n2\t  return {{ maxBatchSize: 100 }};\n3\t}}\n",
+    )
+    query = "Where does the batch importer enforce rate limits?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
 @pytest.mark.parametrize("name", ["/.stream::Read", "src.io-core::Reader.Read"])
 async def test_exact_package_preview_can_suggest_a_file_without_another_read(name: str):
     answer = _package(name)
