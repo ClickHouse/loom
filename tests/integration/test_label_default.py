@@ -3,20 +3,20 @@ settings through `collection.settings_set`, on the real schema: an org admin's c
 answers a dry run of who loses reach and writes nothing, and its `preview_sha256` confirms
 it, filing one audit row. From then on the namespace is served only to a token that reads
 every namespace the label names: a token that reads the namespace alone is answered in the
-words of a namespace that does not exist, and a search for an audience that does not read
-the label's namespace counts the namespace withheld for its label. `loom namespace set`
-answers the same dry run, and the apply line it prints confirms it with the namespace's
-tags and owner kept. Taking the namespace out of the label counts the rows its removal
-entry withholds, and the confirm files one audit row and one journal record.
+words of a namespace that does not exist. `loom namespace set` answers the same dry run,
+and the apply line it prints confirms it with the namespace's tags and owner kept. Taking
+the namespace out of the label counts the rows its removal entry withholds, and the
+confirm files one audit row and one journal record.
 
 A namespace or collection admin who is no org admin is refused a change of the label and
 saves the settings that take no dry run; a group declassifies on a collection it holds a
 grant on, never on a namespace; an org admin with no grant on a collection is answered as
 for a collection nobody made; a member of a labelled collection who does not read the
 label is neither listed it nor served its documents by an all_mine knowledge search; a
-grant added since a dry run refuses its confirm and stores nothing; MCP refuses a label
-field, a dry run's included; and another org's admin naming this org's namespace is
-answered as for a namespace nobody created.
+search for a group that reads a labelled collection and not its label counts the
+collection withheld for its label; a grant added since a dry run refuses its confirm and
+stores nothing; MCP refuses a label field, a dry run's included; and another org's admin
+naming this org's namespace is answered as for a namespace nobody created.
 
 A defect these fail on: a dry run that writes, a confirm the value does not match, a label
 setting stored without its audit row or journal record, a labelled namespace served to a
@@ -37,10 +37,11 @@ namespace and its label into the target's shadow, missed by a reader who does no
 the label.
 The bot writes the label applies to are covered by the label
 write tests, and a replica a release behind by the rolling-upgrade gate
-(`scripts/gates/mixed_version.py`). Skips without LOOM_BASE_URL and LOOM_CH_HOST, with
-auth off, where every caller reads every namespace, and while a replica a release behind
-refuses label changes; the narrowing case also under the Postgres memory authority, whose
-removal entries the seed does not reach.
+(`scripts/gates/mixed_version.py`). Skips without LOOM_BASE_URL and LOOM_CH_HOST and while
+a replica a release behind refuses label changes; the copy case also on a server that
+requires no token, which labels no write, and the narrowing case under the Postgres memory
+authority, whose removal entries the seed does not reach. A server that requires no token
+still checks the token a call sends, so the other cases hold there too.
 """
 
 from __future__ import annotations
@@ -59,8 +60,11 @@ import pytest
 
 from server.core import governance_journal
 from tests.integration._eventually import acl_change_adopted, wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
 
+# The owner a case names where it registers under someone other than its caller. The
+# world's namespaces are owned by its org admin (`_World.owner`): a server that requires a
+# token refuses an owner who is nobody in the org.
 OWNER = "ada@example.com"
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read: a replica that did not take
 # the write reads the new label state by then.
@@ -107,7 +111,7 @@ def _rollout_incomplete(r: httpx.Response) -> None:
 @dataclass
 class _World:
     """An org with namespaces `t` (holding one memory) and `k`, both registered by its org
-    admin `boss`, and the call that changes `t`'s settings."""
+    admin `boss` under its own subject `owner`, and the call that changes `t`'s settings."""
 
     url: str
     mint: Callable[..., str]
@@ -115,6 +119,7 @@ class _World:
     t: str
     k: str
     boss: str
+    owner: str
 
     def token(self, namespaces: list[str], *roles: str, subject: str = "") -> str:
         return self.mint(
@@ -126,7 +131,7 @@ class _World:
         )
 
     def set(self, token: str, fields: dict[str, Any], request_id: str = "") -> httpx.Response:
-        body = {"org": self.org, "namespace": self.t, "owner_email": OWNER, **fields}
+        body = {"org": self.org, "namespace": self.t, "owner_email": self.owner, **fields}
         r = _call(self.url, token, "namespace.register", body, request_id)
         _rollout_incomplete(r)
         return r
@@ -156,36 +161,43 @@ class _World:
         found = got["label_settings"]
         return dict(found) if found is not None else None
 
-    def labelled(self, default_label: list[str]) -> None:
-        """Set `t`'s default label through its dry run and confirm."""
-        dry = self.set(self.boss, {"default_label": default_label, "dry_run": True})
+    def labelled(self, default_label: list[str], collection: str = "") -> None:
+        """Set the default label of `t`, or of `collection`, through its dry run and
+        confirm."""
+
+        def change(**fields: Any) -> httpx.Response:
+            sent = {"default_label": default_label, **fields}
+            if not collection:
+                return self.set(self.boss, sent)
+            body = {"org": self.org, "namespace": collection, **sent}
+            r = _call(self.url, self.boss, "collection.settings_set", body)
+            _rollout_incomplete(r)
+            return r
+
+        dry = change(dry_run=True)
         assert dry.status_code == 200, dry.text[:500]
         sha = dry.json()["label_preview"]["preview_sha256"]
-        done = self.set(self.boss, {"default_label": default_label, "preview_sha256": sha})
+        done = change(preview_sha256=sha)
         assert done.status_code == 200, done.text[:500]
 
 
 def _world(url: str, mint: Callable[..., str], label: str) -> _World:
     org, tag = unique_org(label), uuid.uuid4().hex[:6]
+    owner = f"boss-{tag}@example.com"
     boss = mint(
         org=org,
         namespaces=["*"],
         roles=["org_admin", "admin", "writer"],
-        subject=f"boss-{tag}@example.com",
+        subject=owner,
         is_service_account=False,
     )
-    world = _World(url, mint, org, f"team-{tag}", f"hr-{tag}", boss)
+    world = _World(url, mint, org, f"team-{tag}", f"hr-{tag}", boss, owner)
     for name in (world.t, world.k):
         _post(
-            url, boss, "namespace.register", {"org": org, "namespace": name, "owner_email": OWNER}
+            url, boss, "namespace.register", {"org": org, "namespace": name, "owner_email": owner}
         )
     key = {"org": org, "namespace": world.t, "agent": "a", "memory_key": "note"}
     _post(url, boss, "memory.set", {**key, "value": "the launch moved to friday"})
-    # With auth on, a namespace the token's claims do not name is refused.
-    probe = world.token([world.t], "viewer")
-    absent = {**key, "namespace": f"absent-{tag}"}
-    if _call(url, probe, "memory.get", absent).status_code != 403:
-        pytest.skip("with auth off every caller reads every namespace")
     return world
 
 
@@ -422,13 +434,7 @@ def test_a_collection_member_without_the_label_is_not_served_it_by_an_all_mine_s
     holder = w.token([w.t, w.k], "viewer", subject=holder_subject)
     lacking = w.token([w.t], "viewer", subject=lacking_subject)
 
-    change = {"org": w.org, "namespace": col, "default_label": [w.k]}
-    dry = _call(w.url, w.boss, "collection.settings_set", {**change, "dry_run": True})
-    _rollout_incomplete(dry)
-    assert dry.status_code == 200, dry.text[:500]
-    sha = dry.json()["label_preview"]["preview_sha256"]
-    done = _call(w.url, w.boss, "collection.settings_set", {**change, "preview_sha256": sha})
-    assert done.status_code == 200, done.text[:500]
+    w.labelled([w.k], collection=col)
     confirmed_at = time.monotonic()
 
     search = {
@@ -518,15 +524,24 @@ def test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refu
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """A copy computes its own label, so a copy out of `t` carries `t`'s default label `k`:
+    a copy rule from `t` previews `t`'s memory while `u` holds no copy of it, and
     `memory.copy_to` into `u` stores a copy that a reader of `u` alone misses and one of
-    `t`, `k` and `u` is served, and a copy rule from `t` previews `t`'s memory. A moved
-    document keeps its own label, which never names `t`, so `knowledge.move` out of `t`
-    refuses a writer that holds `t`, `k` and `u` and moves nothing. A write into `u` that
-    cites `t`'s memory is labelled with `t` and `k` and stored in `u`'s shadow: a reader of
-    `t` and `u` without `k` misses it, and one with `k` is served it."""
+    `t`, `k` and `u` is served. A moved document keeps its own label, which never names
+    `t`, so `knowledge.move` out of `t` refuses a writer that holds `t`, `k` and `u` and
+    moves nothing. A write into `u` that cites `t`'s memory is labelled with `t` and `k`
+    and stored in `u`'s shadow: a reader of `t` and `u` without `k` misses it, and one with
+    `k` is served it.
+
+    A server that requires no token labels no write and refuses no move
+    (`labels.label_for_copy`, `namespace_labels.refuse_labelled_source`), so the case
+    needs one that requires a token."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("a server that requires no token labels no write")
     w = _world(control_plane_url, mint_test_token, "label-copies")
     u = f"dest-{uuid.uuid4().hex[:6]}"
-    _post(w.url, w.boss, "namespace.register", {"org": w.org, "namespace": u, "owner_email": OWNER})
+    _post(
+        w.url, w.boss, "namespace.register", {"org": w.org, "namespace": u, "owner_email": w.owner}
+    )
     doc = {"org": w.org, "namespace": w.t, "source_uri": f"doc/{uuid.uuid4().hex[:6]}"}
     _post(w.url, w.boss, "knowledge.add", {**doc, "content": "The launch plan is final."})
     w.labelled([w.k])
@@ -538,6 +553,21 @@ def test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refu
         description="the labelled namespace refused",
     )
     writer = w.token([w.t, w.k, u], "writer")
+
+    # Before the copy by hand: a preview lists no row for a memory whose unchanged copy the
+    # destination holds, which it counts in `already_copied`.
+    rule = {
+        "org": w.org,
+        "namespace": u,
+        "rule_id": "notes",
+        "from_namespace": w.t,
+        "conditions": {"key_prefix": "note"},
+        "enabled": True,
+    }
+    _post(w.url, writer, "memory.copy_rule.set", rule)
+    preview = {"org": w.org, "namespace": u, "rule_id": "notes", "dry_run": True}
+    rows = _post(w.url, writer, "memory.copy_rule.run", preview)["rows"]
+    assert [r["memory_key"] for r in rows] == ["note"], rows
 
     copy = {"from_org": w.org, "from_namespace": w.t, "memory_key": "note", "to_namespace": u}
     _post(w.url, writer, "memory.copy_to", copy)
@@ -551,19 +581,6 @@ def test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refu
     for namespace, found in ((w.t, True), (u, False)):
         got = {**doc, "namespace": namespace}
         assert _post(w.url, writer, "knowledge.get", got)["found"] is found
-
-    rule = {
-        "org": w.org,
-        "namespace": u,
-        "rule_id": "notes",
-        "from_namespace": w.t,
-        "conditions": {"key_prefix": "note"},
-        "enabled": True,
-    }
-    _post(w.url, writer, "memory.copy_rule.set", rule)
-    preview = {"org": w.org, "namespace": u, "rule_id": "notes", "dry_run": True}
-    rows = _post(w.url, writer, "memory.copy_rule.run", preview)["rows"]
-    assert [r["memory_key"] for r in rows] == ["note"], rows
 
     cites = {
         "org": w.org,
@@ -584,28 +601,34 @@ def test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refu
 def test_a_search_for_an_audience_that_does_not_read_the_label_counts_it_withheld(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """The reader's own token reads `t` and `k`; the group it reads for holds a grant on
-    `t` and not on `k`, so the search leaves `t` out and counts it withheld for its label.
-    Searched for the reader alone, `t` is read and nothing is withheld for a label."""
+    """A group holds grants on collections only, so the labelled place is a collection:
+    `col`, whose default label is `k`. The reader reads `col` and the collection it searches
+    by grants and `k` by its token; the group it reads for holds the same two grants and
+    reads no namespace, so not `k`: the search leaves `col` out and counts it withheld for
+    its label. Searched for the reader alone, `col` is read and nothing is withheld for a
+    label."""
     w = _world(control_plane_url, mint_test_token, "label-audience")
-    w.labelled([w.k])
     tag = uuid.uuid4().hex[:6]
-    u = f"ops-{tag}"
-    _post(w.url, w.boss, "namespace.register", {"org": w.org, "namespace": u, "owner_email": OWNER})
+    col, searched = f"col-team-{tag}", f"col-ops-{tag}"
+    subject = f"ana-{tag}@example.com"
     group = w.group("bob@example.com")
-    for namespace in (w.t, u):
-        w.grant(namespace, group, "viewer")
+    for collection in (col, searched):
+        _post(w.url, w.boss, "collection.create", {"org": w.org, "namespace": collection})
+        acl_change_adopted()
+        for holder in (group, subject):
+            w.grant(collection, holder, "viewer")
+    w.labelled([w.k], collection=col)
     reader = w.mint(
         org=w.org,
-        namespaces=[u, w.t, w.k],
+        namespaces=[w.k],
         roles=["viewer"],
-        subject=f"ana-{tag}@example.com",
+        subject=subject,
         is_service_account=False,
         session_id=uuid.uuid4().hex,
     )
     search = {
         "org": w.org,
-        "namespace": u,
+        "namespace": searched,
         "namespace_scope": "all_mine",
         "query": "when does the launch happen",
         "top_k": 5,
