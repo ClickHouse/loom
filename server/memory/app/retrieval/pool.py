@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 from server.core import label_scope, pg
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.ch_params import fitting
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
@@ -185,6 +185,7 @@ class SetChunkRow(NamedTuple):
     tags: tuple[str, ...]
     source_class: str
     verified: bool
+    content_sha256: str = ""
 
 
 # the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class and
@@ -287,6 +288,7 @@ def _fold(
                 converted,
                 source_class=row.source_class,
                 verified=row.verified,
+                content_sha256=row.content_sha256,
                 repeats_unattested_external=None,
             )
         at[target] = len(out)
@@ -430,7 +432,7 @@ async def _set_chunk_rows(
             log.warning("set chunk rows read failed; their set chunks are dropped: %s", e)
     out: dict[ChunkId, SetChunkRow] = {}
     # rows of a key written in many sessions often hold one value: chunk it once
-    cuts_of: dict[tuple[str, str, str], frozenset[tuple[int, str]]] = {}
+    cuts_of: dict[tuple[str, str, str], tuple[frozenset[tuple[int, str]], str]] = {}
     for read in reads:
         for r in read.served:  # newest first: the first row whose value cuts a chunk names it
             row = row_key_of(q.namespace, r)
@@ -441,10 +443,14 @@ async def _set_chunk_rows(
             # the key changes the excerpt's room, so the cut is per key too
             cut_key = (text, memory_type, row.memory_key)
             if cut_key not in cuts_of:
-                cuts_of[cut_key] = set_chunk_identities(
-                    parse_memory_value(text), memory_type, row.memory_key
+                # A later page may ask for the whole value. Its other
+                # passages can change while this chunk stays the same.
+                value = parse_memory_value(text)
+                cuts_of[cut_key] = (
+                    set_chunk_identities(value, memory_type, row.memory_key),
+                    sha256_value(value),
                 )
-            cuts = cuts_of[cut_key]
+            cuts, digest = cuts_of[cut_key]
             for c in chunks:
                 if (c.chunk_index, c.sha) in cuts:
                     out.setdefault(
@@ -455,6 +461,7 @@ async def _set_chunk_rows(
                             tuple(r["tags"]),
                             str(r.get("source_class") or ""),
                             bool(int(r.get("verified") or 0)),
+                            digest,
                         ),
                     )
     return out

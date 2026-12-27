@@ -390,7 +390,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
-    unit_counts = await _shape_page_hits(hits, input)
+    unit_counts = await _shape_page_hits(hits, input, ranked=not payload.get("reply_cut"))
     verdict = _page_verdict(hits, nxt, offset)
     checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
@@ -506,17 +506,29 @@ async def _recheck_named_hits(hits: list[_MemorySearchHit], input: MemorySearchI
 
 
 async def _shape_page_hits(
-    hits: list[_MemorySearchHit], input: MemorySearchInput
+    hits: list[_MemorySearchHit], input: MemorySearchInput, *, ranked: bool = False
 ) -> tuple[int, int, int]:
-    """Shape a page's served rows as the first page shaped its own: their tags on the
-    call's own switch, a governed definition's body as a unit, `bodies` and the
-    explanation default. The unit counts (`_expand_unit_bodies`)."""
+    """Apply the page's body budget to its checked rows. A ranked page has clips.
+    A shortened reply already has the bodies the first read chose, except for
+    definitions which the term read refreshes on each page."""
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
-    governed = [h for h in hits if h.governed]
-    unit_counts = await _expand_unit_bodies(governed, input)
-    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did.
+    if ranked and input.bodies in ("unit", "source"):
+        # A key on its own cannot identify the writer of a stored body.
+        expandable = [
+            h
+            for h in hits
+            if h.governed
+            or (
+                (is_shared_row(h) or h._row_identity is not None)
+                and not (_floor_mode(input) == "ids_only" and h.score_components.get("below_floor"))
+            )
+        ]
+        unit_counts = await _expand_unit_bodies(expandable, input, checked_page=True)
+        await _expand_source_bodies(expandable, input)
+    else:
+        unit_counts = await _expand_unit_bodies([h for h in hits if h.governed], input)
     # A fact or anchor row parked without its tags (by the previous build) cannot be told
     # from a decision or a constraint, so only `none` reaches it.
     _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)

@@ -3122,6 +3122,163 @@ async def test_an_ordinary_fact_survives_reindexing_on_the_next_page(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("changed", [False, True])
+async def test_a_ranked_page_checks_the_whole_value_that_supplied_a_chunk(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    """The same passage can occur in two versions with different endings."""
+    from server.core.hashing import canonical_json, sha256_value
+    from server.memory.app.retrieval.pool import SetRows, _set_chunk_rows, fold_set_chunks
+    from server.memory.app.search import payload
+    from server.memory.app.set_chunks import set_chunk_identities
+    from server.memory.domain.search_types import SearchQuery, row_key_of
+    from tests.unit.test_memory_search_service import StubCH
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    guide, fact = world.hits_by_ns["ns"]
+    body = "The rule in full. " * 180
+    index, sha = min(set_chunk_identities(body, "semantic", "second"))
+    part = replace(
+        fact,
+        memory_key=f"chunk:memory.set:second:{index}",
+        parent_memory_key="second",
+        memory_type="episodic",
+        source="chunk",
+        status="",
+        content_sha256="",
+        chunk_sha256=sha,
+    )
+    q = SearchQuery(
+        org="o",
+        namespace="ns",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=5,
+    )
+
+    async def searched() -> SetRows:
+        row = {
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "second",
+            "version": 8,
+            "tags": [HERE],
+            "source_class": "asserted",
+        }
+        return SetRows(
+            frozenset({("a", "-", "second")}),
+            [row],
+            {row_key_of("ns", row): (canonical_json(body), "semantic")},
+        )
+
+    parents = await _set_chunk_rows(StubCH(), q, [part], searched())
+    [hit] = fold_set_chunks([part], parents)
+    world.hits_by_ns["ns"] = [guide, hit]
+    world.heads["second"] = {
+        "version": 7,
+        "content_sha256": sha256_value(body),
+        "source_class": "asserted",
+        "memory_type": "semantic",
+    }
+    first = await handler.handle_memory_search_op(_asked(paging=True, top_k=1))
+    assert _keys(first) == ["guide"] and first.next_page
+    if changed:
+        world.heads["second"].update(version=9, content_sha256=sha256_value(body + "Updated."))
+
+    async def read(*args: Any, **kwargs: Any) -> list[Any]:
+        assert not changed
+        return [
+            SimpleNamespace(
+                memory_key="second", value=body, version=7, content_sha256=sha256_value(body)
+            )
+        ]
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    after = await handler.handle_memory_search_op(_asked(page=first.next_page, bodies="unit"))
+    assert after.stale_dropped == int(changed)
+    assert [h.content_excerpt for h in after.results] == ([] if changed else [body])
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("bodies", ["unit", "source"])
+@pytest.mark.parametrize("change", ["none", "reindex", "newer", "different", "over_budget"])
+async def test_a_ranked_page_reads_the_body_of_the_checked_fact(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, bodies: str, change: str
+) -> None:
+    """The page's body read can race a replacement, even one with the same version."""
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,), second=(HERE, SESSION))
+    guide, second = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        guide,
+        replace(
+            second,
+            source_class="asserted",
+            status="active",
+            content_sha256="a" * 64,
+            version=8 if change == "reindex" else 7,
+        ),
+    ]
+    world.heads["second"] = {
+        "version": 7,
+        "content_sha256": "a" * 64,
+        "source_class": "asserted",
+    }
+    body = "The rule in full. " * 100
+    passage = "A receipt for this rule. " * 70
+    reads = []
+
+    async def read(who: Any, keys: Any, **kw: Any) -> list[Any]:
+        reads.append((who.session_id, list(keys), kw["exclude_high_sensitivity"]))
+        return [
+            SimpleNamespace(
+                memory_key="second",
+                value=body,
+                version=8 if change == "newer" else 7,
+                content_sha256=("b" if change == "different" else "a") * 64,
+            )
+        ]
+
+    async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
+        return {
+            payload.memory_name(h, input.namespace): payload._Passage(
+                "receipt", passage, (0, 0), "external"
+            )
+            for h in hits
+        }
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    monkeypatch.setattr(payload, "_source_passages", passages)
+    first = await handler.handle_memory_search_op(_asked(paging=True, top_k=1))
+    assert _keys(first) == ["guide"] and first.next_page
+    after = await handler.handle_memory_search_op(
+        _asked(
+            page=first.next_page,
+            bodies=bodies,
+            body_budget_tokens=200 if change == "over_budget" else 4000,
+        )
+    )
+    [hit] = after.results
+    assert reads == [("s-writer", ["second"], True)]
+    if change in {"newer", "different", "over_budget"}:
+        assert hit.content_excerpt == second.content_excerpt
+        assert after.bodies_returned == 0
+        if change == "over_budget":
+            assert after.bodies_elided == 1 and hit.body_truncated and "memory.get" in hit.next
+    else:
+        assert after.bodies_returned == 1
+        assert hit.content_excerpt == (body if bodies == "unit" else passage)
+        assert hit.source_class == ("asserted" if bodies == "unit" else "external")
+        assert not hit.body_truncated
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("version", [7, 8])
 @pytest.mark.parametrize("edit", ["none", "type", "source", "status", "body"])
 @pytest.mark.parametrize("view", ["external", "verified", "chunk", "chunk_source"])

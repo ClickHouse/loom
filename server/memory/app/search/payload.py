@@ -399,7 +399,11 @@ _Bodied = list[tuple[Any, str | None, int, Any]]
 
 
 async def _expand_unit_bodies(
-    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+    hits: list[Any],
+    input: Any,
+    prefer_entities: list[str] | None = None,
+    *,
+    checked_page: bool = False,
 ) -> tuple[int, int, int]:
     """bodies="unit", and "source" before its passages: replace each hit's clip with the
     STORED VALUE, in the order the hits are served (`kinds_first` included), until
@@ -538,7 +542,7 @@ async def _expand_unit_bodies(
         if id(h) in row_ids:
             text, read = _whole(h)
             if (
-                (getattr(h, "score_components", None) or {}).get("named_match")
+                (checked_page or (getattr(h, "score_components", None) or {}).get("named_match"))
                 and not getattr(h, "governed", None)
                 and not _matched_body(h, read)
             ):

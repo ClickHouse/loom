@@ -211,12 +211,9 @@ def _memory_evidence(
                     continue
             evidence[i] = dict(row, namespace=key[1], user_id=key[3])
             hit._memory_id = str(row.get("memory_id") or "")
-            if (
-                not parked
-                and hit._row_chunk is None
-                and is_content_hash(digest)
-                and digest == served_digest
-            ):
+            # A page can ask for the whole body after this check. The read
+            # must match this head even if the search index has moved ahead.
+            if is_content_hash(digest) and digest == served_digest:
                 hit._guidance_content_sha256 = digest
                 hit._guidance_head_version = int(row.get("version") or 0)
 
@@ -267,10 +264,9 @@ def _shared_evidence(
                 "reach_removed": (),
             }
             if (
-                not parked
-                and hits[i]._row_chunk is None
+                (parked or hits[i]._row_chunk is None)
                 and is_content_hash(digest)
-                and digest == hits[i]._row_content_sha256
+                and digest == _served_digest(hits[i], parked)
             ):
                 # Recorded here so a parked page can tell a replaced body from the one served.
                 hits[i]._guidance_content_sha256 = digest
