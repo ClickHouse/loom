@@ -1038,10 +1038,10 @@ async def _reconcile(
     if journal is not None:
         # Before the ledger's erasures, so the holds and revocations it makes again are in
         # force first, and one of an org whose hold it could not make again is held back,
-        # a completed one and an open one alike. Its own records of the ledger's erasures
-        # and redactions are skipped: those run from the ledger's richer entries. So is
-        # its record of an erasure named for a new request, which nothing runs. Before
-        # anything is published again.
+        # a completed one and an open one alike, but a session erasure. Its own records
+        # of the ledger's erasures and redactions are skipped: those run from the ledger's
+        # richer entries. So is its record of an erasure named for a new request, which
+        # nothing runs. Before anything is published again.
         unfinished = await _journal_replay(
             journal,
             store,
@@ -1575,9 +1575,9 @@ async def _erasures(
     how many did not complete, each added to `tally` as it ends. An entry whose run raises
     is counted and the rest run: the republication of memory rows runs whatever an
     erasure did, and the knowledge documents held for publication are published only when
-    every entry completed and none that completed was held back, a session erasure apart
-    (`_republish`). After a Postgres restore the registry's mirror then takes the
-    deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    every entry completed and none that completed was held back (`_republish`). After a
+    Postgres restore the registry's mirror then takes the deliveries the replays owe it
+    (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -1604,16 +1604,15 @@ async def _erasures(
 
 async def _leave_held_back(journal: JournalRun) -> int:
     """The restored ledger row of each erasure the run held back that would still run
-    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`). A
-    session erasure's rows are left as they are in both stores. Nothing is written to
-    Postgres: the erasure is still owed. While it waits, the policy read of the memory
-    write path refuses the intake it may reach where it lists a ledger row of the erasure
-    with no terminal state, its ClickHouse row with no Postgres authority, which a waiting
-    row is, and its Postgres row under it, until the run after the hold is placed again
-    replays or requeues the erasure and it completes. An erasure with no such row refuses
-    none: one the Postgres ledger records as completed or abandoned, or with no Postgres
-    authority one the restored ledger holds no such row of. 1 when the write failed, and
-    the run is run again."""
+    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`).
+    Nothing is written to Postgres: the erasure is still owed. While it waits, the policy
+    read of the memory write path refuses the intake it may reach where it lists a ledger
+    row of the erasure with no terminal state, its ClickHouse row with no Postgres
+    authority, which a waiting row is, and its Postgres row under it, until the run after
+    the hold is placed again replays or requeues the erasure and it completes. An erasure
+    with no such row refuses none: one the Postgres ledger records as completed or
+    abandoned, or with no Postgres authority one the restored ledger holds no such row of.
+    1 when the write failed, and the run is run again."""
     from server.erasure.store import ledger as erasure_ledger
 
     if await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) != "failed":

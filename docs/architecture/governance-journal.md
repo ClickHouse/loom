@@ -784,18 +784,19 @@ rows through its own path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
-its key alone) would let an erasure of its org delete them. Every erasure of that org that
-completed after the hold, by its receipt or by the erasure ledger under the Postgres
-authority, or that has no completion and may have been running when the hold was placed
-(one with no receipt, or under the Postgres authority one the reconcile counts as still
-open), is therefore listed, and the run neither runs it nor writes its checkpoint again:
-an applied run writes the restored ledger row of each that would still run, but a session
-erasure's, as `failed` with "replay after a restore pending", which no recovery worker
-resumes, writes nothing to Postgres for any, and publishes no knowledge document it held
-for publication while one that completed, but a session erasure, waits; the operator
-places the hold again, then runs the reconcile again, which replays each completed one and
-leaves each open one to the recovery worker once the hold's record reads `held`. A hold
-covers documents alone, so a redaction or a clear runs.
+its key alone) would let an erasure of its org delete them. Every erasure of that org but
+a session erasure that completed after the hold, by its receipt or by the erasure ledger
+under the Postgres authority, or that has no completion and may have been running when the
+hold was placed (one with no receipt, or under the Postgres authority one the reconcile
+counts as still open), is therefore listed, and the run neither runs it nor writes its
+checkpoint again: an applied run writes the restored ledger row of each that would still
+run as `failed` with "replay after a restore pending", which no recovery worker resumes,
+writes nothing to Postgres for any, and publishes no knowledge document it held for
+publication while one that completed waits; the operator places the hold again, then runs
+the reconcile again, which replays each completed one and leaves each open one to the
+recovery worker once the hold's record reads `held`. A session erasure deletes no document
+and reads no hold, so the run runs or requeues it as one of any org. A hold covers
+documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second
