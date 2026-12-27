@@ -109,8 +109,9 @@ MINING_CONCURRENCY = 4  # not a setting: an org's sources mined at once
 # not a setting: sources one pass mines at once, every org's together, so the orgs waiting
 # share the pass and one org's backlog takes no other's turn
 PASS_CONCURRENCY = 16
-# A source's mining lease, renewed while held: the takeover wait once a holder dies.
-MINING_LEASE_TTL_S = 120.0  # not a setting: a holder renews every sixth of it
+# not a setting: the source and discovery leases' takeover wait once a holder dies; a
+# live holder renews them
+MINING_LEASE_TTL_S = 120.0
 # How long before the pass's deadline a document's model reads stop, so its writes and
 # their audit rows finish inside the pass.
 _MINE_MARGIN_S = 30.0  # not a setting: time for the writes after the last read
