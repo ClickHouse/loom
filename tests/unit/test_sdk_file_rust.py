@@ -306,3 +306,48 @@ def test_module_conditions_must_leave_the_parser_available(prefix, ok, parent):
 )
 def test_a_field_must_be_reachable(early):
     assert not _lookup(_FIELD, _BODY.replace("let code =", early + " let code ="))
+
+
+@pytest.mark.parametrize(
+    "attr",
+    [
+        '#![doc = "See cfg flags."]',
+        '#![cfg_attr(feature = "cfg", allow(unused))]',
+        "#![allow(/* cfg */unused)]",
+    ],
+)
+@pytest.mark.parametrize("kind", ["root", "function"])
+def test_config_words_in_strings_and_comments_do_not_disable_links(attr, kind):
+    from tests.unit.test_sdk_file_stage_links import _GET, _LIB, _PUT, _TEXT, _TRACE
+
+    text = _TEXT.copy()
+    path = _LIB if kind == "root" else _GET
+    text[path] = attr + "\n" + text[path]
+    local = _catalog(text).with_sources(text, expected_commit=_HEAD)
+    assert local
+    assert local.shortlist(_TRACE, expected_commit=_HEAD) == (_PUT, _GET)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "let ignored = { return Ok(Order { quantity: 0, code: 0 }); };",
+        "let ignored = { panic!(); };",
+        "let ignored = loop {};",
+        "let ignored = if true { return Ok(Order{quantity:0,code:0}) } else { 0 };",
+    ],
+)
+def test_an_initializer_cannot_skip_the_result_field(step):
+    assert not _lookup(_FIELD, _BODY.replace("let code =", step + " let code ="))
+
+
+def test_a_mutable_binding_cannot_prove_the_result():
+    start = (
+        _BODY[: _BODY.index("fn read_number")]
+        .replace(
+            "let (quantity, rest) = read_number(data, Key::Quantity)?;",
+            "let mut quantity = decode(data)?; quantity = 0;",
+        )
+        .replace("lookup(rest)?", "0")
+    )
+    assert not _lookup(_FIELD, start + _SIMPLE)

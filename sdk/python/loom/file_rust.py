@@ -195,6 +195,29 @@ def _decimal(func: Node) -> str:
     return width if _loop(loop, source, counter, acc, width) else ""
 
 
+def _may_exit(step: Node) -> bool:
+    """Check the straight-line prefix of an initializer, including nested blocks."""
+    stack = [step]
+    while stack:
+        node = stack.pop()
+        if node.type in (
+            "return_expression",
+            "loop_expression",
+            "macro_invocation",
+            "match_expression",
+        ):
+            return True
+        if node.type == "if_expression":
+            if _constant_branch(node):
+                return True
+            # A conditional failure in an ordinary input check need not exit.
+            if condition := node.child_by_field_name("condition"):
+                stack.append(condition)
+        else:
+            stack.extend(node.named_children)
+    return False
+
+
 def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
     """The parsed value must still be in scope at the final construction."""
     if not field.isidentifier():
@@ -204,7 +227,7 @@ def _returns_field(steps: list[Node], owner: str, field: str) -> bool:
             "let_declaration",
             "assignment_expression",
             "if_expression",
-        ) or _constant_branch(step):
+        ) or _may_exit(step):
             return False
         if step.type == "let_declaration" and re.search(
             rf"\b{field}\b", _text(step.child_by_field_name("pattern"))
@@ -249,7 +272,11 @@ def _input_field(node: Node, name: str, owner: str) -> str:
         if position[1] in (source, name):
             return ""
         steps.pop(0)
-    if len(steps) < 2 or steps[0].type != "let_declaration":
+    if (
+        len(steps) < 2
+        or steps[0].type != "let_declaration"
+        or any(n.type == "mutable_specifier" for n in steps[0].named_children)
+    ):
         return ""
     pattern = _code(steps[0].child_by_field_name("pattern"))
     call = steps[0].child_by_field_name("value")

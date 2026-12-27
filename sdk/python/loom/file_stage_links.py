@@ -237,15 +237,22 @@ def _items(parent: Node) -> Iterator[Node]:
         marked = False
 
 
+def _conditional(root: Node) -> bool:
+    # Inspect attribute tokens only. A comment or feature name can say cfg.
+    pending = [n for n in root.named_children if n.type == "inner_attribute_item"]
+    while pending:
+        node = pending.pop()
+        if node.type == "identifier" and _text(node) == "cfg":
+            return True
+        if node.type in {"inner_attribute_item", "attribute", "token_tree"}:
+            pending.extend(n for n in node.named_children if not n.is_extra)
+    return False
+
+
 def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
     if root.has_error or root.descendant_count > 20_000:
         return None
-    # An inner condition can disable the entire module, including an
-    # otherwise unconditional function. This also covers cfg inside cfg_attr.
-    if any(
-        item.type == "inner_attribute_item" and re.search(r"\bcfg\b", _text(item))
-        for item in root.named_children
-    ):
+    if _conditional(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
     result = _Module({}, set(), {}, {}, {})
