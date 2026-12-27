@@ -153,9 +153,13 @@ _ORG_INPUTS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
     "org.apply_ontology": (frozenset(), frozenset(), False),
 }
 
+# the fields an org input gives its own meaning (`_org_input`'s `described`)
+_ORG_WORDED = {"org.register_ontology": frozenset({"code_refs", "entity", "if_match_sha256"})}
 
-def _field_shape(f: FieldInfo) -> tuple[Any, ...]:
-    """What a field accepts and how a client sees it."""
+
+def _field_shape(f: FieldInfo, described: bool = True) -> tuple[Any, ...]:
+    """What a field accepts and how a client sees it; its description only when
+    `described`."""
     return (
         f.annotation,
         f.default,
@@ -164,7 +168,7 @@ def _field_shape(f: FieldInfo) -> tuple[Any, ...]:
         f.json_schema_extra,
         f.alias,
         f.validation_alias,
-        f.description,
+        f.description if described else None,
         f.examples,
     )
 
@@ -181,8 +185,14 @@ def test_each_org_input_field_is_its_namespace_twins_field(name: str) -> None:
     unsent = {"namespace", *drop, *(() if fitted else ReplyResume.model_fields)}
     kept = {n: f for n, f in twin.items() if n not in unsent}
     assert set(org) == set(kept) | extra
+    # a field the org words itself keeps all but its description
+    # (test_an_org_register_field_it_words_itself_keeps_its_twin_s_bounds)
+    worded = _ORG_WORDED.get(name, frozenset())
     differ = [
-        n for n, f in kept.items() if n not in extra and _field_shape(org[n]) != _field_shape(f)
+        n
+        for n, f in kept.items()
+        if n not in extra
+        and _field_shape(org[n], n not in worded) != _field_shape(f, n not in worded)
     ]
     assert differ == []
 
