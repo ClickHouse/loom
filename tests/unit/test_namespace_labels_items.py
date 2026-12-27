@@ -1,17 +1,18 @@
 """Which label sets that carry items a request reads (`namespace_labels._with_shadows`,
-`item_sets`, `items_admitted`): a set whose entries the request holds is read when its
-item set loads whole and every item's list admits the request, a set of items alone with
-no gate asked; the check runs once per distinct item per request, also by tasks that
-build scopes at once, a read with no request memo keeps none past itself, and the check
-never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
-a set whose lists admit the request and an item of which a collection limit refuses it is
-read on the reader's own rows alone, bound to the request's writer, and a read that takes
-such a scope counts the items the limit refuses and names it; an unverified answer
-(marked the server's), a failed check, no check and a set past the request's item bound
-admit nothing, and a set past the bound is not loaded. The bound counts the item rows a
-request loaded, once a load succeeds, and a set that does not fit refuses itself alone; a
-shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets
-load in parts that each fit a form field, or as bigints from Postgres."""
+`item_sets`, `items_admitted`): a set whose entries the request holds is read when its item
+set loads whole and every item's list admits the request, a set of items alone with no gate
+asked; the check runs once per distinct item per request, also by tasks that build scopes
+at once, a read with no request memo keeps none past itself, and the check never runs for a
+set the entries refuse, a set a purge retired or under a `none` ceiling, whose scope the
+request keeps apart from that of a read that counts; a set whose lists admit the request
+and an item of which a collection limit refuses it is read on the reader's own rows alone,
+bound to the request's writer, and a read that takes such a scope counts the items the
+limit refuses and names it; an unverified answer (marked the server's), a failed check, no
+check and a set past the request's item bound admit nothing, and a set past the bound is
+not loaded. The bound counts the item rows a request loaded, once a load succeeds, and a
+set that does not fit refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX`
+sets that carry items, and the item sets load in parts that each fit a form field, or as
+bigints from Postgres."""
 
 from __future__ import annotations
 
@@ -466,6 +467,43 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
     scope = await namespace_labels.request_scope(ORG, ("c",))
     assert scope.per_item == {SHADOW: frozenset({21, 22})}
     assert world.check.asked == [[A, B, C]]
+
+
+# A request that sends `false`: it serves no item and no row that carries one, and counts.
+REFUSED = PerItemScope(Items.NONE, Rows.NONE, own_actor="sa:x", counts=True)
+
+
+@pytest.mark.parametrize("ceiling_first", [True, False], ids=["ceiling first", "ceiling last"])
+async def test_a_none_ceiling_and_a_counting_read_of_one_request_build_scopes_apart(
+    world: Any, monkeypatch: pytest.MonkeyPatch, ceiling_first: bool
+) -> None:
+    """Fails when the request's memo answers a read under a `none` ceiling and a read that
+    counts with one scope, though both render under `none`: either the count misses the
+    documents of the rows its scope leaves out, or the ceiling's read counts documents of
+    sets it never checked."""
+
+    async def no_removals(*_: Any) -> tuple[()]:
+        return ()
+
+    async def ceiling() -> LabelScope:
+        with label_scope.per_item_ceiling(Rows.NONE):
+            return await namespace_labels.request_scope(ORG, ("c",))
+
+    monkeypatch.setattr(namespace_labels.grant_cache, "org_value", no_removals)
+    namespace_labels.scope_memo.set(None)
+    with per_item_scope.bound(REFUSED):
+        if ceiling_first:
+            capped = await ceiling()
+        counted = await namespace_labels.request_scope(ORG, ("c",))
+        if not ceiling_first:
+            capped = await ceiling()
+    assert capped.left_out == frozenset() and capped.per_item == {}
+    assert counted.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
+    # Under `none` neither serves a row of a set that carries items.
+    assert capped.shadows == counted.shadows == {SHADOW: (24,)} and counted.per_item == {}
+    assert world.check.asked == [[A, B, C]] and world.check.as_count == [True]
 
 
 async def test_an_unread_item_set_serves_no_row_that_carries_items(

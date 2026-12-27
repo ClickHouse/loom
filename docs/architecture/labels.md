@@ -1994,8 +1994,9 @@ that found nothing, a `memory.search` or `knowledge.search` with no hit, an empt
 each entry `found: false`), an empty `memory.export_evidence` page, an empty
 `memory.history` page or `memory.timeline`, and the reads a coding agent makes on its own:
 a `memory.for_file` with no hit or document, a `session.brief_get` that found no brief, a
-`context.pack` or `profile.render` with no section, and a `memory.backlinks` that lists
-nothing. A `memory.get` miss that names the user who holds the key records that row as
+`context.pack` or `profile.render` with no section, a `memory.backlinks` that lists
+nothing, and an empty page of `session.brief_list`, `memory.proposals`, `conflicts.list`
+or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss that names the user who holds the key records that row as
 served, since its hint is read from it. An evidence export notes each chunk it serves with
 the label columns of its row, and a digest or a typed link as a row of its namespace, a
 link with the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn

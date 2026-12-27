@@ -30,13 +30,16 @@ from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeT
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.api.models_bulk import MemoryBulkGetOutput
+from server.memory.api.models_conflicts import ConflictsListOutput
 from server.memory.api.models_context import ContextPackOutput
 from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceOutput
 from server.memory.api.models_for_file import MemoryForFileOutput
 from server.memory.api.models_profile import ProfileRenderOutput
+from server.memory.api.models_proposals import MemoryProposalsOutput
 from server.memory.api.models_search import MemorySearchOutput
-from server.memory.api.models_session_brief import SessionBriefGetOutput
+from server.memory.api.models_session_brief import SessionBriefGetOutput, SessionBriefListOutput
+from server.memory.api.models_suggestions import MemorySuggestionsOutput
 from server.memory.api.models_temporal import MemoryBacklinksOutput
 from server.memory.app import read_receipts, run_reads
 from server.memory.domain.labels import MirrorRead
@@ -1667,6 +1670,13 @@ _MISSED_AT = MemoryBulkGetOutput(
         ),
         ("profile.render", ProfileRenderOutput(rendered="", section_count=0, total_chars=0)),
         ("memory.backlinks", MemoryBacklinksOutput(memory_key="absent")),
+        ("session.brief_list", SessionBriefListOutput()),
+        ("memory.proposals", MemoryProposalsOutput()),
+        ("memory.proposals", MemoryProposalsOutput(total=2, expiring_3d=1)),
+        ("conflicts.list", ConflictsListOutput(rows=[])),
+        ("conflicts.list", ConflictsListOutput(rows=[], total=3, open_conflicts=2)),
+        ("conflicts.list", ConflictsListOutput(rows=[], keys=["held"])),
+        ("memory.suggestions", MemorySuggestionsOutput(total=1, hidden=1)),
     ],
     ids=[
         "list",
@@ -1678,6 +1688,13 @@ _MISSED_AT = MemoryBulkGetOutput(
         "pack",
         "profile",
         "backlinks",
+        "brief_list",
+        "proposals",
+        "proposals_count",
+        "conflicts",
+        "conflicts_count",
+        "conflicts_keys",
+        "suggestions",
     ],
 )
 async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
@@ -1685,10 +1702,11 @@ async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
 ) -> None:
     """Fails when an empty list page, a bulk read whose keys all answer missing (for
     another time too), an empty export page, or an empty answer of a read a coding agent
-    makes on its own (a file's read, a brief, a pack, a profile, what points at a key)
-    records the sets its label scope admits: under `own` and the bulk default those include
-    the per-item sets read on the caller's own rows, so the run's next write would carry
-    items it was served no row of."""
+    makes on its own (a file's read, a brief or the brief list, a pack, a profile, what
+    points at a key, the proposals, conflicts or link suggestions page, or their counts or
+    keys alone) records the sets its label scope admits: under `own` and the bulk default
+    those include the per-item sets read on the caller's own rows, so the run's next write
+    would carry items it was served no row of."""
     SETS["team~derived"] = ((41, ("r1#0",)),)
     await _record(
         _bot(), _noted(admitted={"team~derived": (41,)}), op=OPERATIONS_BY_NAME[op], answer=answer

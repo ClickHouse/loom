@@ -9,7 +9,8 @@ leaves r out. A bulk read (`memory.list`, `memory.keys`, `memory.bulk_get`,
 and chunks, and not w's, from a client of any release over HTTP and as an MCP tool call,
 and each answer counts `P` once; `false` serves none of them and `true` all. A bulk read
 that serves no row records nothing, so x's next write is stored, and so does a file's read,
-a brief's or a key's backlinks sent `own` that serves none. The previous release's SDK and
+a brief, the brief list, a key's backlinks, the proposals, conflicts or link suggestions
+sent `own` that serves none. The previous release's SDK and
 its `loom` CLI send the SDK's build, and its plugins send none. x's `memory.get` from the
 previous release's SDK, or from a request that names no build, serves x's kept row and not
 w's, and its `memory.search` serves neither: its ranked legs read tables that name no
@@ -211,10 +212,11 @@ async def test_a_read_that_serves_no_row_leaves_the_next_write_stored(
     with `include_per_item: own`, serves no row and records the label sets its scope admits
     as read: an empty list page, a `memory.bulk_get` whose keys all answer missing (w's
     `pricing` among them), a digest page, `memory.for_file` of a file no row names,
-    `session.brief_get` of no brief and `memory.backlinks` of a key no row holds. Under the
-    bulk default and `own` those sets include `P`'s, read on x's own rows alone, so x's
-    next `memory.set` into `eng` would be kept for x with `P`, though x was served no row
-    of it."""
+    `session.brief_get` of no brief, `memory.backlinks` of a key no row holds, and, as a
+    session start asks them, an empty brief list, the counts of x's proposals and of the
+    conflicts, and x's link suggestions. Under the bulk default and `own` those sets
+    include `P`'s, read on x's own rows alone, so x's next `memory.set` into `eng` would be
+    kept for x with `P`, though x was served no row of it."""
     w = writes.w
     # Reads record their items, as on a fleet that runs this build: this process sends no
     # heartbeat, which would say so.
@@ -229,11 +231,28 @@ async def test_a_read_that_serves_no_row_leaves_the_next_write_stored(
         "after-file": ("own", "memory.for_file", {"path": "src/unnamed.py"}),
         "after-brief": ("own", "session.brief_get", {"agent": AGENT, "brief_key": "absent"}),
         "after-backlinks": ("own", "memory.backlinks", absent),
+        "after-brief-list": ("own", "session.brief_list", {"agent": AGENT}),
+        "after-proposals": ("own", "memory.proposals", {"count_only": True, "mine": True}),
+        "after-conflicts": ("own", "conflicts.list", {"count_only": True}),
+        "after-suggestions": ("own", "memory.suggestions", {"mine": True}),
     }
-    holding = ("entries", "results", "digests", "hits", "found", "versions", "links_in")
+    # The answer fields that would hold a row each op served: a conflicts count's
+    # `proposals` is a number.
+    holding = {
+        "memory.list": ("entries",),
+        "memory.bulk_get": ("results",),
+        "memory.export_evidence": ("digests",),
+        "memory.for_file": ("hits",),
+        "session.brief_get": ("found",),
+        "memory.backlinks": ("versions", "links_in"),
+        "session.brief_list": ("briefs",),
+        "memory.proposals": ("proposals",),
+        "conflicts.list": ("rows",),
+        "memory.suggestions": ("suggestions",),
+    }
     for key, (asked, op, body) in reads.items():
         answer = await _Bulk(w, asked, {}).ok(op, body)
-        assert not any(answer.get(f) for f in holding), answer
+        assert not any(answer.get(f) for f in holding[op]), answer
         wrote = await writes.ok(key, NOTE)
         (head,) = await writes.heads(key)
         assert (wrote.get("withheld"), head["namespace"], head["user_id"]) == (None, ENG, "-"), op

@@ -81,8 +81,9 @@ def _left_out() -> int | None:
 
 
 def _row(key: str, namespace: str = SHADOW, label_set_id: int = 9, **more: Any) -> dict[str, Any]:
-    """One answer row of a key read: a key's live rows of one label set and writer, or with
-    `deleted` the newest version of its deleted ones."""
+    """One answer row of a key read: a key's live rows of one label set and writer
+    (`actor`, which the read answers as `row_actor`), or with `deleted` the newest version
+    of its deleted ones."""
     deleted = more.pop("deleted", 0)
     return {
         "memory_key": key,
@@ -90,6 +91,7 @@ def _row(key: str, namespace: str = SHADOW, label_set_id: int = 9, **more: Any) 
         "label_set_id": label_set_id,
         "reach_removed": [],
         "input_namespaces": [],
+        "row_actor": more.pop("actor", ""),
         "newest": deleted or 1,
         "deleted_at": "2026-10-01 10:00:00" if deleted else None,
         **more,

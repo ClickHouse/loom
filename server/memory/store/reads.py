@@ -2449,21 +2449,23 @@ async def evidence_marks(
 # The rows of some keys under the plain filter of a namespace and its derived shadow, one per
 # key, set of the label columns `label_scope.admits` tests, shadow writer and state, live or
 # deleted: a key answers as many rows as it has label sets, and in the shadow writers,
-# however many users and sessions hold it. `admits` reads the writer (`actor`) of a shadow
-# row alone (its name ends with `{suffix}`, `naming.SHADOW_SUFFIX`), so a row of the
-# namespace answers none, and its writers fold into one row. Each carries its newest
-# version (`newest`: an aggregate aliased to its own column is refused) and, when deleted,
-# its newest deletion (`deleted_at`, NULL for the live rows).
+# however many users and sessions hold it. `admits` reads the writer of a shadow row alone
+# (its name ends with `{suffix}`, `naming.SHADOW_SUFFIX`), so a row of the namespace
+# answers none, and its writers fold into one row. The writer is `row_actor`, which
+# `_judged` names `actor`: an alias named `actor` would hide the column from the label
+# condition. Each carries its newest version (`newest`: an aggregate aliased to its own
+# column is refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the
+# live rows).
 _KEY_LABELS_SQL = """
         SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
-               if(endsWith(namespace, {suffix:String}), actor, '') AS actor,
+               if(endsWith(namespace, {suffix:String}), actor, '') AS row_actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND memory_key IN {keys:Array(String)}
-        GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces, actor,
-                 isNull(tombstoned_at)
+        GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+                 row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
 # The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
@@ -2472,14 +2474,14 @@ _KEY_LABELS_SQL = """
 _WRITER_LABELS_SQL = """
         SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
                label_set_id, reach_removed, input_namespaces,
-               if(endsWith(namespace, {suffix:String}), actor, '') AS actor,
+               if(endsWith(namespace, {suffix:String}), actor, '') AS row_actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
         GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
-                 input_namespaces, actor, isNull(tombstoned_at)
+                 input_namespaces, row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
 # The rows read for one slice of keys, one per label set and shadow writer of each. More
@@ -2647,6 +2649,7 @@ async def _judged[K](
     # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
     # one version, the shadow's is judged.
     for r in sorted(rows, key=lambda r: is_shadow(str(r["namespace"]))):
+        r["actor"] = r.pop("row_actor")
         held.setdefault(group(r), []).append(r)
     label = await label_scope.scope(org, [namespace])
     out: dict[K, _Judged] = {}

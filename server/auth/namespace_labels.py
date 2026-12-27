@@ -725,13 +725,14 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
 # --- The read condition of a labelled table ---------------------------------------------
 
 # The scopes the current request built, by (org, targets, the mode a read renders under,
-# which decides whether the loader checks items and which rows the scope counts
-# (`label_scope.request_mode`), the per-item scope its item checks run under
-# (`item_view`)), beside the principal they were built for: its reads of one set of
-# targets share one. Binding a principal binds a new, empty one
-# (`context.set_current_auth`), which every task the request spawns shares; a principal
-# bound another way starts its own on first use.
-_ScopeKey = tuple[str, tuple[str, ...] | None, Rows, Hashable]
+# which decides which rows the scope counts (`label_scope.request_mode`), whether the
+# loader checks items, which the mode, the block's ceiling and whether the request counts
+# decide (`_checks_items`), the per-item scope its item checks run under (`item_view`)),
+# beside the principal they were built for: its reads of one set of targets share one.
+# Binding a principal binds a new, empty one (`context.set_current_auth`), which every
+# task the request spawns shares; a principal bound another way starts its own on first
+# use.
+_ScopeKey = tuple[str, tuple[str, ...] | None, Rows, bool, Hashable]
 scope_memo: ContextVar[tuple[object, dict[_ScopeKey, LabelScope]] | None] = ContextVar(
     "loom_label_scopes", default=None
 )
@@ -816,7 +817,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
 
 def scope_key(org: str, targets: tuple[str, ...] | None) -> _ScopeKey:
     """The key the request's memo holds its scope of `targets` under here (`scope_memo`)."""
-    return (org, targets, label_scope.request_mode(), item_view())
+    mode = label_scope.request_mode()
+    return (org, targets, mode, _checks_items(mode), item_view())
 
 
 def _note_taken(scope: LabelScope) -> None:
@@ -1370,9 +1372,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     every row, it leaves out; under `none` no read serves them, so none is `per_item`.
     Under the request's `none` items the check reads each list as a count does
     (`_checked`), for a request that counts what it leaves out; a request that serves no
-    item and counts nothing, and a `none` ceiling, check no item. A shadow
-    whose sets one read could not load whole is `capped`, and a statement judges its sets
-    in SQL by what the request holds of the namespaces the loaded sets name (`admit`);
+    item and counts nothing, and a `none` ceiling, check no item (`_checks_items`). A
+    shadow whose sets one read could not load whole is `capped`, and a statement judges its
+    sets in SQL by what the request holds of the namespaces the loaded sets name (`admit`);
     under the Postgres authority no statement can read the sets, so a scope holds no
     `admit` and a term binds the readable ids it holds. A person entry is held by whom the
     request reads as. A set that names a namespace the caller reads and the audience does
@@ -1413,10 +1415,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         for shadow, held in sets.items()
     }
     mode = label_scope.request_mode()
-    request = per_item_scope.current()
-    checks = label_scope.lets_in_per_item() and (
-        mode is not Rows.NONE if request.items is Items.ADMITTED else request.counts
-    )
+    checks = _checks_items(mode)
     per_item, own_only, checked = (
         await _per_item_sets(org, entered, with_items=mode is not Rows.ADMITTED)
         if checks
@@ -1492,6 +1491,17 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
         set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
         for r in rows
     }
+
+
+def _checks_items(mode: Rows) -> bool:
+    """Whether a scope built here, its reads rendering under `mode`
+    (`label_scope.request_mode`), checks the items of its label sets: not under a `none`
+    ceiling (`label_scope.lets_in_per_item`); for a request that serves items, unless its
+    rows are `none`; for one that serves none, when it counts what it leaves out."""
+    request = per_item_scope.current()
+    return label_scope.lets_in_per_item() and (
+        mode is not Rows.NONE if request.items is Items.ADMITTED else request.counts
+    )
 
 
 async def _per_item_sets(
@@ -1782,7 +1792,7 @@ async def _checked(
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
-    as_count = of_label_sets and per_item_scope.current().items is per_item_scope.Items.NONE
+    as_count = of_label_sets and per_item_scope.current().items is Items.NONE
     memo, view = _memo(), (org, (item_view(), as_count))
     known = memo.items.setdefault(view, {})
     clamped = memo.clamped.setdefault(view, {})

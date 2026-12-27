@@ -1184,8 +1184,8 @@ async def prepare(
     search, a pack's knowledge), which the plan's reads then mark (`ReadPlan.counting`).
     `clamps` false for the check of a row's items, which applies the collection limits
     itself (`item_check.check`), since a row the reader wrote is read past them.
-    `read_at_once` for a caller that reads under the plan as soon as it is prepared (the
-    same check): its first read takes the evidence read here, with no refresh.
+    `read_at_once` for a caller that reads under the plan as soon as it is prepared
+    (`item_check.check`): its first read takes the evidence read here, with no refresh.
 
     The plan follows the items of the request's per-item scope (`per_item_scope.current`).
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that

@@ -56,6 +56,7 @@ def _row(
         "label_set_id": label_set_id,
         "reach_removed": [],
         "input_namespaces": [],
+        "row_actor": "",
         "newest": deleted or 1,
         "deleted_at": "2026-10-01 10:00:00" if deleted else None,
         **more,

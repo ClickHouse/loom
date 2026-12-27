@@ -10,20 +10,22 @@ rows of items its check admits (an earlier client's keyed read) counts the items
 sets whose other writers' rows it leaves out; one whose items are `none` and that counts
 reads the lists of a label set's items as a count does, so it serves the caller's own rows
 of them under `own` and none under `none`, and counts the documents of the rows it leaves
-out; one that serves no such row and counts nothing checks none. The count reaches the answer of a read that counts rows (`memory.list`, `context.pack`) or of
-another read of the request that counts, never of a read that counts nothing.
-`memory.list` by score with its total, the pinned and recent sections of
-the memory stack and `memory.for_file` name `loom.memory`, so they read those rows on the
-rows the request's writer wrote, as the recency order of `memory.list` does; the score
-page and `memory.for_file` under the Postgres authority look each row's head up under the
-namespace it is stored under, a shadow's included, and `memory.for_file` counts a private
-note of its namespace's shadow for the team; and the stack's and `memory.for_file`'s
-statements select each row's label columns, so each row they and `memory.list` serve is
-noted on the run's record with its label set. Every render of a request is bounded by the
-per-item rows the request serves (`per_item_scope.rows_served`), which a cached answer
-keys on, with the request's writer only where a term binds it. The cases over the listing
-and bulk statements, the labels `memory.list` and `memory.bulk_get` answer and the score
-page's head lookup are regression cover for what those reads already did."""
+out; one that serves no such row and counts nothing checks none. The count reaches the
+answer of a read that counts rows (`per_item_scope.counting_rows` names them; these cases
+read `memory.list` and `context.pack`) or of another read of the request that counts, never
+of a read that counts nothing. `memory.list` by score with its total, the pinned and recent
+sections of the memory stack and `memory.for_file` name `loom.memory`, so they read those
+rows on the rows the request's writer wrote, as the recency order of `memory.list` does;
+the score page and `memory.for_file` under the Postgres authority look each row's head up
+under the namespace it is stored under, a shadow's included, and `memory.for_file` counts a
+private note of its namespace's shadow for the team; and the stack's and
+`memory.for_file`'s statements select each row's label columns, so each row they and
+`memory.list` serve is noted on the run's record with its label set. Every render of a
+request is bounded by the per-item rows the request serves (`per_item_scope.rows_served`),
+which a cached answer keys on, with the request's writer only where a term binds it. The
+cases over the listing and bulk statements, the labels `memory.list` and `memory.bulk_get`
+answer and the score page's head lookup are regression cover for what those reads already
+did."""
 
 from __future__ import annotations
 
