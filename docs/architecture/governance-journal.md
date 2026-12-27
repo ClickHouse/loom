@@ -781,7 +781,7 @@ hold placed after the point that the run cannot make again (its record names the
 its key alone) would let an erasure of its org delete them. Every erasure of that org that
 completed after the hold, by its receipt or by the erasure ledger under the Postgres
 authority, or that has no completion and may have been running when the hold was placed
-(one with no receipt, or under the Postgres authority one the erasure ledger records as
+(one with no receipt, or under the Postgres authority one the reconcile counts as still
 open), is therefore listed, and the run neither runs it nor writes its checkpoint again:
 the operator places the hold again, then makes those erasures again. A hold covers
 documents alone, so a redaction or a clear runs.

@@ -2490,7 +2490,7 @@ def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal
     )
     request = outbox_row(
         placed + timedelta(minutes=1),
-        body={"erasure_id": "e2", "scope_type": "namespace", "scope_value": "a"},
+        body={"erasure_id": "e2", "scope_type": "namespace", "scope_value": "b"},
         kind="erasure.request",
         record_id=governance_journal.erasure_record_id("e2"),
     )
@@ -2508,7 +2508,8 @@ def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal
 
     open_ones = {"completed_at": None, "abandoned_at": None}
     e1 = {"id": "e1", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
-    e2 = {"id": "e2", "org": "org-a", "scope_type": "namespace", "scope_value": "a"}
+    # The hold names namespace `a` and `e2` is of namespace `b`: the hold-back is by org.
+    e2 = {"id": "e2", "org": "org-a", "scope_type": "namespace", "scope_value": "b"}
     e3 = {"id": "e3", "org": "org-b", "scope_type": "user_id", "scope_value": "u2"}
     replayed: list[str] = []
     requeued: list[str] = []
