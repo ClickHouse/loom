@@ -1451,18 +1451,15 @@ def reads_shadows(
     return [shadow.name for shadow in _readable_shadows(scope, targets, mode, writer)]
 
 
-def reads_kept(scope: LabelScope, targets: Iterable[str]) -> bool:
-    """Whether the request may read a kept version in one of `targets`' shadows: it reads
-    one of the shadow's loaded kept sets, or the shadow's sets were read short (`capped`),
-    so its term may admit a kept set the loader did not reach. A key may then hold two
-    versions the request reads under one identity: its person's kept version and the
-    shared one."""
-    for target in targets:
-        shadow = naming.shadow_of(target)
-        kept = scope.kept.get(shadow, frozenset())
-        if shadow in scope.capped or not kept.isdisjoint(scope.shadows.get(shadow, ())):
-            return True
-    return False
+def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
+    """The kept sets of `target`'s shadow the request reads: a key with a version of one
+    may hold two versions the request reads under one identity, its person's kept version
+    and the shared one. None when the shadow's sets were read short (`capped`), so its
+    term may admit a kept set the loader did not reach."""
+    shadow = naming.shadow_of(target)
+    if shadow in scope.capped:
+        return None
+    return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole

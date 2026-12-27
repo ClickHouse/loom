@@ -9,9 +9,10 @@ by key, by id and in a list, which names the key once. A delete by x served the 
 version removes it alone. x's compare-and-set naming the kept version revises it and stays
 kept; naming the shared version, it is x's newer kept version, or, from a session of x's
 that read nothing, the key's current version for every reader, with x's kept version left
-live. r's compare-and-set is held to the shared version, the only one r is served. The
-same revision sent `labelled` becomes the key's one current version, which r reads none
-of.
+live. A compare-and-set filed under x's user is matched against the version x read under
+the user it named. r's compare-and-set is held to the shared version, the only one r is
+served. The same revision sent `labelled` becomes the key's one current version, which r
+reads none of.
 
 A document and a working-memory block take the same sides: x's kept `knowledge.upsert`
 leaves the shared document served to r, and bot w's later upsert from outside Loom revises
@@ -193,6 +194,26 @@ async def test_a_compare_and_set_naming_the_shared_version_attributed_is_a_newer
         [(ENG, "x", SHARED, False), (SHADOW, "x", f"{SHARED} Moved.", True)]
     )
     assert await _value(writes, "r", "close", user_id="x") == SHARED
+
+
+async def test_a_compare_and_set_filed_under_x_checks_the_version_read_under_the_user_named(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """The shared version under `-`, and x's write after reading `P` naming `-`: x's own
+    reads file it under x's user, where the key holds nothing, and its hash is matched
+    against the version x read under `-`. Naming that version stores x's kept version
+    beside it; `absent` is refused 409."""
+    shared = await writes.ok("close", SHARED)
+    await writes.read(writes.w.item_p)
+    refused = await writes.set("close", KEPT, if_match_sha256="absent")
+    assert refused.status_code == 409, refused.text
+    out = await writes.ok("close", KEPT, if_match_sha256=served_content_sha256(SHARED))
+    held = out["withheld"]
+    assert held["shared_unchanged"] == {"memory_id": shared["memory_id"], "key": "close"}, out
+    assert await _sides(writes, "close") == sorted(
+        [(ENG, "-", SHARED, False), (SHADOW, "x", KEPT, True)]
+    )
+    assert await _value(writes, "r", "close") == SHARED
 
 
 async def test_a_compare_and_set_naming_the_shared_version_unattributed_revises_it_for_all(

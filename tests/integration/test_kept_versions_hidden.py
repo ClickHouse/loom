@@ -50,7 +50,7 @@ async def test_a_writer_the_kept_version_is_hidden_from_never_removes_it(
         json={"org": w.org, **KEY, "value": "Invoices close on the first day."},
         headers={"Authorization": f"Bearer {w.tokens['wr']}", **sent},
     )
-    assert (r.status_code, detail(r)["reason"]) == (422, "held_apart"), r.text
+    assert (r.status_code, detail(r)["reason"]) == (422, "row_key_held"), r.text
     assert "kept" not in detail(r)["message"], r.text
     assert await _sides(writes) == both
     # w's delete is served the shared version, and removes it alone.

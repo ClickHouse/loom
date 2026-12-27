@@ -275,11 +275,11 @@ KEPT_DOCUMENT_BESIDE_SHARED_TEXT: Final = (
 )
 # The same refusal to a request that does not read the version the row would land on: it
 # names nothing of that version, not whose it is or that it is kept.
-HELD_APART_TEXT: Final = (
+ROW_KEY_HELD_TEXT: Final = (
     "This write would be stored where a version of the key that this request does not read "
     "is held. Nothing was stored; write it under another key."
 )
-DOCUMENT_HELD_APART_TEXT: Final = (
+DOCUMENT_ROW_KEY_HELD_TEXT: Final = (
     "This document would be stored where a version of it that this request does not read "
     "is held. Nothing was stored; write it at another source_uri."
 )
@@ -1466,12 +1466,13 @@ def refuse_over_other_side(
     """Refuse a keyed write whose row would land on the live `head` under its name and
     identity, one row key, when that would rewrite a version it does not revise: a kept
     row over the shared version, and any row over a kept version other than the request's
-    own (`pair.kept`), or over its own one when the request compared against the shared
-    version and its row is not kept. A request's own kept version takes its kept revision
-    and its labelled one. Nothing is stored, and each version stays as it was. The
-    refusal is 422 `kept_beside_shared`, or `held_apart` when the request does not read
-    `head` (`Pair.admitted`): that one confirms a version it does not read holds the row
-    key, and names nothing else of it. `document` words it for a document's address."""
+    own (`pair.kept`), or over its own one when its row is not kept and the request is
+    served, or compared against, the shared version (`pair.served`). A request's own kept
+    version takes its kept revision and the labelled one of a request served it. Nothing
+    is stored, and each version stays as it was. The refusal is 422 `kept_beside_shared`,
+    or `row_key_held` when the request does not read `head` (`Pair.admitted`): that one
+    confirms a version it does not read holds the row key, and names nothing else of it.
+    `document` words it for a document's address."""
     if head is None or rules.column(head, "tombstoned_at") is not None:
         return
     kept = is_kept(label)
@@ -1481,8 +1482,8 @@ def refuse_over_other_side(
     elif not kept:
         return
     if not pair.admitted((head,)):
-        text = DOCUMENT_HELD_APART_TEXT if document else HELD_APART_TEXT
-        raise ValidationError(text, reason="held_apart")
+        text = DOCUMENT_ROW_KEY_HELD_TEXT if document else ROW_KEY_HELD_TEXT
+        raise ValidationError(text, reason="row_key_held")
     text = KEPT_DOCUMENT_BESIDE_SHARED_TEXT if document else KEPT_BESIDE_SHARED_TEXT
     raise ValidationError(text, reason="kept_beside_shared")
 
@@ -2214,22 +2215,17 @@ def _unknown_sets(scope: LabelScope, heads: Sequence[Any]) -> dict[str, set[int]
     each neither readable nor known kept, so whether it is kept is unknown: one a shadow's
     loaded sets lack (`scope.loaded`), past `namespace_labels.SETS_READ_MAX` in a shadow
     read short or stored since the loaded copy was cached (on another replica than the
-    writer's, until the label set watermark moves), and any of a shadow whose sets could
-    not be read. A shadow no loader read, as under a request with no caller, takes no
-    read."""
+    writer's, until the label set watermark moves), and any of a shadow no loader read: one
+    whose sets could not be read, and every shadow of a request with no caller, whose
+    scope loads none."""
     unknown: dict[str, set[int]] = {}
     for row in heads:
         shadow = str(rules.column(row, "namespace") or "")
         label = int(rules.column(row, "label_set_id", 0) or 0)
         if not label or not naming.is_shadow(shadow):
             continue
-        loaded = scope.loaded.get(shadow)
-        if loaded is None:
-            if shadow not in scope.capped and not scope.shadows_unread:
-                continue
-        elif label in loaded:
-            continue
-        if label not in scope.shadows.get(shadow, ()) and label not in scope.kept.get(shadow, ()):
+        known = (scope.loaded, scope.shadows, scope.kept)
+        if not any(label in ids.get(shadow, ()) for ids in known):
             unknown.setdefault(shadow, set()).add(label)
     return unknown
 

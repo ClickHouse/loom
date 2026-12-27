@@ -2813,29 +2813,40 @@ def _one_version_per_key(
     label: LabelScope, identity: Identity, scope: ReadFilters, params: dict[str, Any]
 ) -> list[str]:
     """The condition `list_by_namespace` and `count_by_namespace` share that keeps one live
-    version of each key under an identity, for a request that may read a kept version
-    (`label_scope.reads_kept`): a person's kept version and the shared one can both be live
-    under one identity, one under the target and one under its shadow, and a list serves
-    the one `get_by_key` serves (`WILDCARD_KEY_ORDER`), picked among the key's live
-    versions before any filter. A deleted row is listed as it is. No condition for any
-    other request, whose label scope admits one live version of a key under an identity."""
-    if not label_scope.reads_kept(label, [identity.namespace]):
+    version of a key under an identity where the request may read two: a person's kept
+    version under the target's shadow and the shared one. A key with a live version of a
+    kept set the request reads (`label_scope.kept_read`; of any set, in a shadow whose sets
+    were read short) keeps the version `get_by_key` serves (`WILDCARD_KEY_ORDER`), picked
+    among its live versions before any filter, and the other is left out. Every other row
+    passes, a deleted one too. No condition for a request that reads no kept set."""
+    kept = label_scope.kept_read(label, identity.namespace)
+    if kept is not None and not kept:
         return []
+    held = ["org = {org:String}", "namespace = {kv_shadow:String}", "tombstoned_at IS NULL"]
+    params["kv_shadow"] = shadow_of(identity.namespace)
+    if kept is not None:
+        held.append("label_set_id IN {kv_sets:Array(UInt64)}")
+        params["kv_sets"] = sorted(kept)
+    _identity_where(identity, held, params)
     keyed = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params),
         "status != 'rejected'",
         "tombstoned_at IS NULL",
+        "(memory_key, agent, user_id, session_id) IN (SELECT memory_key, agent, user_id,"
+        f" session_id FROM loom.memory FINAL WHERE {' AND '.join(held)})",
     ]
     _identity_where(identity, keyed, params)
     keyed.extend(scope_where(scope, params))
+    # Each name holds one row of a key under an identity, so past the version served a
+    # key has at most one live version: the one left out.
     return [
         "(tombstoned_at IS NOT NULL"
-        " OR (namespace, memory_key, agent, user_id, session_id, version) IN ("
+        " OR (namespace, memory_key, agent, user_id, session_id, version) NOT IN ("
         " SELECT namespace, memory_key, agent, user_id, session_id, version"
         f" FROM loom.memory FINAL WHERE {' AND '.join(keyed)}"
         f" ORDER BY {WILDCARD_KEY_ORDER}"
-        " LIMIT 1 BY memory_key, agent, user_id, session_id))"
+        " LIMIT 1, 1 BY memory_key, agent, user_id, session_id))"
     ]
 
 

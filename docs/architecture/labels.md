@@ -2745,9 +2745,10 @@ found once when a shadow's sets are loaded (`ShadowSets.kept`), and each request
 reads them from that copy.
 
 A shadow past `SETS_READ_MAX` sets is loaded only in part (`LabelScope.capped`), a shadow
-whose sets could not be read is loaded not at all, and a copy loaded before a set was
-stored lacks it: on another replica than the writer's, until the label set watermark
-moves (`acl_watermark_poll_seconds`) or the copy's TTL passes. Each can miss a kept set.
+whose sets could not be read is loaded not at all, nor is any shadow of a request with no
+caller (a worker, auth off), and a copy loaded before a set was stored lacks it: on
+another replica than the writer's, until the label set watermark moves
+(`acl_watermark_poll_seconds`) or the copy's TTL passes. Each can miss a kept set.
 `labels.with_capped_kept` closes that gap before any pair is split: it reads the entries
 of the heads' set ids the shadow's loaded sets lack, in one primary-key statement
 (`namespace_labels.sets_by_id`) in the org its caller names, since a working-memory or
@@ -2774,9 +2775,12 @@ function under `server/` that calls `pair_of` without either.
   the identity of the shared one is a revision of that memory and keeps its `memory_id`,
   so `memory.get_by_id` serves each reader the version of the id it is served, as
   `memory.get` does by key. `memory.list`, its count and `memory.keys` name such a key
-  once: for a request that reads a kept set (`label_scope.reads_kept`), the list keeps
-  the version `memory.get` serves among the key's live versions under each identity
-  (`ORDER BY` the served order, `LIMIT 1 BY` the identity and key), before any filter.
+  once: for a request that reads a kept set (`label_scope.kept_read`), a key with a live
+  version of one keeps the version `memory.get` serves among its live versions under each
+  identity, before any filter, and the other is left out (`ORDER BY` the served order,
+  `LIMIT 1, 1 BY` the identity and key). Every other key's rows are listed as they are,
+  so the pick reads only the keys of the person's kept versions; in a shadow whose sets
+  were read short, it reads every key the shadow holds.
   `memory.search` ranks each stored version by its own text, so a person whose kept
   version and the shared one both match a query can get a hit for each: picking one would
   take a keyed read of every hit's versions on each search.
@@ -2801,7 +2805,7 @@ function under `server/` that calls `pair_of` without either.
   under the shadow is refused with a message that names another `source_uri` instead of
   another `user_id`. When the request is not served the version its row would land on,
   another person's kept version or a shared version its scope does not admit, the refusal
-  is 422 `held_apart` and names nothing of that version: not its content, its label,
+  is 422 `row_key_held` and names nothing of that version: not its content, its label,
   whose it is or that it is kept. It still tells the caller that the row key holds a
   version it does not read, which is the one exception to a hidden version never being
   named. A caller reaches it only by writing under that version's identity (for a kept
@@ -2813,8 +2817,10 @@ function under `server/` that calls `pair_of` without either.
   `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
   person's `user_id` is compared against the version it was served under the `user_id` the
   request named, and under Postgres its commit is held to that version too, so a write to
-  it in between sends the call back. Naming the kept one revises it, and the revision
-  stays kept unless `labelled` is sent. Naming the shared one revises the shared one: a
+  it in between sends the call back. It holds the write locks of both keys from its read
+  to its insert, the named one's first: one settled kept while it reads the key runs
+  again holding the person's key's lock too. Naming the kept one revises it, and the
+  revision stays kept unless `labelled` is sent. Naming the shared one revises the shared one: a
   write the person's reads attribute becomes their newer kept version, and the shared one
   stays current for everyone else; an unattributed write becomes the key's current version
   for every reader, and the earlier kept version stays the person's, unchanged.
@@ -2824,15 +2830,16 @@ function under `server/` that calls `pair_of` without either.
   request named. A kept document or block answers it null.
 
 `memory.update_by_id`, `memory.update`, `memory.amend`, `memory.record.write` and
-`decision.record` compute no per-item outcome: each revises its row in place under that
-row's label, so a revision of a kept row stays kept and a revision of a shared row stays
-shared.
+`decision.record` store content without a computed label yet (the
+[derivation census](#derivation-census) lists them), so they compute no per-item outcome:
+each revises its row in place under that row's label, so a revision of a kept row stays
+kept and a revision of a shared row stays shared.
 
 A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`
 (`server.memory.app.share`); `per_item_outcome` there takes `auto`, the default, which
 leaves the row's label as it is, or `labelled`, and refuses `kept` as a value the op does
-not act on. A share stores the row as it is. Its checks run in order, and each refusal
-names no item and stores nothing:
+not act on. A share stores the row as it is, its `char_limit` included unless the call
+sends one. Its checks run in order, and each refusal names no item and stores nothing:
 
 1. The call changes nothing the row says: a `value`, `tags`, `concepts`, `entities`,
    `relations` or `entity_types` sent, empty or not, is refused 422 `VALIDATION_FAILED`

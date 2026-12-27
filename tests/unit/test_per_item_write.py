@@ -1145,12 +1145,10 @@ async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served
     sent: str,
 ) -> None:
     """A compare-and-set over the version stored under `-`, settled kept by that version's
-    items, is filed under its person's user and reads the key again there, where it is
-    served none: its hash is still matched against the version it was served under `-`,
-    so naming that version passes and `absent` is refused 409."""
-    from fastapi import HTTPException
-
-    from server.memory.api.models_crud import MemorySetInput
+    items, is filed under its person's user: it first runs again holding that user's key
+    lock too (`_FiledUnderPerson`), then reads the key there, where it is served none. Its
+    hash is still matched against the version it was served under `-`, so naming that
+    version passes and `absent` is refused 409."""
     from server.memory.app import write
 
     shared = SimpleNamespace(**revising, value="the team's plan", sensitivity="normal")
@@ -1162,15 +1160,67 @@ async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served
     )
     person_read()
     world.admitted = frozenset()
-    sha = write.served_sha256(shared) if sent == "shared" else "absent"
-    body = MemorySetInput(
-        org=ORG, namespace="team", agent="a", memory_key="k", value="v", if_match_sha256=sha
-    )
+    body = _compare_and_set(write.served_sha256(shared) if sent == "shared" else "absent")
     body._label = await write._write_label(body, "memory.set")
     assert body.user_id == "-"
+    with pytest.raises(write._FiledUnderPerson) as moved:
+        await write._set_fetch_existing(body, None)
+    assert (moved.value.user_id, body.user_id, key_reads) == (P1, "-", ["-"])
+    body._locked_person = P1
     reads = await write._set_fetch_existing(body, None)
-    assert key_reads == ["-", P1] and body.user_id == P1 and reads.pair.served is None
+    assert key_reads == ["-", "-", P1] and body.user_id == P1 and reads.pair.served is None
+    await _checked_against(body, reads, shared, sent)
+
+
+@pytest.mark.parametrize("sent", ["shared", "absent"])
+async def test_a_write_its_own_reads_file_under_its_person_checks_the_hash_it_read(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+) -> None:
+    """A compare-and-set its own reads keep is filed under its person's user before the
+    key is read (`labels.file_under_person`), and the key there serves it none: its hash
+    is matched against the version under `-`, the user its request named, so naming that
+    version passes and `absent` is refused 409."""
+    from server.memory.app import write
+
+    shared = SimpleNamespace(**revising, value="the team's plan", sensitivity="normal")
+    _serve(monkeypatch, lambda user: shared if user == "-" else None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read(1)
+    world.admitted = frozenset()
+    body = _compare_and_set(write.served_sha256(shared) if sent == "shared" else "absent")
+    body._label = await write._write_label(body, "memory.set")
+    assert (body.user_id, body._asked_user) == (P1, "-")
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == [P1, "-"] and reads.pair.served is None
+    await _checked_against(body, reads, shared, sent)
+
+
+def _compare_and_set(sha: str) -> Any:
+    from server.memory.api.models_crud import MemorySetInput
+
+    return MemorySetInput(
+        org=ORG, namespace="team", agent="a", memory_key="k", value="v", if_match_sha256=sha
+    )
+
+
+async def _checked_against(body: Any, reads: Any, shared: Any, sent: str) -> None:
+    """The precondition of a kept write filed under its person holds to `shared`, the
+    version its request read under the user it named: its hash passes, `absent` is 409."""
+    from fastapi import HTTPException
+
+    from server.memory.app import write
+
     assert reads.asked is not None and reads.asked.served is shared
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
     w = SimpleNamespace(input=body, existing=reads.pair.served, asked=reads.asked)
     if sent == "shared":
         await write._set_check_if_match(w)  # type: ignore[arg-type]

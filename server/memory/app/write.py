@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -22,6 +23,7 @@ from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
     LoomServerError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
@@ -549,10 +551,9 @@ class _KeyReads(NamedTuple):
     pair: Pair[Any]
     # The label the row stores (`labels.stored_label`), None for an unlabelled row.
     label: LabelSet | None
-    # The key as the request read it under the user it named, when a kept row filed under
-    # its person read the key again under that person's user (`_kept_beside`): its served
-    # version is the one `if_match_sha256` is matched against. None when the row stays
-    # under the user the request named.
+    # The key as the request read it under the user it named, for a kept row filed under
+    # its person's user (`_kept_beside`): its served version is the one `if_match_sha256`
+    # is matched against. None when the row stays under the user the request named.
     asked: Pair[Any] | None
 
 
@@ -607,8 +608,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
     if stored is not None:
         labels.held_to_width(stored, replaced)
-    heads, kept_pair, stored = await _kept_beside(input, ctx, heads, pair, stored)
-    asked, pair = (None if kept_pair is pair else pair), kept_pair
+    heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
@@ -640,19 +640,26 @@ async def _kept_beside(
     heads: list[Any],
     pair: Pair[Any],
     stored: LabelSet | None,
-) -> tuple[list[Any], Pair[Any], LabelSet | None]:
+) -> tuple[list[Any], Pair[Any], Pair[Any] | None, LabelSet | None]:
     """The key as a kept write stores it beside the shared version, which it never
-    replaces. A version settled kept for its person over one of another user is that
-    person's own row (`labels.kept_user`), so the key is read again under the person's
-    user. The answer names the shared version left as it was
-    (`labels.with_shared_unchanged`): the one this write was served, or for a write filed
-    under its person, the one under the user the request asked for, read for it."""
+    replaces, and, for a kept row filed under its person's user, the key as the request
+    read it under the user it named (`_KeyReads.asked`). A version settled kept for its
+    person over one of another user is that person's own row (`labels.kept_user`), so the
+    key is read again under the person's user; a conditional write or a pin, which holds
+    the named key's lock, first runs again holding the person's key's lock too
+    (`_FiledUnderPerson`). A write its own reads filed under its person before the key was
+    read (`labels.file_under_person`) reads the key under the user it named. The answer
+    names the shared version left as it was (`labels.with_shared_unchanged`): the one under
+    the user the request named, or else the one this write was served."""
     import server.memory.store as _mr
 
     if not labels.is_kept(stored):
-        return heads, pair, stored
-    shared = pair.shared
+        return heads, pair, None, stored
+    asked: Pair[Any] | None = None
     if (handle := await labels.kept_user(ctx, stored, input.user_id)) is not None:
+        if (input.if_match_sha256 or input.pinned) and input._locked_person != handle:
+            raise _FiledUnderPerson(handle)
+        asked = pair
         input.user_id = handle
         stored = labels.stored_under(stored, handle) if stored is not None else None
         identity = _writer(input)
@@ -660,10 +667,24 @@ async def _kept_beside(
             identity, input.memory_key, scope=request_scope(), strong=True, include_tombstoned=True
         )
         pair = await labels.split_key(identity, _live(heads))
-    elif shared is None and input._asked_user not in ("", input.user_id):
-        asked = _writer(input).model_copy(update={"user_id": input._asked_user})
-        shared = (await labels.key_pair(asked, input.memory_key, scope=request_scope())).shared
-    return heads, pair, labels.with_shared_unchanged(stored, shared)
+    elif input._asked_user not in ("", input.user_id):
+        named = _writer(input).model_copy(update={"user_id": input._asked_user})
+        read = await labels.key_pair(named, input.memory_key, scope=request_scope())
+        asked = _compared(input, read)
+    shared = asked.shared if asked is not None and asked.shared is not None else pair.shared
+    return heads, pair, asked, labels.with_shared_unchanged(stored, shared)
+
+
+class _FiledUnderPerson(PreconditionFailedError):
+    """A conditional write or a pin, holding the write lock of the key its request named,
+    settled kept for a person under whose user its row lands (`_kept_beside`): it runs
+    again holding that key's lock too (`_handle_memory_set`), so its check holds to its
+    insert under both. Raised again within that run, it answers 409, as a key whose head
+    moved does."""
+
+    def __init__(self, user_id: str) -> None:
+        super().__init__("this write's key changed while it was read; re-read and retry")
+        self.user_id = user_id
 
 
 async def _set_expiry(
@@ -1063,33 +1084,31 @@ async def _handle_memory_set(
         await proposal_citations.attach(input)
     if not (input.if_match_sha256 or input.pinned):
         return await _memory_set_phases(input)
+
     # A pin rewrites the row from its read: a retirement landing between the two would be
     # written over by the pinned copy, active again, so the pin holds the lock across both.
     # Under Postgres that keeps out this process's retirements; the commit's head recheck
     # sends the pin back when another replica's landed. The key has one lock for its
     # target and the target's derived shadow (`key_write_lock.lock_name`), so a write
     # stored under either name and an unpin or a retirement of that row serialize on it.
-    if not input.if_match_sha256:  # a pin: busy, the answer says what to retry
-        async with key_write_lock.key_lock_for(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.user_id,
-            input.session_id,
-            input.memory_key,
-            what=retry_what,
-            operation=op,
-        ):
+    # A kept row filed under its person's user is checked against the key its request named
+    # and lands under the person's: it holds both locks, the named key's first.
+    def lock(user_id: str) -> AbstractAsyncContextManager[None]:
+        key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
+        if input.if_match_sha256:
+            return key_write_lock.key_write_locks.hold(*key)
+        # A pin: busy, the answer says what to retry.
+        return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)
+
+    async with AsyncExitStack() as held:
+        for user_id in dict.fromkeys(filter(None, (input._asked_user, input.user_id))):
+            await held.enter_async_context(lock(user_id))
+        try:
             return await _memory_set_phases(input)
-    async with key_write_lock.key_write_locks.hold(
-        input.org,
-        input.namespace,
-        input.agent,
-        input.user_id,
-        input.session_id,
-        input.memory_key,
-    ):
-        return await _memory_set_phases(input)
+        except _FiledUnderPerson as moved:
+            await held.enter_async_context(lock(moved.user_id))
+            input._locked_person = moved.user_id
+            return await _memory_set_phases(input)
 
 
 async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:

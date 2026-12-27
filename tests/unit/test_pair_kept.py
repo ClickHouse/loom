@@ -2,10 +2,10 @@
 served to that person alone, under a per-item mode other than `none`, and is never among
 the versions a write or a delete removes in passing (`Pair.others`, `Pair.unserved`),
 whoever writes and whatever its `user_id`. In a shadow whose label sets the loader read
-short, the heads' unknown sets are read by id before the pair is split
-(`labels.with_capped_kept`), a failed read refusing the call, and inside a transaction
-they are judged by the heads' own entries (`labels.held_kept`); an AST check holds every
-pair reader to one of the two."""
+short or not at all (a request with no caller loads none), the heads' unknown sets are
+read by id before the pair is split (`labels.with_capped_kept`), a failed read refusing
+the call, and inside a transaction they are judged by the heads' own entries
+(`labels.held_kept`); an AST check holds every pair reader to one of the two."""
 
 from __future__ import annotations
 
@@ -266,6 +266,34 @@ async def test_a_read_by_id_that_names_no_org_refuses_rather_than_read_a_rows_or
     assert by_id.calls == []
 
 
+async def test_a_request_with_no_caller_reads_the_heads_sets_by_id(
+    by_id: _SetsById, shared: Any, kept: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request with no caller (a worker, auth off) loads no label set, so its scope
+    knows no kept one: each pair reader reads the heads' sets by id, so a write it makes
+    over the key, such as a worker's memory.set, leaves the kept version live."""
+    from server.auth import context
+    from server.memory.app import write
+
+    assert context.current_auth() is None
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    assert (await label_scope.scope(ORG, [T])).loaded == {}
+    pairs = await _pairs(monkeypatch, shared, kept)
+    for pair in pairs:
+        assert pair.kept_side == (kept,) and pair.others(T) == () and pair.unserved() == ()
+    assert by_id.calls == [(SHADOW, (KEPT_SET,))] * 3
+    removed: list[tuple[Any, ...]] = []
+
+    async def supersede_other_name(rows: Any, op: str) -> None:
+        removed.append(tuple(rows))
+
+    monkeypatch.setattr(labels, "supersede_other_name", supersede_other_name)
+    stored = SimpleNamespace(pair=pairs[0], memory_row={"namespace": T}, label=None)
+    stored.input = SimpleNamespace(proposed=False)
+    await write._supersede_other_name(stored)  # type: ignore[arg-type]
+    assert removed == [()]
+
+
 def test_a_shadows_loaded_sets_name_their_kept_ones_once() -> None:
     """`ShadowSets.ids` and `ShadowSets.kept`, found as the sets are loaded, are what each
     request's scope reads (`LabelScope.loaded`, `LabelScope.kept`)."""
@@ -471,7 +499,7 @@ def test_a_write_whose_row_would_rewrite_a_version_it_does_not_revise_is_refused
         for document in (False, True):
             with pytest.raises(ValidationError) as raised:
                 labels.refuse_over_other_side(p, kept, None, document=document)
-            assert raised.value.extra == {"reason": "held_apart"}
+            assert raised.value.extra == {"reason": "row_key_held"}
             assert "kept" not in str(raised.value) and "person" not in str(raised.value)
 
 

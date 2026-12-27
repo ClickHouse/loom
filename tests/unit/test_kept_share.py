@@ -48,6 +48,7 @@ def _row(namespace: str = SHADOW, *entries: str) -> Any:
         memory_key="k",
         memory_id="m-kept",
         version=9,
+        char_limit=4000,
         label_set_id=22,
         input_namespaces=list(entries or ("r1#0", label_scope.kept_entry(X))),
         reach_removed=["r9#1:bot"],
@@ -148,6 +149,18 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     parts = await share.finished(planned, "memory.update_by_id")
     assert world.superseded == [((world.shared_head,), "memory.update_by_id")]
     assert parts == {"withheld": None, "withheld_from_readers": 2}
+
+
+@pytest.mark.parametrize("sent", [None, 9000])
+async def test_a_share_keeps_the_rows_cap_unless_it_sends_one(
+    world: World, sent: int | None
+) -> None:
+    """A revision by id stores the cap its input sends, none when it sends none: a share,
+    which stores the row as it is, carries the kept row's own."""
+    body = _input()
+    body.char_limit = sent
+    assert await share.planned(body, _row()) is not None
+    assert body.char_limit == (4000 if sent is None else sent)
 
 
 async def test_a_share_whose_readers_cannot_be_counted_answers_withheld(world: World) -> None:

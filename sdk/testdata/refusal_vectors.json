@@ -1194,14 +1194,14 @@
       }
     },
     {
-      "name": "held_apart",
+      "name": "row_key_held",
       "kind": "http",
       "status": 422,
       "body": {
         "detail": {
           "code": "VALIDATION_FAILED",
-          "message": "refused: held_apart",
-          "reason": "held_apart",
+          "message": "refused: row_key_held",
+          "reason": "row_key_held",
           "category": "input",
           "retryable": false,
           "next_step": "Write it under another key or `source_uri`."
@@ -1209,7 +1209,7 @@
       },
       "expect": {
         "class": "",
-        "reason": "held_apart",
+        "reason": "row_key_held",
         "code": "VALIDATION_FAILED",
         "consent_link": "",
         "namespaces": [],

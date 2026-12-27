@@ -887,6 +887,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerIte
     # The user the request named, before a label that names a person filed the row under
     # that person (`labels.file_under_person`).
     _asked_user: str = PrivateAttr(default="")
+    # The person's user whose key's write lock a conditional write or a pin settled kept
+    # over another user's version holds too (`write._kept_beside`); '' for none.
+    _locked_person: str = PrivateAttr(default="")
     # Not on the wire: where the verdict's check leaves the identities and similarities of its
     # nearest candidates, for `older_notes`; None notes nothing.
     _near: list[Any] | None = PrivateAttr(default=None)

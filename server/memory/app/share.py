@@ -135,7 +135,10 @@ async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | 
     refuses (`protection_gate`). The label set the next version of a kept row carries is
     stored here, before the row. A row that carries items and no kept entry is shared
     already: the share replaces what the other name still holds of its key, and writes it
-    again under its own label."""
+    again under its own label. A share stores the row as it is, its cap too: the revision
+    keeps the row's `char_limit` unless the input sends one."""
+    if input.char_limit is None:
+        input.char_limit = existing.char_limit
     revised, item_set = await labels.revised_with_set(input.org, existing)
     if not revised.kept and not revised.items:
         return None

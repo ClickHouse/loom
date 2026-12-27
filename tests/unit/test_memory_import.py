@@ -1620,7 +1620,9 @@ async def test_a_key_is_judged_against_the_version_its_writer_is_served(
         return heads[ns]
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("c",), shadows={"c~derived": (7,)})
+        return label_scope.LabelScope(
+            targets=("c",), shadows={"c~derived": (7,)}, loaded={"c~derived": frozenset({7, 9})}
+        )
 
     monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
     monkeypatch.setattr(label_scope, "scope", scope)

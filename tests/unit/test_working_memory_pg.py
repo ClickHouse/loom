@@ -959,7 +959,7 @@ async def test_a_write_landing_on_another_persons_kept_block_is_refused(
             _input(WorkingMemorySetInput, content="ours"), label=_label("r1#0")
         )
     # y does not read x's kept block: the refusal names nothing of it.
-    assert raised.value.extra == {"reason": "held_apart"}
+    assert raised.value.extra == {"reason": "row_key_held"}
     assert store.rows == before
 
 

@@ -124,12 +124,13 @@ def _env(
     sets: tuple[int, ...] = (R1_SET,),
     fleet_at: int = label_scope.LABELLED_BLOCKS_MIGRATION,
 ) -> None:
-    """The client, a lease that records nothing, a label scope of `c` that admits the
-    shadow's `sets` (`[r1#0]`'s) when `admitted`, and a fleet whose every build runs
-    `fleet_at`."""
+    """The client, a lease that records nothing, a label scope of `c` whose loader read the
+    shadow's `sets` (`[r1#0]`'s) and admits them when `admitted`, and a fleet whose every
+    build runs `fleet_at`."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={SHADOW: sets} if admitted else {})
+        shadows = {SHADOW: sets} if admitted else {}
+        return LabelScope(targets=targets, shadows=shadows, loaded={SHADOW: frozenset(sets)})
 
     @asynccontextmanager
     async def fenced_many(names: list[str], *, ch: Any = None, wait_s: float = 0.0):
@@ -784,14 +785,14 @@ async def test_a_write_over_another_persons_kept_block_under_its_name_is_refused
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A teammate's labelled write would land on x's kept block under the shadow, which the
-    teammate does not read: 422 `held_apart`, naming nothing of it, nothing stored."""
+    teammate does not read: 422 `row_key_held`, naming nothing of it, nothing stored."""
     ch = _CH([_row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)])
     _kept_env(monkeypatch, ch, person="y@example.com")
     with pytest.raises(ValidationError) as raised:
         await wm.handle_working_memory_set(
             WorkingMemorySetInput(**IDENTITY, content="ours"), label=_label(*R1)
         )
-    assert raised.value.extra == {"reason": "held_apart"}
+    assert raised.value.extra == {"reason": "row_key_held"}
     assert "kept" not in str(raised.value)
     assert ch.events == []
 
