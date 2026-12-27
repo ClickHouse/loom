@@ -257,6 +257,10 @@ export interface KnowledgeSourceSync {
   /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
    *  block type. Empty for other kinds; absent from an older server. */
   skipped_blocks?: Record<string, number>;
+  /** A mirrored source's: the embedded parts with their own access, such as a file's
+   *  comments not every reader of the file may read, that the copies the last turn wrote
+   *  left out. Absent from an older server. */
+  parts_left_out?: number;
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;

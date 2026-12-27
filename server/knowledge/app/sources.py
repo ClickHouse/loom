@@ -322,10 +322,15 @@ _PERMISSIONS_UNREAD = (
     "that may share the files, such as Editor, or leave access out"
 )
 # A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
-# item's permission list.
+# item's permission list, and the per-member path of a kind that reads a private
+# container's members.
 _CAPABILITY_MISSING = (
     "access: mirrored needs a kind whose conformance run proves document_permissions, and "
-    "{kind}'s does not; leave access out to add it for every reader of the namespace"
+    "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
+)
+_MEMBERS_INSTEAD = (
+    "set kind_options.{option}.access to members, which keeps each private copy for its "
+    "members, or "
 )
 _CARD_AFTER_ADD = (
     "description, tags, item_descriptions, item_tags and authority are set with "
@@ -3500,7 +3505,11 @@ def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -
     if input.access != domain.MIRRORED_ACCESS:
         return False
     if not domain.mirror_capable(kind):
-        raise BadConfigError(_CAPABILITY_MISSING.format(kind=kind), reason="capability_missing")
+        option = domain.PRIVATE_OPTION.get(kind)
+        instead = _MEMBERS_INSTEAD.format(option=option) if option else ""
+        raise BadConfigError(
+            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
+        )
     if refused := mirror_refusal(
         "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
     ):

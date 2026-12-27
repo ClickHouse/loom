@@ -3889,7 +3889,9 @@ lists, and an account the store refuses it is refused (422 `BAD_CONFIG`,
 
 The choice holds for the source's life: `knowledge.source.update` takes no `access` and
 names one sent in `ignored_args`. To change it, remove the source with its documents and
-add it again. `loom knowledge source add --access mirrored` against a server that ignores
+add it again. A Drive source read per item answers `check`, `rotate`, `update` and
+`sync_now` with 422 `SOURCE_NOT_SERVED`; pause and removal serve it, so a new credential
+or a change of its items takes a removal with its documents and a new add. `loom knowledge source add --access mirrored` against a server that ignores
 the field says the source was not added that way, and prints the command that removes it
 with its documents.
 
@@ -5553,10 +5555,11 @@ Drive shows a file's comments to its commenters and editors, never to a viewer. 
 source added with `access: "mirrored"`, a copy keeps its `# Comments` section only when
 every reader of the file may comment: otherwise the section is replaced by the line
 `[An embedded part with its own access is not shown here.]` and the file counts in
-`sync.parts_left_out`. When a listing finds a reader of a file whose copy keeps its
-comments who may not read them, a viewer added or a commenter made a viewer, the copy is
-read only by its commenters and editors until it is fetched again in the same turn
-([embedded parts](../architecture/document-sources.md#embedded-parts)).
+`sync.parts_left_out`, which the source card's Coverage section shows the namespace's
+administrators. When a listing finds a reader of a file whose copy keeps its comments who
+may not read them, a viewer added or a commenter made a viewer, the copy is read only by
+its commenters and editors until it is fetched again, in the same turn unless the turn's
+pass bound is spent ([embedded parts](../architecture/document-sources.md#embedded-parts)).
 
 #### Rolling Drive sources
 

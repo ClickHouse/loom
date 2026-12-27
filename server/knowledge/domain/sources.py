@@ -1648,14 +1648,14 @@ def recording_mirrored(src: KnowledgeSource) -> bool:
 
 
 # The option that names who reads a kind's private containers' copies.
-_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
 
 
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
     """Who reads the copies of a Slack source's private channels or a tracker source's
     private teams, from its `private_channels` or `private_teams` option (`members` or
     `namespace`); '' for a source that reads none."""
-    key = _PRIVATE_OPTION.get(kind)
+    key = PRIVATE_OPTION.get(kind)
     private = options.get(key) if key else None
     return str(private.get("access") or "") if isinstance(private, Mapping) else ""
 
@@ -2712,6 +2712,7 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "PRIVATE_OPTION",
     "PULLS_STATUSES",
     "READS_AS",
     "READS_AS_MAX_CHARS",

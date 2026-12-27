@@ -254,6 +254,40 @@ describe("Coverage: blocks the last pass left out", () => {
   });
 });
 
+const partsBlock = () =>
+  screen.queryByRole("heading", { name: /^Parts left out, last pass/ })?.closest("section") ?? null;
+
+describe("Coverage: parts the last pass left out", () => {
+  const PER_ITEM: KnowledgeSourceDetail = {
+    ...DETAIL,
+    access: "mirrored",
+    sync: { ...DETAIL.sync, parts_left_out: 3 },
+  };
+
+  // Fails when an administrator cannot read how many embedded parts, such as comments a
+  // viewer may not open, the last pass left out of a per-item source's copies.
+  it("an administrator sees how many parts the last pass left out", async () => {
+    const { container } = show(PER_ITEM, ADMIN);
+    const section = within(partsBlock() as HTMLElement);
+    expect(section.getByRole("heading", { name: /^Parts left out, last pass \(.+\)$/ })).toBeInTheDocument();
+    expect(section.getByText(/^3 parts with their own access/)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader of the place, a withheld source, a pass that left nothing out or an
+  // answer without the count shows the block.
+  it("a reader, a withheld source, a zero count and an older answer show no block", () => {
+    const shown = [
+      show(PER_ITEM, READER),
+      show(PER_ITEM, ADMIN, true),
+      show({ ...PER_ITEM, sync: { ...PER_ITEM.sync, parts_left_out: 0 } }, ADMIN),
+      show(DETAIL, ADMIN),
+    ];
+    expect(partsBlock()).toBeNull();
+    for (const s of shown) s.unmount();
+  });
+});
+
 const boardsBlock = () => screen.queryByRole("heading", { name: /^Boards/ })?.closest("section") ?? null;
 
 describe("Coverage: a github source's boards", () => {

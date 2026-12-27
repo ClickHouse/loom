@@ -100,7 +100,8 @@ def test_a_kind_whose_release_does_not_prove_its_lists_is_refused_per_item(
     fake: _Store, fleet: dict[str, Any], per_item: None
 ) -> None:
     """Fails when a shared tracker source is stored mirrored though no release proves it
-    keeps each issue's permission list, or the refusal waits for a probe."""
+    keeps each issue's permission list, the refusal waits for a probe, or it does not name
+    the option that keeps private teams' copies for their members."""
     sent = _add(
         name="tracker",
         kind="linear",
@@ -112,7 +113,19 @@ def test_a_kind_whose_release_does_not_prove_its_lists_is_refused_per_item(
     refused = _refusal(app.handle_knowledge_source_add(sent))
     assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "capability_missing")
     assert "linear" in refused["message"]
+    assert "kind_options.private_teams.access to members" in refused["message"]
     assert fake.rows == {} and fake.probes == []
+    page_store = _add(
+        name="pages",
+        kind="notion",
+        config=None,
+        items=[{"type": "page", "id": "0123456789abcdef0123456789abcdef"}],
+        credential="ntn_unit-test-key",
+        access="mirrored",
+    )
+    refused = _refusal(app.handle_knowledge_source_add(page_store))
+    assert refused["reason"] == "capability_missing"
+    assert "kind_options" not in refused["message"]
     assert domain.mirror_capable("gdrive")
     for kind in ("linear", "slack", "notion", "recording", "github"):
         assert not domain.mirror_capable(kind), kind

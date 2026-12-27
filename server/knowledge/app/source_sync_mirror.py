@@ -52,7 +52,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain import access_list, kinds
+from server.knowledge.domain import access_list, parts
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
@@ -388,21 +388,18 @@ async def _refresh_lists(
     # Half of what is left of the leg, so the new and changed files still get time.
     now = time.monotonic()
     lists_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
-    takes_comments = kinds.option(src, "include_comments") is True
     for start in range(0, len(copies), REWRITE_BATCH):
         by_uri = {c["source_uri"]: c for c in copies[start : start + REWRITE_BATCH]}
-        held = {uri: c["access_json"] for uri, c in by_uri.items()}
-        held |= await documents.committed_lists(src.org, src.mirror, list(held))
-        # A copy whose newest commit ClickHouse has not published may hold comments its
-        # read does not show yet.
-        unpublished = (
-            await documents.heads_owed_at(src.org, src.mirror, list(held))
-            if takes_comments
-            else set()
-        )
+        # Each copy's list and the parts its text holds, as the commit the refresh rewrites
+        # holds them: one ClickHouse has not published yet included.
+        held = {
+            uri: documents.CommittedList(c["access_json"], c.get("parts_inline", ""))
+            for uri, c in by_uri.items()
+        }
+        held |= await documents.committed_lists_with_parts(src.org, src.mirror, list(held))
         changed: dict[str, access_list.AccessList] = {}
         try:
-            for uri in held:
+            for uri, head in held.items():
                 copy, f = by_uri[uri], listed.get(uri)
                 if f is None and not whole:
                     continue  # an incomplete search may have missed it: it keeps its list
@@ -416,13 +413,13 @@ async def _refresh_lists(
                 read = (
                     access_list.UNREAD if f is None else await _source_access(src, token, f, result)
                 )
-                stored = access_list.from_json(held[uri])
+                stored = access_list.from_json(head.access_json)
                 access = read
                 if f is not None and copy["source_revision"] != str(f.get("modifiedTime") or ""):
                     # The copy is behind the file: its text was shared under the old
                     # list, so only a narrowing reaches it; the content write widens.
                     access = access_list.common(stored, access)
-                if f is not None and (copy.get("parts_inline") or uri in unpublished):
+                if f is not None and head.parts_inline:
                     narrowed = _comment_readers_only(src, f, read, access)
                     if narrowed is not None:
                         # The file is fetched again, whose write places the comments for
@@ -449,11 +446,12 @@ def _comment_readers_only(
     read: access_list.AccessList,
     access: access_list.AccessList,
 ) -> access_list.AccessList | None:
-    """`access` kept to who also reads the file's comments, for a copy that may hold them,
-    placed for the lists it was written with; None while every reader of the file (`read`)
-    reads them, so the copy keeps `access`."""
+    """`access` kept to who also reads the file's comments, for a copy whose text holds
+    them, placed for the lists it was written with; None while a write under the file's
+    list (`read`) would keep them inline (`parts.inline`, the write's own rule), so the
+    copy keeps `access`."""
     comments = drive_access(src, f.get("permissions"), comments=True)
-    if access_list.same_readers(comments, read):
+    if parts.inline(comments, read):
         return None
     return access_list.common(access, comments)
 

@@ -254,6 +254,24 @@ export function BlocksLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
   );
 }
 
+/** The embedded parts a mirrored source's last turn left out of the copies it wrote, each
+ *  standing as a placeholder line in its copy. Nothing when it left none out, or for an
+ *  answer without the count. */
+export function PartsLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
+  const n = detail.sync.parts_left_out ?? 0;
+  if (n <= 0) return null;
+  const when = listTimeTitle(detail.sync.last_synced_at);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label={when ? `Parts left out, last pass (${when})` : "Parts left out, last pass"} level={4} />
+      <p className="text-sm">
+        {fmtInt(n)} {n === 1 ? "part" : "parts"} with their own access, such as comments not every reader of their file
+        may read, shown as a placeholder line.
+      </p>
+    </section>
+  );
+}
+
 /** What the source's last complete full listing did not read, from the inspect answer the
  *  dialog read: counts by reason in words with each id after them, then the keep-out lines
  *  and the sampled items; for a source whose every item is private, below platform admin,
@@ -376,6 +394,7 @@ export function Coverage({
       )}
       {admin && <LinksLastPass detail={detail} />}
       {admin && <BlocksLeftOut detail={detail} />}
+      {admin && <PartsLeftOut detail={detail} />}
       {controls ? (
         <>
           <WaitingChannels

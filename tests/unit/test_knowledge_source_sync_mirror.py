@@ -768,11 +768,14 @@ def test_a_list_is_compared_with_the_one_the_committed_head_holds(
     [uri] = world.docs
     widened = READERS + [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]
 
-    async def _heads(org: str, namespace: str, uris: list[str]) -> dict[str, str]:
+    async def _heads(
+        org: str, namespace: str, uris: list[str]
+    ) -> dict[str, documents.CommittedList]:
         # A widening committed and not yet published: ClickHouse still holds Ann alone.
-        return {uri: access_list.to_json(access_list.from_drive_permissions(widened))}
+        listed = access_list.to_json(access_list.from_drive_permissions(widened))
+        return {uri: documents.CommittedList(listed, "")}
 
-    monkeypatch.setattr(documents, "committed_lists", _heads)
+    monkeypatch.setattr(documents, "committed_lists_with_parts", _heads)
     _turn(world, _mirrored())  # the store names Ann alone again
     [row] = mirror["rewrites"]
     assert access_list.from_json(row["access_json"]).emails == ("ann@example.com",)
@@ -1485,48 +1488,84 @@ def test_a_copy_without_its_comments_takes_a_wider_list_with_no_fetch(
     assert "dee@example.com" in access_list.from_json(row["access_json"]).emails
 
 
-def test_a_copy_whose_commit_is_unpublished_is_read_as_keeping_its_comments(
+def _head_holding(
+    monkeypatch: pytest.MonkeyPatch, uri: str, listed: list[dict[str, Any]], parts_inline: str
+) -> None:
+    """The copy at `uri` as the storage authority holds its newest commit, which ClickHouse
+    has not published: the list `listed` gives, and the parts its text holds."""
+    head = documents.CommittedList(
+        access_list.to_json(access_list.from_drive_permissions(listed)), parts_inline
+    )
+
+    async def _committed(
+        org: str, namespace: str, uris: list[str]
+    ) -> dict[str, documents.CommittedList]:
+        return {uri: head} if uri in uris else {}
+
+    monkeypatch.setattr(documents, "committed_lists_with_parts", _committed)
+
+
+def test_a_copy_whose_newest_commit_holds_comments_is_narrowed_whatever_the_option(
     world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a refresh trusts a read older than the copy's newest commit, which may
-    hold comments the read does not show."""
+    """Fails when a refresh decides from ClickHouse's older row, which holds no comment,
+    or from the source's option, and writes a viewer onto an unpublished commit that keeps
+    the comments."""
     src = _with_comments(world, [*COMMENTERS, VIEWER])
     [uri] = world.docs
-
-    async def _owed(org: str, namespace: str, uris: Any) -> set[str]:
-        return {uri} & set(uris)
-
-    monkeypatch.setattr(documents, "heads_owed_at", _owed)
+    _head_holding(monkeypatch, uri, COMMENTERS, "comments")
+    src = dataclasses.replace(src, kind_options=ATTESTED)  # comments turned off since
     _turn(world, src)
-    [row] = mirror["rewrites"]
-    assert access_list.from_json(row["access_json"]).emails == (
-        "ann@example.com",
-        "bob@example.com",
-    )
-    assert len(world.upserts) == 2
+    # The commit already holds who reads both the file and its comments: no viewer is
+    # written onto it, and the file is fetched again for its new lists.
+    assert mirror["rewrites"] == []
+    first, again = (inp for inp, _ in world.upserts)
+    assert again.source_uri == first.source_uri
+    assert "Ship it" not in again.content and PLACEHOLDER not in again.content
 
 
-def test_a_copy_of_a_source_without_comments_is_never_read_as_holding_them(
+def test_a_copy_whose_newest_commit_holds_no_comment_is_widened_with_no_fetch(
     world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an unpublished copy of a source that takes no comments is kept from a
-    viewer of its file, or fetched again for it, every turn the head stays owed."""
-    src = _mirrored(config={"folder_ids": [FOLDER], "include": ["docs"]})
-    world.files = [_file("doc1", DOCS, REV1, permissions=COMMENTERS)]
-    _turn(world, src)
-    for doc in world.docs.values():
-        doc["revision"] = 4
-    owed: list[Any] = []
-
-    async def _owed(org: str, namespace: str, uris: Any) -> set[str]:
-        owed.append(uris)
-        return set(uris)
-
-    monkeypatch.setattr(documents, "heads_owed_at", _owed)
+    """Fails when a refresh keeps a viewer from a commit that holds no comment because
+    ClickHouse's older row kept them, or fetches the file again for it."""
+    src = _with_comments(world, COMMENTERS)
+    [uri] = world.docs
+    _head_holding(monkeypatch, uri, COMMENTERS, "")
     world.files[0]["permissions"] = [*COMMENTERS, VIEWER]
     _turn(world, src)
-    assert owed == [] and len(world.upserts) == 1
-    assert "vic@example.com" in _stored_list(world).emails
+    [row] = mirror["rewrites"]
+    assert "vic@example.com" in access_list.from_json(row["access_json"]).emails
+    assert len(world.upserts) == 1
+
+
+def test_a_committed_list_reads_the_parts_its_head_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the parts a head holds are not read with its list, or a head whose
+    metadata names none, or is not a JSON object, reads as holding some."""
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    heads = {
+        "a": ("[]", '{"source_parts_inline": "comments"}'),
+        "b": ("[]", "{}"),
+        "c": ("[]", '{"source_parts_inline": ["comments"]}'),
+        "d": ("[]", "not json"),
+    }
+
+    async def _heads(org: str, namespace: str, uris: Any) -> dict[str, tuple[str, str]]:
+        return heads
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "head_lists_with_metadata", _heads)
+    got = asyncio.run(documents.committed_lists_with_parts("acme", "docs", list(heads)))
+    assert got == {
+        "a": documents.CommittedList("[]", "comments"),
+        "b": documents.CommittedList("[]", ""),
+        "c": documents.CommittedList("[]", ""),
+        "d": documents.CommittedList("[]", ""),
+    }
 
 
 def test_comments_a_viewer_may_not_read_are_counted_from_their_first_page(

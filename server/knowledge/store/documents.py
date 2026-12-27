@@ -7,6 +7,7 @@ collapses to the latest version of each doc.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -51,7 +52,7 @@ from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
-from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY
+from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY, PARTS_INLINE_KEY
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
 from server.knowledge.store import document_parses, document_removals
 from server.knowledge.store import legal_holds as holds_store
@@ -1825,6 +1826,44 @@ async def committed_lists(org: str, namespace: str, source_uris: list[str]) -> d
     from server.knowledge.store import pg_documents
 
     return await pg_documents.head_lists(org, namespace, source_uris)
+
+
+class CommittedList(NamedTuple):
+    """A copy's permission list (`access_json`) and the embedded parts its text holds, by
+    the ids its metadata names (`source_fields.PARTS_INLINE_KEY`; '' for none)."""
+
+    access_json: str
+    parts_inline: str
+
+
+async def committed_lists_with_parts(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, CommittedList]:
+    """`committed_lists`, each list with the embedded parts its head's text holds, from
+    the same read: a list refresh decides from the commit it rewrites."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return {}
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.head_lists_with_metadata(org, namespace, source_uris)
+    return {
+        uri: CommittedList(listed, _parts_inline(metadata))
+        for uri, (listed, metadata) in heads.items()
+    }
+
+
+def _parts_inline(metadata: str) -> str:
+    """The parts a copy's `metadata` names as held inline, as ClickHouse's
+    `JSONExtractString` reads them: '' for none, a value that is not a string, or metadata
+    that is not a JSON object."""
+    try:
+        meta = json.loads(metadata or "{}")
+    except (ValueError, RecursionError):
+        return ""
+    parts = meta.get(PARTS_INLINE_KEY) if isinstance(meta, dict) else None
+    return parts if isinstance(parts, str) else ""
 
 
 async def publications_owed(

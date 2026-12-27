@@ -460,6 +460,31 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     return {str(r["source_uri"]): str(pg.restore_text(r["access_json"]) or "") for r in got}
 
 
+async def head_lists_with_metadata(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """`head_lists`, each list with the head's `metadata` (a JSON object as text), from
+    the same read."""
+    uris = [u for u in uris if not pg.unstorable(u)]
+    if not uris or pg.unstorable([org, namespace]):
+        return {}
+    got = await pg.fetch(
+        "SELECT source_uri, row->'access_json' AS access_json, row->'metadata' AS metadata "
+        "FROM loom.knowledge_heads "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) AND NOT deleted",
+        org,
+        namespace,
+        sorted(set(uris)),
+    )
+    return {
+        str(r["source_uri"]): (
+            str(pg.restore_text(r["access_json"]) or ""),
+            str(pg.restore_text(r["metadata"]) or ""),
+        )
+        for r in got
+    }
+
+
 class HeadRevision(NamedTuple):
     """A head's identifiers, and the bytes of its text when it was measured."""
 

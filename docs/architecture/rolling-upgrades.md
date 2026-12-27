@@ -24819,11 +24819,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `source_parts_inline`, which N-1 ignores. A rollback leaves a source added per item
      mirrored on N-1, which runs it as any shared mirrored Drive source: with
      `include_comments` its turns write a file's comments for every reader of the file,
-     a viewer included, and its list refresh widens such a copy. Before rolling back past
-     N, the operator turns `include_comments` off on each source added with
-     `access: mirrored` that takes it, or pauses the source. A copy N-1 wrote carries no
-     mark, so once N runs again its refresh reads it as one without comments until its
-     file changes. `tests/unit/test_access_list.py`,
+     a viewer included, and its list refresh widens a copy that holds them to a viewer
+     added since. Before rolling back past N, the operator pauses each source added with
+     `access: mirrored` that takes comments and keeps it paused while N-1 runs, or
+     removes it with its documents: a paused source runs no turn, and its copies are
+     withheld once its last listing is older than
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Turning `include_comments` off is not
+     enough: a copy keeps the comments it holds until its file is written again, at its
+     next change or its rolling re-derive. A copy N-1 wrote carries no mark, so once N
+     runs again its refresh reads it as one without comments until its file changes.
+     `tests/unit/test_access_list.py`,
      `tests/unit/test_knowledge_source_add_access.py` and
      `tests/unit/test_linear_teams_turn.py` check N's side. The mixed-version gate's
      `list_origin_waits_for_the_fleet` runs its builds with mirrored sources off, so N

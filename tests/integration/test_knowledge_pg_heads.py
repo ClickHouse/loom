@@ -213,6 +213,10 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
     )
     await documents.insert_one(row, admission=admitting(row), over=doc.version)
     assert await pg_documents.head_lists(org, mirror, [uri, "docs/none.md"]) == {uri: listed}
+    # The same list, read with the parts the head's text holds: none for this copy.
+    assert await documents.committed_lists_with_parts(org, mirror, [uri, "docs/none.md"]) == {
+        uri: documents.CommittedList(listed, "")
+    }
     # The rewrite kept the row's chunks: the head serves the chunks it served before.
     head = await _head(pg_conn, org, mirror, uri)
     assert head["revision"] == doc.revision

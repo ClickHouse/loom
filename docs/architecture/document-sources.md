@@ -4157,13 +4157,14 @@ A section that is cut whole is read only to its first comment, which says whethe
 is one to count.
 
 A copy that keeps its comments names them in its metadata (`source_parts_inline`), and
-the list refresh reads that with the copy's revision. When a complete listing finds some
+the list refresh reads that mark with the list of the commit it rewrites: under the
+Postgres authority the copy's newest commit, one ClickHouse has not published yet
+included, whatever the source's `include_comments` is now. When a listing finds some
 reader of such a file who may not read its comments (a person added as a viewer, or a
 commenter made a viewer, which leaves the file's own list as it was), the copy takes only
-the entries both lists hold and is fetched again in the same turn, whose write places the
-comments for the new lists. Under the Postgres authority a copy of a source that takes
-comments whose newest commit ClickHouse has not published yet is treated as one that
-keeps them, since the read that names them may be older than the commit.
+the entries both lists hold and is fetched again, and that write places the comments for
+the new lists. The fetch comes in the same turn unless the turn's pass bound is spent; a
+copy the bound leaves unfetched stays narrowed, and a later turn's refresh marks it again.
 
 ### Org identity evidence
 
