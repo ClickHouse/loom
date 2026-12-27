@@ -1144,7 +1144,8 @@ def _init_lineage_instruments(meter: Any) -> None:
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
-        "stood behind it), restored",
+        "stood behind it), restored, versions (judged version by version after a removal), "
+        "derived_deleted (a row derived from a decision a provider's terms purged)",
         unit="1",
     )
     _decision_lineage = meter.create_counter(
