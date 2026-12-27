@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import get_args, get_type_hints
+from typing import get_args
 
 import httpx
 import pytest
@@ -46,6 +46,7 @@ from server.core.errors import (
     DerivationPendingError,
     DisclosureIncompleteError,
     LoomServerError,
+    OverLimitCause,
     PerItemLabelOverLimitError,
     PreconditionFailedError,
     WrongCellError,
@@ -643,18 +644,21 @@ def _answered(err: LoomServerError) -> LoomError:
     return from_response({"detail": classified(err.to_detail(), err.status_code)}, err.status_code)
 
 
-@pytest.mark.parametrize(
-    "cause", get_args(get_type_hints(PerItemLabelOverLimitError.__init__)["cause"])
-)
-def test_an_over_limit_write_is_label_refused_with_its_cause_and_step(cause: str) -> None:
-    err = _answered(PerItemLabelOverLimitError(cause=cause))
+@pytest.mark.parametrize("cause", get_args(OverLimitCause))
+def test_an_over_limit_refusal_is_label_refused_with_its_cause_and_step(
+    cause: OverLimitCause,
+) -> None:
+    """Fails when a write or a share refused past a per-item bound reaches a client as a
+    plain ValidationError, without the cause and the step its body names."""
+    refused = PerItemLabelOverLimitError(cause=cause)
+    err = _answered(refused)
     assert type(err) is LabelRefused
     assert (err.reason, err.namespaces, err.detail["cause"]) == (
         "per_item_label_over_limit",
         (),
         cause,
     )
-    assert err.detail["next_step"] == PerItemLabelOverLimitError(cause=cause).extra["next_step"]
+    assert err.detail["next_step"] == refused.extra["next_step"]
 
 
 def test_a_person_entry_or_an_incomplete_disclosure_is_label_refused_naming_no_namespace() -> None:

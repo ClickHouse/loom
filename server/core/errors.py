@@ -563,7 +563,9 @@ PER_ITEM_SHARE_TOO_WIDE_NEXT: Final = (
     "Disclose it instead: open the memory in the dashboard and use Publish to the target, "
     "or Request publication if you cannot publish it."
 )
-_OVER_LIMIT: Final = {
+# Which bound a `per_item_label_over_limit` refusal names in `cause`.
+OverLimitCause = Literal["kept_limit", "label_limit", "share_width"]
+_OVER_LIMIT: Final[dict[OverLimitCause, tuple[str, str]]] = {
     "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
     "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
     "share_width": (PER_ITEM_SHARE_TOO_WIDE_TEXT, PER_ITEM_SHARE_TOO_WIDE_NEXT),
@@ -579,7 +581,7 @@ class PerItemLabelOverLimitError(ValidationError):
     takes per-item reads names a key (a memory key, a document's address, a block, a
     question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit", "label_limit", "share_width"]) -> None:
+    def __init__(self, *, cause: OverLimitCause) -> None:
         text, next_step = _OVER_LIMIT[cause]
         super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
 

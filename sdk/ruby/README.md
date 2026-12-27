@@ -370,12 +370,10 @@ raises that class first
   `consent_link` is the page to show the person the call acts for, and only that person.
   The message never holds it, and the client neither asks for a fresh token nor resends
   the call.
-- `Loom::LabelRefused`, a `Loom::ValidationFailed`, for `derivation_required`,
-  `derivation_unknown`, `derived_from_mirror`, `label_too_wide`,
-  `per_item_label_over_limit`, `audience_person_entry` and `disclosure_incomplete`:
-  nothing was stored, and `namespaces` names the namespaces the write read, `[]` for a
-  refusal that names none. A `per_item_label_over_limit` body names its `cause` and that
-  cause's `next_step`.
+- `Loom::LabelRefused`, a `Loom::ValidationFailed`, for each reason the refusal reasons
+  table maps to `LabelRefused`: nothing was stored, and `namespaces` names the namespaces
+  the write read, `[]` for a refusal that names none. A `per_item_label_over_limit` body
+  names its `cause` and that cause's `next_step`.
 
 Match on the class, the `code` or the `reason`, never on the message:
 

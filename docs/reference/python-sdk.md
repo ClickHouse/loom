@@ -1080,12 +1080,11 @@ own ([refusal reasons](./errors.md#refusal-reasons)):
 - `DelegationRequired` (an `AuthInvalid`) for `delegation_required`: `.consent_link` is
   the page to show the person the call acts for, and only that person. The message never
   holds it, and a stored or bot login neither renews its token nor resends the call for it.
-- `LabelRefused` (a `ValidationError`) for `derivation_required`, `derivation_unknown`,
-  `derived_from_mirror`, `label_too_wide`, `per_item_label_over_limit`,
-  `audience_person_entry` and `disclosure_incomplete`: nothing was stored, and
-  `.namespaces` names the namespaces the write read, empty for a refusal that names none.
-  A `per_item_label_over_limit` body names its `cause` and that cause's `next_step` in
-  `.detail`.
+- `LabelRefused` (a `ValidationError`) for each reason the
+  [refusal reasons](./errors.md#refusal-reasons) table maps to `LabelRefused`: nothing was
+  stored, and `.namespaces` names the namespaces the write read, empty for a refusal that
+  names none. A `per_item_label_over_limit` body names its `cause` and that cause's
+  `next_step` in `.detail`.
 
 `.category` (an `ErrorCategory`, one of six names) and `.retryable` read the server's
 `detail` ([the error envelope](./errors.md#the-error-envelope-over-http)). For an error

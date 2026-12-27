@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple, get_args, get_type_hints
+from typing import Any, NamedTuple, get_args
 
 import pytest
 
@@ -20,6 +20,7 @@ from server.core.errors import (
     CLASS_BY_CODE,
     DisclosureIncompleteError,
     LoomServerError,
+    OverLimitCause,
     PerItemLabelOverLimitError,
     ReplyBudgetTooSmallError,
     classified,
@@ -514,10 +515,8 @@ def test_each_derivation_reason_has_its_own_step() -> None:
     assert "declassify" not in steps["derivation_unknown"] + steps["derived_from_mirror"]
 
 
-@pytest.mark.parametrize(
-    "cause", get_args(get_type_hints(PerItemLabelOverLimitError.__init__)["cause"])
-)
-def test_an_over_limit_body_keeps_the_step_of_its_cause(cause: str) -> None:
+@pytest.mark.parametrize("cause", get_args(OverLimitCause))
+def test_an_over_limit_body_keeps_the_step_of_its_cause(cause: OverLimitCause) -> None:
     """The row is keyed by code and reason, never `cause`: the error's own step reaches the
     HTTP body and the MCP text once, and the row's never does."""
     row = REFUSALS_BY_REASON["per_item_label_over_limit"]
@@ -532,7 +531,7 @@ def test_an_over_limit_body_keeps_the_step_of_its_cause(cause: str) -> None:
     assert not re.search(r"\d", step), cause
 
 
-def test_an_over_limit_body_without_a_step_gets_a_writes_and_a_shares() -> None:
+def test_an_over_limit_body_without_a_step_gets_the_rows_step_for_a_write_and_a_share() -> None:
     row = REFUSALS_BY_REASON["per_item_label_over_limit"]
     body = classified(_body(row, cause="kept_limit"), row.status)
     assert body["next_step"] == row.next_step
