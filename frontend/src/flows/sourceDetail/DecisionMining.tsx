@@ -8,6 +8,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import {
   MINING_DISCOVERING,
   miningBudget,
+  miningNoticeWait,
   miningProgress,
   miningQueued,
   miningQuiet,
@@ -84,7 +85,9 @@ type Field = "switch" | "budget" | "budget-reset" | "quiet" | "quiet-reset";
  * selection never changes with the budget. A source that cannot mine shows why and
  * nothing else. A server a release behind that names a field in `ignored_args` stored
  * nothing of it, which is shown as not applied. A switch change that rewrote a chat
- * source's notice shows the notice to post again, with the channels left waiting for it.
+ * source's notice shows the notice to post again, with the channels left waiting for it;
+ * otherwise a chat source's channels waiting for the notice that names mining are counted,
+ * for the place's administrator as a link to the waiting list that confirms them.
  */
 export function DecisionMining({
   org,
@@ -194,6 +197,9 @@ function MiningBlock({
   const on = held ?? view.mine_decisions === true;
   const reason = miningReason(view);
   const progress = held === null ? miningProgress(view) : held ? MINING_DISCOVERING : "";
+  // Counted from the view read after a save: until then the rewritten notice's own link
+  // says how many channels wait.
+  const waiting = held === null && !notice?.waiting ? miningNoticeWait(view) : "";
   const queued = miningQueued(view);
   return (
     <section className="space-y-2" aria-labelledby={`${id}heading`}>
@@ -216,6 +222,17 @@ function MiningBlock({
       )}
       {!!reason && <p className="text-sm">{reason}</p>}
       {!!progress && <p className="text-sm">{progress}</p>}
+      {!!waiting && (
+        <p className="text-sm">
+          {admin && onShowWaiting ? (
+            <Link component="button" type="button" size="sm" onClick={onShowWaiting}>
+              {waiting}
+            </Link>
+          ) : (
+            waiting
+          )}
+        </p>
+      )}
       {notice && (
         <div className="space-y-2">
           {!!notice.hint && (

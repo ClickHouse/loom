@@ -15358,6 +15358,8 @@ export interface KnowledgeSourceMiningView {
   discovering?: boolean;
   quiet_period_s?: number;
   quiet_period_default?: boolean;
+  /** The read channels waiting for a notice that says a language model reads them, none of whose documents is mined until it is confirmed; left out when none waits. */
+  pending_notice?: KnowledgeSourceMiningNotice | null;
   /** Why the source's documents are never mined; left out when they may be. */
   not_mined?: string;
 }
@@ -15375,6 +15377,12 @@ export interface KnowledgeSourceMiningValue {
 export interface KnowledgeSourceMiningExcluded {
   facet: string;
   values: string[];
+}
+
+export interface KnowledgeSourceMiningNotice {
+  count?: number;
+  channels?: string[];
+  notice_sha256?: string;
 }
 
 export interface KnowledgeSourceGroupEvidenceShown {

@@ -3467,6 +3467,9 @@ type KnowledgeSourceMiningExcluded = wire.KnowledgeSourceMiningExcluded
 // KnowledgeSourceMiningExclusion is a model used by Loom operations.
 type KnowledgeSourceMiningExclusion = wire.KnowledgeSourceMiningExclusion
 
+// KnowledgeSourceMiningNotice is a model used by Loom operations.
+type KnowledgeSourceMiningNotice = wire.KnowledgeSourceMiningNotice
+
 // KnowledgeSourceMiningOptions is a model used by Loom operations.
 type KnowledgeSourceMiningOptions = wire.KnowledgeSourceMiningOptions
 

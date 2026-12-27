@@ -18,6 +18,7 @@ import pytest
 from server.core.hashing import sha256_text
 from server.knowledge.app import decision_mining, slack_sources
 from server.knowledge.app import sources as app
+from server.knowledge.domain import mining
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SLACK_MINING_NOTICE_MIGRATION, KnowledgeSource
 from server.memory.app import decision_extract
@@ -93,7 +94,7 @@ def _held(src: KnowledgeSource, docs: list[str]) -> Any:
     """How many of `docs` the decision mining worker holds back, by why, and the ones it
     mines now, from the source's sync state as the worker reads it."""
     notices = asyncio.run(decision_mining._notices(ORG, [decision_mining.Mining(src, 0)]))
-    why = [notices[src.source_id](slack_domain.channel_of(uri)) for uri in docs]
+    why = [mining.notice_hold(src, uri, notices[src.source_id]) for uri in docs]
     mined = [uri for uri, w in zip(docs, why, strict=True) if not w]
     return (why.count("notice"), why.count("no_entry")), mined
 

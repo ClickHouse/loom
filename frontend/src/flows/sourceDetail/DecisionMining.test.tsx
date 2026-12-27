@@ -307,6 +307,38 @@ describe("DecisionMining", () => {
     );
   });
 
+  // Fails when a chat source's channels waiting for the mining notice go uncounted, or a
+  // reader is offered the waiting list only its administrator confirms from.
+  it("counts the channels waiting for the mining notice, a link to them for the administrator", async () => {
+    const pending_notice = { count: 2, channels: ["C024BE91L", "C0B2E7Q1R"], notice_sha256: "0".repeat(64) };
+    const detail = source({ mine_decisions: true, origin: "chat", pending_notice }, { kind: "slack" });
+    const line = "Waiting for the mining notice: 2 channels";
+    const onShowWaiting = vi.fn();
+    await renderAsRoles(
+      () => (
+        <DecisionMining
+          org="dev"
+          namespace={ROLE_NAMESPACE}
+          detail={detail}
+          onChanged={() => {}}
+          onShowWaiting={onShowWaiting}
+        />
+      ),
+      ["viewer", "writer", "admin"],
+      (role, s) => {
+        expect(s.getByText(line)).toBeInTheDocument();
+        expect(!!s.queryByRole("button", { name: line })).toBe(role === "admin");
+      },
+    );
+    shown(detail, onShowWaiting);
+    await userEvent.setup().click(screen.getByRole("button", { name: line }));
+    expect(onShowWaiting).toHaveBeenCalledOnce();
+    cleanup();
+
+    shown(source({ mine_decisions: true, origin: "chat" }, { kind: "slack" }), onShowWaiting);
+    expect(screen.queryByText(/^Waiting for the mining notice/)).toBeNull();
+  });
+
   it("shows why a source that cannot mine is not mined, with no switch or other line", () => {
     shown(
       source(

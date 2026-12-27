@@ -51,6 +51,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
+    "server.knowledge.app.decision_mining": (_NONE, "_notices: a sync state read"),
     "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
     "server.knowledge.app.github_boards": (_UNDER, "source_sync_github's board step: the turn's"),
     "server.knowledge.app.ingest_run": (
@@ -61,6 +62,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
+    "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",
