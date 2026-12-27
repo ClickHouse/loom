@@ -673,15 +673,24 @@ def go_type_uses(pf: ParsedFile, edges: list[Edge]) -> list[Edge]:
     if not candidates:
         return edges
     callers = {edges[i].from_qualified_name for i in candidates}
-    lines = {s.start_line for s in pf.symbols if s.qualified_name in callers}
+    owners = {
+        (s.start_line, s.name)
+        for s in pf.symbols
+        if s.kind == "function" and s.qualified_name in callers
+    }
     names = set(candidates.values())
     sites = set()
-    for decl in pf.tree.root_node.named_children:
-        if (
-            decl.type in ("function_declaration", "method_declaration")
-            and decl.start_point[0] + 1 in lines
-        ):
-            sites.update(_conversions(decl, pf.source, names))
+    for top in pf.tree.root_node.named_children:
+        if top.type not in ("function_declaration", "method_declaration", "var_declaration"):
+            continue
+        # Each package-level function literal binds its own parameters in its var spec.
+        for decl in _specs(top) if top.type == "var_declaration" else [top]:
+            ident = decl.child_by_field_name("name")
+            if (
+                ident is not None
+                and (decl.start_point[0] + 1, node_text(ident, pf.source)) in owners
+            ):
+                sites.update(_conversions(decl, pf.source, names))
     out = edges.copy()
     for i, name in candidates.items():
         edge = edges[i]

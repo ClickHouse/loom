@@ -84,6 +84,9 @@ async def test_named_conversions_keep_the_exact_type_reference(typ: str) -> None
         "func f(a []func(int) int) { for _, Value := range a { _ = Value(1) } }",
         "func f(x any) { switch Value := x.(type) { case func(int) int: _ = Value(1) } }",
         "func f(ch chan func(int) int) { select { case Value := <-ch: _ = Value(1) } }",
+        "var f = func(Value func(int) int) int { return Value(1) }",
+        "var f = func() int { Value := func(i int) int { return i }; return Value(1) }",
+        "var f = func() Value { return Value(1) }; var n = Value(2)",
         "func f(cb func(int) int) { _ = Value(1); if Value := cb; Value != nil { _ = Value(2) } }",
         "func f(x interface{ Value(int) int }) { _ = x.Value(1) }",
         "func f() { _ = (Value)(1) }",
@@ -97,6 +100,25 @@ def test_uncertain_occurrences_keep_the_call_and_its_ranges(declaration: str) ->
     edges, _ = extract_edges_and_misses(pf, name_table(pf))
     assert edges and all(e.site_ranges and e.edge_kind == "calls" for e in edges)
     assert go_type_uses(pf, edges) == edges
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_package_function_literals_have_separate_scopes(grouped: bool) -> None:
+    declarations = b"""convert = func(n int) Size { return Size(n) }
+callback = func(Size func(int) int) int { return Size(1) }
+"""
+    if grouped:
+        declarations = b"var (\n" + declarations + b")\n"
+    else:
+        declarations = b"var " + declarations.replace(b"callback =", b"var callback =")
+    pf = parse_go("size.go", b"package p\ntype Size int\n" + declarations)
+    raw, _ = extract_edges_and_misses(pf, name_table(pf))
+    edges = go_type_uses(pf, raw)
+    assert [(e.from_qualified_name, e.edge_kind) for e in edges] == [
+        ("/.p::convert", "uses_type"),
+        ("/.p::callback", "calls"),
+    ]
+    assert edges[1] == raw[1]
 
 
 def test_the_declared_identity_and_every_byte_range_must_match() -> None:
@@ -127,10 +149,23 @@ def test_another_file_in_the_same_package_is_out_of_scope() -> None:
     assert edges and go_type_uses(pf, edges) == edges
 
 
-def _merged(old: bytes, source: bytes, *, old_parser: bool = False) -> FileMerge:
+def _merged(
+    old: bytes, source: bytes, *, old_parser: bool = False, device: bool = False
+) -> FileMerge:
     path = "size.go"
+    others = []
+    if device:
+        others.append(
+            parse_go(
+                "device.go",
+                b"""package p
+type Device struct{}
+func (Device) Size(n int) int { return n }
+""",
+            )
+        )
     prior = parse_go(path, old)
-    rows, _ = extract_edges_and_misses(prior, name_table(prior))
+    rows, _ = extract_edges_and_misses(prior, name_table(prior, *others))
     if not old_parser:
         rows = go_type_uses(prior, rows)
     index = pr_overlay._IndexRows(
@@ -143,7 +178,7 @@ def _merged(old: bytes, source: bytes, *, old_parser: bool = False) -> FileMerge
     parsed = pr_overlay._parsed_facts(path, source)
     assert parsed is not None
     pf, facts = parsed
-    edges = pr_overlay._file_edges(pf, pr_overlay._Names(name_table(pf)))
+    edges = pr_overlay._file_edges(pf, pr_overlay._Names(name_table(pf, *others)))
     sent = pr_overlay._Sent(source, "", pf, facts, edges)
     ov = pr_overlay.PrOverlay(0, replaced=frozenset({path}))
     return pr_overlay._merged_files(index, {}, {path: sent}, {}, ov)[path]
@@ -205,3 +240,39 @@ func use(n int, d interface{ Size(int) int }) Size {
     merged = _merged(source, source, old_parser=old_parser)
     assert [(e.line, e.to_qualified_name) for e in merged.edges] == [(4, "/.p::Size")]
     assert [(c.change, c.line) for c in merged.changes] == ([("removed", 5)] if old_parser else [])
+
+
+_DEVICE_CALL = b"""package p
+type Size int
+func use(d Device, n int) {
+    _ = d.Size(n)
+}
+"""
+
+
+@pytest.mark.parametrize("both", [False, True])
+@pytest.mark.parametrize("converted", [b"Size(n)", b"Size(n) + Size(n+1)"])
+def test_conversions_cannot_restore_a_removed_method_call(both: bool, converted: bytes) -> None:
+    prior = _DEVICE_CALL
+    if both:
+        prior = prior.replace(b"d.Size(n)", b"d.Size(n)\n    _ = Size(n)")
+    merged = _merged(prior, _DEVICE_CALL.replace(b"d.Size(n)", converted), device=True)
+    assert not merged.edges
+    assert [(c.change, c.callee) for c in merged.changes] == [("removed", "/.p::Device::Size")]
+
+
+@pytest.mark.parametrize("selector", [b"d.Size(n)", b"d.Size", b"d.\n        Size"])
+def test_a_selector_beside_conversions_still_holds_the_indexed_method(selector: bytes) -> None:
+    sent = _DEVICE_CALL.replace(b"d Device", b"d interface{ Size(int) int }")
+    sent = sent.replace(b"d.Size(n)", b"Size(n); _ = Size(n+1); _ = " + selector)
+    merged = _merged(_DEVICE_CALL, sent, device=True)
+    line = 4 + selector.count(b"\n")
+    assert [(e.line, e.to_qualified_name) for e in merged.edges] == [(line, "/.p::Device::Size")]
+    assert [c.change for c in merged.changes] == ([] if line == 4 else ["moved"])
+
+
+@pytest.mark.parametrize("signature", [b"int) Size {", b"int, more ...Size) Size {"])
+def test_a_type_in_the_signature_is_no_evidence_of_the_removed_method(signature: bytes) -> None:
+    sent = _DEVICE_CALL.replace(b"int) {", signature).replace(b"_ = d.Size", b"return Size")
+    merged = _merged(_DEVICE_CALL, sent, device=True)
+    assert not merged.edges

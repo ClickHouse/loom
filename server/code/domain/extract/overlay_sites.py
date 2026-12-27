@@ -179,6 +179,12 @@ def sent_text(pf: ParsedFile) -> SentText:
     parts = bytearray(len(source))
     aliases: dict[str, tuple[str, ...]] = {}
     by_value: dict[int, int] = {}  # node id -> its part, of the imports by an expression
+    go_types = (
+        {s.name for s in pf.symbols if s.kind in ("type", "struct", "interface")}
+        if pf.lang == "go"
+        else set()
+    )
+    selectors: set[tuple[str, int]] = set()
 
     def mark(node: Any, part: int) -> None:
         size = node.end_byte - node.start_byte
@@ -191,6 +197,10 @@ def sent_text(pf: ParsedFile) -> SentText:
         if node.type == "variable_declarator":
             found, renamed = _imported_by_value(node, source)
             by_value.update(found)
+        elif go_types and node.type == "selector_expression":
+            member = node.child_by_field_name("field")
+            if member is not None and (name := node_text(member, source)) in go_types:
+                selectors.add((sys.intern(name), member.start_point[0] + 1))
         part = _IN_IMPORT if _exports_from(node) else _part_of(node.type)
         part = by_value.get(node.id, part)
         if part or in_string:  # what a string interpolates is code
@@ -231,6 +241,7 @@ def sent_text(pf: ParsedFile) -> SentText:
         aliases=aliases,
         defaults=defaults,
         packages=packages,
+        go_selectors=frozenset(selectors),
     )
 
 

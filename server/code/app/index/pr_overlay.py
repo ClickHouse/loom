@@ -968,7 +968,7 @@ class _Facts(NamedTuple):
         """Bytes it holds, near enough for the cache's `maxweight`: a repository chooses the
         size of its files."""
         text = len(self.text.code) + len(self.text.quoted) + len(self.text.imported)
-        rows = len(self.sites or ()) + len(self.registrations or ())
+        rows = len(self.sites or ()) + len(self.registrations or ()) + len(self.text.go_selectors)
         return text + 500 * len(self.symbols) + 100 * rows
 
 
@@ -1250,11 +1250,14 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
         if pf.lang == "go":
             from server.code.domain.extract.lang_go import go_type_uses
 
-            edges = go_type_uses(pf, edges)
+            calls = edges
+            edges = go_type_uses(pf, calls)
+            # The overlay lists every site. One edge can hold several on a line.
             conversions = tuple(
                 (norm(e.from_qualified_name), e.to_qualified_name, e.line)
-                for e in edges
+                for call, e in zip(calls, edges, strict=True)
                 if e.edge_kind == "uses_type"
+                for _ in call.site_ranges
             )
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
