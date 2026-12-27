@@ -8303,9 +8303,10 @@ loom call knowledge.search query="how long are read receipts kept" citation_prio
 ```
 
 **What it counts.** Credits of the hit's document (its namespace and `source_uri`) in the
-caller's org, written within `retention_read_receipts_days`. A citer is the token that
-cited, with its user only where the credential vouches for the user, so one token that
-names many users counts once, and one citer who checks a document many times counts once.
+caller's org, written within `retention_read_receipts_days`. A person's own credential
+counts once, whatever user its rows name; a service account counts once per user its
+credential vouches for, and once for all the users it only named, so one token that names
+many users counts once. One citer who checks a document many times counts once.
 A credit in a namespace the hit is not in, or in another org, moves nothing.
 
 **Only the served hits.** The prior runs after every step that drops a hit (the filters,

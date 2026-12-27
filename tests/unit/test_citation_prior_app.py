@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core import errors
 from server.core.errors import PastTimeUnsupportedError
 from server.knowledge.api.models_anchors import ReplacedByOut
 from server.knowledge.api.models_knowledge import (
@@ -306,10 +307,12 @@ def _stand_ins(monkeypatch: pytest.MonkeyPatch, *, marked: bool) -> list[_Search
     read plan reads mirrored items, as private work."""
     served: list[_SearchHit] = []
 
-    async def resolve(inp: Any) -> knowledge_search.SearchRequest:
+    async def resolve(inp: Any, *, scope: Any = None) -> knowledge_search.SearchRequest:
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    async def prepare(org: str, _ns: Any, *, keeps_stale: bool = False) -> Any:
+    async def prepare(
+        org: str, _ns: Any, *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return source_access.ReadPlan(org, keeps_stale=keeps_stale, marked=marked)
 
     async def knowledge(_request: Any, _plan: Any) -> knowledge_search.CheckedSearch:
@@ -493,3 +496,20 @@ def test_search_query_refuses_the_prior_with_a_time_field(field: str) -> None:
     )
     with pytest.raises(PastTimeUnsupportedError, match="citation_prior"):
         asyncio.run(handler.handle_search(asked))
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        pytest.param({"query": "q", "order": "recent"}, id="order-recent"),
+        pytest.param({"query": "", "uri_prefix": ["docs/"]}, id="a-query-of-no-word"),
+    ],
+)
+def test_search_query_refuses_the_prior_in_date_order(asked: dict[str, Any]) -> None:
+    """Fails when a search.query that lists by date, as sent or for a query of no word,
+    takes a prior that reorders by relevance."""
+    request = SearchInput(
+        org=ORG, namespace=NS, namespace_scope="this", citation_prior=0.5, **asked
+    )
+    with pytest.raises(errors.ValidationError, match="citation_prior"):
+        asyncio.run(handler.handle_search(request))

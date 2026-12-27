@@ -674,6 +674,7 @@ def gate_report(
             args,
             elsewhere_labels(base, asked, k),
             elsewhere_labels(s, asked, k),
+            judge=None,
             clusters=cl,
             seed=args.seed,
             expected=elsewhere,

@@ -22,10 +22,13 @@ NAMES_THE_TABLE = {
     "server/knowledge/store/citation_credits.py",
     "server/knowledge/app/citation_credits.py",
     "server/knowledge/app/citation_prior.py",
-    # the citing calls
+    # the citing calls, and the batch that sends their rows
     "server/knowledge/app/citations.py",
     "server/assistant/app/answer_record.py",
     "server/assistant/app/feedback.py",
+    "server/memory/app/read_batch.py",
+    # the tables that hold no label of their own
+    "server/core/label_scope.py",
     # erasure, its repair and the namespace census
     "server/erasure/store/census.py",
     "server/erasure/store/mutations.py",

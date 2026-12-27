@@ -174,9 +174,12 @@ class ServedOrder(NamedTuple):
 def served_order(input: SearchInput) -> ServedOrder:
     """The order `input` is served in (`search_order.order_for`), a word being any run of
     letters or digits of the query, as a search by date matches it
-    (`search_order.recent_words`)."""
+    (`search_order.recent_words`). An order by date refuses a citation prior, which
+    reorders by relevance."""
     words = recent_words(input.query)
     order, applied = order_for(tokens=words, filters=listing_filters(input), requested=input.order)
+    if input.citation_prior > 0 and order == "recent":
+        raise ValidationError(CITATION_PRIOR_BY_DATE, field="citation_prior")
     return ServedOrder(order, applied, not words)
 
 
@@ -261,8 +264,6 @@ async def build_plan(
         # A page continues its first call's order: the order rule refuses none.
         served = continued_order(input, "recent") if continued else served_order(input)
     order, order_applied, listing = served
-    if input.citation_prior > 0 and order == "recent":
-        raise ValidationError(CITATION_PRIOR_BY_DATE, field="citation_prior")
     instants = instants_asked(input, order)
     sections = set(input.sections or SECTION_NAMES)
     # A live hit is undated and carries no tag: under a window, required or excluded tags
