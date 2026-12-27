@@ -17,6 +17,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.file_scopes import LocalFunction, leading_error
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
@@ -334,6 +335,42 @@ def _document(
     )
 
 
+def _guard_candidates(catalog: FileCatalog) -> dict[str, list[tuple[str, LocalFunction]]]:
+    """Find unique local helpers whose only rival is an interface member."""
+    if not catalog._locals or not catalog._contracts:
+        return {}
+    named: dict[str, list[LocalFunction]] = defaultdict(list)
+    for item in catalog._locals:
+        named[item.qualified.rsplit("::", 1)[-1]].append(item)
+    pending: dict[str, list[tuple[str, LocalFunction]]] = defaultdict(list)
+    for name, group in named.items():
+        ordinary = catalog._owners.get(name, ())
+        if len(group) != 1 or len(ordinary) != 1:
+            continue
+        local, member = group[0], ordinary[0]
+        if (
+            member.kind not in ("method", "function")
+            or member not in catalog._contracts
+            or member.path == local.path
+            or local.qualified.partition("::")[0] != local.path.rsplit(".", 1)[0].replace("/", ".")
+        ):
+            continue
+        pending[local.path].append((name, local))
+    return pending
+
+
+_FAILURE_SITE = re.compile(
+    r"(?:^|[.] +)where +does +(\w+) +"
+    r"(throw|raise|check|enforce|guard)\b([^?]*)\??$",
+    re.I,
+)
+_FAILURE = re.compile(r"\b(?:throws?|thrown|threw|exceptions?|errors?)\b", re.I)
+_REFERENCE = re.compile(
+    r"(?:this|that) (?:check|condition|constraint|restriction|rule|guard|error|exception)\.?", re.I
+)
+_CONTRAST = re.compile(r"\b(?:even +though|though|whereas|but|yet)\b", re.I)
+
+
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
@@ -357,12 +394,18 @@ def source_catalog(
     frequency: Counter[bytes] = Counter()
     # Reuse hashes across files in this checkout. Never retain source words in the catalog.
     memo: dict[str, _Spelling] = {}
+    pending = _guard_candidates(catalog)
+    errors: dict[str, tuple[str, frozenset[bytes]]] = {}
     for module in catalog._modules:
-        doc = _document(
-            module, sources[module.path], names[module.path], _TOTAL_TERMS - total, memo
-        )
+        source = sources[module.path]
+        doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
         if doc is None:
             return None
+        if module.path in pending:
+            lines = source.split("\n")
+            for name, item in pending[module.path]:
+                if text := leading_error(lines, item, name):
+                    errors[name] = (module.path, frozenset(_terms(text)))
         total += doc.length
         frequency.update(doc.positions.keys())
         if len(frequency) > _VOCABULARY:
@@ -374,7 +417,13 @@ def source_catalog(
     unique = frozenset(w for w, n in frequency.items() if n == 1)
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     return SourceCatalog(
-        catalog, tuple(documents), MappingProxyType(weights), unique, max(1, total / count), owners
+        catalog,
+        tuple(documents),
+        MappingProxyType(weights),
+        unique,
+        max(1, total / count),
+        owners,
+        MappingProxyType(errors),
     )
 
 
@@ -562,6 +611,8 @@ class SourceCatalog:
     _average: float = field(repr=False)
     _owners: Mapping[tuple[bytes, ...], frozenset[str]] = field(repr=False)
 
+    _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
+
     def _match(
         self,
         doc: _Document,
@@ -607,8 +658,70 @@ class SourceCatalog:
         support = score(winner)
         return all(support > score(doc) for doc in self._documents if doc is not winner)
 
+    def _error_location(self, request: _SourceQuery, best: _Match, rivals: list[_Match]) -> bool:
+        """Require a specific failure and a decisive passage containing the name."""
+        anchor = request.anchor
+        evidence = self._errors.get(anchor)
+        if not evidence or evidence[0] != best.doc.path or best.lead != _LEAD:
+            return False
+        question = request.prose
+        match = _FAILURE_SITE.search(question)
+        if (
+            not match
+            or match[1] != anchor
+            or _DEFINITION.search(question)
+            or any(best.passage <= _LEAD * other.passage for other in rivals)
+        ):
+            return False
+        # The actor and the fact that an error exists do not identify its cause.
+        context = evidence[1]
+        name = set(_terms(anchor))
+        if not match.start():
+            terms = set(_terms(_FAILURE.sub("", match[3])))
+            return (
+                match[2].lower() in ("throw", "raise")
+                and bool(_FAILURE.search(question))
+                and len(terms - name) >= 2
+                and terms <= context
+            )
+        report = question[: match.start()]
+        if (
+            "." in report
+            or not _REFERENCE.fullmatch(match[3].strip())
+            # “Draining the buffer throws” and “the buffer throws while draining”
+            # have the same terms but can describe different operations.
+            or re.match(r"\w+ing\b", report, re.I)
+        ):
+            return False
+        cause, *contrast = _CONTRAST.split(report)
+        if len(contrast) > 1 or not _FAILURE.search(cause):
+            return False
+        if contrast:
+            # A contrasting success may describe another operation, but the
+            # selected file must also explain the named context of that success.
+            other = set(_terms(contrast[0]))
+            if len(other & best.doc.positions.keys()) < 2 or any(
+                w in self._weights and w not in best.doc.positions for w in other
+            ):
+                return False
+        detail = _FAILURE.sub("", cause).strip()
+        terms = set(_terms(detail))
+        if terms <= context:
+            return len(terms - name) >= 2
+        # Allow a trailing adverb only after three supported terms.
+        if not (adverb := re.search(r"\b[a-z]{3,}ly$", detail, re.I)):
+            return False
+        core = set(_terms(detail[: adverb.start()]))
+        return len(core - name) >= 3 and core <= context
+
     def _supports_names(
-        self, query: str, terms: list[bytes], anchor: str, winner: _Document
+        self,
+        query: str,
+        terms: list[bytes],
+        anchor: str,
+        winner: _Document,
+        *,
+        guarded: bool = False,
     ) -> bool:
         names = set()
         if anchor:
@@ -640,6 +753,8 @@ class SourceCatalog:
                 return False
             names.add(name)
         for name in names:
+            if guarded and name == anchor:
+                continue
             rows = self.catalog._matches(name)
             if (definition and not rows) or any(d.path != winner.path for d in rows):
                 return False
@@ -768,15 +883,18 @@ class SourceCatalog:
             return ()
         if not best.supported or not modifiers.issubset(best.doc.positions):
             return ()
-        # A strong passage cannot explain a term found only in other files.
-        if any(w in self._weights and w not in best.doc.positions for w in terms):
+        guarded = self._error_location(request, best, rivals)
+        # Only direct guard evidence can explain a failure described in other words.
+        if not guarded and any(w in self._weights and w not in best.doc.positions for w in terms):
             return ()
-        if not self._supports_names(prose, terms, anchor, best.doc):
+        if not self._supports_names(prose, terms, anchor, best.doc, guarded=guarded):
             return ()
         if len(parts) > 1 and any(not self._supports_part(part, best.doc) for part in parts):
             return ()
-        if all(
-            best.passage >= r.passage and best.score > best.lead * r.score for r in rivals
-        ) or self._owner(best, rivals, parts, terms):
+        if (
+            guarded
+            or all(best.passage >= r.passage and best.score > best.lead * r.score for r in rivals)
+            or self._owner(best, rivals, parts, terms)
+        ):
             return _locations(query, (best.doc.path,))
         return ()
