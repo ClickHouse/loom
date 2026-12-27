@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -42,8 +43,9 @@ from typing import Any
 import httpx
 import pytest
 
-from server.assistant.domain.feedback import CitedItem, LabelRow, effective_label
+from server.assistant.domain.feedback import CitedItem, LabelRow, answer_digest, effective_label
 from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
+from server.memory.domain.trust import actor_for
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration import _knowledge_reports
@@ -80,6 +82,9 @@ OFFLINE_MODEL = "fake-echo-1"
 TOKEN_TTL_S = 2 * 3600
 # A judge's fingerprint (`server.observability.judge_trust.fingerprint`), '' for none.
 FINGERPRINT = re.compile(r"(?:jf1:[0-9a-f]{32})?")
+# How far this host's clock and the server's may disagree when a stored time is compared
+# with the time a request was sent.
+CLOCK_SKEW_MS = 60_000
 NOTE_SETTING = "answer_feedback_note_chars"
 RETENTION_SETTING = "answer_feedback_retention_days"
 
@@ -490,9 +495,12 @@ async def test_a_namespace_erasure_removes_the_answers_that_read_it(
     assert again.status_code == 404, again.text[:400]
 
 
-async def test_an_answer_the_assistant_finished_takes_its_askers_label(world: World) -> None:
-    """The offline assistant's answer says its run takes a label, and the asker's label is
-    stored."""
+async def test_an_answer_the_assistant_finished_takes_its_askers_label(
+    world: World, ch_client: Any
+) -> None:
+    """The offline assistant's answer says its run takes a label, the record it wrote holds
+    the hash of the text it streamed, the namespaces it read and its asker, and the asker's
+    label is stored."""
     if os.environ.get(OFFLINE_SWITCH) != "1":
         pytest.skip(
             f"asks the assistant a question: set {OFFLINE_SWITCH}=1 for a server whose "
@@ -511,6 +519,7 @@ async def test_an_answer_the_assistant_finished_takes_its_askers_label(world: Wo
     )
     assert granted.status_code == 200, granted.text[:400]
     await acl_change_adopted_async()
+    sent_ms = int(time.time() * 1000)
     asked = await past_rate_limit(
         lambda: w.client.post(
             "/v1/assistant.ask",
@@ -519,11 +528,43 @@ async def test_an_answer_the_assistant_finished_takes_its_askers_label(world: Wo
             timeout=180.0,
         )
     )
+    answered_by_ms = int(time.time() * 1000)
     assert asked.status_code == 200, asked.text[:400]
     answer = asked.json()
     assert answer["model"] == OFFLINE_MODEL, "the server's assistant is not its offline one"
     assert answer["completion"]["feedback_recorded"] is True, answer
     assert answer["completion"]["feedback_note_chars"] > 0, answer
+
+    async def recorded() -> list[dict[str, Any]]:
+        return rows_of(ch_client, w.org, answer["run_id"])
+
+    [stored] = await eventually(recorded, description="the answer's record")
+    # Stored as UTC: a time zone read into it would move it by hours. The margin is the
+    # clock skew between this host and the server's.
+    answered_ms = stored.pop("answered_ms")
+    assert sent_ms - CLOCK_SKEW_MS <= answered_ms <= answered_by_ms + CLOCK_SKEW_MS
+    assert stored == {
+        "kind": "answer",
+        "labeler": "",
+        "labeler_kind": "",
+        "label": "",
+        "criteria": {},
+        "note": "",
+        "answer_sha256": answer_digest(answer["answer"]),
+        "fingerprint": "",
+        "namespaces_read": answer["namespaces_read"],
+        "citations": [],  # the offline route calls no tool, so cites nothing
+        "audience": "",
+        "closed_ms": 0,
+        "agent": "-",
+        "namespace": w.home,
+        "user_id": w.asker,
+        "session_id": "-",
+        "actor": actor_for(w.asker, is_service_account=False),
+        "source_class": "observed",
+        "retention_days": RETENTION_DAYS,
+    }
+    assert answer["namespaces_read"][0] == w.home
     labelled = await submit_label(w.client, viewer, w.org, answer["run_id"], "partly_correct")
     assert labelled.status_code == 200, labelled.text[:400]
 

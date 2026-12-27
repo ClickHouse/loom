@@ -1327,13 +1327,16 @@ def _keep_proven(
     after the answer, in the request's context so their records are the asker's
     (`live_proven.keep`). It is handed the address each live call of `receipts` read rows
     under: if any of them read as one person or for an operation's own audience, none is
-    kept."""
-    if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
-        replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
-        create_deferred_task(
-            live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
-            name="live.proven.keep",
-        )
+    kept. Never raises."""
+    try:
+        if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
+            replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
+            create_deferred_task(
+                live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
+                name="live.proven.keep",
+            )
+    except Exception as e:  # noqa: BLE001 — a proven-query record must not fail the answer
+        log.warning("assistant answer: proven queries not kept: %s", type(e).__name__)
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:

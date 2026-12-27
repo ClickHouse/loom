@@ -1229,6 +1229,10 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
     try:
         table = gated_names(pf, names.table, names.lost, names.added)
         edges, misses = extract_edges_and_misses(with_import_paths(pf, table), table, None)
+        if pf.lang in {"typescript", "javascript"}:
+            from server.code.domain.extract.ts_call_sites import script_calls
+
+            edges, misses = script_calls(pf, edges, misses)
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
