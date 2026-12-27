@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.extract.treesitter import ParsedFile, node_text
+from server.code.domain.extract.ts_call_sites import ScriptCalls
 
 _FUNCTION_NODES: frozenset[str] = frozenset({
     "function_declaration", "function_expression", "function", "arrow_function",
@@ -75,8 +76,8 @@ def _doc_above(node: Any, source: bytes) -> str:
     return ""
 
 
-def _called(value: Any, source: bytes) -> str:
-    """`f(…)` / `await f(…)` / `ns.f(…)` → the callee as written, '' else."""
+def _called(value: Any, source: bytes, calls: ScriptCalls) -> str | None:
+    """The callee key, None for a locally bound call, or an empty string for other values."""
     node = value
     while node is not None and node.type in {"await_expression", "parenthesized_expression"}:
         inner = node.named_children
@@ -86,6 +87,8 @@ def _called(value: Any, source: bytes) -> str:
     fn = node.child_by_field_name("function")
     if fn is None or fn.type not in {"identifier", "member_expression"}:
         return ""
+    if calls.local_or_builtin(node):
+        return None  # a namesake's return type would misdirect the next call
     text = node_text(fn, source)
     return text if all(p.isidentifier() for p in text.split(".")) else ""
 
@@ -185,36 +188,34 @@ def _param_bindings(params: Any, source: bytes, into: dict[str, str], doc: str =
             into[pname] = name
 
 
-def _declarator_bindings(node: Any, source: bytes, into: dict[str, str]) -> None:
-    """`const x: T = …` / `const x = new T()` / `let x = y as T` inside a
-    function body — walked without entering nested functions (their scopes
-    are their own)."""
-    for child in node.named_children:
-        if child.type in _FUNCTION_NODES or child.type == "class_declaration":
-            continue
-        if child.type == "variable_declarator":
-            name = child.child_by_field_name("name")
-            if name is not None and name.type == "identifier":
-                ann = child.child_by_field_name("type")
-                tname = type_name_of(ann, source) if ann is not None else ""
-                value = child.child_by_field_name("value")
-                if not tname and value is not None:
-                    tname = _constructed(value, source)
-                if not tname and child.parent is not None:
-                    # `/** @type {Reply} */ const r = …`
-                    m = _JSDOC_TYPE_RE.search(_doc_above(child.parent, source))
-                    tname = _jsdoc_name(m.group(1)) if m else ""
-                if not tname and value is not None:
-                    callee = _called(value, source)
-                    if callee:
-                        prefix = _AWAIT_PREFIX if _is_awaited(value) else _CALL_PREFIX
-                        tname = prefix + callee  # typed once the callee's return is known
-                if tname:
-                    into[node_text(name, source)] = tname
-        _declarator_bindings(child, source, into)
+def _bind_declarator(
+    child: Any, source: bytes, into: dict[str, str], calls: ScriptCalls,
+) -> None:
+    """Bind one variable in the scope discovered by the receiver walk."""
+    name = child.child_by_field_name("name")
+    if name is not None and name.type == "identifier":
+        ann = child.child_by_field_name("type")
+        tname = type_name_of(ann, source) if ann is not None else ""
+        value = child.child_by_field_name("value")
+        if not tname and value is not None:
+            tname = _constructed(value, source)
+        if not tname and child.parent is not None:
+            # `/** @type {Reply} */ const r = …`
+            m = _JSDOC_TYPE_RE.search(_doc_above(child.parent, source))
+            tname = _jsdoc_name(m.group(1)) if m else ""
+        if not tname and value is not None:
+            callee = _called(value, source, calls)
+            if callee is None:
+                into[node_text(name, source)] = ""  # hide the enclosing binding, too
+                return
+            if callee:
+                prefix = _AWAIT_PREFIX if _is_awaited(value) else _CALL_PREFIX
+                tname = prefix + callee  # typed once the callee's return is known
+        if tname:
+            into[node_text(name, source)] = tname
 
 
-def _class_bindings(class_node: Any, source: bytes) -> dict[str, str]:
+def _class_bindings(class_node: Any, source: bytes, calls: ScriptCalls) -> dict[str, str]:
     """`this.<field>` → type, from field declarations and constructor
     parameter properties; `this` → the class's own name."""
     out: dict[str, str] = {}
@@ -259,11 +260,13 @@ def _class_bindings(class_node: Any, source: bytes) -> dict[str, str]:
                 # `this.x = new T()` in the constructor body
                 cbody = member.child_by_field_name("body")
                 if cbody is not None:
-                    _this_assignments(cbody, source, out)
+                    _this_assignments(cbody, source, out, calls)
     return out
 
 
-def _this_assignments(node: Any, source: bytes, into: dict[str, str]) -> None:
+def _this_assignments(
+    node: Any, source: bytes, into: dict[str, str], calls: ScriptCalls,
+) -> None:
     for child in node.named_children:
         if child.type in _FUNCTION_NODES:
             continue
@@ -275,36 +278,45 @@ def _this_assignments(node: Any, source: bytes, into: dict[str, str]) -> None:
                 if text.startswith("this.") and text.count(".") == 1:
                     tname = _constructed(right, source)
                     if not tname:
-                        callee = _called(right, source)
+                        callee = _called(right, source, calls)
+                        if callee is None:
+                            into.setdefault(text, "")
                         tname = (
                             (_AWAIT_PREFIX if _is_awaited(right) else _CALL_PREFIX) + callee
                             if callee else ""
                         )
                     if tname:
                         into.setdefault(text, tname)
-        _this_assignments(child, source, into)
+        _this_assignments(child, source, into, calls)
 
 
 class ReceiverTyper:
     """Answers `type_of(line, receiver)` for one parsed file."""
 
     def __init__(self, pf: ParsedFile, callee_returns: dict[str, str] | None = None) -> None:
+        self._calls = ScriptCalls(pf)
         self._scopes: list[_Scope] = []
         self._module = _Scope(1, 1 << 30)
         # callee as written -> the type it returns
         self._returns: dict[str, str] = dict(callee_returns or {})
         if pf.tree is not None:
-            self._collect(pf.tree.root_node, pf.source, class_bindings=None)
-            _declarator_bindings(pf.tree.root_node, pf.source, self._module.bindings)
+            self._collect(pf.tree.root_node, pf.source, None, self._module.bindings)
         # innermost first: sort by span length ascending
         self._scopes.sort(key=lambda s: s.end - s.start)
 
-    def _collect(self, node: Any, source: bytes, class_bindings: dict[str, str] | None) -> None:
+    def _collect(
+        self, node: Any, source: bytes, class_bindings: dict[str, str] | None,
+        bindings: dict[str, str] | None,
+    ) -> None:
         for child in node.named_children:
-            if child.type in {"class_declaration", "class", "abstract_class_declaration"}:
-                self._collect(child, source, _class_bindings(child, source))
+            if not child.named_child_count:
                 continue
-            if child.type in _FUNCTION_NODES:
+            kind = child.type
+            if kind in {"class_declaration", "class", "abstract_class_declaration"}:
+                self._collect(child, source, _class_bindings(child, source, self._calls), None)
+                continue
+            nested = bindings
+            if kind in _FUNCTION_NODES:
                 scope = _Scope(child.start_point[0] + 1, child.end_point[0] + 1)
                 if class_bindings:
                     scope.bindings.update(class_bindings)
@@ -313,11 +325,11 @@ class ReceiverTyper:
                 )
                 params = child.child_by_field_name("parameters")
                 _param_bindings(params, source, scope.bindings, doc)
-                body = child.child_by_field_name("body")
-                if body is not None:
-                    _declarator_bindings(body, source, scope.bindings)
                 self._scopes.append(scope)
-            self._collect(child, source, class_bindings)
+                nested = scope.bindings
+            elif kind == "variable_declarator" and bindings is not None:
+                _bind_declarator(child, source, bindings, self._calls)
+            self._collect(child, source, class_bindings, nested)
 
     def type_of(self, line: int, receiver: str) -> str:
         """The named type of `receiver` (`client`, `this.client`, `this`) as

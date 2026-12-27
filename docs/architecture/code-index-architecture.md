@@ -665,6 +665,19 @@ declaration list, whether or not the enclosing module exports it.
 In the absence of a body, the parser retains the declarations. Repeated signatures
 in a declaration file and separate bindings in a script keep distinct symbol ids.
 
+For TypeScript and JavaScript, ingest and the pull request overlay check
+repository-wide guesses and unresolved calls against the syntax at each call
+site. A callback parameter, a nested function or a known built-in method
+can rule out a name match. An import, an alias or a shadowed global can
+leave the target uncertain. The check preserves stronger edges and keeps
+a mixed group of unresolved calls together for a fresh parse. A local
+callback cannot supply a receiver type from a namesake in another file.
+
+The script call check belongs to the edge stage. A change to it also
+refreshes chunks and guards. With recorded language stamps, that work
+covers the TypeScript family, including JavaScript. A namespace without
+language stamps can require a wider pass.
+
 For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
 owner's source at the indexed commit. A public static method with one matching fixed
 argument count gets 0.9 and the matching overload's symbol id. The check requires an
