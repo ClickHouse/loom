@@ -16,8 +16,8 @@ call unlisted operations by name through `loom_op`.
    the affected component and version, evidence references, completed checks,
    and what the next engineer must verify. Label open hypotheses separately.
    Store the full report as a document.
-2. Give the next engineer viewer access to that namespace. For the reading session
-   use one plain MCP entry at [`/mcp?toolset=recall`](../reference/mcp.md#the-recall-toolset).
+2. Use a viewer token scoped to the team namespace for the reading session.
+   Give the reader one plain MCP entry at [`/mcp?toolset=recall`](../reference/mcp.md#the-recall-toolset).
    Verify that `tools/list` returns just `loom_memory_get` and `loom_search`.
    A separate plugin entry or startup hook can still add its own context.
 3. For the same case, call `loom_memory_get` once with the key and namespace.
@@ -30,7 +30,10 @@ call unlisted operations by name through `loom_op`.
    `loom_search` on a connection whose default namespace holds the team's
    findings. Use a component tag shared across incidents. An exact case tag
    would exclude other tickets.
-5. Compare the finding with current evidence. Reuse a completed check only if
+5. Reuse only team findings. With access to personal notes a reader can get
+   a private note when the team key is absent. Exclude `private: true` results
+   and keep `memory.private_results` from a search out of the handoff.
+6. Compare the finding with current evidence. Reuse a completed check only if
    its scope, inputs and evidence still match. Always verify mutable state and
    required runbook checks. On a miss, conflict or stale finding, follow the
    normal investigation.
@@ -41,9 +44,9 @@ and the latest allocation error before investigating network latency.”
 
 If the host already knows the case key, it can call `loom_memory_get` with the
 reader's permissions before starting the agent. Include a short, clearly marked
-lead only on a hit. Keep the original prompt on a miss and record errors
-separately. This saves a model turn when the agent would otherwise call the
-tool first. Count the host's lookup time in the investigation.
+lead only on a matching team hit. Keep the original prompt on a miss or private
+result and record errors separately. This saves a model turn when the agent
+would otherwise call the tool first. Count the host's lookup time in the investigation.
 
 When evaluating a handoff, score applicable findings, misleading leads and
 misses separately. Compare repeated checks, model requests, elapsed time and
