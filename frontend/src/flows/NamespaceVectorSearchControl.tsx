@@ -6,6 +6,8 @@ import {
   vectorSearchStatus,
   type VectorClassStatus,
   type VectorDryRun,
+  type VectorFallbackCost,
+  type VectorGraphFallback,
   type VectorScopeStatus,
   type VectorSearchMethod,
   type VectorSearchSetAnswer,
@@ -36,6 +38,17 @@ const METHOD_TEXT: Record<VectorSearchMethod, string> = {
   codes_first: "Scans compressed codes of every vector, then ranks the best candidates at full precision.",
   hnsw: "Takes candidates from a graph index loaded in ClickHouse memory and ranks them at full precision. Searches with a filter keep scanning.",
   ivf: "Reads the clusters nearest the query from a compressed copy and ranks the candidates at full precision.",
+};
+// What a graph namespace reads while its graph cannot serve, and the names the choice, the
+// cost line and the command line give each.
+const FALLBACKS = ["copy", "exact"] as const;
+export const FALLBACK_LABEL: Record<VectorGraphFallback, string> = {
+  copy: "Coded copy",
+  exact: "Exact scan",
+};
+const FALLBACK_TEXT: Record<VectorGraphFallback, string> = {
+  copy: "Reads the compressed copy, through its nearest clusters once they are checked.",
+  exact: "Compares your query with every vector at full precision.",
 };
 // A scope's phase as the command line prints it.
 const PHASE_TEXT: Record<string, string> = {
@@ -224,9 +237,29 @@ function CopyLine({ docs }: { docs: VectorClassStatus }) {
   );
 }
 
-/** What a change would cost, one figure a line, as the command line prints it, then each
- *  warning with the setting that bounds it. */
-export function dryRunLines(dry: VectorDryRun): string[] {
+const _smallFigure = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3, useGrouping: false });
+/** A cost figure as the command line prints it: a whole number with separators from 1,000
+ *  up, else three significant digits, never in exponent form. The branch is taken on the
+ *  rounded figure, so 999.6 prints as 1,000. */
+export const figure = (n: number) => (Number(n.toPrecision(3)) >= 1000 ? fmtInt(n) : _smallFigure.format(n));
+
+/** What the searches a graph cannot serve cost through `fallback`, as the command line
+ *  prints it, or with no `cost`, the searches of the last day not read, that it could not
+ *  be read. */
+export function fallbackCostLine(fallback: VectorGraphFallback, cost: VectorFallbackCost | null): string {
+  const head = `When the graph cannot serve, the ${FALLBACK_LABEL[fallback].toLowerCase()}:`;
+  if (!cost) return `${head} its cost could not be read.`;
+  return (
+    `${head} ${percent(cost.share)} of ${figure(cost.searches_per_second)} searches a second, ` +
+    `${figure(cost.cpu_seconds_per_search)} CPU seconds each, ` +
+    `${figure(cost.cpu_seconds_per_second)} CPU seconds a second (${cost.source}).`
+  );
+}
+
+/** What a change would cost, one figure a line, as the command line prints it, the
+ *  `fallback` the change names among them, then each warning with the setting that bounds
+ *  it. */
+export function dryRunLines(dry: VectorDryRun, fallback: VectorGraphFallback | null = null): string[] {
   const lines: string[] = [];
   if (dry.parts) {
     lines.push(
@@ -252,6 +285,7 @@ export function dryRunLines(dry: VectorDryRun): string[] {
     lines.push(`Deployment share of loaded memory: ${percent(dry.deployment_share)}`);
   }
   if (typeof dry.clusters === "number") lines.push(`Clusters: ${fmtInt(dry.clusters)}`);
+  if (fallback) lines.push(fallbackCostLine(fallback, dry.fallback_cost ?? null));
   for (const w of dry.warnings) lines.push(`Warning: ${w.text}${w.setting ? ` (${w.setting})` : ""}`);
   return lines;
 }
@@ -290,16 +324,22 @@ function ClassDefaults({ status }: { status: VectorSearchStatus }) {
  *  not serve the operation, "failed" when it gave no answer. */
 type Read = VectorSearchStatus | "absent" | "failed" | null;
 
-/** The dry run on screen: the method it weighed and the server's answer. */
-type Dry = { method: VectorSearchMethod; answer: VectorSearchSetAnswer };
+/** The dry run on screen: the method or the fallback it weighed and the server's answer. */
+type Dry = {
+  method: VectorSearchMethod | null;
+  fallback: VectorGraphFallback | null;
+  answer: VectorSearchSetAnswer;
+};
 
 /** A namespace's document vector search method, in the settings dialog: the method of the
- *  whole namespace's documents, its state (with its clusters, for a scope read through
- *  them, and one line a ClickHouse replica of a graph searches can read), the coded
- *  copy's progress and each class's default. A pick sends a dry run and shows what the
- *  change would cost; only Confirm sends the change, and Cancel sends nothing. A
- *  namespace with no documents, a server that does not serve the operations and a caller
- *  who may not read the status show `empty`. */
+ *  whole namespace's documents, what it reads while its graph cannot serve (offered once
+ *  the method is the graph index, the one it applies to), its state (with its clusters,
+ *  for a scope read through them, and one line a ClickHouse replica of a graph searches
+ *  can read), the coded copy's progress and each class's default. A pick of either sends
+ *  a dry run and shows what the change would cost, the fallback's share of the searches
+ *  and CPU among it; only Confirm sends the change, which names the one picked alone, and
+ *  Cancel sends nothing. A namespace with no documents, a server that does not serve the
+ *  operations and a caller who may not read the status show `empty`. */
 export function NamespaceVectorSearchControl({
   org,
   namespace,
@@ -319,6 +359,7 @@ export function NamespaceVectorSearchControl({
   const calls = useRef(0);
   const reasonId = useId();
   const tradeId = useId();
+  const fallbackId = useId();
 
   useAbortableEffect(
     (signal, live) => {
@@ -371,13 +412,14 @@ export function NamespaceVectorSearchControl({
       .map((m) => `${METHOD_LABEL[m]}: ${refused[m]}`)
       .join(" ");
 
-  /** Weigh `method`: a dry run, whose answer stays on screen until Confirm or Cancel. */
-  const weigh = async (method: VectorSearchMethod) => {
+  /** Weigh `method` or `fallback`: a dry run, whose answer stays on screen until Confirm
+   *  or Cancel. */
+  const weigh = async (method: VectorSearchMethod | null, fallback: VectorGraphFallback | null = null) => {
     const call = ++calls.current;
     setBusy(true);
     try {
-      const answer = await vectorSearchSet({ org, namespace }, method, { dryRun: true });
-      if (call === calls.current) setDry({ method, answer });
+      const answer = await vectorSearchSet({ org, namespace }, method, { dryRun: true, fallback });
+      if (call === calls.current) setDry({ method, fallback, answer });
     } catch (e) {
       toastError("The change could not be weighed", e);
     } finally {
@@ -386,14 +428,15 @@ export function NamespaceVectorSearchControl({
   };
 
   /** Send the change the dry run weighed; the answer is the status after it. */
-  const apply = async (method: VectorSearchMethod) => {
+  const apply = async ({ method, fallback }: Dry) => {
     const call = ++calls.current;
     setBusy(true);
     try {
-      const after = await vectorSearchSet({ org, namespace }, method);
+      const after = await vectorSearchSet({ org, namespace }, method, { fallback });
       if (call === calls.current) setRead(after);
       setDry(null);
-      toast(after.changed ? "Vector search method set" : "Nothing changed", "ok");
+      const what = method === null ? "Fallback set" : "Vector search method set";
+      toast(after.changed ? what : "Nothing changed", "ok");
     } catch (e) {
       toastError("The vector search method was not set", e);
     } finally {
@@ -439,6 +482,32 @@ export function NamespaceVectorSearchControl({
           </p>
         ))}
       </div>
+      {/* The fallback answers while a graph cannot serve, so only a namespace set to the
+          graph index reads it; an older server answers no fallback, and takes none. */}
+      {scope.fallback && scope.configured === "hnsw" && (
+        <>
+          <Select
+            label="When the graph cannot serve"
+            value={dry?.fallback ?? scope.fallback}
+            disabled={!canSet || busy}
+            triggerProps={{ "aria-describedby": fallbackId }}
+            onSelect={(v) => {
+              const next = oneOf(FALLBACKS, v);
+              if (!next) return;
+              if (next === scope.fallback) setDry(null);
+              else void weigh(null, next);
+            }}
+            options={FALLBACKS.map((f) => ({ value: f, label: FALLBACK_LABEL[f] }))}
+          />
+          <div id={fallbackId} className="space-y-1 text-xs leading-relaxed text-text-muted">
+            {FALLBACKS.map((f) => (
+              <p key={f} className="m-0">
+                <span className="font-medium text-text">{FALLBACK_LABEL[f]}</span>. {FALLBACK_TEXT[f]}
+              </p>
+            ))}
+          </div>
+        </>
+      )}
       {/* In the page from the start, so a screen reader announces each change of state. */}
       <p role="status" className="m-0 text-sm">
         {stateText(scope)}
@@ -460,11 +529,17 @@ export function NamespaceVectorSearchControl({
       {canSet && dry && (
         <div className="space-y-1 rounded border border-border p-2" data-testid="vector-search-dry-run">
           <p className="m-0 text-sm">
-            Dry run: nothing changed. {METHOD_LABEL[dry.method]} for the whole namespace would take:
+            {dry.method === null
+              ? `Dry run: nothing changed. When the graph cannot serve, the whole namespace would read the ${FALLBACK_LABEL[dry.fallback ?? "copy"].toLowerCase()}:`
+              : `Dry run: nothing changed. ${METHOD_LABEL[dry.method]} for the whole namespace would take:`}
           </p>
           {dry.answer.dry_run && (
             <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
-              {dryRunLines(dry.answer.dry_run).map((line) => (
+              {/* A change of the fallback alone builds nothing: its cost line alone. */}
+              {(dry.method === null && dry.fallback
+                ? [fallbackCostLine(dry.fallback, dry.answer.dry_run.fallback_cost ?? null)]
+                : dryRunLines(dry.answer.dry_run, dry.fallback)
+              ).map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
@@ -478,7 +553,7 @@ export function NamespaceVectorSearchControl({
             <Button
               type="primary"
               htmlType="button"
-              onClick={() => void apply(dry.method)}
+              onClick={() => void apply(dry)}
               disabled={busy || ignored.length > 0}
             >
               Confirm

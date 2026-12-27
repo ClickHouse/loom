@@ -115,6 +115,7 @@ from bench.agent_loop import (
 )
 from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
+from server.core.hashing import sha256_text
 from server.core.llm_provider import provider_for_model
 from server.core.naming import DECLARED_ID
 from server.identity.api.models import NamespaceListAccessibleOutput
@@ -266,8 +267,9 @@ class SecondFamily(_Strict):
 
 class VerifierSpec(_Strict):
     """The judge's configuration, which a run's plan names. Every field but `reach` (where
-    it reads), `prompts_dir` (whose files count by their bytes) and the second family's
-    two declared families (which only the preflight reads) is a fingerprint input."""
+    it reads), `prompts_dir` (whose files count by the texts a run reads) and the second
+    family's two declared families (which only the preflight reads) is a fingerprint
+    input."""
 
     extract_model: str = Field(min_length=1, max_length=128)
     verifier_model: str = Field(min_length=1, max_length=128)  # served by the bench tool loop
@@ -342,15 +344,16 @@ def load_spec(path: Path) -> VerifierSpec:
 
 def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, Scoring]:
     """The judge's configuration, and the scoring file it read once. The configuration
-    holds its models in tier order; the prompt files' bytes; the rubric's bytes; the
-    budgets and the decisions per tier; the scoring file's bytes and the values read from
-    it, with the defaults it leaves out, its risk level and thresholds among them; the
-    reply schemas; the three tools' digest; the grounding checker's identity; and the code,
-    constants and fixed budgets its bench/judge_configs.py entry names, from building the
-    prompts and sending the requests to reading the replies and running the cascade."""
+    holds its models in tier order; the prompt files' and the rubric's texts as a run
+    reads them (`_prompt_files`); the budgets and the decisions per tier; the scoring
+    file's bytes and the values read from it, with the defaults it leaves out, its risk
+    level and thresholds among them; the reply schemas; the three tools' digest; the
+    grounding checker's identity; and the code, constants and fixed budgets its
+    bench/judge_configs.py entry names, from building the prompts and sending the requests
+    to reading the replies and running the cascade."""
     raw = scoring_path.read_bytes()
     scoring = Scoring.model_validate_json(raw)
-    prompts = ROOT / spec.prompts_dir
+    digests = {name: sha256_text(text) for name, text in _prompt_files(spec).items()}
     code = config_from(SPEC_JUDGES[JUDGE])
     budgets = {
         **spec.budgets.model_dump(),
@@ -361,10 +364,8 @@ def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, S
     second = (spec.second_family.model,) if spec.second_family else ()
     config = JudgeConfig(
         models=(spec.extract_model, spec.verifier_model, *second),
-        prompt_sha256=text_digest(
-            *(file_digest(prompts / name) for name in PROMPT_FILES), code.prompt_sha256
-        ),
-        rubric_sha256=file_digest(prompts / RUBRIC_FILE),
+        prompt_sha256=text_digest(*(digests[name] for name in PROMPT_FILES), code.prompt_sha256),
+        rubric_sha256=digests[RUBRIC_FILE],
         budgets=tuple(sorted(budgets.items())),
         scoring_sha256=text_digest(
             hashlib.sha256(raw).hexdigest(),
@@ -999,10 +1000,9 @@ class Prompts:
 
 
 def _prompt_files(spec: VerifierSpec) -> dict[str, str]:
-    """Each prompt file and the rubric under the spec's prompts directory, by name.
-    `judge_config` hashes these files by name and bytes, which covers the list without it
-    being one of the constants the judge's entry names; `load_prompts`, whose code the
-    entry names, reads the files only through this helper."""
+    """Each prompt file and the rubric under the spec's prompts directory, by name: the
+    texts `load_prompts` renders and `judge_config` hashes, so the fingerprint covers what
+    a run reads, the list of files included."""
     d = ROOT / spec.prompts_dir
     return {name: (d / name).read_text(encoding="utf-8") for name in (*PROMPT_FILES, RUBRIC_FILE)}
 
