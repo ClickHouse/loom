@@ -78,6 +78,7 @@ def _catalog(caller=_CALLER, helper=_HELPER, *, linked=True):
         "The archive fails when we send a bad manifest to Archive::AddBundle.",
         "When a corrupt manifest is sent to AddBundle, the archive goes into an error state.",
         "An empty manifest supplied to AddBundle puts the archive in a failure state.",
+        "Sending a malformed manifest to Archive.AddBundle leaves my archive in a failed state.",
     ],
 )
 def test_recipient_and_receiver_are_checked_in_either_clause_order(report):
@@ -130,6 +131,8 @@ def test_a_named_subject_can_supply_the_only_anchor():
         "Locate the helper that propagates the decoding error. Show where AddBundle hands off manifest validation.",
         "Where's manifest validation handed off by AddBundle? What function returns the decoding error?",
         "Could you find where AddBundle hands off manifest validation? Please identify the function returning a decoding error.",
+        "Show us where AddBundle delegates manifest validation. Which helper returns the decoding error?",
+        "Which function propagates the error when decoding fails? Where is manifest validation handed off by AddBundle?",
     ],
 )
 def test_each_request_names_one_side_of_the_same_call(question):
@@ -142,6 +145,46 @@ def test_each_request_names_one_side_of_the_same_call(question):
     ):
         assert local and local.shortlist(query, expected_commit=_SHA) == tuple(sources)
         assert not local.shortlist(query.replace("decod", "encod"), expected_commit=_SHA)
+
+
+_DELIVERY = (
+    "Passing a corrupt manifest to AddBundle puts my archive in an error state. "
+    "Show me where import hands off the validation of the manifest and which helper "
+    "returns the error when decoding fails."
+)
+
+
+@pytest.mark.parametrize(("sink", "accepted"), [("a.err", True), ("other.err", False)])
+def test_the_failed_operation_must_supply_the_reported_receivers_error(sink, accepted):
+    catalog, sources = _catalog(_CALLER.replace("a.err", sink))
+    assert catalog.source_paths_for(_DELIVERY, expected_commit=_SHA) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local
+        expected = tuple(sources) if accepted else ()
+        assert local.shortlist(_DELIVERY, expected_commit=_SHA) == expected
+        for word in ("encoding", "validation"):
+            assert not local.shortlist(_DELIVERY.replace("decoding", word), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("to AddBundle", "from AddBundle"),
+        ("my archive", "my queue"),
+        ("corrupt manifest", "corrupt certificate"),
+        ("Show me where", "Show me why"),
+        ("hands off", "never hands off"),
+        ("when decoding fails", "when decoding succeeds"),
+        ("when decoding fails", "unless decoding fails"),
+        ("when decoding fails", "when decoding fails after storage"),
+    ],
+)
+def test_conflicting_delivery_roles_do_not_trigger_a_checkout_read(old, new):
+    catalog, _ = _catalog()
+    assert not catalog.source_paths_for(_DELIVERY.replace(old, new), expected_commit=_SHA)
 
 
 @pytest.mark.parametrize(

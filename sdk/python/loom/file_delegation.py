@@ -33,6 +33,10 @@ _REPORT = re.compile(
     rf"{_INPUT} {_PAST} to {_NAME}(?: {_RESULT})?",
     re.I,
 )
+_DELIVERY = re.compile(
+    rf"(?:passing|sending|giving|feeding|supplying|providing) {_INPUT} to {_NAME} {_RESULT}",
+    re.I,
+)
 _FAILURE = re.compile(
     rf"(?:the|my|a) ([a-z]+) (?:fails|(?:enters|goes into|ends up in|is left in) {_STATE})",
     re.I,
@@ -50,7 +54,8 @@ _HELPER = re.compile(
 )
 _RETURN = re.compile(r"(?:(?:that )?(?:returns|propagates)|returning|propagating) ", re.I)
 _ERROR = re.compile(
-    r"(?:(?:an?|the) )?(?:([a-z]{4,}) (?:error|failure)|(?:error|failure) from ([a-z]{4,}))"
+    r"(?:(?:an?|the) )?(?:([a-z]{4,}) (?:error|failure)"
+    r"|(?:error|failure) (?:from ([a-z]{4,})|when ([a-z]{4,}) fails\Z))"
 )
 _OTHER = re.compile(
     r"\b(?:if|unless|except|or|not|no|never|before|after|instead|without|but|then|while|when|during|between)\b",
@@ -123,7 +128,7 @@ def _delivered(event: str, name: str) -> str:
 
 def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
     """Bind the input to the named recipient and the failure to its receiver."""
-    if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]):
+    if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]) or _DELIVERY.fullmatch(report):
         return (
             direct[1] == topic
             and direct[2] == name
@@ -144,7 +149,7 @@ def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
 
 def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
     """Active and passive clauses must name the sender, never the recipient."""
-    clause = re.sub(rf"^{_FIND} (?=where )", "", clause, flags=re.I)
+    clause = re.sub(rf"^(?:{_FIND}|show (?:me|us)) (?=where )", "", clause, flags=re.I)
     if not (lead := re.match(r"where(?:'s| is| does)? ", clause, re.I)):
         return None
     task = clause[lead.end() :]
@@ -231,7 +236,10 @@ def _questions(text: str, name: str) -> _Request | None:
     if not helper or not (verb := _RETURN.match(asks[1], helper.end())):
         return None
     failure = _ERROR.match(asks[1], verb.end())
-    if not failure or _OTHER.search(asks[0]) or _OTHER.search(failure[0]):
+    if not failure or _OTHER.search(asks[0]):
+        return None
+    operation = failure[1] or failure[2] or failure[3]
+    if _OTHER.fullmatch(operation):
         return None
     receiver = event = ""
     if tail := asks[1][failure.end() :]:
@@ -241,7 +249,7 @@ def _questions(text: str, name: str) -> _Request | None:
     sender = _handoff(asks[0], name, event)
     if not sender or (helper_first and sender[0] == "it"):
         return None
-    return _Request(report, receiver, *sender, failure[1] or failure[2])
+    return _Request(report, receiver, *sender, operation)
 
 
 def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
