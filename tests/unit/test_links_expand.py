@@ -870,8 +870,9 @@ async def test_a_linked_edge_is_masked_by_the_item_that_asserts_its_link(
 ) -> None:
     """A link the linked document asserts toward the hit's document carries the attributes
     that document stored: an attribute reads `masked` in the place of a value the
-    asserting item holds under the hidden class and of one the hit's item holds, as the
-    title of its node does, each counted once, in one values read that names both items."""
+    asserting item holds under the hidden class and of one the hit's item holds, counted
+    once as the one text it is, and the title of its node in the place of its item's
+    value, in one values read that names both items."""
     classed = classed_world(monkeypatch, CLASSED)
     classed.value(Q, "ACME-7", ns="pub")
     classed.value(P, "ACME-8", ns="pub")
@@ -883,8 +884,45 @@ async def test_a_linked_edge_is_masked_by_the_item_that_asserts_its_link(
     assert (item["edge"]["from"], item["edge"]["to"]) == (Q, P)
     assert item["edge"]["attributes"] == {"note": f"{MASKED} after {MASKED}"}
     assert (item["node"]["address"], item["node"]["title"]) == (Q, f"Call with {MASKED}")
-    assert classed.counted == [("customer_id", "search", 3)]
+    assert classed.counted == [("customer_id", "search", 2)]
     assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P), ("pub", Q)]]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+@pytest.mark.parametrize("longer", [P, Q])
+async def test_a_linked_edge_masks_whole_a_value_that_holds_a_value_of_another_of_its_items(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str, longer: str
+) -> None:
+    """An edge is masked once, by the values of the hit's item and of the item that
+    asserts its link together: an attribute that spells a value of one of them, which
+    holds a value of the other, reads `masked` in the whole value's place, whichever of
+    the two holds the longer one, counted once."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(longer, "ACME-7", ns="pub")
+    classed.value(Q if longer == P else P, "ACME", ns="pub")
+    world.doc(Q)
+    world.link(Q, Q, P, attributes={"note": "about ACME-7"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert item["edge"]["attributes"] == {"note": f"about {MASKED}"}
+    assert classed.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_linked_edges_cell_under_a_hidden_field_is_counted_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """An attribute an edge carries under the name of a hidden field reads `masked`,
+    counted once, on a link that another item than the hit's asserts."""
+    classed = classed_world(monkeypatch, CLASSED)
+    world.doc(Q)
+    world.link(Q, Q, P, attributes={"customer": "ACME-7"})
+
+    [item] = await _linked(monkeypatch, op)
+
+    assert item["edge"]["attributes"] == {"customer": MASKED}
+    assert classed.counted == [("customer_id", "search", 1)]
 
 
 async def test_an_expansion_whose_classes_cannot_be_read_expands_no_hit(

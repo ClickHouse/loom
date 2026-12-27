@@ -397,6 +397,30 @@ class _Walk:
         """The masking of the item stored at `key`, the one lookup of a walk."""
         return self._by_item.get(key, self.default)
 
+    def joined(self, keys: Iterable[Item]) -> ItemMasking | None:
+        """One masking for a model that carries the text of the items stored at `keys`:
+        the names hidden in any of them and the spellings of them all, each under the
+        class of the first of `keys` that holds it. A text is then masked in one pass, so
+        a spelling of one item inside a longer one of another never splits it, and a cell
+        under a hidden name is counted once. None when none of them hides a name."""
+        found = [m for key in dict.fromkeys(keys) if (m := self.at(key)) is not None]
+        if len(found) < 2:
+            return found[0] if found else None
+        hidden: dict[str, str] = {}
+        spellings: dict[str, str] = {}
+        for m in found:
+            for name, cls in m.hidden.items():
+                hidden.setdefault(name, cls)
+            for spelling, cls in m.terms.spellings.items():
+                spellings.setdefault(spelling, cls)
+        return ItemMasking(
+            hidden,
+            Terms(spellings, frozenset(c for m in found for c in m.terms.whole)),
+            frozenset(c for m in found for c in m.value_classes),
+            self.counts,
+            any(m.unverified for m in found),
+        )
+
 
 def _masked_cell(v: Any) -> Any:
     """What a cell under a hidden name reads: [MASKED] for a list or tuple of values, so a
@@ -797,6 +821,21 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
         return
     for key, m in answers:
         walk.apply(m, walk.at(key))
+    _record(walk.counts, surface)
+
+
+async def mask_joint_answers(
+    org: str, answers: Sequence[tuple[Sequence[Item], BaseModel]], surface: str
+) -> None:
+    """`mask_answers` for answers that each carry the text of several items (a link a
+    search serves on a hit: its edge holds the attributes of every item that asserts
+    it): each is masked once, under the maskings of its items joined (`_Walk.joined`),
+    in one values read."""
+    walk = await _page(org, [(key, m) for keys, m in answers for key in keys])
+    if walk is None:
+        return
+    for keys, m in answers:
+        walk.apply(m, walk.joined(keys))
     _record(walk.counts, surface)
 
 
