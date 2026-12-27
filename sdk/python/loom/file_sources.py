@@ -360,6 +360,16 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
         report, _, _ = query.partition(". ")
         report = report.replace("doing the same thing ", "doing that ")
         parts = [(*_terms(report), *_terms(repeated.name))]
+    elif len(parts) > 1 and ". " in query:
+        # Two words from the report can meet the clause minimum on their own.
+        # When they do, require the rest of the question in the source as well.
+        context = sentences(query)
+        for ask in context:
+            if _REQUEST.search(ask.text):
+                subject = set(_terms(ask.text))
+                other = {w for s in context if s is not ask for w in _terms(s.text)}
+                if len(subject & other) >= 2:
+                    modifiers.update(subject)
     terms = sorted({term for part in parts for term in part})
     anchors = set(_ordered_anchors(query))
     # Exempt only the grammatical occurrence. A later "when I is set" still counts.
