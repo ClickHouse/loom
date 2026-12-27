@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
+from loom.file_endpoints import _parser, _statements, _text, _walk
+
 if TYPE_CHECKING:
+    from tree_sitter import Node
+
     from loom.file_catalog import FileCatalog, _Declaration
 
 _HEADER = re.compile(
@@ -45,7 +49,7 @@ def _limit(opening: list[str]) -> str:
 
 _BINDING = re.compile(r"(?:\w+ )?\w+ = \w+(?:\(\))?;")
 _CASE = re.compile(r"case ([A-Za-z_]\w*):")
-_CHAR = re.compile(r"case '([()[\]{}])':")
+_CHAR = re.compile(r"case '([()[\]{}])'")
 _TOKEN = re.compile(r"(\w+) = (\w+);")
 _DELIMITERS = {
     "[": "opening bracket",
@@ -55,32 +59,86 @@ _DELIMITERS = {
     "(": "opening parenthesis",
     ")": "closing parenthesis",
 }
+_ASSIGN = re.compile(r"(?:int )?(\w+) = (\w+)\(\);")
+_SAMPLE = re.compile(r"int (\w+) = \w+\((?:true|false)?\);")
+_CONST = re.compile(r"(?:private )?static final int (\w+) = \d+;")
 
 
-def _delimiters(lines: list[str]) -> dict[str, str]:
-    """Bind a delimiter to the returned token, never to a nearby exception message."""
-    found: dict[str, str] = {}
-    # No character arm inside a block comment or text block. An escape
-    # that can spell a delimiter or line break invalidates this proof.
-    comment = False
-    for i, line in enumerate(lines):
-        if '"""' in line or re.search(r"\\u+(?:000[ad]|002[27af]|005c)", line, re.I):
-            return {}
-        if "/*" in line or "*/" in line:
-            comment = line.rfind("/*") > line.rfind("*/")
+def _events(method: Node, constants: set[str]) -> Iterator[tuple[str, str]]:
+    """Only a live top-level switch on a freshly read character can issue a token."""
+    if (
+        _text(method.child_by_field_name("parameters")) != "()"
+        or _text(method.child_by_field_name("type")) != "int"
+    ):
+        return
+    body = _statements(method.child_by_field_name("body"))
+    for i, step in enumerate(body):
+        if step.type in {"return_statement", "throw_statement"}:
+            return
+        if not i or step.type != "switch_expression":
             continue
-        if comment or i + 2 >= len(lines) or not (glyph := _CHAR.fullmatch(line.strip())):
+        sample = _SAMPLE.fullmatch(_text(body[i - 1]))
+        if not sample or _text(step.child_by_field_name("condition")) != "(" + sample[1] + ")":
             continue
-        token = _TOKEN.fullmatch(lines[i + 1].strip())
-        if token and lines[i + 2].strip() == f"return {token[1]};":
-            key = token[2]
-            found[key] = "" if key in found else _DELIMITERS[glyph[1]]
+        for group in _statements(step.child_by_field_name("body")):
+            arm = _statements(group)
+            if len(arm) != 3 or not (char := _CHAR.fullmatch(_text(arm[0]))):
+                continue
+            token = _TOKEN.fullmatch(_text(arm[1]))
+            if token and token[2] in constants and _text(arm[2]) == f"return {token[1]};":
+                yield token[2], _DELIMITERS[char[1]]
+
+
+def _delimiters(source: str, path: str) -> dict[tuple[str, str], str]:
+    """Join a producer and its switch by the same unshadowed class constant."""
+    if (
+        len(source) > 128 * 1024
+        or re.search(r"(?<!\\)(?:\\\\)*\\u+00(?:0[aAdD]|22|27|2[aAfF]|5[cC])", source)
+        or not (parser := _parser())
+    ):
+        return {}
+    root = parser.parse(source.encode()).root_node
+    classes = [n for n in root.named_children if n.type == "class_declaration"]
+    if (
+        root.has_error
+        or len(classes) != 1
+        or _text(classes[0].child_by_field_name("name")) + ".java" != path.rsplit("/", 1)[-1]
+    ):
+        return {}
+    members = _statements(classes[0].child_by_field_name("body"))
+    names = Counter(
+        _text(n.child_by_field_name("name"))
+        for n in _walk(classes[0])
+        if n.type
+        in {
+            "variable_declarator",
+            "formal_parameter",
+            "catch_formal_parameter",
+            "enhanced_for_statement",
+            "method_declaration",
+        }
+    )
+    constants = {
+        c[1]
+        for n in members
+        if n.type == "field_declaration" and (c := _CONST.fullmatch(_text(n))) and names[c[1]] == 1
+    }
+    found: dict[tuple[str, str], str] = {}
+    for method in members:
+        if method.type != "method_declaration":
+            continue
+        name = _text(method.child_by_field_name("name"))
+        if names[name] != 1:
+            continue
+        for token, event in _events(method, constants):
+            key = name, token
+            found[key] = "" if key in found else event
     return found
 
 
-def _calls(opening: list[str]) -> Iterator[tuple[str, str, str]]:
+def _calls(opening: list[str]) -> Iterator[tuple[str, str, tuple[str, str]]]:
     """Only the first call, either directly or at the start of a switch arm."""
-    label = ""
+    event = ("", "")
     i = 1
     while i < len(opening):
         line = opening[i]
@@ -99,13 +157,15 @@ def _calls(opening: list[str]) -> Iterator[tuple[str, str, str]]:
         elif re.fullmatch(r"switch \([A-Za-z_]\w*\) \{", line):
             if i + 1 >= len(opening) or not (branch := _CASE.fullmatch(opening[i + 1])):
                 return
-            label = branch[1]
+            prior = opening[i - 2] if opening[i - 1] == "}" else opening[i - 1]
+            if (read := _ASSIGN.fullmatch(prior)) and line == f"switch ({read[1]}) {{":
+                event = read[2], branch[1]
             i += 2
             break
         else:
             break
     if i < len(opening) and (call := _CALL.fullmatch(opening[i])):
-        yield call[1], call[2], label
+        yield call[1], call[2], event
 
 
 def limit_checks(
@@ -127,7 +187,7 @@ def limit_checks(
             continue
         lines = sources[path].split("\n")
         bodies = {n: _opening(lines, rows[0]) for n, rows in methods.items() if len(rows) == 1}
-        events: dict[str, str] | None = None
+        events: dict[tuple[str, str], str] | None = None
         for name in candidates:
             body = bodies.get(name, [])
             if bound := _limit(body):
@@ -142,6 +202,6 @@ def limit_checks(
                     == methods[helper][0].qualified.rpartition(".")[0]
                     and (bound := _limit(called))
                 ):
-                    if label and events is None:
-                        events = _delimiters(lines)
+                    if label[0] and events is None:
+                        events = _delimiters(sources[path], path)
                     yield name, path, bound, arg, events.get(label, "") if events else ""

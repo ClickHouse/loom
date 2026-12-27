@@ -1870,12 +1870,15 @@ def test_an_argument_from_the_error_cannot_replace_the_received_input(change):
 
 
 def _dispatch(first):
-    return f"switch (type) {{\n      case {first}:\n        reserve(Queue.INCOMING_ITEM);\n    }}\n"
+    return f"int type = token();\n    switch (type) {{\n      case {first}:\n        reserve(Queue.INCOMING_ITEM);\n    }}\n"
 
 
 def _token(guard):
     return (
-        "  private int token(char c) {\n    switch (c) {\n"
+        "  private static final int READ_ITEM = 1;\n"
+        "  private static final int READ_RECORD = 2;\n"
+        "  private int selected;\n"
+        "  private int token() {\n    int c = read();\n    switch (c) {\n"
         f"      case '(': \n        selected = {guard};\n        return selected;\n"
         "      default: return 0;\n    }\n  }\n"
     )
@@ -1909,6 +1912,63 @@ def test_an_inactive_delimiter_cannot_identify_the_dispatched_event(before, afte
         call=_dispatch("READ_ITEM"),
         extra=before + _token("READ_ITEM") + after,
         action='throw new LimitException("Opening parenthesis");',
+    )
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    assert not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "shadow",
+        "hidden owner",
+        "dead",
+        "different producer",
+        "foreign constant",
+        "multiple producers",
+        "different binding",
+        "unreachable",
+        "separate method",
+        "different dispatch",
+        "different label",
+        "modified argument",
+    ],
+)
+def test_token_and_consumer_must_share_a_declaration_and_reachable_path(case):
+    producer = _token("READ_ITEM")
+    dispatch = _dispatch("READ_ITEM")
+    if case == "shadow":
+        producer = producer.replace("switch (c)", "final int READ_ITEM = 2;\\n    switch (c)")
+    elif case == "hidden owner":
+        producer = "  private static class Legacy {\\n" + producer + "  }\\n"
+    elif case == "dead":
+        producer = producer.replace("switch (c) {", "if(false) { switch (c) {").replace(
+            "  }\\n", "  } } return 0;\\n", 1
+        )
+    elif case == "different producer":
+        producer = (
+            producer.replace("int token()", "int unused()") + "  private int token() {return 0;}\\n"
+        )
+    elif case == "foreign constant":
+        producer = producer.replace("static final", "static")
+    elif case == "multiple producers":
+        producer += "  private int token(int i) {return 0;}\\n"
+    elif case == "different binding":
+        dispatch = dispatch.replace(
+            "int type = token();", "int type = other();\\n    int temp = token();"
+        )
+    elif case == "unreachable":
+        producer = producer.replace("switch (c)", "return 0;\\n    switch (c)")
+    elif case == "separate method":
+        producer = producer.replace("int token()", "int other()")
+    elif case == "different dispatch":
+        dispatch = dispatch.replace("switch (type)", "switch (thisCode)")
+    elif case == "different label":
+        producer = producer.replace("int c = read();", "int c = 0;")
+    else:
+        dispatch = dispatch.replace("switch (type)", "type = UNUSED;\\n    switch (type)")
+    local, _ = _writers(
+        call=dispatch, extra=producer, action='throw new LimitException("Opening parenthesis");'
     )
     q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
     assert not local.shortlist(q, expected_commit=_COMMIT)
