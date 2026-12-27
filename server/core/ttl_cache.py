@@ -248,6 +248,7 @@ CACHE_NAMES = frozenset(
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
         "knowledge.screen_fleet",
+        "knowledge.screen_terms",
         "knowledge.slack_member_directories",
         "knowledge.slack_member_identities",
         "knowledge.slack_people",
@@ -349,6 +350,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_startup_recalls",
         "transport.mcp_unclaimed_runs",
         "upstream.reported_limits",
+        "vector.class_index_skips",
         "vector.replicas",
     }
 )

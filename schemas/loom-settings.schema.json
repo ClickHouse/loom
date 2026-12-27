@@ -4279,6 +4279,13 @@
           "type": "number",
           "description": "Seconds between passes of the always-on sweep that deletes the KeeperMap keys (leases, claims, graph slots) a stopped process left behind."
         },
+        "kept_label_max_items": {
+          "default": 4096,
+          "maximum": 4096,
+          "minimum": 512,
+          "type": "integer",
+          "description": "Restricted items a kept row's label may carry; past it the write is refused (per_item_label_over_limit). Read at write time only."
+        },
         "knowledge_bm25_capped_blocks_max": {
           "default": 10000,
           "maximum": 1000000,
@@ -5716,6 +5723,32 @@
           "default": "",
           "type": "string",
           "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
+        },
+        "live_promotion_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Run the live_promotion worker, which proposes the statement shapes past the live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts already proposed can still be reviewed."
+        },
+        "live_promotion_min_principals": {
+          "default": 3,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Distinct people among those runs before the shape is proposed."
+        },
+        "live_promotion_min_runs": {
+          "default": 10,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Proven-query runs of one statement shape on a live source, within live_promotion_window_days, before Loom proposes the shape as a named operation for a namespace admin to approve."
+        },
+        "live_promotion_window_days": {
+          "default": 14,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days of proven queries the live_promotion worker counts."
         },
         "live_query_deadline_max_s": {
           "default": 120.0,
@@ -10912,6 +10945,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
+        },
+        "write_label_max_items": {
+          "default": 64,
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Restricted items a write's label may carry and stay labelled for the target's readers; past it the write is kept for its person or its writer alone. Read at write time only."
         },
         "write_label_max_namespaces": {
           "default": 16,

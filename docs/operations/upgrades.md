@@ -876,6 +876,27 @@ No migration runs. During the rollout a replica of the previous build serves the
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
 
+## Writes drawn from per-item reads
+
+A content write that draws on documents of an access-mirrored source is stored labelled
+with those documents, or kept in its writer's own scope
+([outcomes](../architecture/labels.md#outcomes)), once every live process runs
+migrations 435, 439 and 463. Until then it answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, and stores nothing.
+
+A process below migration 435 records no per-item read, nor lets any process of its
+deployment record one while it is live. Up to two live windows and the shutdown drain
+after its last beat, a read may have gone unrecorded, so writes that drew on such reads
+answer 503 `derivation_pending` and store nothing:
+
+- A write from a run that read an access mirror by then, or that continues or cites such
+  a run, is held for good: it is not `retryable`. Write from a new run.
+- A bot's content write after its token read an access mirror by then is held until that
+  time leaves `labels_token_run_window_s` (8 hours by default), so each such bot's content
+  writes are held for up to that window and the margin after the last beat of a process
+  below 435. `Retry-After` names the wait. Neither a new run nor reading the mirror again
+  passes it sooner.
+
 ## Rows derived from a decision a provider's terms remove
 
 From this release, when a document is removed because a provider's terms ended its text
@@ -1916,7 +1937,7 @@ that then sends `initialize` is served by either release. That replica does not 
 `mcp_protocol_versions` and serves its own revisions whatever the override holds, and it
 reads `mcp_toolset` at startup alone, where this release adopts a change of either live.
 So change either setting (`loom settings set`) only once every replica runs this release
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 924).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 929).
 
 ## Upgrade procedure
 
@@ -4250,11 +4271,15 @@ Follow its lines:
   those threads again with `conversation.update`, which stores a title with no removals,
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
-- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
-  set carries per-item entries. Under the Postgres memory authority it fails while any
-  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
-  Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
-  too. Erase those rows first, or roll forward instead.
+- `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
+  fails while a shadow row's label set carries them: a build below the per-item release
+  serves such a row by its namespaces alone, and a later one below the write release
+  stores its own revision, consolidation, declassification or copy of the row without
+  them, for every reader of its target. Under the Postgres memory authority it fails while
+  any label set carries them, read from Postgres, since ClickHouse may not yet hold every
+  row Postgres committed. Its ClickHouse reads wait up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
+  instead.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item
