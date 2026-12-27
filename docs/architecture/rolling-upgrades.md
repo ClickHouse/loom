@@ -22751,18 +22751,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `decision.record` or its own miner) keeps the removals on the row, which takes those
      of the version it replaces, and writes a record that every reader of the namespace
      reads. So until `machines.fleet_at` says every live process runs migration 464
-     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions
-     would carry removals before any chunk read or model call and reports
-     `rollout_incomplete` as a wait (`ExtractReport.label_wait`): `loom decisions extract`
-     exits 1, and the source sync counts no try and tries the document again on a later
-     pass. It stops the source's turn at a document that carries no label of its own,
-     since every document of its namespace waits with it. A document whose decisions
-     carry no removal is mined as before. **Rollback**: below the migration the rows and
-     records N wrote stay, and N-1 reads them by their label columns; N-1's rewrite of
-     such a decision writes the new record version without the removals.
-     `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
-     file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
-     the mixed-version gate does not check this rule.
+     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions would
+     carry removals before any chunk read or model call and reports `rollout_incomplete` as
+     a wait (`ExtractReport.label_wait`): `loom decisions extract` exits 1. It stops the
+     source's turn at a document that carries no label of its own, since every document of
+     its namespace waits with it. A candidate whose shown decisions pass on a removal the
+     document does not is deferred before the model reads them. A candidate compared with
+     a link scope's decisions, which pass on their namespace's removal, is written with its
+     scope link left unsent. The run reports the same wait for either: `loom decisions
+     extract` exits 2. For every such wait the mining worker counts no try and mines the
+     document again only once the mark holds. A document whose decisions carry no removal,
+     in a namespace with no link scope, is mined as before. **Rollback**: below the
+     migration the rows and records N wrote stay, and N-1 reads them by their label
+     columns; N-1's rewrite of such a decision writes the new record version without the
+     removals. `tests/unit/test_decision_gates.py` checks the gate and ties the constant to
+     the file, `tests/unit/test_decision_extract.py` checks that the miner waits for it,
+     and `tests/unit/test_decision_mining_pass.py` that the worker mines a waiting document
+     again only once it holds; the mixed-version gate does not check this rule.
 
 931. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
