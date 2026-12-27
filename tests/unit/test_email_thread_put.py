@@ -416,6 +416,51 @@ def test_a_thread_past_the_message_bound_is_written_in_parts_each_continuing_the
     assert library.copies(src.source_id) == []
 
 
+def test_a_later_part_names_neither_the_first_author_nor_the_mailbox_unless_it_holds_them(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later part of a thread is attributed to, dated by or tagged with the
+    sender of the first part's first message, or holds the mailbox, while its turn map
+    names neither: a person erasure finds a copy by its turn map alone, so their name or
+    address would stay on that part."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    # Ana asks the help desk; Ben and Cy answer by turns, to a list alone.
+    team = {"name": "Launch team", "email": "launch@example.com"}
+    cy = {"name": "Cy Park", "email": "cy@example.com"}
+    messages = [_message(0, ANA, "Shall we launch on Monday?")] + [
+        _message(n, cy if n % 2 == 0 else BEN, f"Point {n} of the plan.", to=[team])
+        for n in range(1, 25)
+    ]
+    record = {"mailbox": HELP, "conversation_id": "conv-3", "messages": messages}
+    put = _thread(record, "conv-3", tags=["author:Ana Ruiz"])
+    assert ops._put(claim, put).status == "stored"
+    uris = _parts(src, "conv-3", 3)
+    first, *later = (json.loads(library.docs[u]["metadata"]) for u in uris)
+    assert (first["source_author"], first["mailbox"]) == ("Ana Ruiz", HELP)
+    assert "author:Ana Ruiz" in library.docs[uris[0]]["tags"]
+    assert [(m["source_author"], m["source_created_at"]) for m in later] == [
+        ("Cy Park", "2026-02-01T09:10:00+00:00"),
+        ("Cy Park", "2026-02-01T09:20:00+00:00"),
+    ]
+    for uri, metadata in zip(uris[1:], later, strict=True):
+        assert {p.email for p in maps[uri].participants} == {
+            BEN["email"],
+            cy["email"],
+            team["email"],
+        }
+        assert email_thread.MAILBOX_KEY not in metadata
+        held = json.dumps([metadata, library.docs[uri]["tags"]])
+        assert not [w for w in ("Ana Ruiz", ANA_BOX, HELP) if w in held], held
+
+
 @pytest.mark.parametrize(
     ("boxes", "persons", "rule"),
     [
@@ -460,9 +505,9 @@ def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothin
 ) -> None:
     """Fails when a claim names the word before every live process composes an email
     thread, or a put or a batch entry of one is taken then: an older process would store
-    the record's JSON as text."""
+    the record's JSON as text. The refusal counts no thread on either path."""
     world.assign()
-    _Mail(monkeypatch, HELP)
+    box = _Mail(monkeypatch, HELP)
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
     ttl_cache.clear_all()
     claim = ops._claim()
@@ -471,10 +516,11 @@ def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothin
         ops._put(claim.claim, _thread())
     assert refused.value.to_detail()["reason"] == "rollout_incomplete"
     answer = batches._batch(claim.claim, batches._entry("page-2"), _thread())
-    assert [(r.status, r.error_code) for r in answer.results] == [
-        ("stored", ""),
-        ("failed", OverloadedError.code),
+    assert [(r.status, r.error_code, r.reason) for r in answer.results] == [
+        ("stored", "", ""),
+        ("failed", OverloadedError.code, "rollout_incomplete"),
     ]
+    assert box.outcomes == []
 
 
 @pytest.mark.parametrize(

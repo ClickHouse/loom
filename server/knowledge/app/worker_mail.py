@@ -12,9 +12,12 @@ worker would count its document failed.
 
 Part 0 is the copy of the put's document, at its address; part n is at
 `email_thread.part_id(document_id, n)`, declares a `continues` link to the part before
-it, which its derive writes and its retirement retracts, and keeps the document's id:
-`stored` lists the thread once, current only while every part is live, searchable and
-at the first part's revision. A record composed into more than `email_thread.MAX_PARTS`
+it, which its derive writes and its retirement retracts, is by the sender of its own
+first message, and keeps the document's id: `stored` lists the thread once, current only
+while every part is live, searchable and at the first part's revision. A part names no
+person its turn map does not, as a person erasure finds a copy by its turn map alone: a
+later part keeps none of the first part's author, and a part holds the mailbox only when
+one of its participants does. A record composed into more than `email_thread.MAX_PARTS`
 parts answers `too_large` and writes nothing. Part 0 records how many parts there are,
 and a retirement reaches every part that count names: a thread sent again in fewer
 parts retires the rest before any part is written, and a first part retired as gone,
@@ -32,7 +35,7 @@ import asyncio
 import functools
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Final
+from typing import Final
 
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
@@ -159,7 +162,8 @@ async def _composed(
 def upload_of(checked: turns.Upload, thread: email_thread.Thread) -> turns.Upload:
     """`checked` with what the upload leaves empty taken from the thread: the title (its
     subject, which the composer never leaves empty), when its first message was sent and
-    who sent it, so the copies' fields and the catalog's tags read them as any thread's."""
+    who sent it, so the first part's fields and the catalog's tags read them as any
+    thread's."""
     if not thread.parts:
         return checked
     first = thread.parts[0].record
@@ -245,33 +249,38 @@ async def _write_part(
     stale: bool = False,
 ) -> str:
     """Part `n` of `thread` written as its copy, with its turn map, as `discussion`
-    (`worker_originals.write_discussion` under the thread's write) answers. `stale`: part
-    0's head holds another count of parts, so its row is written even at the same text,
+    (`worker_originals.write_discussion` under the thread's write) answers: a later part
+    by the sender of its own first message (`email_thread.later_part_fields`), and the
+    mailbox on a part only when a participant of it holds that address. `stale`: part 0's
+    head holds another count of parts, so its row is written even at the same text,
     revision and list (`Copy.row_stale`)."""
     src = turn.src
     part = thread.parts[n]
     composed = part.composed
     own_id = email_thread.part_id(document_id, n)
     uri = copy.uri if n == 0 else copy_uri(src, own_id)
-    metadata: dict[str, Any] = {
-        **copy.metadata,
+    title, metadata, tags = copy.title, dict(copy.metadata), copy.tags
+    if n == 0:
+        metadata[PARTS_KEY] = len(thread.parts)
+    else:
+        metadata, tags = email_thread.later_part_fields(part, metadata, tags)
+        # A later part declares only the part it continues; the upload's own links stay
+        # with the first.
+        before = assigned_uri(src.source_id, email_thread.part_id(document_id, n - 1))
+        metadata[ENTRY_LINKS_KEY] = [{"relation": CONTINUES, "target": before, "attributes": {}}]
+        title = clean_title(f"{copy.title} (part {n + 1})")
+    metadata |= {
         ITEM_TYPE_KEY: email_thread.FORMAT,
-        MAILBOX_KEY: thread.mailbox,
         THREAD_KEY: part.record.thread_key,
         PART_KEY: n,
         "automated_left_out": composed.automated_left_out,
         "stripped_quotes": composed.stripped_quotes,
         "encrypted_messages": composed.encrypted_n,
     }
-    title = copy.title
-    if n == 0:
-        metadata[PARTS_KEY] = len(thread.parts)
-    else:
-        # A later part declares only the part it continues; the upload's own links stay
-        # with the first.
-        before = assigned_uri(src.source_id, email_thread.part_id(document_id, n - 1))
-        metadata[ENTRY_LINKS_KEY] = [{"relation": CONTINUES, "target": before, "attributes": {}}]
-        title = clean_title(f"{copy.title} (part {n + 1})")
+    if part.names(thread.mailbox):
+        # Only on a part that names its owner: a person erasure finds a copy by its turn
+        # map alone, and takes the mailbox with the owner when it turns out to be theirs.
+        metadata[MAILBOX_KEY] = thread.mailbox
     meta = ItemMeta(
         item_id=own_id,
         address=uri,
@@ -281,7 +290,7 @@ async def _write_part(
         topic=part.record.subject,
     )
     item = DiscussionItem(meta, title, composed.text, composed.turn_map(), {})
-    part_copy = copy._replace(uri=uri, title=title, metadata=metadata, row_stale=stale)
+    part_copy = copy._replace(uri=uri, title=title, tags=tags, metadata=metadata, row_stale=stale)
     return await discussion(turn, part_copy, item)
 
 

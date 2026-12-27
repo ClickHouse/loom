@@ -423,7 +423,9 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `observed_api_version`. `originals`: a put takes `payload_kind` `original` and
     # `transcript`, and POST /v1/knowledge.upload takes an upload under the turn's claim.
     # `mail_sources`: a mail source's turn names its `mailboxes`, and the last commit's
-    # `mailbox_evidence` is stored.
+    # `mailbox_evidence` is stored. `issue_thread_put`: a put takes an issue thread's record
+    # and composes it. `email_thread_put`: a put takes an email thread's record and composes
+    # it, refusing a thread from a mailbox the source's guard does not admit.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()

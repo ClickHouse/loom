@@ -2269,27 +2269,30 @@ message, the quoted history and signature of each reply left out (counted in the
 `stripped_quotes`), automated mail left out (`automated_left_out`), and each sender and
 recipient by name and email, so erasing a person reaches the turns they sent. The copy's
 title is the document's `title`, else the first message's subject, `(no subject)` for
-none. A thread of more messages than `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`, or whose
-messages span more than `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS`, is written in parts:
-part 0 is the document's copy and part n is the copy of `<document_id>#part-<n>`, titled
-`<title> (part <n+1>)`, which declares a `continues` link to the part before it. Every
-part keeps the document's id, and `stored` lists the thread once, as its first part,
-searchable only while every part is, at the first part's revision. A record composed
-into more than 50 parts answers `too_large` and writes nothing. The parts are written in
-turn, and the first that is neither stored nor unchanged ends the put with its status:
-the parts before it stay, and `stored` lists the thread not current, so the worker
-sends it again. Each part is a copy, so each takes one of the source's `max_documents`
-and of the claim's `remaining_documents`: a thread that gains a part on a source at its
-cap answers `over_cap` at that part, keeps the parts before it, and is sent again at
-every full turn until the cap is raised or copies are retired. A thread sent again in
-fewer parts retires the parts past its end before it writes any part, and a document
-reported gone or absent, or excluded by any part's address, retires every part. The
-share of a source one turn may retire as absent counts a thread once. A thread whose
-every message is automated mail writes nothing, retires every part an earlier put wrote,
-and answers `unchanged`. Such a thread, and a
-record of more than 50 parts, stores no copy, so `stored` never lists it: every full
-turn fetches it again, at the cost of its reads of the upstream, and a push session
-sends it at every session.
+none. A thread of more messages than `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`, or
+whose messages span more than `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS`, is written in
+parts: part 0 is the document's copy and part n is the copy of `<document_id>#part-<n>`,
+titled `<title> (part <n+1>)`, which declares a `continues` link to the part before it.
+A later part's `source_author` and `source_created_at` are its own first message's, and
+a part holds the `mailbox` metadata only when one of its senders or visible recipients
+has that address: a person erasure finds a copy by the people its turn map names, so no
+part names anyone else. Every part keeps the document's id, and `stored` lists the
+thread once, as its first part, searchable only while every part is, at the first part's
+revision. A record composed into more than 50 parts answers `too_large` and writes
+nothing. The parts are written in turn, and the first that is neither stored nor
+unchanged ends the put with its status: the parts before it stay, and `stored` lists the
+thread not current, so the worker sends it again. Each part is a copy, so each takes one
+of the source's `max_documents` and of the claim's `remaining_documents`: a thread that
+gains a part on a source at its cap answers `over_cap` at that part, keeps the parts
+before it, and is sent again at every full turn until the cap is raised or copies are
+retired. A thread sent again in fewer parts retires the parts past its end before it
+writes any part, and a document reported gone or absent, or excluded by any part's
+address, retires every part. The share of a source one turn may retire as absent counts
+a thread once. A thread whose every message is automated mail writes nothing, retires
+every part an earlier put wrote, and answers `unchanged`. Such a thread, and a record of
+more than 50 parts, stores no copy, so `stored` never lists it: every full turn fetches
+it again, at the cost of its reads of the upstream, and a push session sends it at every
+session.
 
 The mailbox is checked before the thread is composed. A thread from a
 mailbox the source does not name, or one the [personal-mailbox guard](mail-sources.md#the-rules)

@@ -2607,6 +2607,9 @@ async def _stored(
                 input.limit + 1,  # one more says whether a page follows
             )
         page = rows[: input.limit]
+        # Read for the whole page before the byte bound cuts it, as the cut counts only
+        # the rows listed: the later parts of a thread past the cut are read too, at most
+        # `limit` rows' worth.
         listed = await _threads_listed(turn, page)
     answer = KnowledgeSourceWorkerStoredOutput()
     size = taken = 0

@@ -3414,18 +3414,25 @@ async def sync_copies(
     return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
+# The metadata keys that place a copy in an email thread, as `_STORED_COLUMNS` and
+# `_LATER_PART` bind them.
+_THREAD_KEYS = {
+    "item_type_key": ITEM_TYPE_KEY,
+    "part_key": email_thread.PART_KEY,
+    "parts_key": email_thread.PARTS_KEY,
+}
 # What a turn reads of a copy: its address, the host's document id and revision its
 # metadata names, its document hash, and its item type with the part of a thread it holds
-# and, on a thread's first part, how many parts there are.
+# and, on a thread's first part, how many parts there are (`_THREAD_KEYS`).
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
     "JSONExtractString(metadata, 'source_revision') AS source_revision, "
     "content_sha256, "
     "JSONExtractString(access_json, 'checked_at') AS access_checked_at, "
-    "JSONExtractString(metadata, 'source_item_type') AS item_type, "
-    "JSONExtractUInt(metadata, 'part') AS part, "
-    "JSONExtractUInt(metadata, 'parts') AS parts"
+    "JSONExtractString(metadata, {item_type_key:String}) AS item_type, "
+    "JSONExtractUInt(metadata, {part_key:String}) AS part, "
+    "JSONExtractUInt(metadata, {parts_key:String}) AS parts"
 )
 
 
@@ -3485,6 +3492,7 @@ async def assigned_stored(
             "after": after,
             "last": uris[-1],
             "limit": limit,
+            **_THREAD_KEYS,
         },
     )
     return [_stored_copy(r) for r in rows]
@@ -3519,6 +3527,7 @@ async def assigned_stored_at(
             "actor": SYNC_WORKER_ACTOR,
             "uris": wanted,
             "limit": len(wanted),
+            **_THREAD_KEYS,
         },
     )
     return [_stored_copy(r) for r in rows]
@@ -3638,7 +3647,7 @@ async def count_assigned_documents(
     return await _count_assigned(org, namespace, source_id, besides, documents=True, ch=ch)
 
 
-# A copy that holds a later part of an email thread.
+# A copy that holds a later part of an email thread (`_THREAD_KEYS`).
 _LATER_PART = (
     "(JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
     "AND JSONExtractUInt(metadata, {part_key:String}) > 0)"
@@ -3660,11 +3669,7 @@ async def _count_assigned(
     later = ""
     if documents:
         later = f" AND NOT {_LATER_PART}"
-        params |= {
-            "item_type_key": ITEM_TYPE_KEY,
-            "thread": email_thread.FORMAT,
-            "part_key": email_thread.PART_KEY,
-        }
+        params |= {**_THREAD_KEYS, "thread": email_thread.FORMAT}
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}{later}",
         params=params,

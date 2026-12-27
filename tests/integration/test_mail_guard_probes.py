@@ -6,7 +6,10 @@ hard-deleted owner) or an erased person's keep-out entry holds is refused at ass
 are an erased user's verified email and alias, a mailbox converted from a user mailbox at
 the update and the pass after its evidence, and a person found after registration at the
 next pass, when a put of a thread from that mailbox is refused too and the threads kept
-stay. An attestation or an acknowledgement from a service token over HTTP, or from a
+stay. A push session's thread from a mailbox the guard does not admit is stored nothing of
+and counted `mailbox_refused`, and the session's report of a mailbox, with no type and no
+credential reach, refuses it until a person admin acknowledges the credential. An
+attestation or an acknowledgement from a service token over HTTP, or from a
 person's token over MCP, is refused 403 `person_only` and writes nothing. Under the Postgres
 authority, the guard reads each person store that authority holds (the SCIM users, the
 accounts and the alias rows) from its head."""
@@ -20,6 +23,8 @@ from typing import Any
 
 import httpx
 import pytest
+from loom import Agent
+from loom.push_session import PushDocument, PushSession
 
 from server.auth import alias_rows, scim
 from server.core import pg
@@ -29,6 +34,7 @@ from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
 from tests.integration._resources import register_rows, seed_namespaces, unique_org
+from tests.integration.test_push_contract import PUSH, _copies, _sync
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
     HOME,
@@ -354,10 +360,8 @@ def test_a_person_found_after_registration_is_withheld_at_the_next_pass(
     assert handle not in answer.text
 
 
-def _thread(
-    base: str, worker: str, org: str, turn: dict[str, Any], mailbox: str, document_id: str
-) -> dict[str, Any]:
-    """The answer to a put of a one-message thread read from `mailbox`."""
+def _record(mailbox: str, document_id: str) -> dict[str, Any]:
+    """The record of a one-message thread read from `mailbox`."""
     message = {
         "message_id": f"<{document_id}@example.com>",
         "subject": "Launch plan",
@@ -365,7 +369,14 @@ def _thread(
         "sent_at": "2026-03-01T09:00:00Z",
         "body_text": "Shall we launch on Monday?",
     }
-    text = json.dumps({"mailbox": mailbox, "messages": [message]})
+    return {"mailbox": mailbox, "messages": [message]}
+
+
+def _thread(
+    base: str, worker: str, org: str, turn: dict[str, Any], mailbox: str, document_id: str
+) -> dict[str, Any]:
+    """The answer to a put of a one-message thread read from `mailbox`."""
+    text = json.dumps(_record(mailbox, document_id))
     at = {"org": org, "namespace": HOME, "name": NAME, "claim": turn["claim"]}
     put = _upload(document_id, text, title="", mime_type=email_thread.MEDIA_TYPE)
     answer = _post(base, worker, "knowledge.source.worker.put", {**at, **put})
@@ -413,6 +424,50 @@ def test_a_thread_is_stored_only_from_a_mailbox_the_guard_admits(
     assert _withheld(turn) == {shared: "mailbox_refused:person_address"}
     assert _kept(base, worker, org, turn) == ["conv-1"]
     _end(base, worker, org, turn)
+
+
+def _pushed(mailbox: str, document_id: str) -> PushDocument:
+    """A push session's document: a one-message thread read from `mailbox`."""
+    thread = _record(mailbox, document_id)
+    return {
+        "id": document_id,
+        "title": "",
+        "revision": "r1",
+        "shape": "email_thread",
+        "thread": thread,
+    }
+
+
+async def test_a_pushed_thread_from_a_mailbox_the_guard_does_not_admit_is_refused_and_counted(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a push session's thread from a mailbox the source does not name, one
+    still pending, or one the session reported with neither a type nor a credential's
+    reach is stored, or the session counts it other than `mailbox_refused`; or when that
+    report admits the mailbox without a person admin's acknowledgement."""
+    base = control_plane_url
+    org, host, worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mq")
+    shared, unnamed = _box("help"), _box("sales")
+    made = _post(base, host, "knowledge.source.worker_assign", {**_assignment(org, shared), **PUSH})
+    assert made.status_code == 200, made.text[:400]
+    async with Agent(
+        org=org, namespace=HOME, agent="scout", base_url=base, api_key=worker
+    ) as agent:
+        async with PushSession(agent, namespace=HOME, source=NAME) as push:
+            await push.put(_pushed(shared, "conv-1"))
+            await push.put(_pushed(unnamed, "conv-2"))
+            first = await push.finish()
+        assert (first.written, first.refused) == (0, {"mailbox_refused": 2})
+        # The session's last commit reported the mailbox as a push does, reading no
+        # directory: refused until a person admin acknowledges the credential.
+        (box,) = _sync(base, host, org)["mailboxes"]
+        assert (box["verdict"], box["rule"]) == ("refused", "credential_too_wide"), box
+        assert (box["evidence"]["type"], box["evidence"]["credential_scope"]) == ("", "")
+        async with PushSession(agent, namespace=HOME, source=NAME) as push:
+            await push.put(_pushed(shared, "conv-1"))
+            second = await push.finish()
+        assert (second.written, second.refused) == (0, {"mailbox_refused": 1})
+    assert _copies(base, worker, org) == 0
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> dict[str, Any]:

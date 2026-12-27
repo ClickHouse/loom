@@ -148,7 +148,9 @@ a long thread continued in parts, each citing the part before it.
 Each sender and visible recipient is a participant of the thread's turn map by email, so a
 person erasure by address takes their messages' words, their name and address on the
 thread's head line, and, when the mailbox turns out to be theirs, the copy's `mailbox`
-([speaker erasure](../architecture/speaker-erasure.md)).
+([speaker erasure](../architecture/speaker-erasure.md)). A copy holds the `mailbox` only
+when a participant has that address, and a later part of a long thread is by the sender
+of its own first message, so no copy names a person its turn map does not.
 
 Each put checks the thread's mailbox before anything of it is composed, as the claim
 decides it, on the evidence the source holds and on the person stores read again: a
@@ -162,9 +164,10 @@ every live process composes email threads: until then the claim does not list
 503 `OVERLOADED` (`rollout_incomplete`).
 
 The metric `loom.knowledge.mail_threads` counts each thread put, and each `put_batch`
-entry of one, by `outcome`: `written`,
-`unchanged`, `mailbox_refused`, `invalid_format` or another put status. It names no
-mailbox, org or namespace.
+entry of one, by `outcome`: `written`, `unchanged`, `mailbox_refused`, `invalid_format`
+or another put status. A put answered with an error, such as the 503 before every live
+process composes email threads, counts none, nor does an entry that answers `failed` or
+`not_attempted`. It names no mailbox, org or namespace.
 
 ## Attestations and the acknowledgement
 

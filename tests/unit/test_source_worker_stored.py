@@ -64,6 +64,10 @@ def test_ids_are_read_as_key_points_inside_the_sources_range(
         "actor": domain.SYNC_WORKER_ACTOR,
         "uris": sorted(set(asked)),
         "limit": 2,
+        # The metadata keys that place a copy in an email thread.
+        "item_type_key": "source_item_type",
+        "part_key": "part",
+        "parts_key": "parts",
     }
     # No address asked for sends no statement.
     assert (

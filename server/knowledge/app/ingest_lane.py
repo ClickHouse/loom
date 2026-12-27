@@ -154,6 +154,10 @@ _SHAPE_GATES: Final = {
     issue_thread.MEDIA_TYPE: issue_thread.ISSUE_THREAD_SHAPE_MIGRATION,
     email_thread.MEDIA_TYPE: email_thread.EMAIL_THREAD_SHAPE_MIGRATION,
 }
+# The entry statuses `loom.knowledge.mail_threads` counts none of, as no put answers them:
+# an entry not attempted, and one that failed, the rollout gate's refusal among them, on
+# an error a put raises.
+_UNCOUNTED: Final = frozenset({"not_attempted", "failed"})
 
 
 class Answered(Exception):
@@ -389,7 +393,7 @@ async def handle_knowledge_source_worker_put_batch(
         metrics.record_access_withheld(reason, n)
     answer = lane.output()
     for entry, result in zip(input.entries, answer.results, strict=True):
-        if entry.mime_type == email_thread.MEDIA_TYPE and result.status != "not_attempted":
+        if entry.mime_type == email_thread.MEDIA_TYPE and result.status not in _UNCOUNTED:
             metrics.record_mail_thread(outcome=result.status)
     statuses = Counter(r.status for r in answer.results)
     failed = [i for i, r in enumerate(answer.results) if r.status == "failed"]
@@ -599,10 +603,12 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
 
 
 async def _shape_gate(entry: KnowledgeSourceWorkerBatchEntry) -> None:
-    """An issue or email thread's record first passes its shape's rollout gate: 503
-    `rollout_incomplete`, refusing the batch, before every live process composes one, as
-    an older build refuses the record as invalid input, so the worker would count its
-    document failed."""
+    """An issue or email thread's record first passes its shape's rollout gate, as an
+    older build refuses the record as invalid input and the worker would count its
+    document failed. Before every live process composes one, the gate raises 503
+    `rollout_incomplete`, which ends the batch at the entry (`_Lane.fail`): the entry
+    answers `failed` with that reason, the entries before it keep their answers, and
+    those after it answer `not_attempted`."""
     if (gate := _SHAPE_GATES.get(entry.mime_type)) is not None:
         await machines.require_fleet_cached(gate)
 

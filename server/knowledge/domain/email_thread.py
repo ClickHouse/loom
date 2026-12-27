@@ -23,15 +23,15 @@ is left out, and of the headers only those that mark automated mail are read.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Annotated, Any, Final, NamedTuple
 
 from pydantic import BeforeValidator, ConfigDict, Field, StringConstraints
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.input_bounds import ClosedModel
-from server.knowledge.domain.kinds import mail
-from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
+from server.knowledge.domain.kinds import author_tags, mail
+from server.knowledge.domain.source_fields import AUTHOR_KEY, CREATED_KEY, ITEM_TYPE_KEY, stamped
 from server.knowledge.domain.thread_records import Address, UtcTime, cut, refusal
 
 # The media type a put, or a put_batch entry, sends an email thread's record under.
@@ -204,6 +204,29 @@ class Part(NamedTuple):
     record: mail.EmailThreadRecord
     composed: mail.ComposedThread
 
+    def names(self, address: str) -> bool:
+        """Whether a participant of the part, a sender or a visible recipient, holds
+        `address`."""
+        return any(p.email == address for p in self.composed.participants)
+
+
+def later_part_fields(
+    part: Part, metadata: Mapping[str, Any], tags: Sequence[str]
+) -> tuple[dict[str, Any], list[str]]:
+    """The metadata and tags of a later part of a thread whose first part's copy holds
+    `metadata` and `tags`: by the sender of the part's own first message, from when that
+    was sent, and without the first part's author's tag when that is someone else. The
+    first part's author may be nobody the later part names, and a person erasure finds a
+    copy by its turn map alone."""
+    first = part.record.messages[0]
+    own = stamped(first.sent_at, first.sender.name)
+    kept = {k: v for k, v in metadata.items() if k not in (CREATED_KEY, AUTHOR_KEY)} | own
+    author = str(metadata.get(AUTHOR_KEY) or "")
+    if own.get(AUTHOR_KEY) == author:
+        return kept, list(tags)
+    gone = author_tags(author, on=True)
+    return kept, [t for t in tags if t not in gone]
+
 
 class Thread(NamedTuple):
     """A record as its copies are written: the mailbox it names and its parts in order,
@@ -255,6 +278,7 @@ __all__ = [
     "Thread",
     "compose",
     "later_part",
+    "later_part_fields",
     "mailbox_kept",
     "mailbox_of",
     "messages_of",
