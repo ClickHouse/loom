@@ -202,6 +202,17 @@ async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monk
     assert "Use retry_delay in src/net.py." in shorter.results[0].content_excerpt
     assert len(shorter.results[0].content_excerpt) <= 80
 
+    dated_value = value
+    value = value.replace(" Added yesterday.", "")
+    for size in (80, len(value) - 1, len(value), 4000):
+        full = await _run(search_env, snippet_chars=size, bodies="full", **args)
+        shown = full.results[0].content_excerpt
+        assert "Use retry_delay in src/net.py." in shown
+        assert len(shown) <= size
+        if size >= len(value):
+            assert shown == value
+    value = dated_value
+
     pack = await handle_context_pack(
         ContextPackInput(
             org="o",

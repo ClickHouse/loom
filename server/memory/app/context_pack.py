@@ -78,7 +78,7 @@ from server.memory.app.scope_ended import scoped_ended
 from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
-from server.memory.app.search.payload import _apply_snippets, _get_call
+from server.memory.app.search.payload import _apply_bodies, _apply_snippets, _get_call
 from server.memory.app.serve_line import (
     OUT_OF_LINE_SLACK,
     UNSETTLED_SLACK,
@@ -2305,6 +2305,15 @@ def _standing_only(hits: list[Any]) -> list[Any]:
     return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
+async def _pack_snippets(hits: list[Any], search: MemorySearchInput, chars: int | None) -> None:
+    """Find the matching part of a summary before applying its shorter body limit."""
+    if chars is None or not hits:
+        return
+    request = search.model_copy(update={"snippet_chars": chars, "short_summaries": True})
+    await _apply_snippets(hits, request)
+    _apply_bodies(hits, request)
+
+
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
     memories = _runs(st.wanted, input, "memories")
@@ -2348,7 +2357,7 @@ async def _pack_memories(st: _PackState) -> None:
         quality_filter=True,  # facts, not junk
         # The pack budgets the excerpts itself, independent of namespace defaults.
         bodies="full",
-        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
+        short_summaries=input.snippet_chars is None,
         recipe=(
             "quality"
             if input.mode == "debug"
@@ -2388,6 +2397,7 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
+    await _pack_snippets(out.private_results, search_input, input.snippet_chars)
     _put_private_hits(st, out)
     if not memories:
         return
@@ -2432,10 +2442,7 @@ async def _pack_memories(st: _PackState) -> None:
             await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Read past the clip only for the rows the section kept. Decisions need their
     # stored statement intact until the pack has matched it to its record.
-    if input.snippet_chars is not None:
-        await _apply_snippets(
-            hits, search_input.model_copy(update={"snippet_chars": input.snippet_chars})
-        )
+    await _pack_snippets([*hits, *taken_up_found], search_input, input.snippet_chars)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.

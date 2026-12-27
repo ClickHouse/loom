@@ -57,7 +57,15 @@ _ALNUM = re.compile(r"[^\W_]+")  # The alphanumeric runs memory recall tokenizes
 
 def sentence_window(text: str, *, chars: int, terms: Collection[str]) -> Window | None:
     """The densest query span, expanded to lines or sentences, or None for no match."""
-    keep = _densest(text, terms, chars, compact=True)
+    wanted = set(terms)
+    if not wanted:
+        return None
+    hits = [
+        (m.start(), m.end(), word)
+        for m in _ALNUM.finditer(text)
+        if (word := m.group().lower()) in wanted
+    ]
+    keep = _best_span(hits, chars, compact=True)
     if keep is None:
         return None
     span = _centred(keep, min(chars, len(text)), len(text))
@@ -90,21 +98,25 @@ def _pattern(needle: str, whole: bool) -> re.Pattern[str]:
     return re.compile(f"{left}(?P<n>{re.escape(needle)}){right}", re.IGNORECASE)
 
 
-def _densest(
-    text: str, terms: Collection[str], chars: int, *, compact: bool = False
-) -> Window | None:
+def _densest(text: str, terms: Collection[str], chars: int) -> Window | None:
     """The span of `text`'s words that holds the most distinct `terms` and fits in `chars`,
     the earliest on a tie; None when no word is a term. Two pointers over the words that
     are terms, in one pass."""
     wanted = set(terms)
     if not wanted:
         return None
-    words = _ALNUM if compact else _WORD
     hits = [
         (m.start(), m.end(), word)
-        for m in words.finditer(text)
+        for m in _WORD.finditer(text)
         if (word := m.group().lower()) in wanted
     ]
+    return _best_span(hits, chars)
+
+
+def _best_span(
+    hits: list[tuple[int, int, str]], chars: int, *, compact: bool = False
+) -> Window | None:
+    """Slide over matching words, keeping the earliest span with the most distinct terms."""
     held: Counter[str] = Counter()
     best: tuple[int, Window] | None = None
     left = 0

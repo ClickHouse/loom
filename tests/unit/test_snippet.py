@@ -21,6 +21,13 @@ def test_memory_snippet_keeps_the_code_lines_with_the_most_distinct_terms():
     assert query_snippet(text, terms, 76) == f"…{code}…"
 
 
+def test_a_larger_window_keeps_a_match_beyond_the_stored_clip():
+    text = _WORDS * 50 + "Use retry_delay."
+    clip = text[:1200]
+    assert query_snippet(clip, query_tokens("retry_delay"), 1500, value=text) == text
+    assert query_snippet(clip, query_tokens("timeout"), 1500, value=text) == clip
+
+
 def test_memory_snippet_matches_terms_beside_unicode_punctuation():
     text = _WORDS * 5 + "Use “timeout” here."
     assert "“timeout”" in query_snippet(text, query_tokens("timeout"), 40)

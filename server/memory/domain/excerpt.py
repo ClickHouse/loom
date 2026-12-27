@@ -26,7 +26,7 @@ def query_snippet(
     excerpt: str, terms: Collection[str], chars: int, *, value: str | None = None, key: str = ""
 ) -> str:
     """Keep the matching part of the value, or the stored prefix on a lexical miss."""
-    if len(excerpt) <= chars and (value is None or len(value) <= chars):
+    if len(excerpt) <= chars and value is None:
         return excerpt
     text = value if value is not None else excerpt
     if value is None and key:

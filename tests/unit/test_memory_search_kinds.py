@@ -1303,7 +1303,8 @@ def test_the_plugins_keep_the_call_a_pack_line_ends_with(search_state, monkeypat
         assert f" ...[cut here: {found[1]} reads the whole record]" in out, (plugin, out)
 
 
-def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
+@pytest.mark.parametrize("snippet_chars", [None, 80, 300])
+def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch, snippet_chars):
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
 
@@ -1311,7 +1312,8 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
         return SimpleNamespace(matches=[])
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", no_procedures)
-    search_state.hits_by_ns["ns"] = [_svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY)]
+    summary = LONG_SUMMARY if snippet_chars is None else "Preamble. " * 40 + LONG_SUMMARY[:500]
+    search_state.hits_by_ns["ns"] = [_svc("pr/136432", 0.60, "kind:summary", text=summary)]
     pack = asyncio.run(
         handle_context_pack(
             ContextPackInput(
@@ -1320,11 +1322,14 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
                 agent="claude-code",
                 query="lightweight update of TTL columns",
                 only_sections=["memories"],
+                snippet_chars=snippet_chars,
             )
         )
     )
     assert "PR#136432" in pack.rendered
     assert "changes " * 30 not in pack.rendered
+    if snippet_chars is not None:
+        assert "TTL columns" in pack.rendered and "Preamble. " * 20 not in pack.rendered
     # the line says the record goes on, and the call that reads it
     assert (
         '… [cut here: memory.get(namespace="ns", memory_key="pr/136432") reads the whole record]'
