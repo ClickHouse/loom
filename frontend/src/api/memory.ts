@@ -226,8 +226,9 @@ export async function getMemory(
   if (opts.include_reviews) body["include_reviews"] = true;
   if (opts.include_shared) body["include_shared"] = true;
   if (opts.with_entity_types) body["with_entity_types"] = true;
-  // A read at another time: the answer carries `verdict` and `coverage`, and is today's
-  // row from a server that does not read the fields, which answers without `coverage`.
+  // A read at another time: the answer carries `verdict` and a `coverage` block with
+  // `clock`. One with no block, or a block without `clock`, is today's row from a server
+  // that does not read the fields (`pastCoverage`).
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
   // That exact revision, by its version as a decimal string: the number is past 2^53.

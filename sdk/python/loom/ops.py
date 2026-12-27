@@ -20243,6 +20243,7 @@ class DecisionPeopleOut(TypedDict, total=False):
 
 
 class DecisionReviewInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
@@ -20252,6 +20253,7 @@ class DecisionReviewInput(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CorrectFields(TypedDict, total=False):
@@ -20266,6 +20268,7 @@ class CorrectFields(TypedDict, total=False):
 
 
 class DecisionReviewBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
@@ -20275,12 +20278,15 @@ class DecisionReviewBody(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class DecisionReviewOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     changed: Required[bool]
     memory_id: Required[str]
     namespace: Required[str]
+    source_class: NotRequired[str]
     version: Required[int]
     content_sha256: Required[str]
     status: Required[str]
@@ -20292,7 +20298,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
-    people: NotRequired[Optional["DecisionPeopleOut"]]
+    stored_people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):

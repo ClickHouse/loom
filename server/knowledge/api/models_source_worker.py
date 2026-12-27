@@ -1086,8 +1086,7 @@ class _TurnCall(BaseModel):
 
 class KnowledgeSourceWorkerDocument(BaseModel):
     """The fields of one uploaded document: a put's, and each entry's of a put_batch,
-    which widens `mime_type` and `payload_encoding` to a document type's bytes. Each of
-    the two names the encodings it takes."""
+    which widens `mime_type` to a document type's bytes."""
 
     model_config = _PRIVATE
 
@@ -1156,7 +1155,8 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    # Every encoding an upload may name; a put and a put_batch entry each narrow it.
+    # Every encoding an upload may name; a put narrows it, and a put_batch entry
+    # redeclares it with its own description.
     payload_encoding: Literal["identity", "gzip", "base64"] = Field(
         "identity", description="How `payload` carries the text."
     )

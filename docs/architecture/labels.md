@@ -633,13 +633,15 @@ their namespace version as they were, so one reader's `memory.list` counts, quer
 spellings or code search directories are never served to another. The conflicts review
 counts are the exception: they key on the caller's credential and principal set
 (`context.principal_of`), not on the label scope (`LabelScope.cache_key`), so a grant
-change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read
-of an agent (`mentor._agent_read`) runs bound to no caller, so the scope of its caller,
-for the token's audience claim or, without one, the audience its request reads for, is
-resolved first and handed to its statements. The read keys on that scope's
-`cache_key`, every plain scope as one key, and a scope that cannot be resolved, or
-rests on removals, label sets or a grant that could not be read, counts no labelled
-row rather than reading the plain filter. A stored `memory.ask` answer (a
+change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read of
+an agent (`mentor._agent_read`) runs bound to no caller, so the scope of its caller, for the
+token's audience claim or, without one, the audience its request reads for, is resolved
+first and handed to its statements. The read keys on that scope's `cache_key`, every plain
+scope as one key, and a scope that cannot be resolved, or rests on removals, label sets or a
+grant that could not be read, counts no labelled row rather than reading the plain filter. A
+read under a scope that is not plain is stored in `loom.scoped_advice` under the key's hash
+(`LabelScope.digest`), the same in every process because `cache_key` holds no set; one past
+the org's removals bound (`summary_unread`) is not. A stored `memory.ask` answer (a
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
@@ -1401,7 +1403,11 @@ carry its head's label:
   takes them from the item's record, since the item-keyed facet copy holds none. An owner
   whose head took other label columns since its record was written writes its links and
   facet values again, and a board listing writes again a member link whose owner's label
-  columns changed. These seven tables are the `carries_removals` tables.
+  columns changed. A link target check (`link_target_checks`) carries the removals of its
+  one link row with `label_set_id = 0`, and in `holder_removed` those of the rows that
+  hold its target, which decide per reader whether the link resolves and never hide the
+  row ([links](links.md#target-checks)). These eight tables are the `carries_removals`
+  tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's

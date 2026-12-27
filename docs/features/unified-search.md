@@ -1360,12 +1360,14 @@ working memory, profile, pins or a guide change.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
   `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). The advice is stored for the whole deployment in
   `loom.stored_advice` (the health per namespace, the mentor's read per agent and window under a plain label scope, the
-  one every reader of the namespace reads the same rows under): once it is older than the TTL, one process at a time
-  computes it again while the others serve the stored one, up to twice the TTL, and a process that finds none it may
-  serve computes its own. A mentor read with a step that failed, or under another scope, is not stored and serves only
-  the process that made it. Every process caches what it read for the packs that share it, and builds the mentor's
-  profile for each token and host from that read. A pack that runs other sections waits for it only while those run; on
-  a cold cache the read goes on for later packs. `namespace_guide` renders only when the namespace has a
+  one every reader of the namespace reads the same rows under) and `loom.scoped_advice` (the mentor's read under any
+  other label scope, keyed by a digest of the scope, so only a reader under that scope is served it): once it is older
+  than the TTL, one process at a time computes it again while the others serve the stored one, up to twice the TTL, and
+  a process that finds none it may serve computes its own. A mentor read with a step that failed, under a scope that
+  could not be worked out, or in an org past `LOOM_LABEL_REMOVALS_MAX`, is not stored and serves only the process that
+  made it. Every process caches what it read for the packs that share it, and builds the mentor's profile for each token
+  and host from that read. A pack that runs other sections waits for it only while those run; on a cold cache the read
+  goes on for later packs. `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for a
   request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls in the

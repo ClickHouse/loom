@@ -3766,6 +3766,11 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
+A rollback below migration 473 needs no step and no wait for `loom.scoped_advice`: the older
+build's mentor never reads it, an org's deletion reaches it under either build, and its
+rows, the mentor's counts with no memory content, expire 7 days after they were computed
+(rule 946).
+
 Before rolling back to a build that cannot read a saved local embedder, local LLM or
 embedding-only configuration, reset the model settings to the environment (Admin › Models,
 or `POST /v1/admin/models/reset`), once any model change in progress has finished: a
@@ -4361,6 +4366,16 @@ Follow its lines:
   for its person, or labelled for the readers its items admit, and such an answer, to
   every reader of the inbox. Under the Postgres memory authority it also reads the
   questions Postgres holds. Erase those questions first, or roll forward instead.
+- `rollback_link_check_labels`, for a target that has link target checks (migration 381)
+  and is below the release whose checks carry removals (migration 475), fails while a
+  check row carries one, its link's or its target holders'. The older build rewrites a
+  check row without them, and its unresolved report would count links some admins may
+  not see. Roll forward instead. Its read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A rollback it lets through finds no such
+  row, and once the newer build serves again it walks every namespace the older build's
+  worker checked once more ([links](../architecture/links.md#target-checks)). A target
+  without link target checks gets no such line: the table is truncated before that
+  rollback, as described above.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
