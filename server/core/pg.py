@@ -155,9 +155,9 @@ class PgSessionBusyError(OverloadedError):
     stayed open for as long as the task may wait (`acquire_wait_s`)."""
 
 
-# A store that cannot answer now, so a later try may: ClickHouse or Postgres down, busy or
-# past a statement's deadline (`BACKEND_NOT_NOW`, the busy errors above among them), or
-# Postgres not answering. Here, as server.core.errors cannot import this module.
+# A store that cannot answer now, so a later try may: `BACKEND_NOT_NOW` (ClickHouse down or
+# past a statement's deadline, a busy pool, the Postgres busy errors above among them) or
+# Postgres not answering. Not in server.core.errors, which this module imports.
 STORE_NOT_NOW = (*BACKEND_NOT_NOW, PostgresUnavailableError)
 
 
