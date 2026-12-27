@@ -134,6 +134,15 @@ class _TraceCH:
             return []
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
+        # Two consents with a version the scope names, both revoked already: the newest
+        # version of one names the scope, so the step deletes its every version; the other
+        # was narrowed since, so the step deletes its older versions alone. The revoke of
+        # an unended consent is left to the step's own tests (test_erasure_principal_steps).
+        if "AS named FROM loom.delegation_consents" in sql:
+            return [
+                _AnyRow(consent_id="ended", unended=0, named=1),
+                _AnyRow(consent_id="narrowed", unended=0, named=0),
+            ]
         # A lineage scrub's round: one key until its stamp is written.
         if "AS top FROM loom.decision_sources" in sql:
             stamped = any(
