@@ -274,6 +274,34 @@ def test_the_report_and_the_requested_slice_agree(query):
         assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
 
 
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "condition,ok",
+    [
+        ("lacks an extension", True),
+        ("has none", True),
+        ("omits the extension", True),
+        ("lacks a fragment", False),
+        ("lacks a tag", False),
+        ("omits a fragment", False),
+        ("lacks an extension and a tag", False),
+    ],
+)
+def test_a_contrast_cannot_name_a_different_missing_part(first, condition, ok):
+    report = (
+        "The path matcher accepts a request with an extension even though the pattern "
+        + condition
+        + "."
+    )
+    q = " ".join((_ASK, report) if first else (report, _ASK))
+    catalog, sources = _files(_DISPATCH)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(q, expected_commit=_HEAD) == ((_PATH,) if ok else ())
+
+
 @pytest.mark.parametrize(
     "report",
     [

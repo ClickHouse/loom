@@ -176,6 +176,89 @@ _CONSEQUENCE = (
 
 
 @pytest.mark.parametrize(
+    "store",
+    [
+        "_, err := validate(manifest)\n    if err != nil { return }",
+        "a.files, dest.err = validate(manifest)",
+        "a.files, a.target.err = validate(manifest)",
+        "_, a.err = validate(manifest)\n    a.err = nil",
+    ],
+)
+def test_a_reported_failure_must_reach_the_receivers_state(store):
+    caller = _CALLER.replace("a.files, a.err = validate(manifest)", store)
+    catalog, sources = _catalog(caller)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "codec.Decode(nil)",
+        "codec.Decode(other)",
+        "codec.Decode(output.data)",
+        "codec.Decode(dataCopy)",
+    ],
+)
+def test_the_failing_operation_must_read_the_supplied_input(operation):
+    catalog, sources = _catalog(_CALLER, _HELPER.replace("codec.Decode(data)", operation))
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("operation", ["DecodeEntry", "PacketDecodeFunc", "PacketDecodeFn"])
+def test_the_checked_operation_may_read_an_element_of_a_forwarded_slice(operation):
+    caller = """// AddBundle imports a manifest.
+func (a *Archive) AddBundle(input ...[]byte) *Archive {
+    if a.err == nil {
+        var entries map[string]*Entry
+        entries, a.err = validate(input...)
+        return a.attach(filter(entries))
+    }
+    return a
+}
+"""
+    helper = """// validate validates a manifest.
+func validate(values ...[]byte) (map[string]*Entry, error) {
+    n, err := check(values...)
+    if err != nil {
+        return nil, err
+    }
+    out := make(map[string]*Entry, n/2)
+    for i := 0; i < n; i += 2 {
+        entry, err := DecodeEntry(values[i+1])
+        if err != nil {
+            return nil, err
+        }
+        out[string(values[i])] = entry
+    }
+    return out, nil
+}
+"""
+    helper = helper.replace("DecodeEntry", operation)
+    for arg, ok in (("values[i+1]", True), ("nil", False), ("other[i+1]", False)):
+        catalog, sources = _catalog(caller, helper.replace("values[i+1]", arg))
+        local = catalog.with_sources(sources, expected_commit=_SHA)
+        assert local and local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA) == (
+            tuple(sources) if ok else ()
+        )
+
+
+@pytest.mark.parametrize("replacement", ["data = nil", "data, _ = fetch()", "data[0] = 0"])
+def test_a_replaced_input_does_not_prove_a_receiver_error(replacement):
+    helper = _HELPER.replace("    files, err", f"    {replacement}\n    files, err")
+    catalog, sources = _catalog(_CALLER, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_HANDOFF + " " + _CONSEQUENCE, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         _HANDOFF + " " + _CONSEQUENCE,

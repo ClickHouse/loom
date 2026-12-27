@@ -23,8 +23,9 @@ _MATCH = re.compile(
 )
 _FIND = r"(?:find|show|locate|identify)"
 _OMISSION = r"(?:omits|lacks|has no|(?:does not|doesn't) (?:include|contain|have))"
+_REFERENCE = r"(?:pattern|template|reference|regexp?|expression)"
 _ABSENT = re.compile(
-    r"(?:my|our|the|an?) ([a-z]+) (pattern|template|reference|regexp?|expression) "
+    rf"(?:my|our|the|an?) ([a-z]+) ({_REFERENCE}) "
     rf"(?:without|(?:that )?{_OMISSION}) (?:the |an? )?([a-z]+)"
 )
 _PRESENT = re.compile(
@@ -93,6 +94,19 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
             return None
         # Keep both explicit roles, even when a pronoun refers to one of them.
         return " ".join((value, missing[2], part, present[1], "match"))
+    # A missing operand may occur only in the contrast, where matching a
+    # single contextual word such as "pattern" cannot establish its identity.
+    if contrast := re.search(r"\b(?:even though|though|whereas|but|yet) ", report):
+        primary, reference = report[: contrast.start()], report[contrast.end() :]
+        if re.search(rf"\b(?:has none|{_OMISSION})\b", reference) and not (
+            re.search(rf"\b(?:with|has|includes|contains) (?:the |an? )?{part}\b", primary)
+            and re.fullmatch(
+                rf"(?:my|our|the|an?) (?:{value} )?{_REFERENCE} "
+                rf"(?:has none|{_OMISSION} (?:the |an? )?{part})",
+                reference,
+            )
+        ):
+            return None
     if re.search(
         r"[^\w ,]|\d|\b(?:and|or|no|not|other|both|after|before|never|unless|one|first|last)\b",
         report,

@@ -139,6 +139,10 @@ def _records(
 
 def _pick(q=_TRACE, *, expected=(), **kwargs):
     cat, src = _records(**kwargs)
+    _check_choices(cat, src, q, expected)
+
+
+def _check_choices(cat, src, q, expected):
     local = cat.with_sources(src, expected_commit=_COMMIT)
     lazy = cat.defer_sources(lambda *args: src, expected_commit=_COMMIT)
     assert local and lazy
@@ -164,6 +168,37 @@ def _pick(q=_TRACE, *, expected=(), **kwargs):
 def test_the_bridge_and_two_endpoints_are_kept_in_flow_order(query, reverse, direct):
     first = _START.replace("copyPolicy(a.policy)", "a.policy") if direct else _START
     _pick(query, first=first, expected=_PATHS, reverse=reverse)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "how it chooses the message name",
+        "the message name that it uses",
+        "its choice of the message name",
+        "choosing the message name",
+    ],
+)
+def test_active_and_nominal_choices_bind_the_same_property(selection):
+    q = _TRACE.replace("the choice of message name", selection)
+    _pick(q, expected=_PATHS)
+    _pick(q.replace("message name", "message body"))
+    _pick(q.replace("message name", "customer name"))
+    _pick(q.replace("pick time", "send time"))
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "how it logs the message name",
+        "the message name that it never uses",
+        "the message name that the sender uses",
+        "its choice of the cached message name",
+        "choosing and storing the message name",
+    ],
+)
+def test_another_consumer_or_action_cannot_supply_the_choice(selection):
+    _pick(_TRACE.replace("the choice of message name", selection))
 
 
 @pytest.mark.parametrize(
@@ -318,8 +353,9 @@ def test_another_declaration_or_build_variant_can_hide_a_competitor(extra):
 
 
 def test_a_thin_install_does_not_need_a_go_parser(monkeypatch):
+    cat, src = _records()
     monkeypatch.setitem(sys.modules, "tree_sitter_go", None)
-    _pick()
+    _check_choices(cat, src, _TRACE, ())
 
 
 @pytest.mark.parametrize(

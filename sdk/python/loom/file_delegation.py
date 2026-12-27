@@ -73,6 +73,7 @@ def _roots(word: str) -> set[str]:
 class Evidence(NamedTuple):
     actions: frozenset[bytes]
     operations: frozenset[bytes]
+    receiver_errors: frozenset[bytes]
     subjects: frozenset[bytes]
     inputs: frozenset[bytes]
     topics: frozenset[bytes]
@@ -85,6 +86,7 @@ class Delegation(NamedTuple):
     action: str
     operation: str
     reported: bool
+    receiver_state: bool = False
 
     def paths(
         self,
@@ -95,7 +97,7 @@ class Delegation(NamedTuple):
         if not proof:
             return ()
         for word, terms in (
-            (self.operation, proof.operations),
+            (self.operation, proof.receiver_errors if self.receiver_state else proof.operations),
             (self.action, proof.actions),
             (self.subject, proof.subjects),
             (self.topic, proof.inputs if self.reported else proof.topics),
@@ -278,7 +280,13 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         if subject != name and (not subject.islower() or _root(subject) == _root(topic)):
             return None
         return Delegation(
-            link, "" if subject in ("it", name) else subject, topic, action, operation, True
+            link,
+            "" if subject in ("it", name) else subject,
+            topic,
+            action,
+            operation,
+            True,
+            bool(receiver or re.search(rf"\b{_STATE}\b", report, re.I)),
         )
     if subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
         # Both names are checked against the selected source headers.
@@ -463,11 +471,41 @@ def _inputs(header: str, name: str, doc: str, call: re.Match[str], earlier: str)
     return inputs
 
 
-def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[set[str], set[str]]:
+def _stores_error(header: str, call: re.Match[str], earlier: str) -> bool:
+    """A consequence on the receiver needs its own field and a single forwarded input."""
+    receiver = re.match(r"func \((\w+) \*\w+\)", header)
+    return bool(
+        receiver
+        and re.fullmatch(rf"{receiver[1]}\.\w+", call[1])
+        and re.fullmatch(r"\w+(?:\.\.\.)?\)", call[0].partition("(")[2])
+        and not re.search(rf"\bvar\s+(?:\(\s*)?{receiver[1]}\b|\bif false\b", earlier)
+    )
+
+
+def _reads_input(target: list[str], name: str, index: int, call: re.Match[str]) -> bool:
+    params = _parameters(target[0].partition(name + "(")[2].partition(")")[0])
+    if len(params) != 1:
+        return False
+    param = next(iter(params))
+    arg = call[0].partition("(")[2][:-1].strip()
+    if param == "_" or not re.fullmatch(rf"{param}(?:\.\.\.|\[\w+(?:\+\d+)?\])?", arg):
+        return False
+    earlier = "\n".join(target[1:index])
+    return not re.search(
+        rf"\b(?:var|const)\s+(?:\(\s*)?{param}\b|\bif false\b"
+        rf"|\b{param}\b(?:\[[^\]\n]+\])?(?:,\s*\w+)*\s*:?=(?!=)",
+        earlier,
+    )
+
+
+def _subjects(
+    lines: list[str], row: _Declaration, caller: list[str]
+) -> tuple[set[str], set[str], bool]:
     doc = _doc(lines, row)
     verb = doc.partition(" ")[0]
     subjects = _parts(verb) | set(_spelling(row.name)[:1])
     inputs: set[str] = set()
+    stores = False
     # An add operation is evidence of registration only if it consumes the returned value.
     value = ""
     for i, line in enumerate(caller[1:-1], start=1):
@@ -476,6 +514,7 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[s
             value = code.partition(",")[0]
             earlier = " ".join(s.partition("//")[0] for s in caller[1:i])
             inputs = _inputs(caller[0], row.name, doc, m, earlier)
+            stores = bool(inputs) and _stores_error(caller[0], m, earlier)
         elif (
             value
             and value.isidentifier()
@@ -488,7 +527,7 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[s
             break
     if inputs & {"regexp", "regex"}:
         inputs.add("pattern")
-    return subjects, inputs
+    return subjects, inputs, stores
 
 
 def error_operations(
@@ -520,6 +559,8 @@ def error_operations(
         if not target or not target[0].endswith(", error) {"):
             continue
         terms: set[bytes] = set()
+        receiver_errors: set[bytes] = set()
+        subjects, inputs, stores = _subjects(lines[a.path], a, caller)
         for i in range(1, len(target) - 3):
             match = _ASSIGN.fullmatch(target[i])
             if not match or not match[1].isidentifier() or match[1] == "_":
@@ -531,16 +572,19 @@ def error_operations(
                 and target[i + 3] == "}"
             ):
                 # In a callback name the verb can precede the type suffix.
-                words = _spelling(operation)
+                words = _spelling(re.sub(r"Fn$", "Func", operation))
                 if words:
                     verb = words[-2] if len(words) > 1 and words[-1] == "func" else words[0]
                     if len(verb) >= 4:
-                        terms.add(digest(verb))
+                        key = digest(verb)
+                        terms.add(key)
+                        if stores and _reads_input(target, b.name, i, match):
+                            receiver_errors.add(key)
         if terms:
-            subjects, inputs = _subjects(lines[a.path], a, caller)
             result[link] = Evidence(
                 frozenset(digest(w) for w in _actions(lines[b.path], b)),
                 frozenset(terms),
+                frozenset(receiver_errors),
                 frozenset(map(digest, subjects)),
                 frozenset(map(digest, inputs)),
                 frozenset(map(digest, _topics(_doc(lines[a.path], a), link))),
