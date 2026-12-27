@@ -221,7 +221,8 @@ describe("MembersDialog and the place's sources", () => {
     expect(await screen.findByText("Loading the repository's document sources")).toBeInTheDocument();
     expect(screen.queryByText(NOT_READ)).toBeNull();
     answer(Object.assign([], { token_roles_read: true }));
-    expect(await screen.findByText(NOT_READ)).toBeInTheDocument();
+    // Announced, as the loading line it takes the place of is.
+    expect(await screen.findByText(NOT_READ)).toHaveAttribute("role", "status");
     expect(screen.queryByText("Loading the repository's document sources")).toBeNull();
     expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
   });
@@ -242,6 +243,26 @@ describe("MembersDialog and the place's sources", () => {
     render(repository());
     expect(await screen.findByText(WIDE)).toBeInTheDocument();
     expect(sources.listKnowledgeSources).toHaveBeenCalledWith({ org: ORG, namespace: "code-x" }, expect.anything());
+  });
+
+  // Fails if a failed list_mine leaves a reader by grant with no word of the imported
+  // documents: the list read here names the caller's role, and the server admits the read.
+  // While list_mine is out nothing is sent: the role it answers decides.
+  it("reads the sources once list_mine failed, for an org admin's own token the dialog's list names a reader", async () => {
+    listed(source("handbook", "collection_wide"));
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [...ROWS, grant("olga", "viewer")] } as never);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.listMine).mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    asOrgAdmin();
+    useStore.setState({ myNamespaces: null });
+    render(repository());
+    await screen.findByText("carol");
+    expect(await screen.findByText("Loading the repository's document sources")).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
+    fail(new Error("down"));
+    expect(await screen.findByText(WIDE)).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalledWith({ org: ORG, namespace: "code-x" }, expect.anything());
+    expect(screen.queryByText(NOT_READ)).toBeNull();
   });
 
   // Fails if an admin claim's reach alone opens the read where the gate answered that the

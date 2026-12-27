@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import type { CodeRepoSummary } from "../api/code";
-import { cleanup, renderHook, waitFor } from "../test/rtl";
-import { sharedCodeRepos } from "./sharedReads";
+import { act, cleanup, renderHook, waitFor } from "../test/rtl";
+import { sharedCodeRepos, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { callerActor, repoLabel, trunkRepository, useTrunkRepository, useTrunkWriterReason } from "./trunkRepository";
 
 const LIMITS = "its own role, and any grant it acts within there, limit it.";
 
-vi.mock("./sharedReads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./sharedReads")>()),
-  sharedCodeRepos: vi.fn(),
-}));
+vi.mock("./sharedReads", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./sharedReads")>();
+  // list_mine is the real read unless a case holds it open.
+  return { ...actual, sharedCodeRepos: vi.fn(), sharedMine: vi.fn(actual.sharedMine) };
+});
 
 const entry = (namespace: string, kind: MyNamespaceEntry["kind"]) =>
   ({ namespace, role: "viewer", visibility: "private", kind }) as MyNamespaceEntry;
@@ -187,5 +188,43 @@ describe("useTrunkWriterReason", () => {
     signIn({ ...trunk, role: "admin" });
     const maintainer = renderHook(() => useTrunkWriterReason("acme", "code-shop", "acme/shop")).result.current;
     expect(maintainer("code-shop")).toBeNull();
+  });
+
+  // Fails if rows that are read and hold no role on the repository leave a trunk's write
+  // open: an org admin's own reach covers no repository, and the server refuses the write.
+  // A role that is not known locks none: list_mine out or failed, or a list that did not
+  // read a scoped token's roles.
+  it("locks a trunk's write once the rows hold no role on the repository, and none while the role is not known", async () => {
+    const orgAdmin: WhoAmI = {
+      authenticated: true,
+      subject: "ada@example.com",
+      org: "acme",
+      roles: ["ORG_ADMIN"],
+      namespaces: [],
+      reads_org: true,
+    };
+    const signIn = (whoami: WhoAmI, rows: MyNamespaceEntry[] | null) =>
+      act(() =>
+        useStore.setState({
+          whoami,
+          identity: { org: "acme", namespace: "code-shop", agent: "loom-ui" },
+          myNamespaces: rows,
+        }),
+      );
+    signIn(orgAdmin, [entry("team", "memory")]);
+    const { result } = renderHook(() => useTrunkWriterReason("acme", "code-shop", "acme/shop"));
+    expect(result.current("code-shop")).toBe("Needs maintainer on acme/shop. A maintainer of it can grant that.");
+
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(sharedMine).mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    signIn(orgAdmin, null);
+    expect(sharedMine).toHaveBeenCalledWith("acme");
+    expect(result.current("code-shop")).toBeNull();
+    await act(async () => fail(new Error("down")));
+    expect(result.current("code-shop")).toBeNull();
+
+    const maintainer = { ...entry("code-shop", "code"), role: "admin" as const, status: "active" as const };
+    signIn({ ...orgAdmin, roles: [], ns_roles: { "code-shop": "admin" }, reads_org: false }, [maintainer]);
+    expect(result.current("code-shop")).toBeNull();
   });
 });

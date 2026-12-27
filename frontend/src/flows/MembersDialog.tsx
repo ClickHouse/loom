@@ -11,6 +11,7 @@ import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
 import { administersAccess, claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole } from "../lib/namespaceRole";
+import { tokenRolesUnread } from "../lib/role";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
@@ -479,9 +480,14 @@ export function MembersDialog({
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one. Listing the sources administers no access, so the role read
   // decides: viewer or above, or a role not known under an admin grant or claim, where the
-  // server decides. A caller who changes the members by the grant ops alone, with no role
-  // here, is sent no read.
-  const readsSources = canManage && (!!manage || allows("viewer", held) || (held === null && administers));
+  // server decides. Where the role read answered nothing (list_mine failed, or did not read
+  // the token's roles), the caller's own active row in the list read here names the role.
+  // A caller who changes the members by the grant ops alone, with no role here, is sent no
+  // read.
+  const unread = !roleRead.loading && (roleRead.rows === null || (!!whoami && tokenRolesUnread(whoami, roleRead.rows)));
+  const ownRole = unread && myRow && myRow.status !== "pending" ? myRow.role : null;
+  const readsSources =
+    canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
   const copies = useImportedCopies(org, namespace, open && readsSources);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
@@ -1037,7 +1043,7 @@ export function MembersDialog({
         />
       )}
       {canManage && !readsSources && !roleRead.loading && (
-        <p className="mt-3 text-sm text-text-muted">
+        <p role="status" className="mt-3 text-sm text-text-muted">
           The sources here were not read: this change may open imported documents.
         </p>
       )}

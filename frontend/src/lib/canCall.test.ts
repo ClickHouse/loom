@@ -116,9 +116,10 @@ describe("allows: a held role against the role asked", () => {
     expect(allows("viewer", null)).toBe(false);
   });
 
-  // Fails when another module compares two entries of the rank table with `>=` itself: a
-  // copy can leave out the unknown role or the role the server answered as none.
-  it("is the only place two entries of the rank table are compared with >=", () => {
+  // Fails when a source file other than canCall.ts holds the text `>= RANK[`, as a copy of
+  // this comparison spelled the same way does: a copy can leave out the unknown role or the
+  // role the server answered as none. A comparison spelled any other way passes.
+  it("no source file but canCall.ts holds the text `>= RANK[`", () => {
     const sources = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}"], {
       query: "?raw",
       import: "default",

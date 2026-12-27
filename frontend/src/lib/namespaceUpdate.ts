@@ -377,15 +377,15 @@ export function canCallOn(op: RowOp, row: RepoRow, whoami: WhoAmI | null): boole
   const bearer = isProxyMode() || !!storedToken();
   if (isAuthDisabled() && !bearer) return true;
   const min = RANK[PAGE_OP_MIN_ROLE[op]];
-  const grant = row.my_role ? RANK[row.my_role] : 0;
-  if (!whoami || isAuthDisabled()) return row.classification !== "restricted" && grant >= min;
-  if (whoami.delegated) return grant >= min;
+  const granted = allows(PAGE_OP_MIN_ROLE[op], row.my_role || null);
+  if (!whoami || isAuthDisabled()) return row.classification !== "restricted" && granted;
+  if (whoami.delegated) return granted;
   const claim = Math.max(0, ...wieldedRoles(whoami).map((r) => CLAIM_RANK[r.toLowerCase()] ?? 0));
   const namespaces = whoami.namespaces ?? [];
   const inOrg = whoami.org === "*" || whoami.org === row.org;
   const named = inOrg && namespaces.includes(row.namespace);
-  if (row.classification === "restricted") return whoami.org === row.org && named && claim >= min && grant >= min;
+  if (row.classification === "restricted") return whoami.org === row.org && named && claim >= min && granted;
   const covered = inOrg && (named || namespaces.includes("*"));
   const capped = named && (row.my_status === "member" || row.my_status === "pending");
-  return grant >= min || (covered && !capped && claim >= min);
+  return granted || (covered && !capped && claim >= min);
 }

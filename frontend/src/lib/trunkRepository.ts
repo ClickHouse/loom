@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import type { CodeRepoSummary } from "../api/code";
 import { kindOf } from "./namespace";
-import { useWriterReason } from "./callReason";
+import { roleGap, roleReason, useWriterReason } from "./callReason";
 import { canWrite, needsRole } from "./namespaceRole";
 import { sharedCodeRepos } from "./sharedReads";
 import { useStore } from "./state";
@@ -71,6 +71,8 @@ export function callerActor(whoami: WhoAmI | null): string | null {
  *  (`repository` its `owner/name`). A repository grants no writer: a write on its trunk needs
  *  its maintainer, by the repository's own role (`useRepositoryRoleRead`), which an org or
  *  platform admin's own reach never gives, and the line names the repository in its words.
+ *  A role that is not known there (`roleGap`) locks no write; rows that are read and hold no
+ *  role on the repository lock it, with the reason every other control gives (`roleReason`).
  *  One in another namespace keeps that namespace's reason. With `trunk` "" it is
  *  `useWriterReason`, and reads no repository's role. */
 export function useTrunkWriterReason(
@@ -80,12 +82,14 @@ export function useTrunkWriterReason(
 ): (namespace: string) => string | null {
   const whoami = useStore((s) => s.whoami);
   const writerReason = useWriterReason();
-  const { role } = useRepositoryRoleRead(org, trunk, trunk !== "");
+  const { role, rows, loading } = useRepositoryRoleRead(org, trunk, trunk !== "");
   return useCallback(
     (ns: string) => {
       if (trunk === "" || ns !== trunk) return writerReason(ns);
-      return canWrite(role) ? null : needsRole("writer", repository, whoami, role, true);
+      if (role !== null) return canWrite(role) ? null : needsRole("writer", repository, whoami, role, true);
+      const read = { role, rows, loading };
+      return roleGap(read, whoami, trunk) ? null : roleReason("writer", read, whoami, trunk, repository);
     },
-    [writerReason, whoami, role, trunk, repository],
+    [writerReason, whoami, role, rows, loading, trunk, repository],
   );
 }

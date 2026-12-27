@@ -511,6 +511,37 @@ describe("Spending cap editor on a restricted namespace", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));
     vi.mocked(api.listMine).mockImplementation(async () => []);
   });
+
+  // Fails if a list that did not read a scoped token's roles counts as maintainer on a
+  // repository, as it counts as admin on any other namespace: the server decides there.
+  it("shows Edit cap unavailable on a repository to a scoped token whose roles the list did not read", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: [],
+        namespaces: ["team-a"],
+        ns_roles: { "team-a": "admin" },
+      },
+      myNamespaces: Object.assign([{ ...viewerGrant, role: "admin" as const, kind: "code" as const }], {
+        token_roles_read: false,
+      }),
+    });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    expect(await screen.findByText("$0.1000 / $1.00 (namespace)")).toBeInTheDocument();
+    // A task later the namespace's row has answered: the line is the one a repository gives.
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+    const edit = screen.getByRole("button", { name: /Edit cap/ });
+    expect(edit).toHaveAccessibleDescription(
+      "The server decides this token's access to team-a; it does not show here.",
+    );
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(edit);
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+  });
 });
 
 describe("Spending daily budget meter", () => {
