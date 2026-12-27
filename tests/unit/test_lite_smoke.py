@@ -31,6 +31,9 @@ async def test_lite_smoke_requires_the_written_memory_and_ingested_document(
 ) -> None:
     ingest_file = AsyncMock(return_value={"state": state, "ingestion_id": "ingestion-1"})
     set_ = AsyncMock()
+    uri, text, word = lite_smoke.UNSPACED
+    add = AsyncMock()
+    search = AsyncMock(return_value=[SimpleNamespace(source_uri=uri)])
 
     @asynccontextmanager
     async def agent(**kwargs):
@@ -39,7 +42,7 @@ async def test_lite_smoke_requires_the_written_memory_and_ingested_document(
                 set=set_,
                 search=AsyncMock(return_value=[SimpleNamespace(memory_key=hit)]),
             ),
-            knowledge=SimpleNamespace(ingest_file=ingest_file),
+            knowledge=SimpleNamespace(add=add, search=search, ingest_file=ingest_file),
         )
 
     monkeypatch.setattr(lite_smoke, "Agent", agent)
@@ -51,8 +54,12 @@ async def test_lite_smoke_requires_the_written_memory_and_ingested_document(
     # The search reads the memory's vector, which the write's verdict waits for.
     set_.assert_awaited_once_with("deploy_window", ANY, wait_for_verdict=True)
     if hit == "deploy_window":
+        add.assert_awaited_once_with(text, source_uri=uri)
+        search.assert_awaited_once_with(word, search_mode="lexical")
         ingest_file.assert_awaited_once_with(lite_smoke.DOCUMENT, timeout_s=300)
     else:
+        add.assert_not_awaited()
+        search.assert_not_awaited()
         ingest_file.assert_not_awaited()
 
 
