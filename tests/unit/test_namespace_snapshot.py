@@ -212,11 +212,11 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
 ) -> None:
     """A row copied from `notes`, which the caller reads, keeps its lineage; one copied
     from `vault`, which it does not, carries none, and the audit tail follows the same
-    rule. A source the caller reads is recorded as one the op named, `ledger`, which a
-    lineage alone names, as `notes`, which the tail names too. Fails when the snapshot
-    names `vault` or keeps the id of a memory there, drops a source the caller reads,
-    checks a source twice, records a source under another transport, or when a row
-    without lineage does not restore as an uncopied row."""
+    rule. Each source the caller reads is recorded as one the op named: `ledger`, which
+    a lineage alone names, and `notes`, which the tail names too. Fails when the
+    snapshot names `vault` or keeps the id of a memory there, drops a source the caller
+    reads, checks a source twice, records a source under another transport, or when a
+    row without lineage does not restore as an uncopied row."""
     import asyncio
     import json
     from datetime import UTC, datetime

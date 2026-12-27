@@ -973,6 +973,15 @@ def _pair_request(
     if files.keys() - {module.path for module in catalog._modules}:
         return None
     anchors = set(_ordered_anchors(query))
+    # "Trace how" is a command even in a project with a function named Trace.
+    # Keep any later occurrence and every explicit identifier in the request.
+    first, _, rest = query.partition(" ")
+    if (first in {"For", "In", "With"} and rest.startswith(("a ", "an ", "the "))) or (
+        first.istitle()
+        and _COMMAND.match(query)
+        and rest.startswith(("how ", "why ", "what ", "which ", "where "))
+    ):
+        query = rest
     anchors.update(name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners)
     for name in anchors:
         # A declaration outside the pair can own a named operation.

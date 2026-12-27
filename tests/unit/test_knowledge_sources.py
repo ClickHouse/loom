@@ -4738,6 +4738,7 @@ class _Governed:
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
             "backfill_days": None,
+            "disclosure": "",
             "version": 3,
             **over,
         }
@@ -5431,6 +5432,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 

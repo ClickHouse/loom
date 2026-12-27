@@ -9311,6 +9311,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.push_configure": {"scheme": ""},
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
+        "disclosure": "",
         "repo": "",
         "config": "",
         "members_notified": "",
@@ -9567,6 +9568,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "per_item_outcome": "",
+        "disclosure": "",
+        "preview_sha256": "",
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -9601,7 +9604,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "value": "",
     },
     "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": "", "per_item_outcome": ""},
+    "memory.update_by_id": {
+        "entity_types": "",
+        "per_item_outcome": "",
+        "disclosure": "",
+        "preview_sha256": "",
+        "dry_run": "dry_run",
+    },
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -19578,9 +19587,7 @@ class CredentialEntry(TypedDict, total=False):
     sealed_at: NotRequired[Optional[str]]
     age_days: NotRequired[Optional[int]]
     overdue: NotRequired[bool]
-    root: NotRequired[
-        Optional[Literal["sealing", "sealing_previous", "jwt", "jwt_previous", "none"]]
-    ]
+    root: NotRequired[Optional[Literal["sealing", "sealing_previous", "none"]]]
     uses: NotRequired[list["CredentialUse"]]
     uses_total: NotRequired[int]
 
@@ -22517,6 +22524,7 @@ class GovernanceLabelledListInput(TypedDict, total=False):
             "target_counts",
             "declared_complete",
             "external_content",
+            "disclosures",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22545,6 +22553,7 @@ class GovernanceLabelledListBody(TypedDict, total=False):
             "target_counts",
             "declared_complete",
             "external_content",
+            "disclosures",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22565,6 +22574,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
             "target_counts",
             "declared_complete",
             "external_content",
+            "disclosures",
         ]
     ]
     namespaces: NotRequired[list["LabelledNamespace"]]
@@ -22572,6 +22582,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
     counts: NotRequired[list["LabelledCount"]]
     declared: NotRequired[list["DeclaredRow"]]
     external: NotRequired[list["ExternalCount"]]
+    disclosures: NotRequired[list["DisclosureRow"]]
     next_cursor: NotRequired[Optional[str]]
 
 
@@ -22640,6 +22651,27 @@ class ExternalCount(TypedDict, total=False):
     writer: Required[str]
     day: Required[str]  # date as ISO-8601 text
     writes: Required[int]
+
+
+class DisclosureRow(TypedDict, total=False):
+    memory_id: Required[str]
+    from_memory_id: NotRequired[str]
+    op: Required[str]
+    person: Required[str]
+    disclosed_at: Required[str]  # date-time as ISO-8601 text
+    item_count: Required[int]
+    items: NotRequired[Optional[list["DisclosedItem"]]]
+    sources: NotRequired[list["DisclosedSource"]]
+
+
+class DisclosedItem(TypedDict, total=False):
+    id: Required[str]
+    title: NotRequired[str]
+
+
+class DisclosedSource(TypedDict, total=False):
+    source: Required[str]
+    count: Required[int]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
@@ -26224,6 +26256,9 @@ class LabelView(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     person_only: NotRequired[bool]
     lapsed: NotRequired[list["LapsedEntry"]]
+    can_disclose: NotRequired[bool]
+    disclosure_target: NotRequired[Optional[str]]
+    can_share: NotRequired[bool]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -30318,6 +30353,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     secret_allow_pattern_count: NotRequired[int]
     exclude_authors: NotRequired[Optional[list[str]]]
     bot_threads: NotRequired[Optional["KnowledgeSourceBotThreads"]]
+    disclosure: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
@@ -31041,6 +31077,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     secret_allow_pattern_count: NotRequired[int]
     exclude_authors: NotRequired[Optional[list[str]]]
     bot_threads: NotRequired[Optional["KnowledgeSourceBotThreads"]]
+    disclosure: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
@@ -31755,6 +31792,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
     unfurl: NotRequired[Optional["UnfurlInput"]]
+    disclosure: NotRequired[Optional[Literal["declassify_role", "off"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -31868,6 +31906,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
     unfurl: NotRequired[Optional["UnfurlInput"]]
+    disclosure: NotRequired[Optional[Literal["declassify_role", "off"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -40090,6 +40129,8 @@ class OwnerUsageRow(TypedDict, total=False):
 
 
 class MemorySetInput(TypedDict, total=False):
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -40136,7 +40177,16 @@ class MemorySetInput(TypedDict, total=False):
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
+class Disclosure(TypedDict, total=False):
+    "A person's publication of a row to readers its items' lists do not admit."
+
+    target: Required[str]
+    disclose_items: NotRequired[list[str]]
+
+
 class MemorySetBody(TypedDict, total=False):
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
@@ -40184,6 +40234,7 @@ class MemorySetBody(TypedDict, total=False):
 
 
 class MemorySetOutput(TypedDict, total=False):
+    disclosure_preview: NotRequired[Optional["DisclosurePreview"]]
     applied: NotRequired[Optional[list["Applied"]]]
     withheld: NotRequired[Optional["Withheld"]]
     withheld_from_readers: NotRequired[Optional[int]]
@@ -40213,6 +40264,17 @@ class MemorySetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     recorded_conversation_note: NotRequired[str]
+
+
+class DisclosurePreview(TypedDict, total=False):
+    "What a disclosure would widen: the items it publishes and who would read them."
+
+    items: NotRequired[Optional[list[str]]]
+    item_count: Required[int]
+    target_readers: NotRequired[Optional[int]]
+    newly_reading: NotRequired[Optional[int]]
+    readers_over: NotRequired[Optional[int]]
+    preview_sha256: Required[str]
 
 
 class OlderNote(TypedDict, total=False):
@@ -42432,6 +42494,8 @@ class MemoryUpdateCandidate(TypedDict, total=False):
 class MemoryUpdateByIdInput(TypedDict, total=False):
     "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     org: Required[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -42445,11 +42509,14 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     per_item_outcome: NotRequired[Literal["auto", "labelled"]]
+    dry_run: NotRequired[bool]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
     "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     org: NotRequired[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -42463,9 +42530,11 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     per_item_outcome: NotRequired[Literal["auto", "labelled"]]
+    dry_run: NotRequired[bool]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
+    disclosure_preview: NotRequired[Optional["DisclosurePreview"]]
     withheld: NotRequired[Optional["Withheld"]]
     withheld_from_readers: NotRequired[Optional[int]]
     updated: Required[bool]
@@ -42476,6 +42545,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
     ontology_notes: NotRequired[list["OntologyNote"]]
+    dry_run: NotRequired[bool]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):

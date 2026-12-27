@@ -50,7 +50,7 @@ from collections.abc import (
     Set,
 )
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 
 import pydantic
 
@@ -4322,6 +4322,8 @@ async def _update(
     # First: the secret policy, of a source of any kind, set in a call of its own.
     if domain.changed_fields(input) & _SCREENING_FIELDS:
         return await _set_screening(src, input)
+    if input.disclosure is not None:
+        return await _set_disclosure(src, input, input.disclosure)
     # A source of any kind takes its card, and `paused` beside a card field is refused as
     # any other change is.
     if catalog_admin.card_fields_sent(input):
@@ -4550,6 +4552,67 @@ def _bot_threads(sent: KnowledgeSourceBotThreads) -> controls_domain.BotThreads:
         tuple(dict.fromkeys(sent.keep_channels)),
         tuple(dict.fromkeys(sent.keep_authors)),
     )
+
+
+DISCLOSURE_JOURNAL_KIND: Final = "knowledge.source.disclosure"
+DISCLOSURE_NAMESPACE_TEXT: Final = (
+    "source {name!r} is read by every reader of its namespace, so no item's list leaves a "
+    "reader out: disclosure is set on a mirrored source"
+)
+
+
+async def _set_disclosure(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, option: str
+) -> KnowledgeSourceUpdateOutput:
+    """Set whether rows drawn from a mirrored source's items may be disclosed, for a
+    namespace administrator, sent with no other change (422 `disclosure_alone`), once every
+    live replica reads the option (503 `rollout_incomplete` before: an older build's
+    controls write drops it, which would turn disclosure back on). A namespace source's
+    items carry no list to disclose past (422, `field: disclosure`). Written into the
+    source's controls under the sources lease, its other controls carried, and journalled:
+    `off` as a restrictive change before the write (a refused record refuses the call with
+    nothing changed), `declassify_role` as a widening one after it (a refused record leaves
+    the option stored, named in `degraded`). A value the source already holds writes
+    nothing."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    if other := sorted(domain.changed_fields(input) - {"disclosure"}):
+        raise ValidationError(
+            f"disclosure is set in its own call: send it without {', '.join(other)}",
+            reason="disclosure_alone",
+        )
+    if src.access != domain.MIRRORED_ACCESS:
+        raise ValidationError(DISCLOSURE_NAMESPACE_TEXT.format(name=src.name), field="disclosure")
+    await require_source_admin(input.org, input.namespace)
+    await machines.require_fleet(ch.get_client(), controls_domain.DISCLOSURE_MIGRATION)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        stored = await source_controls.stored_controls(fresh)
+        if stored.controls.disclosure != option:
+            change = governance_journal.Change(
+                kind=DISCLOSURE_JOURNAL_KIND,
+                effect="restrictive" if option == "off" else "widening",
+                org=fresh.org,
+                namespace=fresh.namespace,
+                filed_on="namespace",
+                body={"source": fresh.name, "disclosure": option},
+                actor=writer_actor(),
+            )
+            if option == "off":
+                await governance_journal.record(change)
+            await source_controls.write_controls(
+                fresh,
+                dataclasses.replace(stored.controls, disclosure=option),
+                actor=writer_actor(),
+                raw_scope=stored.raw_scope,
+            )
+            # A retry would find the option stored and record nothing: the answer stays
+            # the stored change and names the missing record.
+            if option != "off" and not await governance_journal.record_widening(
+                change, what=DISCLOSURE_JOURNAL_KIND
+            ):
+                degradations.partial("knowledge.source.update", "journal_record_unwritten")
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
 async def _set_rate_budget(

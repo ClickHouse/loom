@@ -790,8 +790,8 @@ flowchart LR
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
 fan-out would pay each round trip and fail when any failed. The response path keeps only
 what the caller's next read needs: the `memory` row, its `memory_embeddings` row, the
-same-key supersession and the audit receipt. Under ClickHouse alone, a new key's
-`memory_embeddings` row follows the answer with its verdict ([a verdict reached after the
+same-key supersession and the audit receipt. A new key's `memory_embeddings` row follows the
+answer with its verdict ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
 namespace in the same process waits for the graph projection and for that verdict
@@ -4713,7 +4713,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. A streamed read whose generator other tasks resume and close carries `STOPS_WHEN_CUT` in its own settings instead, since no block can span it: the evidence pack's monthly read summary. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. A streamed read whose generator other tasks resume and close carries `STOPS_WHEN_CUT` in its own settings instead, since no block can span it: the evidence pack's monthly read summary. The access-list groups of a search's facet counts (`document_facets.mirror_groups`) carry it too, so the statement stops when the counts close its stream before the groups end or are cancelled. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.
@@ -4849,7 +4849,7 @@ record, then its facet values, which a derive writes before the record;
 namespace's graph link format kept beside its links, by a graph read or a first graph
 write that finds none recorded (its insert is a quorum insert, one at a time, so this one
 holds on a self-hosted replicated cluster too: a replica that lacks the row refuses the
-read; [rolling upgrades](rolling-upgrades.md), rule 968) and, under the
+read; [rolling upgrades](rolling-upgrades.md), rule 972) and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
