@@ -195,6 +195,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
         out["guidance_content_sha256"] = served
     if getattr(hit, "_chunk_typed", False):
         out["chunk_typed"] = True
+    if fact := getattr(hit, "_row_fact", None):
+        out["row_fact"] = list(fact)
     return out
 
 
@@ -213,6 +215,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     label = r.pop("row_label", None)
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
+    fact = r.pop("row_fact", None)
     digest = str(r.pop("guidance_content_sha256", "") or "")
     warned = r.pop("kept_warning", False) is True
     basis = str(r.pop("named_basis", "") or "")
@@ -233,6 +236,12 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
         hit._row_label = _row_label(label)
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
+    if fact is not None:
+        match fact:
+            case [str(kind), str(status), str(source), bool(verified)]:
+                hit._row_fact = kind, status, source, verified
+            case _:
+                return None
     hit._guidance_content_sha256 = digest
     hit._kept_warning = warned
     hit._named_basis = basis
@@ -266,6 +275,7 @@ def history_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "row_version",
         "row_chunk",
         "chunk_typed",
+        "row_fact",
         "row_tags",
         "guidance_content_sha256",
         "named_basis",

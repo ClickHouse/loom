@@ -3122,6 +3122,124 @@ async def test_an_ordinary_fact_survives_reindexing_on_the_next_page(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("version", [7, 8])
+@pytest.mark.parametrize("edit", ["none", "type", "source", "status", "body"])
+@pytest.mark.parametrize("view", ["external", "verified", "chunk", "chunk_source"])
+async def test_a_cut_checks_the_fact_behind_the_served_passage(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    view: str,
+    edit: str,
+    version: int,
+) -> None:
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.app.search import payload
+    from server.memory.app.set_chunks import set_chunk_identities
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    guide, fact = world.hits_by_ns["ns"]
+    guide = replace(guide, status="active", source_class="asserted", rank_score=1.0)
+    body = "Purchasing policy for the report, with supplementary lines. " * 50
+    verified = view == "verified"
+    fact = replace(
+        fact,
+        status="active",
+        source_class="asserted",
+        verified=verified,
+        rank_score=0.7,
+        version=version,
+        content_sha256="a" * 64,
+    )
+    if view.startswith("chunk"):
+        index, sha = min(set_chunk_identities(body, "semantic", "second"))
+        part = replace(
+            fact,
+            memory_key=f"chunk:memory.set:second:{index}",
+            parent_memory_key="second",
+            memory_type="episodic",
+            source="chunk",
+            status="",
+            content_sha256="",
+            chunk_sha256=sha,
+        )
+        [fact] = fold_set_chunks(
+            [part],
+            {
+                ChunkId("a", "-", "second", index, sha): SetChunkRow(
+                    ("a", "-", "-"), version, (HERE,), "asserted", False
+                )
+            },
+        )
+    world.hits_by_ns["ns"] = [guide, fact]
+    world.heads["second"] = {
+        "version": 7,
+        "memory_type": "semantic",
+        "content_sha256": "a" * 64,
+        "source_class": "asserted",
+        "status": "active",
+        "verified_by": "human:reviewer" if verified else "",
+        "verified_sha256": "a" * 64 if verified else "",
+    }
+
+    async def read(*args: Any, **kw: Any) -> list[Any]:
+        return [
+            SimpleNamespace(
+                memory_key="second",
+                value=body,
+                version=7,
+                content_sha256="a" * 64,
+                memory_type="semantic",
+                status="active",
+                source_class="asserted",
+            )
+        ]
+
+    passage = "Check the original receipt."
+    source = "asserted" if verified else "external"
+
+    async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
+        return {
+            payload.memory_name(h, input.namespace): payload._Passage(
+                "receipt", passage, (0, 0), source
+            )
+            for h in hits
+            if h.memory_key == "second"
+        }
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    monkeypatch.setattr(payload, "_source_passages", passages)
+    whole = view == "chunk"
+    asked = _asked(top_k=2, bodies="unit" if whole else "source")
+    out = await handler.handle_memory_search_op(asked)
+    assert _keys(out) == ["guide", "second"]
+    shown = out.results[1]
+    assert shown.content_excerpt == (body if whole else passage)
+    assert shown.source_class == ("asserted" if whole else source)
+    assert "row_fact" not in shown.model_dump()
+    assert not shown.verified
+    cut = await search_pages.memory_search_parker(out, None, asked)([shown.model_dump()], 1)
+    assert cut
+    if edit != "none":
+        changes = {
+            "type": {"memory_type": "reflection"},
+            "source": {"source_class": "external"},
+            "status": {"status": "proposed"},
+            "body": {"content_sha256": "b" * 64},
+        }
+        world.heads["second"].update(version=9, **changes[edit])
+    page = await handler.handle_memory_search_op(MemorySearchInput.model_validate(cut.arguments))
+    assert _keys(page) == (["second"] if edit == "none" else [])
+    if edit == "none":
+        [kept] = page.results
+        assert (kept.content_excerpt, kept.source_class, kept.verified) == (
+            shown.content_excerpt,
+            shown.source_class,
+            False,
+        )
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("memory_type", ["semantic", "reflection"])
 async def test_a_continuation_rechecks_the_memory_type_even_without_an_exact_match(

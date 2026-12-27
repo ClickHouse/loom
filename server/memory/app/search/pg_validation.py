@@ -253,11 +253,15 @@ def head_current(hit: _MemorySearchHit, head: dict[str, Any]) -> bool:
     # A promotion or edit can keep the same body and change its type.
     # A private copy must also have the same effective source.
     shared = is_shared_row(hit)
-    if hit.memory_type != head.get("memory_type", hit.memory_type):
+    kind, status, source, verified = hit._row_fact or (
+        hit.memory_type,
+        hit.status,
+        hit.source_class,
+        hit.verified,
+    )
+    if kind != head.get("memory_type", kind):
         return False
-    if not shared and fenced_class(hit.source_class) != fenced_class(
-        str(head.get("source_class", hit.source_class))
-    ):
+    if not shared and fenced_class(source) != fenced_class(str(head.get("source_class", source))):
         return False
     if version > stored:
         return True
@@ -269,8 +273,8 @@ def head_current(hit: _MemorySearchHit, head: dict[str, Any]) -> bool:
     return (
         "tags" in head
         and set(hit._row_tags) == set(head["tags"])
-        and hit.status == head.get("status")
-        and hit.verified
+        and status == head.get("status")
+        and verified
         == attests(
             head.get("verified_by"),
             hash_text(head.get("verified_sha256")),

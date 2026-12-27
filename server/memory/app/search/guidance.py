@@ -176,6 +176,15 @@ def _memory_evidence(
             continue
         digest = hash_text(row.get("content_sha256"))
         served_digest = _served_digest(hit, parked)
+        if not parked and hit._chunk_typed:
+            # A search can serve the whole value behind an episodic chunk.
+            # The status and type belong to the memory that supplied it.
+            hit._row_fact = (
+                str(row.get("memory_type") or ""),
+                str(row.get("status") or ""),
+                hit.source_class,
+                hit.verified,
+            )
         named = bool(hit.score_components.get("named_match"))
         held = head_holds_hit(row, hit, served_digest, require_current=named or parked)
         if held is False:

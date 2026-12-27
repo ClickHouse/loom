@@ -888,6 +888,13 @@ async def _expand_source_bodies(
         h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
             passage.source_class, behind_external=own == "external"
         )
+        if getattr(h, "_row_fact", None) is None:
+            h._row_fact = (
+                getattr(h, "memory_type", ""),
+                getattr(h, "status", ""),
+                own,
+                bool(getattr(h, "verified", False)),
+            )
         h.verified = False
         h.source_class = strictest_of(own, passage.source_class)
         # served its passage: the `next` the unit step left names nothing to read
