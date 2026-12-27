@@ -1192,7 +1192,9 @@ The first chat platform's adapter, `slack`:
 - **Scopes.** `METHODS` names the bot scopes each method needs and `scopes.EVENTS` those
   of each event. `scopes.scope_problems` holds them, the methods the code calls and
   `manifest.yaml`, the app's manifest, to one another: the manifest asks for exactly the
-  scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`).
+  scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`). Each call
+  names its method as written; one that names it by a value fails the check, which could
+  not read it.
 - **Conversations.** `conversation` reads `conversations.info`: a direct conversation,
   one of several people, a private or a public channel, and shared when it is shared
   with, or pending to, another organisation. A direct conversation is also shared when

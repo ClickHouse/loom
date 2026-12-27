@@ -296,8 +296,9 @@ def test_a_repository_the_source_gains_goes_on_with_the_listing_that_ended(
     _sync()
     gained = passes.ListingProgress.of(_detail(world))
     assert gained is not None and gained.ended_at and gained.started_at == first.started_at
-    # The changes since API's stamp are read again with WEB's whole listing.
-    assert 3 <= gained.base_done <= 4
+    # The first turn's issue, then the changes since API's stamp (issue 1 again) read with
+    # WEB's whole listing (its two issues).
+    assert gained.base_done == 4
     _sync()
     assert passes.ListingProgress.of(_detail(world)) == gained
 

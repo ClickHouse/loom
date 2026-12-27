@@ -1735,21 +1735,21 @@ the speaker request's emails, chat member ids and names alone.
   (`write_document`) asks the suppressor its turn applies, a transcript upload and a
   meeting or chat moved into a namespace ask the suppressor they read for its turns, and a
   write that applies none (a source worker's put or batch, a move or an upload of another
-  document) reads only those entries, by `hasAny(added_sha256, <address hashes>)`, once for
-  a batch's addresses. Only when one did does it hash the form-shaped tokens and word runs
-  of the version's title and text, one at a time and once for every such entry, until one
-  is a form an entry holds. That hashing runs in a worker thread, since it takes about
-  1.7 s a megabyte of text. A held version is not written. A sync write retires the stored copy as an upstream deletion retires
-  one (cause `store_retired`, mechanism `erasure`); a put answers `unchanged`, a status
-  every worker already handles, and retires the source's copy (reason `kept_out`). Under
-  a legal hold either writes a `store_retired` deferral instead, which the release leg
-  runs and a later listing does not cancel. A move is refused `suppressed` naming the
-  entry, and an upload fails `suppressed`. A version that writes none is stored. An
-  address no entry erased is never read. A page a source quotes after the item's text
-  ([quoted pages](document-sources.md#quoted-pages)) is tested alone, as fetched, once
-  the item's own title and text passed: a page that writes a form is not quoted, and the
-  version is stored without it, so a linked page never keeps an item out or retires its
-  copy.
+  document) reads only those entries, by `hasAny(added_sha256, <address hashes>)`, once
+  for a batch's addresses. Only when one did does it hash the form-shaped tokens and word
+  runs of the version's title and text, one at a time and once for every such entry, until
+  one is a form an entry holds. That hashing runs in a worker thread, since it takes about
+  1.7 s a megabyte of text. A held version is not written. A sync write retires the stored
+  copy as an upstream deletion retires one (cause `store_retired`, mechanism `erasure`); a
+  put answers `unchanged`, a status every worker already handles, and retires the source's
+  copy (reason `kept_out`). Under a legal hold either writes a `store_retired` deferral
+  instead, which the release leg runs and a later listing does not cancel. A move is
+  refused `suppressed` naming the entry, and an upload fails `suppressed`. A version that
+  writes none is stored. An address no entry erased is never read. A page a source quotes
+  after the item's text ([quoted pages](document-sources.md#quoted-pages)) is tested
+  alone, as fetched, once the item's own title and text passed: a page that writes a form
+  is not quoted, and the version is stored without it, so a linked page never keeps an
+  item out or retires its copy.
 - **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
   names each author by login. The change-history pass reads the code namespace's entries
   at most once per entry, inside the entry lease, and the merged-change walk at most once
