@@ -128,6 +128,18 @@ class FileCatalog:
             return None
         return DeferredSources(self, paths, read_at_commit)
 
+    def _typescript_contract(self, row: _Declaration) -> bool:
+        if not row.path.lower().endswith((".ts", ".tsx", ".mts", ".cts")):
+            return False
+        if row.kind in ("type", "interface"):
+            return True
+        # TypeScript labels an interface method signature as a function.
+        owner = row.qualified.replace("::", ".").removesuffix("." + row.name.replace("::", "."))
+        return any(
+            d.kind == "interface" and d.path == row.path and d.qualified.replace("::", ".") == owner
+            for d in self._owners.get(owner.rsplit(".", 1)[-1], ())
+        )
+
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
         if not 2 <= len(anchors) <= 3:
@@ -153,7 +165,9 @@ class FileCatalog:
             if stored and not any(d.qualified == name for d in matches):
                 return ()
             # A contract and the code implementing it can live in different files.
-            if implementation and any(d.kind != "function" for d in matches):
+            if implementation and any(
+                d.kind != "function" or self._typescript_contract(d) for d in matches
+            ):
                 return ()
             paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
@@ -172,8 +186,15 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        answer = _locations(query, match(self._modules, query))
-        return answer or _locations(query, connected(query, (), self._owners, self._links))
+        answer = _locations(query, match(self._modules, query)) or _locations(
+            query, connected(query, (), self._owners, self._links)
+        )
+        # A lowercase request can match the filename of the contract itself.
+        if implementation and any(
+            d.path in answer and self._typescript_contract(d) for d in self._owners.get(name, ())
+        ):
+            return ()
+        return answer
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
