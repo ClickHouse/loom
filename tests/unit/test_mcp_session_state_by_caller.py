@@ -1117,6 +1117,12 @@ _NOT_BY_SESSION = {
         "TtlCache[str, _Window]",
         "keyed by the op and its tenant: it holds no session id",
     ),
+    "_DIGESTS": (
+        "TtlCache[ListingKey, str]",
+        "keyed by a list method, the toolset and profile its URL resolves to and, for a "
+        "private listing, the plane and tool loading its headers give: no caller and no "
+        "session id",
+    ),
 }
 
 
@@ -1478,7 +1484,7 @@ def test_one_function_hashes_a_sessions_run_id() -> None:
         ("transport/mcp_runs.py", "session_label", True),
     ]
     assert sorted(named) == [
-        ("transport/mcp.py", "mcp_session_end", True),
+        ("transport/mcp.py", "_session_end", True),
         ("transport/mcp_call.py", "_bind_session_run", True),
         ("transport/mcp_runs.py", "run_id_for", True),
     ]

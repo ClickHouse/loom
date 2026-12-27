@@ -10,6 +10,8 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
+from server.memory.domain.decision_statement import collapse_ws
+
 # The migration that adds the registry column. A write that sets the list waits for every
 # live replica to run it, since an older build's registry write resets the column; the
 # build that carries it no longer stores the decision extractor as a mined decision's maker.
@@ -49,9 +51,5 @@ def categories_of(stored: Iterable[str] | None) -> tuple[str, ...]:
 def category_in(reply: str, categories: Iterable[str]) -> str:
     """The listed category a model's reply names, as listed, letter case and runs of
     space aside; OTHER when it names none of them."""
-
-    def folded(text: str) -> str:
-        return " ".join(text.split()).casefold()
-
-    wanted = folded(reply)
-    return next((c for c in categories if folded(c) == wanted), OTHER)
+    wanted = collapse_ws(reply).casefold()
+    return next((c for c in categories if collapse_ws(c).casefold() == wanted), OTHER)

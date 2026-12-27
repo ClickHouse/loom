@@ -18,11 +18,9 @@ from server.memory.api.models_trust import Origin
 class DecisionFilterFields(BaseModel):
     """Decision filters, each ANDed with the others and with the op's own filters."""
 
-    # Only decisions this person owns: a person address (entity:<kind>/<key>, as a
-    # decision row's `owner_address` serves it) or an email a Loom account holds verified,
-    # an inactive account's included. Any other value, a name among them, is refused (422
-    # person_filter_format). A person Loom cannot identify, or one who owns no decision you
-    # can read, answers an empty page alike. Unset = any owner.
+    # Only decisions this person owns, named by a person address (entity:<kind>/<key>, as
+    # `owner_address` serves it) or an email a Loom account holds verified; any other value
+    # is a 422. Unset = any owner.
     owner: str | None = Field(default=None, max_length=1024)
     # Only decisions this person made, in the forms `owner` takes. Unset = any decision
     # maker.

@@ -254,7 +254,12 @@ _LIVE_CALLS: Final = (
     "operations, each `op` named <namespace>/<live source>/<operation> with its typed "
     "`params`"
 )
-_LIVE_CITED: Final = "; each call that answers carries the `cite` marker a live citation writes."
+# Each call counts as one tool call (`tools._counted`): a request of many calls spends the
+# answer's tool calls as that many requests would.
+_LIVE_CITED: Final = (
+    "; each call counts as one tool call, and each that answers carries the `cite` marker a "
+    "live citation writes."
+)
 LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_CITED}"
 LIVE_SQL_DESCRIPTION: Final = (
     f"{_LIVE_CALLS}, or one read-only SQL statement, `sql`, on a live source, `source` "

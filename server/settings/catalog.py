@@ -45,6 +45,7 @@ from pydantic import (
 from server.core import claim_conditions, star_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import configured_provider
+from server.core.mcp_revisions import check_revisions
 from server.core.numbers import parse_budget_value
 from server.core.ttl_cache import parse_entries as parse_cache_entries
 from server.settings._env import (
@@ -1075,9 +1076,10 @@ class AuthSettings(BaseModel):
     # Share of max_in_flight_requests in flight at which background requests (the source
     # worker protocol, work handed off after a session) get 429; at least the batch share.
     admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
-    # Held calls in flight: task.watch, assistant answers, knowledge.download and
-    # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
-    # limit.
+    # Held calls in flight: task.watch, assistant answers, knowledge.download, task.pull /
+    # task.updates long-polls and MCP subscriptions/listen streams, which hold one until
+    # their last frame (up to 10 minutes). Past it a long-poll waits as a request and a
+    # listen stream gets 429. 0 = no limit.
     max_in_flight_held: Annotated[int, LIVE] = Field(default=1024, ge=0)
     # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
     # body that needs more gets 413. 0 = no limit.
@@ -4415,9 +4417,6 @@ class KnowledgeSettings(BaseModel):
     knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
         default=500, ge=10, le=10_000
     )
-    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
-    # rest are dropped and counted under their rule (`cap`).
-    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
     # 100 past the first 100 costs one more GraphQL query, and the rest count as
     # `commits_omitted`. A change derives no stored pull request again: each takes the new
@@ -4427,6 +4426,9 @@ class KnowledgeSettings(BaseModel):
     # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
     # room selection leaves are counted, not listed.
     knowledge_boards_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
+    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+    # rest are dropped and counted under their rule (`cap`).
+    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
@@ -4756,7 +4758,8 @@ class McpSettings(BaseModel):
     # MCP transport auth mode (the endpoint exposes one tool per wire op, so an
     # anonymous prober could otherwise enumerate every tool):
     #   "required"        — every JSON-RPC method requires a bearer.
-    #   "discovery_only"  — initialize/tools/list/ping open; tools/call needs auth.
+    #   "discovery_only"  — initialize/tools/list/ping open; tools/call and
+    #                       subscriptions/listen need auth.
     #   "open"            — no auth on any method; a non-loopback bind refuses it.
     # Any other value fails at load: a mistyped mode must not boot as some mode.
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
@@ -4791,8 +4794,12 @@ class McpSettings(BaseModel):
     #                 roster lists; the other experimental ops stay callable by name,
     #                 and _MCP_HIDDEN_OPS are never listed, the two upload ops under
     #                 mcp_code_upload_tools aside.
-    # An unknown value is "core".
-    mcp_toolset: str = "core"
+    # An unknown value is "core". A 2026-07-28 connection's listen stream says when the
+    # change reaches its listing.
+    mcp_toolset: Annotated[str, LIVE] = "core"
+    # MCP revisions served, comma-separated; empty serves all this build speaks. Leaving
+    # out 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper.
+    mcp_protocol_versions: Annotated[str, LIVE] = ""
     # tools/list schema profile: "standard" (curated prose + inputSchema),
     # "full" (+ outputSchema) or "compact" (first paragraph, argument tree).
     # Per request: `?schema_profile=`.
@@ -4830,6 +4837,12 @@ class McpSettings(BaseModel):
     # the skill routes to; never on the Claude Code plugin's connection. Off: the
     # extension is not declared and `skills/list` and `skills/get` are unknown methods.
     mcp_skills_enabled: bool = True
+
+    @field_validator("mcp_protocol_versions")
+    @classmethod
+    def _check_protocol_versions(cls, value: str) -> str:
+        """Only a revision this build speaks may be served, each named once."""
+        return check_revisions(value)
 
 
 # ===== Memory =================================================================
@@ -5545,6 +5558,11 @@ class MemorySettings(BaseModel):
     # Sources a mined decision keeps unfolded: past it, the first and latest by said time stay
     # and the earliest restating sources in between fold (their quotes emptied in place).
     memory_decision_lineage_max_sources: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
+    # Days an open decision's owner may have left (account deactivated or removed) before
+    # the decision counts toward the LoomDecisionOwnersInactive alert's gauge.
+    memory_decision_owner_inactive_alert_days: Annotated[int, LIVE] = Field(
+        default=14, ge=1, le=365
+    )
     # ---- fact-leg reads of memory_embeddings ----
     # Seconds a process caches its count of patch parts on
     # loom.memory_embeddings (server/core/vectors/patch_parts.py); the fact leg
@@ -8457,11 +8475,12 @@ class RateLimitSettings(BaseModel):
     # the share of tenant_max_concurrent_requests comes to. An org's own cap
     # (/v1/admin/tenant_inflight.set) may be lower.
     tenant_min_in_flight_per_process: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Held calls (task.watch, knowledge.download, assistant answers and moved
-    # task.pull / task.updates long-polls) one org may have in flight at once,
-    # deployment-wide; each process holds its share, at least 1. A long-poll or a
-    # watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a
-    # request and a stream gets 429 RATE_LIMITED. 0 = no cap.
+    # Held calls one org may have in flight at once, deployment-wide: task.watch,
+    # knowledge.download, assistant answers, moved task.pull / task.updates long-polls and
+    # MCP subscriptions/listen streams, which hold one until their last frame (up to 10
+    # minutes). Each process holds its share, at least 1. A long-poll or a watch re-reads
+    # ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream
+    # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
     # Share of each per-process pool (request and held slots, body bytes, uploads,
     # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
@@ -8504,9 +8523,8 @@ class RuntimeSettings(BaseModel):
     # without an override for the pair. '' runs no check, which each source's tier_check
     # reports (docs/architecture/security.md#environment-tiers).
     environment_tier: Annotated[Literal["", "production", "staging", "development"], LIVE] = ""
-    # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
-    # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
-    # said there.
+    # The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a
+    # mined conversation ("by Friday") counts from the day it was said there.
     deployment_time_zone: str = "UTC"
 
     # Flush cadence of the loom.events queue (budget violations); also the

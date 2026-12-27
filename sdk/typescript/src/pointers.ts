@@ -368,7 +368,7 @@ const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 // test-named file.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
 // HTML outside a published documentation tree can be a template or an application page.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,

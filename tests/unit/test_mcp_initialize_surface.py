@@ -207,7 +207,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
     result = resp["result"]
     assert result["instructions"] == "SESSION-START-PRIMER"
     # The handshake contract is otherwise unchanged.
-    assert result["protocolVersion"] == mcp_config.MCP_PROTOCOL_VERSION
+    assert result["protocolVersion"] == mcp_config.served_legacy_versions()[0]
     assert "tools" in result["capabilities"]
 
 

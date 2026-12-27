@@ -60,13 +60,6 @@ async def get(org: str, namespace: str, ingestion_id: str) -> dict[str, Any] | N
     return projected
 
 
-async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
-    """Whether a job of the source is still to run or running."""
-    if pg.enabled():
-        return await pg_jobs.open_for_source(org, namespace, source_uri)
-    return bool(await ingestions.open_for_source(org, namespace, source_uri, limit=1))
-
-
 # The open jobs of one address read at most: one, or two while a newer put's job waits
 # for the one it asked to stop.
 _OPEN_AT_ADDRESS = 4  # not a setting: bounds a read of one address's open jobs
@@ -82,6 +75,11 @@ async def open_at(org: str, namespace: str, source_uris: Sequence[str]) -> list[
     if pg.enabled():
         return await pg_jobs.open_at(org, namespace, source_uris, limit=limit)
     return await ingestions.open_at(org, namespace, source_uris, limit=limit)
+
+
+async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
+    """Whether a job of the source is still to run or running (`open_at`)."""
+    return bool(await open_at(org, namespace, [source_uri]))
 
 
 async def latest_for_uri(org: str, namespace: str, source_uri: str) -> dict[str, Any] | None:

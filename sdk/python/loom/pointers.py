@@ -477,6 +477,7 @@ _LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift|scala|sc)$", re.I)
 _TEST_PATH = _js(
     r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
+    r"|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$"
 )
 # HTML outside a published documentation tree can be a template or an application page.
 _DOCUMENTS = (

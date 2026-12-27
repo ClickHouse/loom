@@ -4543,6 +4543,18 @@ def test_a_list_projected_to_a_decision_s_people_keeps_their_basis_and_fences_th
     assert count == 1
 
 
+def test_a_projection_keeps_the_basis_the_fence_reads_for_each_decision_person() -> None:
+    """Fails when the basis a projection keeps beside a decision's maker or owner
+    (`read_projection.PERSON_BASES`) is not the one the fence reads for them
+    (`prompt_fence.PEOPLE_BASIS_FIELDS`): a projected name a source gave would reach a
+    model unfenced."""
+    from server.operations import read_projection
+
+    kept = dict(read_projection.PERSON_BASES)
+    assert kept == {name: prompt_fence.PEOPLE_BASIS_FIELDS[name] for name in kept}
+    assert set(kept) == {"decision_maker", "owner"}
+
+
 def test_a_table_s_constants_are_fenced_when_a_row_they_stand_in_is_untrusted() -> None:
     """The class a table's `constants` hold marks every row, and text every row shares is
     fenced when one of them is untrusted; a table that names no class is fenced as the

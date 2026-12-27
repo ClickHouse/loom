@@ -3342,10 +3342,16 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
             keys |= wanted
     changed: set[str] = set()
-    for se, _mine, quoting, _turns in found:
-        changed |= await _keep_quoting(org, se, {k: q for k, q in quoting.items() if k not in keys})
-    if keys or changed:
-        await drop_answer_caches(org, {namespace, *(k[0] for k in keys), *changed})
+    try:
+        for se, _mine, quoting, _turns in found:
+            await _keep_quoting(
+                org, se, {k: q for k, q in quoting.items() if k not in keys}, changed
+            )
+    finally:
+        # Also when a keep raises: the purges and the keeps before it changed rows a
+        # cached answer may quote, and the next try may not reach them again.
+        if keys or changed:
+            await drop_answer_caches(org, {namespace, *(k[0] for k in keys), *changed})
     if left:
         raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
@@ -3366,16 +3372,20 @@ def _quoting_earlier(
 
 
 async def _keep_quoting(
-    org: str, se: SuppressionEntry, quoted: Mapping[MemoryKey, frozenset[str]]
-) -> set[str]:
+    org: str,
+    se: SuppressionEntry,
+    quoted: Mapping[MemoryKey, frozenset[str]],
+    changed: set[str],
+) -> None:
     """The decisions of `quoted` (key -> the ids of its versions and proposals quoting the
     person the entry keeps out) judged over every version and proposal, and each the
     erasure keeps changed as `speaker.decisions` changes one (`_keep`): its earlier
     versions quoting the person scrubbed and its proposals quoting them deleted. One
-    judged to purge since the read is the next mining's, which finds it again. Answers
-    the namespaces changed."""
+    judged to purge since the read is the next mining's, which finds it again. Adds each
+    changed decision's namespace to `changed` before its change, so a change that raises
+    partway still names it."""
     if not quoted:
-        return set()
+        return
     judged = await speaker_decisions.judge_keys(
         org,
         quoted,
@@ -3384,14 +3394,12 @@ async def _keep_quoting(
         needles=se.person.needles,
     )
     include_naming = bool(se.include_naming_decisions)
-    changed: set[str] = set()
     for k, j in sorted(judged.items()):
         if j.purged(include_naming) or not (j.scrub or j.proposals):
             continue
         kept = Kept(k, j.scrub, j.proposals)
-        await _keep(org, speaker_text.SPEAKER_ERASURE_ACTOR, kept, frozenset())
         changed.add(k[0])
-    return changed
+        await _keep(org, speaker_text.SPEAKER_ERASURE_ACTOR, kept, frozenset())
 
 
 async def _in_reach(

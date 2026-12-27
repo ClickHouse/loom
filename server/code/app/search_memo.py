@@ -139,6 +139,8 @@ def key_for(
         parts["allow_source_pick"] = True
     else:
         parts["query"] = " ".join(str(parts["query"]).split())
+    if getattr(inp, "omit_pick_cause", False):
+        parts["omit_pick_cause"] = True
     # `llm_legs="none"` is another pool; auto / unset keep the key
     if getattr(inp, "llm_legs", None) == "none":
         parts["llm_legs"] = "none"
