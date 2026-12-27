@@ -13,7 +13,7 @@ layer's charts read them (docs/architecture/assistant.md#charts)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -75,14 +75,15 @@ def bare(digest: str) -> str:
     return _LENGTH_SUFFIX.sub("", digest.strip().lower().removeprefix("sha256:"))
 
 
-def find_receipt(receipts: Sequence[QueryReceipt], ref: str) -> QueryReceipt | None:
-    """The one receipt `ref` names: its digest whole, or a prefix of at least `REF_MIN`
-    hex digits, compared bare. None for a shorter or malformed ref, for one no receipt
-    has, and for a prefix several receipts share, which is never guessed."""
+def find_receipt(held: Mapping[str, QueryReceipt], ref: str) -> QueryReceipt | None:
+    """The one receipt of `held`, keyed by its bare digest (`bare`), that `ref` names: its
+    digest whole, or a prefix of at least `REF_MIN` hex digits, compared bare. None for a
+    shorter or malformed ref, for one no receipt has, and for a prefix several receipts
+    share, which is never guessed."""
     ref = bare(ref)
     if not _REF.fullmatch(ref):
         return None
-    found = [r for r in receipts if bare(r.digest).startswith(ref)]
+    found = [r for digest, r in held.items() if digest.startswith(ref)]
     return found[0] if len(found) == 1 else None
 
 
