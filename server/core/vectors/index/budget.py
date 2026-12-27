@@ -151,7 +151,7 @@ PLANNING_MS_ESTIMATE: Final = 15
 # default in active parts, each with its graph, as it loads every table after a restart:
 # what the default rests on, and the bound the same test holds an `ATTACH` of such a
 # table to. A restarted replica's graphs read as cold until a build pass warms them, so
-# its searches scan meanwhile (`server/core/vectors/index/warm.py`).
+# their namespaces read their fallback meanwhile (`server/core/vectors/index/warm.py`).
 # not a setting: a measured figure, which no deployment tunes
 LOAD_SECONDS_ESTIMATE: Final = 10
 

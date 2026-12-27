@@ -18,8 +18,8 @@ managed service holds four times the budget over all its tables
 (`Placement.service_parts`), or when `vector_index_parts_per_org_max` is below 1 and the
 org's partitions hold that share of the budget in every table that has room. A held
 build holds no partition, no write copies a row for it (`domain.copy_tables`), and its
-namespace's searches scan. Inserts never read any of this: a write is never refused for
-the part budget.
+namespace's searches read its fallback (`methods.fallback_of`). Inserts never read any of
+this: a write is never refused for the part budget.
 
 While a process below the migration that creates the index's other tables is live
 (`IndexSpec.tables_migration`), every build is placed in the first table with no part
