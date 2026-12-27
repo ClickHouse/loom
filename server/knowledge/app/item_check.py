@@ -37,6 +37,10 @@ and the controls of each distinct source once. A disclosure's preview and confir
 them as decision statements with sequential consistency (`decision`), as the check reads
 a mirror's collection; a row's facts and a list read them plainly, since the decision
 reads them again, and a plain read never answers a decision's.
+
+Which items left Loom (`gone`) depends on no reader: a mirror removed, a document deleted or
+a source removed. The label item upkeep lists the rows that carry such an item for the
+people who may delete them, and that delete asks again; neither decides a read.
 """
 
 from __future__ import annotations
@@ -189,6 +193,46 @@ async def refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
     owners = await collections_of(org, mirrors)
     refused = await source_access.refused_collections(org, sorted(set(owners.values())))
     return {m: refused[ns] for m, ns in owners.items() if ns in refused}
+
+
+async def gone(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
+    """The items of `items` that left Loom, which no list admits again whoever reads: the
+    retired marker of a set that loads short (an erasure or a privacy removal took an item
+    of it), an item whose mirror no live registration names, one whose document no longer
+    serves it, and one whose source is no longer an active mirrored registration of the
+    namespace its mirror copies. An item whose listing is stale, or whose list admits
+    nobody, is not gone: the next sync may admit readers again. Reads no reader and decides
+    no read (`check` does); raises what a read raises."""
+    distinct = list(dict.fromkeys(items))
+    left = {i for i in distinct if i == label_scope.RETIRED_ITEM}
+    rest = [i for i in distinct if i not in left]
+    if not rest:
+        return frozenset(left)
+    named = await mirrors_repo.owners_of(
+        [(org, m) for m in sorted({i.mirror for i in rest})], live_only=True
+    )
+    owner_of = {mirror: namespace for (_, mirror), namespace in named.items()}
+    left.update(i for i in rest if i.mirror not in owner_of)
+    rest = [i for i in rest if i.mirror in owner_of]
+    if not rest:
+        return frozenset(left)
+    active = {
+        (str(r["namespace"]), str(r["source_id"]))
+        for r in await store.active_sources(org, sorted(set(owner_of.values())))
+    }
+    docs = await _documents(org, sorted({(i.mirror, i.source_uri) for i in rest}))
+    for item in rest:
+        doc = docs.get((item.mirror, item.source_uri))
+        if (
+            doc is None
+            or (
+                owner_of[item.mirror],
+                source_id(doc["source_uri"], doc["tags"]),
+            )
+            not in active
+        ):
+            left.add(item)
+    return frozenset(left)
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.

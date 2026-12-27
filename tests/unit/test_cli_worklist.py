@@ -674,6 +674,51 @@ def test_an_owner_who_left_prints_the_count_of_open_decisions_in_place_of_a_stat
     ]
 
 
+def test_a_memory_that_reads_for_nobody_prints_the_call_that_deletes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row of a kind settled by its id prints no call, or a call that names
+    another row, another program or another session."""
+    ids = ("6b47c9b7-0000-4000-8000-000000000001", "6b47c9b7-0000-4000-8000-000000000002")
+    entries = [
+        WorklistEntry(
+            kind="label_item_gone",
+            target_kind="memory",
+            target_key=ids[0],
+            agent="sre-agent",
+            ref=ids[0],
+            revision=None,
+            state="kept",
+            label="kept in your own scope",
+            waiting_since=AT,
+        ),
+        WorklistEntry(
+            kind="label_item_gone",
+            target_kind="memory",
+            target_key=ids[1],
+            agent="sre-agent",
+            ref=ids[1],
+            revision=None,
+            state="labelled",
+            label="",
+            waiting_since=AT,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "label_item_gone")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-6:] == [
+        "label_item_gone: 2 of 2 listed",
+        f"  {ids[0]}  kept in your own scope  kept  memory {ids[0]} (agent sre-agent)  waiting 3d",
+        "      settle: python -m loom call memory.delete_unreadable --namespace team --org acme"
+        f" memory_id={ids[0]}",
+        f"  {ids[1]}  labelled  memory {ids[1]} (agent sre-agent)  waiting 3d",
+        "      settle: python -m loom call memory.delete_unreadable --namespace team --org acme"
+        f" memory_id={ids[1]}",
+        "",
+    ]
+
+
 def test_json_prints_the_operations_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -785,6 +830,13 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         elif k.kind in SETTLES:
             words, more = SETTLES[k.kind]
             assert headers[k.kind][2:] == [_settled_by(words, k.kind, more)]
+        elif k.kind in cli_worklist.ENTRY_CALLS:
+            # The call that deletes a memory by the id its row holds.
+            assert headers[k.kind][2:] == [
+                "  settle one with `python -m loom call memory.delete_unreadable memory_id=REF"
+                f" --namespace team --org acme` (REF: a row's first cell; `--kind {k.kind}`"
+                " prints each row's command)"
+            ]
         else:
             assert headers[k.kind][2:] == [_settle(k.settle_op)]
     assert headers["conflict"][2] == (
@@ -875,6 +927,9 @@ SETTLED_BY_CALL = frozenset(
         "labelled_output",
         "publication_requested",
         "publication_declined",
+        # Each row prints its own call (`ENTRY_CALLS`), and the header the call's form.
+        "label_item_gone",
+        "kept_person_inactive",
     }
 )
 

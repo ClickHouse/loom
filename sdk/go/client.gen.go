@@ -4406,6 +4406,12 @@ type MemoryDeleteInput = wire.MemoryDeleteInput
 // MemoryDeleteOutput is the response from memory.delete.
 type MemoryDeleteOutput = wire.MemoryDeleteOutput
 
+// MemoryDeleteUnreadableInput is the request to memory.delete_unreadable.
+type MemoryDeleteUnreadableInput = wire.MemoryDeleteUnreadableInput
+
+// MemoryDeleteUnreadableOutput is the response from memory.delete_unreadable.
+type MemoryDeleteUnreadableOutput = wire.MemoryDeleteUnreadableOutput
+
 // MemoryDeleteVersionInput is the request to memory.delete_version.
 type MemoryDeleteVersionInput = wire.MemoryDeleteVersionInput
 
@@ -13046,6 +13052,20 @@ func (s MemoryService) Delete(ctx context.Context, memoryKey string, opts ...Opt
 	return callOperation[MemoryDeleteOutput](s.client, ctx, "memory.delete", in)
 }
 
+// DeleteUnreadable calls memory.delete_unreadable.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) DeleteUnreadable(ctx context.Context, memoryID string, opts ...Option[MemoryDeleteUnreadableInput]) (*MemoryDeleteUnreadableOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryID = memoryID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryDeleteUnreadableOutput](s.client, ctx, "memory.delete_unreadable", in)
+}
+
 // DeleteVersion calls memory.delete_version.
 func (s MemoryService) DeleteVersion(ctx context.Context, in MemoryDeleteVersionInput) (*MemoryDeleteVersionOutput, error) {
 	if in.Agent == "" {
@@ -17061,6 +17081,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.definitions.disputes":            {idempotent: true, readOnly: true, replays: true},
 	"memory.definitions.list":                {idempotent: true, readOnly: false, replays: true},
 	"memory.delete":                          {idempotent: true, readOnly: false, replays: true},
+	"memory.delete_unreadable":               {idempotent: true, readOnly: false, replays: true},
 	"memory.delete_version":                  {idempotent: true, readOnly: false, replays: true},
 	"memory.demonstrate":                     {idempotent: true, readOnly: true, replays: true},
 	"memory.demote":                          {idempotent: true, readOnly: false, replays: true},

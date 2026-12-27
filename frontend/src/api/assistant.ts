@@ -474,7 +474,8 @@ export interface WorklistEntry {
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
   /** Under `entity_suggestion`, the entity kind's open suggestions; under
-   *  `decision_owner_inactive`, the person's open decisions (the person is `label`). Absent
+   *  `decision_owner_inactive`, the person's open decisions, and under
+   *  `kept_person_inactive`, the memories kept for the person (the person is `label`). Absent
    *  under every other kind and from a server a release behind. */
   open_count?: number;
 }

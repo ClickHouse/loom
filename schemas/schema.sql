@@ -5238,6 +5238,20 @@ ENGINE = ReplacingMergeTree(first_at)
 ORDER BY (org, item_set_id, mirror, source_uri)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.label_items_gone
+CREATE TABLE IF NOT EXISTS loom.label_items_gone
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `label_set_id` UInt64,
+    `found_at` DateTime64(3) DEFAULT now64(3),
+    `removed` UInt8 DEFAULT 0,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, label_set_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.label_removals
 CREATE TABLE IF NOT EXISTS loom.label_removals
 (

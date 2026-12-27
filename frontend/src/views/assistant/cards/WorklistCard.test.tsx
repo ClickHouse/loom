@@ -1362,6 +1362,58 @@ describe("Assistant: the worklist card", () => {
     });
   });
 
+  // Fails when a memory that reads for nobody opens anything, hides its id, or reads its
+  // state as the wire's word, or when a person who left is shown without the count of the
+  // memories kept for them.
+  it("shows the memories that read for nobody by id, with nothing to open", async () => {
+    const id = "6b47c9b7-0000-4000-8000-000000000001";
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("label_item_gone", 1, { settle_op: "memory.delete_unreadable", settle_role: "viewer" }),
+        kind("kept_person_inactive", 1, {
+          settle_op: "memory.delete_unreadable",
+          settle_role: "admin",
+          listing_role: "admin",
+        }),
+      ],
+      entries: [
+        entry({
+          kind: "label_item_gone",
+          target_kind: "memory",
+          target_key: id,
+          agent: "sre-agent",
+          ref: id,
+          revision: null,
+          state: "kept",
+          label: "kept in your own scope",
+        }),
+        entry({
+          kind: "kept_person_inactive",
+          target_kind: "memory",
+          target_key: id,
+          agent: "-",
+          ref: id,
+          revision: null,
+          state: "kept",
+          label: "dana@example.com",
+          open_count: 4,
+        }),
+      ],
+    });
+    const [gone] = rowsOf(card, "Memories whose items left");
+    expect(gone).toHaveTextContent("kept in your own scope");
+    expect(gone).toHaveTextContent(id);
+    expect(gone).toHaveTextContent("reads for nobody · Kept · waiting since");
+    expect(within(gone).queryByRole("button")).toBeNull();
+    const [person] = rowsOf(card, "Memories kept for people who left");
+    expect(person).toHaveTextContent("dana@example.com");
+    expect(person).toHaveTextContent("4 memories kept · Person left · waiting since");
+    expect(person).not.toHaveTextContent(id);
+    expect(within(person).queryByRole("button")).toBeNull();
+  });
+
   // Fails when a drafted answer opens nothing, the Learnings tab without its candidate, or
   // another candidate, when its state reads as the wire's word, or when the row shows more
   // than the draft's key.

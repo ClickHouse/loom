@@ -230,7 +230,8 @@ class WorklistEntry(BaseModel):
     open_drafts: list[OpenDraftOut] | None = None
     # Under `entity_suggestion`, the entity kind's open suggestions; under
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
-    # rejected, deleted, expired or past their stated validity, with no known outcome.
+    # rejected, deleted, expired or past their stated validity, with no known outcome;
+    # under `kept_person_inactive`, the live memories kept for the person in the namespace.
     # Absent under every other kind.
     open_count: int | None = None
 
