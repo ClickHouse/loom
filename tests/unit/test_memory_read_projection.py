@@ -415,7 +415,7 @@ def test_a_projection_keeps_the_label_of_a_labelled_row(
         return out.model_dump(mode="json")
 
     labelled = served(LabelView(namespaces=["hr"]))
-    # No reader names it, as none names `stage`: a replica without the field refuses the name.
+    # `fields` names `value` alone: the label stays, or the text reads as hidden from no reader.
     assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
     assert "value" in labelled and "tags" not in labelled
     assert lean_results.lean(labelled)["label"] == {"namespaces": ["hr"], "person_only": False}

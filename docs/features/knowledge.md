@@ -8211,13 +8211,16 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `snippet_truncated`, `text_range` and `next`.
 
 `knowledge.get` takes `fields` too: the answer keeps the named fields beside `found`,
-`source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
-`your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
-`history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), a
-labelled document's `label`, and with `links` the `graph`, `applied`, `ignored_args` and
-`namespaces_unread_count`. An answer whose `fields` leave out `content` covers the whole
-span in one page, and a `cut.next` carries the call's `fields`.
+`deferred`, `source_uri`, `namespace`, `source_class` and the rest of the document's
+information-flow label (`audience_label`, `machine_authored`, `_meta`), what says which
+answer it is (`replaced_by`, `your_draft`, `draft`, and on a read at another time
+`as_recorded`, `since` and `history_coverage`) and what says which span it holds and how
+the read continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
+`set_changed`), a labelled document's `label`, with `fresh` what the source read now
+(`fresh`, `fresh_unavailable`), with `links` the `graph`, `applied`, `ignored_args` and
+`namespaces_unread_count`, and the `audience` the answer was served for. An answer whose
+`fields` leave out `content` covers the whole span in one page, and a `cut.next` carries
+the call's `fields`.
 
 ### Matching the namespace's glossary
 

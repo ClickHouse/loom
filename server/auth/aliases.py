@@ -166,8 +166,10 @@ async def account_spellings(
 
 async def _own_spellings(org: str, account: str, ch: object | None) -> list[str]:
     """`account`, the handle `public`, then the addresses of the active accounts stored
-    under it, of the rows the directory ties to the name. Raises when the directory
-    cannot be read."""
+    under it, of the rows the directory ties to the name. The read takes at most
+    `TIE_ROWS` rows that name `public` by handle or by address, before the handle is
+    matched, so an org with more of them can leave an address of the handle out. Raises
+    when the directory cannot be read."""
     rows, _ = await _verified_rows(org, account, ch, with_aliases=False)
     return _tied(account, [r for r in rows if is_public(str(r.get("owner_email") or ""))])
 
