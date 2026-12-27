@@ -1441,6 +1441,10 @@ async def test_qualified_question_needs_a_complete_exact_response(updates):
         {"symbol": "src::factory.readFrame"},
         {"path": "src/reader.test.ts"},
         {"path": "src/reader.d.ts"},
+        {"path": "src/other.ts"},
+        {"body": "1\t  function readFrame = fallback\n"},
+        {"body": "1\t  function readFrame(): number;\n", "end_line": 1},
+        {"body": "1\t  function readFrame(): number\n", "end_line": 1},
         {"next": "code.read expected_commit=" + "b" * 40},
         {"elided": True},
         {"body": "1\t  readFrame(): number\n"},
@@ -1479,7 +1483,9 @@ async def test_competing_qualified_implementations_keep_the_preview_open():
 )
 async def test_generator_and_async_openings_keep_the_same_member(opening: str):
     answer = _member()
-    answer["results"][0].update(path="src/Reader.vue", body=f"1\t{opening}\n")
+    answer["results"][0].update(
+        path="src/Reader.vue", symbol="src.Reader::factory::readFrame", body=f"1\t{opening}\n"
+    )
     result = await CodeClient(_agent(answer)).file_selection(
         "Which file implements factory.readFrame?", namespace="code-lib"
     )

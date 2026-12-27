@@ -778,13 +778,27 @@ def _answers_member(query: str, row: Mapping[str, Any]) -> bool:
         return True
     # A signature on a type can have exactly the requested name. The exact
     # implementation route answers only for a nested script function.
-    if row.get("tier") != "treesitter" or symbol.count("::") < 2 or not script_source(row["path"]):
+    path = row["path"]
+    if (
+        row.get("tier") != "treesitter"
+        or symbol.count("::") < 2
+        or not script_source(path)
+        or symbol.partition("::")[0] != path.rsplit(".", 1)[0].replace("/", ".")
+    ):
         return False
     label, _, opening = row["body"].partition("\t")
+    # A clipped opening can end in a parameter list. A complete
+    # declaration must show a body.
+    complete = (
+        len(opening.removesuffix("\n").split("\n")) == row["end_line"] - row["start_line"] + 1
+    )
+    if complete and ("{" not in opening or "}" not in opening):
+        return False
     leaf = re.escape(scoped.rsplit("::", 1)[-1])
     return label == str(row["start_line"]) and bool(
         re.match(
-            rf"^[ \t]*(?:async[ \t]+)?function(?:[ \t]+|[ \t]*\*[ \t]*){leaf}(?=[ \t(<])", opening
+            rf"^[ \t]*(?:async[ \t]+)?function(?:[ \t]+|[ \t]*\*[ \t]*){leaf}[ \t]*(?=[(<])",
+            opening,
         )
     )
 
