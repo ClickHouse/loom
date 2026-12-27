@@ -140,6 +140,57 @@ async def test_semantic_conflict_flags_both_rows(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("unit", ["ms", "seconds"])
+async def test_a_bulk_import_counts_only_the_readings_it_replaces(
+    control_plane_url, mint_test_token, reverse: bool, unit: str
+) -> None:
+    from loom import Agent
+
+    ns = f"readings-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    intro = "Confirm these client settings for monthly invoices in the remote archive. "
+    entries = [
+        ("rules/previous", "The retry delay changed from 12 ms to 40 ms for billing.", 1),
+        ("rules/current", f"The retry delay is 41 {unit} for billing.", 2),
+    ]
+    if reverse:
+        entries.reverse()
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite", default_conflict_policy="manual_review"
+        )
+        for i, (key, claim, day) in enumerate(entries):
+            entry = {
+                "memory_key": key,
+                "value": intro + claim,
+                "memory_type": "semantic",
+                "valid_at": f"2026-01-0{day}T00:00:00Z",
+                "labels": [],
+            }
+            result = await a.transport.post(
+                "/v1/memory.bulk_set",
+                {
+                    "org": ORG,
+                    "namespace": ns,
+                    "agent": "t",
+                    "entries": [entry],
+                    "detect_updates": True,
+                },
+            )
+            assert len(result["written"]) == 1
+            assert result["value_updates_linked"] == int(i > 0 and unit == "ms")
+            if not i:
+                await _wait_for_embedding(a, intro + claim, key)
+        earlier = await a.memory.get("rules/previous")
+        current = await a.memory.get("rules/current")
+        assert current and current["status"] != "superseded"
+        assert earlier and (earlier["status"] == "superseded") == (unit == "ms")
+
+
+@pytest.mark.asyncio
 async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
     control_plane_url: str,
     mint_test_token: Any,

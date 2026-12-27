@@ -1326,6 +1326,23 @@ async def test_a_number_or_symbol_survives_word_matching(
     ("first", "second"),
     [
         (
+            "The retry delay for billing changed from 12 to 40 ms.",
+            "The retry delay for billing changed from 12 to 60 seconds.",
+        ),
+        (
+            "The timeout on server 1 changed from 12 to 40 ms.",
+            "The timeout on server 1 changed from 12 to 60 seconds.",
+        ),
+        ("The retry delay went from 12 to 40 ms.", "The retry delay went from 12 to 60 seconds."),
+        (
+            "The retry delay for billing rose from 12 to 40 ms.",
+            "The retry delay for billing rose from 12 to 60 seconds.",
+        ),
+        (
+            "The request timeout moved from 12 to 40 ms.",
+            "The request timeout moved from 12 to 60 seconds.",
+        ),
+        (
             "The retry delay changed from 12 ms to 40 ms.",
             "The retry delay changed from 12 ms to 41 seconds.",
         ),
@@ -1360,6 +1377,8 @@ async def test_a_change_of_unit_cannot_retire_a_different_reading(
 @pytest.mark.parametrize(
     ("first", "second", "duplicate"),
     [
+        ("The delay for billing is 1 ms.", "The delay for billing is 1.0 ms.", True),
+        ("The timeout on server 1 is 1 ms.", "The timeout on server 1 is 1.0 ms.", True),
         ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", True),
         ("The request timeout is 1 ms.", "The request timeout is 1.0 ms.", True),
         ("The transfer limit is 12 MB.", "The transfer limit is 14 Mb.", False),

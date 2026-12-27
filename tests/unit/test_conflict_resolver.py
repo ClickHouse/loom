@@ -1570,6 +1570,23 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
             "The retry delay changed from 12 ms to 40 ms for billing.",
             "The retry delay changed from 12 ms to 41 seconds for billing.",
         ),
+        (
+            "The retry delay for billing changed from 12 to 40 ms.",
+            "The retry delay for billing changed from 12 to 60 seconds.",
+        ),
+        (
+            "The timeout on server 1 changed from 12 to 40 ms.",
+            "The timeout on server 1 changed from 12 to 60 seconds.",
+        ),
+        ("The retry delay went from 12 to 40 ms.", "The retry delay went from 12 to 60 seconds."),
+        (
+            "The retry delay for billing rose from 12 to 40 ms.",
+            "The retry delay for billing rose from 12 to 60 seconds.",
+        ),
+        (
+            "The request timeout moved from 12 to 40 ms.",
+            "The request timeout moved from 12 to 60 seconds.",
+        ),
         ("The transfer limit changed from 10 MB to 100 MB.", "The transfer limit is 100 GB."),
         (
             "The retry limit changed from 5 attempts/day to 12 attempts/day.",
@@ -1654,6 +1671,16 @@ async def test_a_region_or_another_line_can_disagree_beside_a_matching_measureme
 @pytest.mark.parametrize(
     ("left", "right", "reason"),
     [
+        (
+            "The delay for billing is 1 ms.",
+            "The delay for billing is 1.0 ms.",
+            "same_current_value",
+        ),
+        (
+            "The timeout on server 1 is 1 ms.",
+            "The timeout on server 1 is 1.0 ms.",
+            "same_current_value",
+        ),
         ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", "same_current_value"),
         ("The request timeout is 1 ms.", "The request timeout is 1.0 ms.", "same_current_value"),
         ("The transfer limit is 12 MB.", "The transfer limit is 14 Mb.", "different_values"),
@@ -1778,6 +1805,26 @@ def test_different_measures_require_two_distinct_properties_and_units(
 ) -> None:
     assert cr.different_measures(left, right) is different
     assert cr.different_measures(right, left) is different
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("low", [4, 40])
+async def test_an_equivalent_reading_cannot_hide_inverted_bounds(
+    row_env: NS, reverse: bool, linked: bool, low: int
+) -> None:
+    minimum = f"The timeout is 1 ms. The minimum delay is {low} ms."
+    maximum = "The timeout is 1.0 ms. The maximum delay is 12 ms."
+    _pair_values(row_env, *((minimum, maximum) if reverse else (maximum, minimum)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    if low > 12:
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+        assert row_env.audits[0][0]["reason"] == "inverted_bounds"
+    else:
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
 
 
 @pytest.mark.parametrize("reverse", [True, False])

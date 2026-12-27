@@ -1212,7 +1212,6 @@ async def _bulk_post_insert_links(
     # Value-update supersession (memory.app.value_updates). Runs after the
     # insert so the new row's id exists for the cross-link; fail-open; off by
     # default.
-    _n_value_links = 0
     _value_links: list[Any] = []
     _live_rows = _value_update_rows(state.memory_rows)
     if _live_rows and value_updates_enabled(input.detect_updates):
@@ -1232,11 +1231,11 @@ async def _bulk_post_insert_links(
                 min_cosine=float(settings.memory_extract_value_updates_min_cosine),
                 ch=ch,
             )
-            _n_value_links = len(_report.links)
+            state.value_updates_linked = len(_report.links)
             _value_links = list(_report.follow_links)
         except Exception as e:  # noqa: BLE001 — never block an ingest
             log.warning("bulk_set: value-update linking failed (non-fatal): %s", e)
-    last_value_updates_linked.set(_n_value_links)
+    last_value_updates_linked.set(state.value_updates_linked)
     return _value_links
 
 
@@ -2150,6 +2149,7 @@ def _bulk_output(
                 result.ontology_notes = write_notes.answered(notes)
     return MemoryBulkSetOutput(
         written=state.results,
+        value_updates_linked=state.value_updates_linked,
         retyped=state.retyped,
         skipped_pinned=state.skipped_pinned,
         skipped_protected=state.skipped_protected,

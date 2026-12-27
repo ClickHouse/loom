@@ -259,6 +259,7 @@ class _BulkWriteState:
     key_of: dict[str, str] = field(default_factory=dict)
     # One per entry, in order; version 0 for an entry that wrote nothing.
     results: list[_BulkSetResult] = field(default_factory=list)
+    value_updates_linked: int = 0
     # (row_idx, embed_text, excerpt, key_text) per searchable kept entry.
     pending: list[tuple[int, str, str, str]] = field(default_factory=list)
     # (entry, serialized_value, tags, entities, expires_at) per kept entry.

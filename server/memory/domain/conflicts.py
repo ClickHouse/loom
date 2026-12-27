@@ -347,7 +347,10 @@ _REVERSAL = re.compile(
 _QUANTITY = re.compile(
     r"\b(?:altitude|amount|balance|budget|cap|capacity|cost|count|delay|distance|duration|fee|"
     r"height|interval|latency|length|limit|population|price|quota|rate|rent|revenue|sales|score|size|speed|"
-    r"temperature|threshold|timeout|total|weight|width)\s*$",
+    r"temperature|threshold|timeout|total|weight|width)"
+    # A service or site may follow the property before the verb. The
+    # comparison still needs the whole subject, including that qualifier.
+    rf"(?:\s+{VALUE_QUALIFIER}\s+[^.!?\n]{{1,128}})?\s*$",
     re.I,
 )
 _PRESENT_VALUE = re.compile(
@@ -473,10 +476,11 @@ def _same_attribute(m: re.Match[str]) -> bool:
     if not new or not _VALUE_END.match(m.string, new.end()):
         return False
     current = new[0].removesuffix(" again")
-    # A quantity can put its unit on the second number alone (“was 12, now 40ms”).
+    # After excluding intervals, both “was 12, now 40ms” and “went
+    # from 12 to 40ms” can put the unit on the second number alone.
+    attribute = m["subject"] if m.re is _CHANGE_FROM else None
     if (
-        m.re is _WAS_NOW
-        and _QUANTITY.search(m.string[: m.start()])
+        _QUANTITY.search(attribute or m.string[: m.start()])
         and _MEASURED_VALUE.fullmatch(old)
         and not _unit(old)
         and _MEASURED_VALUE.fullmatch(current)
@@ -879,10 +883,10 @@ _BOUND = re.compile(
 )
 
 
-def _comparable_claims(a: str, b: str) -> tuple[str, str]:
+def _comparable_claims(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]:
     """A shared introduction can precede two readings of the same property."""
     left, right = current_claims(plain_claim(a), plain_claim(b))
-    return _without_shared_target(*_after_intro(left, right))
+    return _without_shared_target(*_after_intro(left, right, for_review=for_review))
 
 
 def compatible_bounds(a: str, b: str) -> bool | None:
@@ -890,7 +894,7 @@ def compatible_bounds(a: str, b: str) -> bool | None:
     opposite bounds only when the property and unit match exactly."""
     if not (_BOUND_WORD.search(a) and _BOUND_WORD.search(b)):
         return None
-    a, b = _comparable_claims(a, b)
+    a, b = _comparable_claims(a, b, for_review=True)
     left = _BOUND.fullmatch(a.strip())
     if not left:
         return None
