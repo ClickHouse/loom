@@ -81,16 +81,9 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * preview, or refused now, shows those terms as the server planned them now, to be chosen
  * again or skipped, and the next apply expects them as Loom holds them now. A plan with no
  * row to review says the file changes nothing. The earlier version is read in the
- * file's format: a file picked in the other format drops it, and Remove plans without it.
- * A document fault shows the faulty line in the document that holds it. With Prune ticked,
- * every plan that retires more terms than the one before asks with the count, and a no
- * unticks Prune. While a plan runs, Apply and Skip refused are busy, so a press always
- * sends the plan the table shows. At the org scope Apply, busy meanwhile, plans what it
- * sends, the status line saying so, and first confirms with where that reaches; a failed
- * plan of that reach says nothing was applied, and closing the dialog meanwhile aborts it.
- * While an apply runs, every control that changes what it sends is disabled; once it is
- * sent, Cancel and Close are too and Escape does nothing until it answers, so the page
- * always says it.
+ * file's format: a file picked in the other format drops it. A document fault shows the
+ * faulty line in the document that holds it. At the org scope Apply first confirms where
+ * what it sends reaches; a sent apply holds the dialog open until it answers.
  */
 export function ApplyFileDialog({
   scope,
@@ -230,9 +223,8 @@ export function ApplyFileDialog({
     await replan({ document: text, format: next.format, base: kept?.text, mode, prune, retarget }, next.name);
   };
 
-  // Whether the person agrees to the terms `answer`, planned from `r`, retires. With Prune
-  // ticked, a plan that retires more than the plan before asks with the count, so a file or
-  // an earlier version picked after the confirm never retires terms unasked.
+  // Asks again whenever a plan retires more than the one agreed to, so a later pick never
+  // retires terms unasked.
   const pruneAgreed = async (r: PlanRequest, answer: OntologyPlan): Promise<boolean> => {
     const retiring = r.prune ? answer.rows.filter((row) => row.action === "retire").length : 0;
     const before = agreed.current;
@@ -268,10 +260,8 @@ export function ApplyFileDialog({
     // Until the apply is sent, only the reach plan has run: its failure applied nothing.
     let sent = false;
     try {
-      // An org apply writes in every namespace that follows the org: nothing is sent before
-      // the admin saw where the rows it writes reach. It still sends the table's `expect`, so
-      // a term moved since the table's plan is refused, never written unseen. Cancel returns
-      // the focus to the button that asked, which stays focusable while busy.
+      // An org apply writes every namespace that follows the org: confirm its reach first.
+      // It sends the table's `expect`, so a term moved since the table showed it is refused.
       const ok = !isOrgScope(scope) || (await confirmApplyReach("file", sending, scope, r, gone.current, setChecking));
       if (!mounted.current) return;
       if (!ok) return setBusy(false);

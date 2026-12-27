@@ -33,8 +33,11 @@ export function ticked(plan: OntologyPlan, off: ReadonlySet<string>): OntologyPl
  *  and Loom's digest of each now in `expect`, so the next apply writes a moved term once
  *  it is resolved, and every row the refusal did not name stays as previewed. */
 export function withRefusedRows(plan: OntologyPlan, rows: readonly PlanRow[]): OntologyPlan {
-  const now = new Map(rows.map((r) => [termKey(r), r]));
-  const listed = new Set(plan.rows.map(termKey));
+  const listed = new Map(plan.rows.map((r) => [termKey(r), r]));
+  // A refusal reads no reach: a row that still writes keeps the reach its preview read.
+  const reached = (r: PlanRow): PlanRow =>
+    r.reach_lines || UNWRITTEN.has(r.action) ? r : { ...r, reach_lines: listed.get(termKey(r))?.reach_lines };
+  const now = new Map(rows.map((r) => [termKey(r), reached(r)]));
   return {
     ...plan,
     rows: [...plan.rows.map((r) => now.get(termKey(r)) ?? r), ...rows.filter((r) => !listed.has(termKey(r)))],

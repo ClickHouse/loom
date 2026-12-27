@@ -117,12 +117,9 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, wh
  * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
- * terms' sources, with no call. At the org scope Add, busy meanwhile, plans the ticked
- * terms, the status line saying so, and first confirms with where they reach; a failed plan
- * of that reach says nothing was added, and closing the dialog meanwhile aborts it. While
- * Add runs, the pickers and the ticks are disabled; once the terms are sent, Cancel and
- * Close are too and Escape does nothing until Add answers, so the page always says it. A
- * viewer previews: Add is unavailable with the apply op's role reason.
+ * terms' sources, with no call. At the org scope Add first confirms where the ticked terms
+ * reach; sent terms hold the dialog open until Add answers.
+ * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -234,9 +231,7 @@ export function StarterDialog({
     // Until the apply is sent, only the reach plan has run: its failure added nothing.
     let sent = false;
     try {
-      // An org apply writes in every namespace that follows the org: nothing is sent before
-      // the admin saw where the ticked terms reach. Cancel returns the focus to Add, which
-      // stays focusable while busy.
+      // An org Add writes every namespace that follows the org: confirm its reach first.
       const ok =
         !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request, gone.current, setChecking));
       if (!mounted.current) return;

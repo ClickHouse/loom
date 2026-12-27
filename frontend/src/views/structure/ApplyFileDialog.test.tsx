@@ -19,9 +19,9 @@
  * a confirm before the apply with the reach of what it sends, the status line saying while
  * that reach is read, a failed or stalled reach plan said as a read that applied nothing, a
  * lost connection after the apply was sent said as a write that may have landed, Apply and
- * Skip refused held while a re-plan runs, Cancel, Close and Escape closing the dialog while
- * that reach is read, which ends the read and opens no confirm, and the scope named as
- * "org acme".
+ * Skip refused held while a re-plan runs, a refused apply's moved term keeping its previewed
+ * reach, Cancel, Close and Escape closing the dialog while that reach is read, which ends the
+ * read and opens no confirm, and the scope named as "org acme".
  */
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -893,6 +893,31 @@ describe("ApplyFileDialog", () => {
       expect(applyOntology).not.toHaveBeenCalled();
       expect(apply).not.toHaveAttribute("aria-busy");
       expect(apply).toHaveFocus();
+    });
+
+    // Fails when a row the org apply refused loses the reach its preview read (the refusal
+    // reads none), or when a row refused now, which writes nothing, keeps one.
+    it("keeps the previewed reach of a term moved since the preview, and drops a refused term's", async () => {
+      vi.mocked(planOntology).mockResolvedValue(orgPlan());
+      const moved = { ...CHANGE, action: "conflict" as const, cause: "changed_since_preview" };
+      const refused = row("invoice", "refused", {
+        refusal: { reason: "alias_taken", field: "aliases", text: "Not applied: its alias bill is taken." },
+      });
+      vi.mocked(applyOntology).mockRejectedValue(
+        new ApiError({ status: 422, detail: { reason: "plan_refused", rows: [moved, refused] } }),
+      );
+      vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+      show(null, ORG);
+      await upload();
+      await userEvent.click(await screen.findByRole("button", { name: "Apply 2 changes" }));
+      await screen.findByText(/1 term changed in Loom after this preview/);
+      const consequence = (name: string) => {
+        const shown = screen.getAllByRole("row").find((r) => r.getAttribute("data-row") === `entity_type/${name}`);
+        const cells = within(shown as HTMLElement).getAllByRole("cell");
+        return [...(cells.at(-1)?.querySelectorAll("p") ?? [])].map((p) => p.textContent);
+      };
+      expect(consequence("customer").at(-1)).toBe("Copied in payments.");
+      expect(consequence("invoice")).not.toContain("Extraction offers it in 13 namespaces.");
     });
 
     // Fails when a failure after the confirmed apply was sent reads as the reach plan's, which

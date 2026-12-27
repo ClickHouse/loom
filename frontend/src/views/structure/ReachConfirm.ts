@@ -34,15 +34,10 @@ export function confirmBulkReach(starter: string, n: number, reach: Reach | null
   });
 }
 
-/** The confirm the primary of an org-scope Apply file or Add starter vocabulary opens:
- *  "Apply 6 changes for 14 namespaces?", its confirm named as that primary. The reach is
- *  that of `org.plan_ontology` on the `request` the primary sends, not of the plan the
- *  review shows, which also counts unticked terms and terms kept as Loom's. Answers whether
- *  to apply the `n` changes; a failed plan throws, and nothing is asked. `signal`, aborted
- *  as the dialog goes, stops the plan and dismisses the confirm, so none opens over another
- *  page; the plan still ends after 60 s, as every read does, so a stalled one does not keep
- *  the primary busy and the dialog's controls held. `checking` is told when the plan starts
- *  and when it ends. */
+/** The confirm of an org-scope Apply file or Add starter vocabulary, "Apply 6 changes for 14
+ *  namespaces?", from the plan of the `request` it sends: the review's plan also counts
+ *  unticked terms and terms kept as Loom's. A failed plan throws; `signal` ends the plan and
+ *  the confirm as the dialog goes. */
 export async function confirmApplyReach(
   what: "file" | "starter",
   n: number,
