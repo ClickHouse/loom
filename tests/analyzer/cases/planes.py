@@ -1045,8 +1045,9 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a memory coded copy, `loom.memory_ivf` or `loom.memory_chunk_ivf`
     (`copy`): a search's candidates of the probed clusters, codes first and at full
-    precision, and a recall check's of every cluster; the count of a scope's or the
-    namespace's rows and of those a search's identity terms keep; the build's back-fill
+    precision, and a recall check's of every cluster; a write's conflict read of the
+    value rows; the count of a scope's or the namespace's rows and of those a search's
+    or a writer's identity terms keep; the build's back-fill
     count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
     recall sample and exact neighbours; the count of the dead rows, their keys and their
     delete by key, applied before it returns or after; and the sweep's reads and delete
@@ -1072,7 +1073,26 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
             ch=ch,
         )
     if facts:
+        # A write's conflict read of the probed clusters' value rows, and of every cluster.
+        for cids in ([1, 2], None):
+            await C.candidates(
+                copy,
+                ORG,
+                NS,
+                model=MODEL,
+                vector=[0.0] * 8,
+                cids=cids,
+                count=40,
+                multiplier=4.0,
+                seconds=1,
+                scope="private",
+                per_row=True,
+                ch=ch,
+            )
         await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
+        writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
+        bound = {"scope_uid": "u", "scope_sid": "s"}
+        await C.scope_rows(ORG, NS, model=MODEL, scope="private", terms=writer, params=bound, ch=ch)
         key: tuple[Any, ...] = ("private", "a", "-", "-", "k", 3, "value")
         of: tuple[Any, ...] = ("private", "a", "-", "-", "k")
     else:
@@ -1234,8 +1254,9 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
     walk of both legs, counts and checks, the fill of the staging table, its parts, the
     graphs' mutation and its state, the swap, the reads of a stored vector's candidates
-    of each leg, the read that loads the graphs, a search's candidates and the rows a
-    dry run prices a graph by."""
+    of each leg, the read that loads the graphs, a search's candidates and a write's
+    conflict read of the same rows, the counts of a scope's value rows and of those a
+    writer's user and session keep, and the rows a dry run prices a graph by."""
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -1286,17 +1307,25 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         of = (*own[:6], leg)
         await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
-    await V.candidates(
-        ORG,
-        NS,
-        model="m",
-        scope="private",
-        vector=[0.0] * 8,
-        count=160,
-        candidate_list=256,
-        seconds=1,
-        ch=ch,
-    )
+    # A search's candidates, and a write's conflict read of the same rows, unfolded.
+    for per_row in (False, True):
+        await V.candidates(
+            ORG,
+            NS,
+            model="m",
+            scope="private",
+            vector=[0.0] * 8,
+            count=160,
+            candidate_list=256,
+            seconds=1,
+            per_row=per_row,
+            ch=ch,
+        )
+    # The scope's value rows, and those a writer's user and session keep.
+    await V.scope_rows(ORG, NS, model="m", scope="private", ch=ch)
+    writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
+    bound = {"scope_uid": "u", "scope_sid": "s"}
+    await V.scope_rows(ORG, NS, model="m", scope="private", terms=writer, params=bound, ch=ch)
     await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
     await V.indexed(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)

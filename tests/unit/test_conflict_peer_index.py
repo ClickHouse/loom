@@ -1,12 +1,19 @@
 """The keys a write's conflict read takes from its namespace's graph or clusters
-(`memory_vector_leg.peer_keys`), through fakes of the state, the fleet and both reads.
+(`memory_vector_leg.peer_keys`), through fakes of the state, the fleet, both reads and
+the counts of the index's rows.
 
 A defect these fail on: a read of the shared scope's rows, or of another model's; more
-keys than the read's candidates, or keys out of the index's order; a graph or a copy read
-for a scan method, under the indexes switched off, for candidates past half the ceiling,
-or for a graph that is not built, vouched for, of the write's model and width or within
-the rescoring bound, or a copy while a process below its migration is live; a failed
-read that raises, or that is read again before its skip ends.
+keys than the read's candidates, or keys out of the index's order; a key placed by its
+key vector, or a key row's distance; the write's own key, a move's renamed key or a key
+outside the writer's user or session taking a place; a page that hides where the keys
+it did not propose begin, or names a bound for a read that gave every key; a graph or a
+copy read for a scan method, under the indexes switched off, for candidates past half
+the ceiling, or for a graph that is not built, vouched for, of the write's model and
+width or within the rescoring bound, or a copy while a process below its migration is
+live; a narrowed writer read through the index when its rows are a small share of the
+scope's, or when a count failed or found no row, or with the unfiltered candidate count
+when it holds part of the scope; a share counted again within its period; a failed read
+that raises, or that is read again before its skip ends.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -27,10 +35,28 @@ from server.settings import settings
 
 ORG, NS, MODEL = "acme", "team", "m"
 VECTOR = [0.1] * 8
-# The index's candidates, nearest first, one per memory key.
+ALICE = ReadFilters(scope="own_user", user_id="alice", session_id=None)
+
+
+def _row(
+    key: str, distance: float, *, leg_name: str = "value", user: str = "-", session: str = "-"
+) -> dict[str, Any]:
+    """One row of an index read, as `LEG_ROWS` and `FACT_VALUES` return it."""
+    return {
+        "agent": "bot",
+        "user_id": user,
+        "session_id": session,
+        "memory_key": key,
+        "leg_name": leg_name,
+        "distance": distance,
+    }
+
+
+# The index's rows nearest first: thirty keys' value rows, each beside its key row.
 ROWS = [
-    {"agent": "bot", "user_id": "-", "session_id": "-", "memory_key": f"k{i:02d}", "n": 2}
+    r
     for i in range(30)
+    for r in (_row(f"k{i:02d}", i / 100), _row(f"k{i:02d}", i / 100 + 0.001, leg_name="key"))
 ]
 
 
@@ -54,9 +80,19 @@ class _Verified:
 @pytest.fixture
 def index(monkeypatch: pytest.MonkeyPatch):
     """A namespace whose graph is ready and vouched for, whose copy is served as one
-    cluster, every process at the copies' migration; each read proposes `ROWS`."""
+    cluster, every process at the copies' migration; each read gives `rows` (`ROWS`),
+    and the scope's value rows count `total`, `writer` of them a writer's."""
     leg.reset_caches()
-    held: dict[str, Any] = {"verified": _Verified(), "fleet": True, "fail": None, "reads": []}
+    held: dict[str, Any] = {
+        "verified": _Verified(),
+        "fleet": True,
+        "fail": None,
+        "reads": [],
+        "rows": ROWS,
+        "total": 1000,
+        "writer": 1000,
+        "counts": [],
+    }
 
     async def verified_states(spec: Any, org: str) -> Any:
         assert spec is MEMORY_INDEX and org == ORG
@@ -66,13 +102,23 @@ def index(monkeypatch: pytest.MonkeyPatch):
         held["reads"].append({"index": "graph", "org": org, "namespace": namespace, **kw})
         if held["fail"] is not None:
             raise held["fail"]
-        return ROWS
+        return held["rows"]
 
     async def copy_candidates(copy: Any, org: str, namespace: str, **kw: Any) -> list[dict]:
         held["reads"].append({"index": "copy", "copy": copy, "org": org, **kw})
         if held["fail"] is not None:
             raise held["fail"]
-        return ROWS
+        return held["rows"]
+
+    def scope_rows(index: str) -> Any:
+        async def count(org: str, namespace: str, **kw: Any) -> int:
+            held["counts"].append({"index": index, "org": org, "namespace": namespace, **kw})
+            answer = held["writer"] if kw.get("terms") else held["total"]
+            if isinstance(answer, Exception):
+                raise answer
+            return int(answer)
+
+        return count
 
     async def centroids(*_args: Any) -> None:
         return None  # a copy served as one cluster
@@ -84,6 +130,8 @@ def index(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(index_state, "verified_states", verified_states)
     monkeypatch.setattr(leg.repo, "candidates", candidates)
     monkeypatch.setattr(leg.copy_repo, "candidates", copy_candidates)
+    monkeypatch.setattr(leg.repo, "scope_rows", scope_rows("graph"))
+    monkeypatch.setattr(leg.copy_repo, "scope_rows", scope_rows("copy"))
     monkeypatch.setattr(leg.copy_routers, "centroids", centroids)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
@@ -91,24 +139,37 @@ def index(monkeypatch: pytest.MonkeyPatch):
     leg.reset_caches()
 
 
-async def _keys(method: str, limit: int = 12) -> tuple[leg.FactKey, ...] | None:
+async def _keys(
+    method: str,
+    limit: int = 12,
+    scope: ReadFilters = WHOLE_NAMESPACE,
+    skipped: frozenset[str] = frozenset({"me"}),
+) -> leg.PeerKeys | None:
     served = cast("Method", method)
-    return await leg.peer_keys(ORG, NS, served, model=MODEL, vector=VECTOR, limit=limit)
+    return await leg.peer_keys(
+        ORG, NS, served, model=MODEL, vector=VECTOR, limit=limit, scope=scope, skipped=skipped
+    )
 
 
-def _first(limit: int) -> tuple[leg.FactKey, ...]:
-    return tuple(("bot", "-", "-", r["memory_key"]) for r in ROWS[:limit])
+def _first(limit: int, user: str = "-") -> tuple[leg.FactKey, ...]:
+    return tuple(("bot", user, "-", f"k{i:02d}") for i in range(limit))
 
 
 async def test_a_ready_graph_proposes_the_nearest_keys_of_the_namespaces_own_rows(
     index: dict[str, Any],
 ) -> None:
-    """The keys of the first `limit` candidates, nearest first, from the scope `private`
-    partition of the write's model, read as a search of `limit` rows reads the graph."""
-    assert await _keys("hnsw") == _first(12)
+    """The keys of the first `limit` value rows, nearest first, from the scope `private`
+    partition of the write's model, read row by row as a search of `limit` rows reads
+    the graph; the rows past them begin at the next key's distance."""
+    assert await _keys("hnsw") == leg.PeerKeys(_first(12), 0.12)
     count = leg._candidate_count(12)
     (read,) = index["reads"]
-    assert (read["index"], read["org"], read["namespace"]) == ("graph", ORG, NS)
+    assert (read["index"], read["org"], read["namespace"], read["per_row"]) == (
+        "graph",
+        ORG,
+        NS,
+        True,
+    )
     assert (read["scope"], read["model"], read["vector"], read["count"]) == (
         "private",
         MODEL,
@@ -118,14 +179,15 @@ async def test_a_ready_graph_proposes_the_nearest_keys_of_the_namespaces_own_row
     assert read["candidate_list"] == max(settings.vector_hnsw_ef_search, count)
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
     assert index["verified"].asked == [(NS, MODEL, len(VECTOR))]
+    assert index["counts"] == [], "a namespace-wide read counts nothing"
 
 
 async def test_served_clusters_propose_the_nearest_keys_of_the_namespaces_own_rows(
     index: dict[str, Any],
 ) -> None:
-    """The copy's rows of the scope `private`, of every cluster for a copy served as one,
-    codes first with the setting's multiplier."""
-    assert await _keys("ivf") == _first(12)
+    """The copy's value rows of the scope `private`, of every cluster for a copy served
+    as one, codes first with the setting's multiplier."""
+    assert await _keys("ivf") == leg.PeerKeys(_first(12), 0.12)
     (read,) = index["reads"]
     assert (read["index"], read["copy"], read["scope"], read["model"]) == (
         "copy",
@@ -134,8 +196,59 @@ async def test_served_clusters_propose_the_nearest_keys_of_the_namespaces_own_ro
         MODEL,
     )
     assert read["cids"] is None and read["count"] == leg._candidate_count(12)
+    assert read["per_row"] is True
     assert read["multiplier"] == settings.vector_ivf_codes_multiplier
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
+
+
+async def test_a_key_is_placed_by_its_value_vector_alone(index: dict[str, Any]) -> None:
+    """A key whose key vector is nearest takes its place by its value row, and one the
+    read found by its key vector alone takes none: the check weighs value vectors, as the
+    scan ranks them. A key an older version proposes again keeps its first place."""
+    index["rows"] = [
+        _row("named", 0.001, leg_name="key"),
+        _row("near", 0.01),
+        _row("named", 0.02, leg_name="key"),
+        _row("near", 0.03),
+        _row("far", 0.5),
+        _row("named", 0.9),
+    ]
+    page = await _keys("hnsw", limit=12)
+    assert page is not None
+    assert [key for *_identity, key in page.keys] == ["near", "far", "named"]
+
+
+async def test_the_writes_own_key_and_a_renamed_key_take_no_place(
+    index: dict[str, Any],
+) -> None:
+    """The keys the check leaves out never take one of the `limit` places, so the page
+    still holds `limit` other keys."""
+    page = await _keys("hnsw", limit=4, skipped=frozenset({"k00", "k02"}))
+    assert page is not None
+    assert [key for *_identity, key in page.keys] == ["k01", "k03", "k04", "k05"]
+    assert page.beyond == 0.06
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["short-read", "full-read"])
+async def test_a_page_short_of_its_places_names_where_the_unread_rows_begin(
+    index: dict[str, Any], full: bool
+) -> None:
+    """A read whose value rows leave places empty proposes every key it read. When it
+    gave every row it asked for, the keys it did not read lie past its farthest row,
+    which a reach past that row may hold; a shorter read gave every row the index
+    holds."""
+    count = leg._candidate_count(12) or 0
+    rows = [_row("near", 0.0)]
+    rows += [_row(f"x{i:03d}", 0.1 + i / 10_000, leg_name="key") for i in range(count - 2)]
+    if full:
+        rows.append(_row("last", 0.2, leg_name="key"))
+    index["rows"] = rows
+    page = await _keys("hnsw", limit=12)
+    assert page is not None and page.keys == (("bot", "-", "-", "near"),)
+    if full:
+        assert page.beyond == 0.2 and page.reaches(0.2) and not page.reaches(0.19)
+    else:
+        assert page.beyond is None and not page.reaches(2.0)
 
 
 @pytest.mark.parametrize("method", ["exact", "codes_first"])
@@ -189,4 +302,83 @@ async def test_a_failed_read_scans_and_is_not_read_again_for_a_while(
     index["fail"] = None
     assert await _keys(method) is None and len(index["reads"]) == 1
     leg.reset_caches()
-    assert await _keys(method) == _first(12)
+    assert await _keys(method) == leg.PeerKeys(_first(12), 0.12)
+
+
+@pytest.mark.parametrize(("method", "counted"), [("hnsw", "graph"), ("ivf", "copy")])
+async def test_a_writer_holding_the_whole_scope_reads_the_index_with_the_plain_count(
+    index: dict[str, Any], method: str, counted: str
+) -> None:
+    """A write that names its user is weighed by the share of the scope's value rows in
+    the index that the user holds: all of them, so the read asks for the candidates a
+    namespace-wide read asks for, and its keys are the user's own."""
+    index["rows"] = [_row(f"k{i:02d}", i / 100, user="alice") for i in range(30)]
+    assert await _keys(method, scope=ALICE) == leg.PeerKeys(_first(12, "alice"), 0.12)
+    (read,) = index["reads"]
+    assert read["count"] == leg._candidate_count(12)
+    total, writer = sorted(index["counts"], key=lambda c: bool(c.get("terms")))
+    assert (total["index"], total["scope"], total.get("terms", ())) == (counted, "private", [])
+    assert writer["terms"] == ["user_id = {scope_uid:String}"]
+    assert writer["params"] == {"scope_uid": "alice"}
+
+
+async def test_a_writer_holding_part_of_the_scope_reads_the_post_filter_count_of_its_keys(
+    index: dict[str, Any],
+) -> None:
+    """At or past `vector_filter_postfilter_min_share` the read asks for the post-filter
+    count, as a filtered search does, and keys outside the writer's scope take no place;
+    a second write within the counts' period counts nothing again."""
+    index["writer"] = int(index["total"] * settings.vector_filter_postfilter_min_share)
+    index["rows"] = [
+        _row(f"k{i:02d}", i / 100, user="alice" if i % 2 else "bob") for i in range(30)
+    ]
+    page = await _keys("hnsw", limit=4, scope=ALICE)
+    assert page == leg.PeerKeys(
+        tuple(("bot", "alice", "-", f"k{i:02d}") for i in (1, 3, 5, 7)), 0.09
+    )
+    wanted, _ = vi.postfilter_count(
+        leg._candidate_count(4) or 0,
+        settings.vector_filter_fetch_multiplier,
+        settings.vector_index_candidate_ceiling,
+    )
+    assert index["reads"][0]["count"] == wanted
+    await _keys("hnsw", limit=4, scope=ALICE)
+    assert len(index["counts"]) == 2 and len(index["reads"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("total", "writer"),
+    [
+        (1000, 100),  # the writer's rows are a small share of the scope's
+        (0, 0),  # the index holds no row of the scope
+        (1000, RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED")),  # a count failed
+    ],
+    ids=["small-share", "no-rows", "count-failed"],
+)
+async def test_a_writer_the_index_cannot_serve_scans_its_own_rows(
+    index: dict[str, Any], total: int, writer: Any
+) -> None:
+    index.update(total=total, writer=writer)
+    assert await _keys("hnsw", scope=ALICE) is None and index["reads"] == []
+
+
+async def test_a_writers_count_past_its_time_limit_reads_the_post_filter_count(
+    index: dict[str, Any],
+) -> None:
+    """A share whose count passed its time limit is unknown: the read asks for the
+    post-filter count, as a filtered search's does."""
+    index["writer"] = RuntimeError("Code: 159. TIMEOUT_EXCEEDED")
+    index["rows"] = [
+        _row(f"k{i:02d}", i / 100, user="alice", session="s1" if i % 3 else "s2") for i in range(30)
+    ]
+    session = ReadFilters(scope="own_session", user_id="alice", session_id="s1")
+    page = await _keys("ivf", limit=2, scope=session)
+    assert page is not None and [key for *_identity, key in page.keys] == ["k01", "k02"]
+    wanted, _ = vi.postfilter_count(
+        leg._candidate_count(2) or 0,
+        settings.vector_filter_fetch_multiplier,
+        settings.vector_index_candidate_ceiling,
+    )
+    assert index["reads"][0]["count"] == wanted
+    (writer,) = [c for c in index["counts"] if c.get("terms")]
+    assert writer["terms"] == ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]

@@ -76,6 +76,7 @@ from server.memory.domain.conflicts import (
 from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
     KEY_IDENTIFIED_TYPES,
+    excluded_from_unfiltered_search,
     judged_alone,
 )
 from server.memory.domain.provenance import is_okf_trace
@@ -362,26 +363,30 @@ async def nearest_peer_rows(
     whose vector says otherwise). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers than `limit`: the read never widens
     past its candidates and never scans the scope. Only a pinned row past them is still
-    read, when every candidate was inside `max_dist` and `pinned` asks for it. Codes
-    first, stage A ranks by the quantized codes, so where two candidates' distances tie
-    within the codes' error the last peer can differ from an exact read's. Ties sort by
-    memory_key.
+    read, when `pinned` asks for it and a row inside `max_dist` may lie past them: every
+    candidate of a scan was inside it, or the index holds keys inside it that it did not
+    propose (`PeerKeys.reaches`). Codes first, stage A ranks by the quantized codes, so
+    where two candidates' distances tie within the codes' error the last peer can differ
+    from an exact read's. Ties sort by memory_key.
     Both stages stay inside `scope` and the label scope of the rows the write is judged
     beside (`_peer_label`, of its label set `label_set_id`), so other users' rows, rows the
     request may not read and rows whose readers differ from the write's never take the
     places, and stage B keeps the write's scope key before it counts them. Every
-    statement that reads rows is named `PEER_STEP` in the query log."""
+    statement of the read, the state it reads included, is named `PEER_STEP` in the
+    query log."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
-    method = await _serving_method(params["org"], params["ns"])
-    label = await _peer_label(params, label_set_id)
     k = settings.memory_conflict_candidates_max
     with query_step_tag(PEER_STEP):
-        keys = await _indexed_keys(params, method, scope, label, k)
+        method = await _serving_method(params["org"], params["ns"])
+        label = await _peer_label(params, label_set_id)
+        proposed = await _indexed_keys(params, method, scope, label, k)
+        keys = None if proposed is None else proposed.keys
         cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method, keys=keys)
         if (near := _nearest.get()) is not None:
             near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
-        inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
+        reach = float(params["max_dist"])
+        inside = [c for c in cand if float(c["dist"]) <= reach]
         rows: list[dict[str, Any]] = []
         if inside and from_heads:
             rows = await _peer_heads(params, inside, label)
@@ -391,7 +396,8 @@ async def nearest_peer_rows(
         live = {_ident(r): r for r in rows}
         out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
         out = fact_scope.peers_for(out, write_scope)
-        if pinned and len(out) < limit and len(inside) == k:
+        past = len(inside) == k if proposed is None else proposed.reaches(reach)
+        if pinned and len(out) < limit and past:
             out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
@@ -403,14 +409,18 @@ async def _indexed_keys(
     scope: ReadFilters,
     label: label_scope.LabelScope,
     k: int,
-) -> tuple[memory_vector_leg.FactKey, ...] | None:
+) -> memory_vector_leg.PeerKeys | None:
     """The keys the scope's graph or clusters propose for a peer read of `k` candidates
-    (`memory_vector_leg.peer_keys`), or None, its scan. The index holds the namespace's
-    own rows of every user, and no label column, so a read narrowed to the writer's user
-    or session, one under label removals the request does not hold and one beside a
-    readable shadow are scanned: identity leads the sort key of
-    `loom.memory_embeddings`, so a narrowed scan reads the writer's own rows."""
-    if scope.narrowed or label.narrows or label_scope.read_names(label) != [params["ns"]]:
+    inside the writer's `scope` (`memory_vector_leg.peer_keys`), the write's own key and
+    a move's renamed key left out, or None, its scan. The index holds the namespace's
+    own servable rows and no label column, so a read under label removals the request
+    does not hold, one beside a readable shadow and one of a type no unfiltered search
+    serves are scanned. A scan method asks nothing."""
+    if method not in memory_vector_leg.INDEXED_METHODS:
+        return None
+    if label.narrows or label_scope.read_names(label) != [params["ns"]]:
+        return None
+    if params["mt"] in excluded_from_unfiltered_search():
         return None
     return await memory_vector_leg.peer_keys(
         params["org"],
@@ -419,6 +429,8 @@ async def _indexed_keys(
         model=get_embedder().model_name,
         vector=params["emb"],
         limit=k,
+        scope=scope,
+        skipped={params[key] for key in ("self_key", "renamed_key") if key in params},
     )
 
 
@@ -539,13 +551,15 @@ async def _foreign_pinned_rows(
     still refuses or flags the write. Its own statement (`pinned_peers_sql`), so the writer's
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
-    `row_in_read_scope` test the same user and session), so no row appears in both."""
+    `row_in_read_scope` test the same user and session), so no row appears in both.
+    Named `PEER_STEP` in the query log, as the scoped read is."""
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
-    label = await _peer_label(params, label_set_id)
-    sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
-    pinned = await ch.query_all(sql, params=params)
+    with query_step_tag(PEER_STEP):
+        label = await _peer_label(params, label_set_id)
+        sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+        pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
 

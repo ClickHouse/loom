@@ -24,6 +24,7 @@ from server.core import label_scope, naming
 from server.core.vectors.index import state as index_state
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import conflicts as cf
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store import conflict_candidates as conflict_candidates
@@ -319,10 +320,14 @@ def test_stage_a_reads_on_the_scopes_serving_method(
 
 
 def _indexed(
-    monkeypatch: pytest.MonkeyPatch, method: str, keys: Sequence[str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    keys: Sequence[str] | None,
+    beyond: float | None = None,
 ) -> list[dict[str, Any]]:
-    """The scope serves `method`, and its index proposes `keys`, nearest first (None: it
-    does not serve the read); the calls `peer_keys` took."""
+    """The scope serves `method`, and its index proposes `keys`, nearest first, the keys
+    it did not propose from `beyond` on (None for `keys`: it does not serve the read);
+    the calls `peer_keys` took."""
     asked: list[dict[str, Any]] = []
 
     async def serving(org: str, namespace: str) -> str:
@@ -330,7 +335,9 @@ def _indexed(
 
     async def peer_keys(org: str, namespace: str, served: str, **kw: Any) -> Any:
         asked.append({"org": org, "namespace": namespace, "method": served, **kw})
-        return None if keys is None else tuple(("a", "-", "-", k) for k in keys)
+        if keys is None:
+            return None
+        return memory_vector_leg.PeerKeys(tuple(("a", "-", "-", k) for k in keys), beyond)
 
     monkeypatch.setattr(cf, "_serving_method", serving)
     monkeypatch.setattr(cf.memory_vector_leg, "peer_keys", peer_keys)
@@ -364,6 +371,8 @@ def test_an_indexed_scope_ranks_the_live_heads_of_the_keys_its_index_proposes(
             "model": get_embedder().model_name,
             "vector": _BASE["emb"],
             "limit": 12,
+            "scope": WHOLE_NAMESPACE,
+            "skipped": {"me"},
         }
     ]
     [(stage_a, sent_a)] = [(sql, p) for sql, p in ch.calls if "k" in p]
@@ -374,6 +383,23 @@ def test_an_indexed_scope_ranks_the_live_heads_of_the_keys_its_index_proposes(
     [ids] = [p["ids"] for _sql, p in ch.calls if "ids" in p]
     assert len(ids) == 12 and "unproposed" not in {key for *_i, key in ids}
     assert [r["memory_key"] for r in out] == [f"near{i:02d}" for i in range(10)]
+
+
+def test_a_narrowed_writer_asks_the_index_for_the_keys_of_its_own_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that names its user hands its scope to the index read, which keeps the
+    keys of that user alone, and a move's renamed key beside its own; stage A keeps the
+    scope's own clause."""
+    asked = _indexed(monkeypatch, "hnsw", ["x"])
+    alice = ReadFilters(scope="own_user", user_id="alice", session_id=None)
+    ch = _TwoStageCH([("x", 0.1)], {"x"})
+    params = {**_BASE, "renamed_key": "old"}
+    asyncio.run(cf.nearest_peer_rows(ch, params, alice, write_scope=EVERYWHERE_KEY))
+    [read] = asked
+    assert read["scope"] == alice and read["skipped"] == {"me", "old"}
+    [stage_a] = [sql for sql, p in ch.calls if "k" in p]
+    assert "peer_keys" in stage_a and "user_id = {scope_uid:String}" in stage_a
 
 
 def test_an_index_that_proposes_no_key_sends_no_statement(
@@ -389,21 +415,16 @@ _REMOVALS = label_scope.LabelScope(targets=("n",), unheld={"n": ("restricted",)}
 
 
 @pytest.mark.parametrize(
-    ("scope", "label"),
-    [
-        (ReadFilters(scope="own_user", user_id="alice", session_id=None), None),
-        (ReadFilters(scope="own_session", user_id="alice", session_id="s1"), None),
-        (WHOLE_NAMESPACE, _REMOVALS),
-        (WHOLE_NAMESPACE, _SHADOW),
-    ],
-    ids=["own-user", "own-session", "label-removals", "readable-shadow"],
+    ("memory_type", "label"),
+    [("semantic", _REMOVALS), ("semantic", _SHADOW), ("reflection", None)],
+    ids=["label-removals", "readable-shadow", "type-left-out-of-the-index"],
 )
-def test_a_read_the_index_cannot_bound_scans_the_scope(
-    monkeypatch: pytest.MonkeyPatch, scope: ReadFilters, label: Any
+def test_a_read_the_index_cannot_serve_scans_the_scope(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str, label: Any
 ) -> None:
-    """The index holds every user's rows of the namespace and no label column: a read
-    narrowed to the writer's user or session, under label removals the request does not
-    hold, or beside a readable shadow, asks it for nothing and reads the codes-first scan."""
+    """The index holds the namespace's servable rows and no label column: a read under
+    label removals the request does not hold, beside a readable shadow, or of a type no
+    unfiltered search serves, asks it for nothing and reads the codes-first scan."""
     asked = _indexed(monkeypatch, "hnsw", ["x"])
     if label is not None:
 
@@ -412,16 +433,96 @@ def test_a_read_the_index_cannot_bound_scans_the_scope(
 
         monkeypatch.setattr(cf, "_peer_label", peer_label)
     ch = _TwoStageCH([("x", 0.1)], {"x"})
-    asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), scope, write_scope=EVERYWHERE_KEY))
+    params = {**_BASE, "mt": memory_type}
+    asyncio.run(cf.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY))
     [stage_a] = [sql for sql, p in ch.calls if "k" in p]
     assert asked == [] and "peer_keys" not in stage_a
     assert "embedding.size0 = {dim:UInt16}" in stage_a
 
 
+def test_a_close_pinned_row_past_the_proposed_keys_still_refuses_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The graph proposes the write's own key first, then twelve keys of another type
+    inside the reach and more past them: the own key takes no place, so the page is
+    full, and the gate reads the scope's pinned rows past it, whose close pinned row of
+    the write's type refuses the write."""
+    from server.memory.app.retrieval.memory_vector_leg import _candidate_count
+
+    k = 12
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", k)
+    near = [(f"other{i:02d}", 0.01 + i * 0.001) for i in range(k + 4)]
+    graph = [("me", 0.0), *near]
+    rows = [
+        {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": key}
+        | {"leg_name": "value", "distance": d}
+        for key, d in graph
+    ]
+    count = _candidate_count(k) or 0
+    rows += [rows[-1] | {"memory_key": f"far{i:03d}", "distance": 0.5} for i in range(count)]
+
+    class _Verified:
+        """A vouched graph of the namespace, within the rescoring bound."""
+
+        def __init__(self) -> None:
+            self.states = {"n": self}
+
+        def refusal(self, namespace: str, *, model: str, width: int) -> str:
+            return ""
+
+        def rescored_rows(self) -> int:
+            return 0
+
+    verified = _Verified()
+
+    async def serving(org: str, namespace: str) -> str:
+        return "hnsw"
+
+    async def verified_states(*_a: Any) -> Any:
+        return verified
+
+    async def graph_read(*_a: Any, **kw: Any) -> list[dict[str, Any]]:
+        assert kw["per_row"] and kw["count"] == count
+        return rows
+
+    memory_vector_leg.reset_caches()
+    monkeypatch.setattr(cf, "_serving_method", serving)
+    monkeypatch.setattr(index_state, "verified_states", verified_states)
+    monkeypatch.setattr(memory_vector_leg.repo, "candidates", graph_read)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    ch = _TwoStageCH(near, set(), pinned=[("rule", 0.1)])
+    res = _gate(monkeypatch, ch)
+    [sent_a] = [p for _sql, p in ch.calls if "peer_keys" in p]
+    assert [key for *_identity, key in sent_a["peer_keys"]] == [key for key, _ in near[:k]]
+    assert res.verdict == "rejected" and res.pinned_blocker_id == "id-rule"
+    assert len([sql for sql, _ in ch.calls if "m.pinned = 1" in sql]) == 1
+
+
+@pytest.mark.parametrize(
+    ("beyond", "read"),
+    [(0.12, True), (0.5, False), (None, False)],
+    ids=["unproposed-keys-inside-the-reach", "unproposed-keys-past-it", "every-key-proposed"],
+)
+def test_the_pinned_rows_past_proposed_keys_are_read_when_the_index_holds_more_inside(
+    monkeypatch: pytest.MonkeyPatch, beyond: float | None, read: bool
+) -> None:
+    """The proposed keys' rows are all inside the reach, of another type or dead: the
+    gate reads the pinned rows past them when the index holds keys inside the reach it
+    did not propose (`PeerKeys.reaches`), whatever stage A kept of the proposed ones."""
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", 12)
+    near = [(f"other{i:02d}", 0.01 + i * 0.001) for i in range(6)]
+    _indexed(monkeypatch, "hnsw", [k for k, _ in near] + ["gone"], beyond)
+    ch = _TwoStageCH(near, set(), pinned=[("rule", 0.1)])
+    res = _gate(monkeypatch, ch)
+    assert bool([sql for sql, _ in ch.calls if "m.pinned = 1" in sql]) is read
+    assert (res.verdict == "rejected") is read
+
+
 def test_every_statement_of_the_peer_read_names_its_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stage A, stage B and the pinned rows past a full page carry the request's tag with
-    the peer read's step, so the query log tells the conflict read of a write from the
-    rest of its request."""
+    """Stage A, stage B, the pinned rows past a full page, the namespace's pinned rows a
+    narrowed writer reads beside them, and the state the read waits on carry the
+    request's tag with the peer read's step, once, so the query log tells the conflict
+    read of a write from the rest of its request."""
     from server.core.ch import current_query_tag, set_query_tag
 
     tags: list[str] = []
@@ -432,13 +533,32 @@ def test_every_statement_of_the_peer_read_names_its_step(monkeypatch: pytest.Mon
         tags.append(current_query_tag())
         return await query_all(sql, params)
 
+    serving, peer_label = cf._serving_method, cf._peer_label
+
+    async def tagged_method(*a: Any) -> Any:
+        tags.append(current_query_tag())
+        return await serving(*a)
+
+    async def tagged_label(*a: Any) -> Any:
+        tags.append(current_query_tag())
+        return await peer_label(*a)
+
     monkeypatch.setattr(ch, "query_all", tagged)
+    monkeypatch.setattr(cf, "_serving_method", tagged_method)
+    monkeypatch.setattr(cf, "_peer_label", tagged_label)
+    alice = ReadFilters(scope="own_user", user_id="alice", session_id=None)
     set_query_tag("memory.set 0123abcd")
     try:
-        asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY, pinned=True))
+        asyncio.run(
+            cf._scoped_and_pinned_peers(
+                ch, dict(_BASE), alice, write_scope=EVERYWHERE_KEY, pinned=True
+            )
+        )
     finally:
         set_query_tag("")
-    assert len(tags) == 3 and set(tags) == {f"memory.set 0123abcd {cf.PEER_STEP}"}
+    # The method, two labels, stage A, stage B, the scope's pinned rows past the page
+    # and the namespace's.
+    assert len(tags) == 7 and set(tags) == {f"memory.set 0123abcd {cf.PEER_STEP}"}
 
 
 def test_a_full_precision_stage_a_sends_no_codes_flag(monkeypatch: pytest.MonkeyPatch) -> None:
