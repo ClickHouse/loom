@@ -2,7 +2,7 @@
 // admin draws, reads, reports on and closes (`decisionSample`), and the sampled items a
 // writer claims, reads, labels, adjudicates and gives back (`decisionLabel`). Mirrors
 // server/knowledge/api/models_decision_strata.py; imported by path, so it loads with the
-// Review queue's Meetings and chat tab, the Regression suites page and Health, not at
+// Review queue's Decisions tab, the Regression suites page and Health, not at
 // boot.
 import { post, type RequestOpts } from "../api";
 

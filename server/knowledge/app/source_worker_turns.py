@@ -642,6 +642,8 @@ async def _claim(
     now = utc_now()
     waiting: list[KnowledgeSourceWorkerAttention] = []
     next_due: datetime | None = None
+    # The sources whose turn lease another holder kept.
+    busy: set[tuple[str, str]] = set()
 
     def claimable(offer: _Offer) -> bool:
         """Whether `offer` may start a turn now; one that may not is counted among the
@@ -716,6 +718,7 @@ async def _claim(
         ),
         tier_held=source_tiers.held,
         kind=IDENTITIES,
+        busy=busy,
         now=now,
     )
     if answer is None:
@@ -736,17 +739,28 @@ async def _claim(
             ),
             tier_held=functools.partial(_tier_held, waiting=waiting),
             kind=DOCUMENTS,
+            busy=busy,
             now=now,
         )
     if answer is not None:
         return answer
-    retry = idle
-    if next_due is not None:
-        retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
+    retry = _retry_after(idle, next_due, now, named_busy=bool(input.name and busy))
     attention = waiting[:ATTENTION_MAX]
     # Only the room left is judged: each judgement parses a stored report.
     attention += islice(_unqualified(runs, features), ATTENTION_MAX - len(attention))
     return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=retry, attention=attention)
+
+
+def _retry_after(idle: int, next_due: datetime | None, now: datetime, *, named_busy: bool) -> int:
+    """Seconds until the caller claims again: until its next source is due, between
+    MIN_RETRY_SECONDS and `idle`. A claim that names a source another turn of it holds
+    (`named_busy`) gets MIN_RETRY_SECONDS: that turn may end at any moment, so its owner
+    claims again soon, not an idle interval later."""
+    if named_busy:
+        return MIN_RETRY_SECONDS
+    if next_due is None:
+        return idle
+    return max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
 
 
 async def _first_started(
@@ -759,14 +773,16 @@ async def _first_started(
     *,
     tier_held: Callable[[KnowledgeSource], bool],
     kind: TurnKind,
+    busy: set[tuple[str, str]],
     now: datetime,
 ) -> KnowledgeSourceWorkerClaimOutput | None:
     """The answer of the first of `offers`, in their order, that starts a turn of `kind`:
-    its whole row (`_row_of`), which `tier_held` may hold before any lease, its turn lease
-    (`_take`), then `start` with the state read under that lease. Another replica of the
-    caller may have ended the source's turn between the poll's read and the lease, so
-    that state decides whether a turn starts, and is the one the answer is built from.
-    None when no offer starts one."""
+    its whole row (`_row_of`), which `tier_held` or a retirement in progress may hold
+    before any lease, its turn lease (`_take`), then `start` with the state read under
+    that lease. Another replica of the caller may have ended the source's turn between
+    the poll's read and the lease, so that state decides whether a turn starts, and is
+    the one the answer is built from. An offer whose lease another holder keeps joins
+    `busy`. None when no offer starts one."""
     for offer in offers:
         key = (offer.namespace, offer.name)
         found = rows.get(key) or await _row_of(org, subject, offer, may_write)
@@ -775,8 +791,13 @@ async def _first_started(
         src = found.src
         if tier_held(src):
             continue
+        with sequential_reads():
+            # Queued before the row goes inactive: a removal in progress starts no turn.
+            if await source_ops._retirement_pending(src):
+                continue
         claim = await _take(src, kind)
         if not claim:
+            busy.add(key)
             continue
         started = await start(found, claim)
         if started is not None:
@@ -1210,13 +1231,8 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
 
 
 async def _take(src: KnowledgeSource, kind: TurnKind) -> str:
-    """A claim of a turn of `kind` on `src`, taken now, or '' while the source is being
-    retired or another holder keeps its turn lease. The lease lives for the turn's whole
-    bound and is never renewed."""
-    with sequential_reads():
-        # Queued before the row goes inactive: a removal in progress starts no turn.
-        if await source_ops._retirement_pending(src):
-            return ""
+    """A claim of a turn of `kind` on `src`, taken now, or '' while another holder keeps
+    its turn lease. The lease lives for the turn's whole bound and is never renewed."""
     claim = _new_claim(src.version, kind)
     # An attempt that failed or was cancelled may have landed: `take` deletes a key
     # nobody was told of.
@@ -3324,24 +3340,31 @@ class CopyRoom:
         """The room at `home` for one call of `turn`."""
         return cls(turn.src, home, turn.config.max_documents, probe_uri(turn))
 
-    async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
+    async def fits(self, uri: str, held: dict[str, Any] | None) -> bool:
         """Whether the upload at `uri`, whose copy there is `held` (`store.document_at`),
-        fits: a copy the source holds and the access probe always fit, and a new copy fits
-        while the copies are under the source's cap, and is then counted.
+        fits now, taking none of the room: a copy the source holds and the access probe
+        always fit, and a new copy fits while the copies are under the source's cap.
         SOURCE_ADDRESS_TAKEN when a document the source does not own is at the address."""
         _refuse_taken(held)
-        if held is not None or uri == self._probe:
-            return True
+        return held is not None or uri == self._probe or await self._count() < self._max
+
+    async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
+        """Whether the upload at `uri` fits (`fits`), a new copy that fits then counted."""
+        if not await self.fits(uri, held):
+            return False
+        if held is None and uri != self._probe:
+            self._copies = await self._count() + 1
+        return True
+
+    async def _count(self) -> int:
+        """The copies counted at `home`, read once."""
         if self._copies is None:
             src = self._src
             with sequential_reads():  # a replica behind the turn's own writes would say room
                 self._copies = await store.count_assigned_copies(
                     src.org, self._home, src.source_id, besides=self._probe
                 )
-        if self._copies >= self._max:
-            return False
-        self._copies += 1
-        return True
+        return self._copies
 
 
 async def _store_upload(

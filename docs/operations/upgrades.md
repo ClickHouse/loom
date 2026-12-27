@@ -885,9 +885,26 @@ keyed read serve them as before. A client of an earlier release that calls one o
 reads over HTTP without the field gets the same documents, and from `knowledge.search` an
 `include_per_item` entry.
 
+The SDKs' framework adapters read on their own through `automatic_read`, which sends
+`include_per_item` set to the client's `automatic_per_item`, `"own"` unless the
+application sets it, and the header `X-Loom-Read: automatic`. Their knowledge readers
+(the LangChain, LlamaIndex, Haystack and DSPy retrievers and the Google ADK memory
+service) then serve no mirrored copy, warn once per process that they left the copies the
+caller may read out, and serve them again with `automatic_per_item=True`
+(`automaticPerItem: true` in TypeScript) within each collection's `recall_per_item`
+limit ([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+`loom history list --include-per-item` sends `include_per_item: true`. A list prints the
+count of keys an answer says it left out for want of the flag, and names the limit when
+an answer says a collection's limit withheld keys.
+
 No migration runs. During the rollout a replica of the previous build serves the pack's
-mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
-leaves nothing behind.
+mirrored passages, and the copies the adapters' knowledge readers leave out, as before,
+and names `include_per_item` in `ignored_args`. The adapters send the field on
+`knowledge.search` and `memory.search` alone, and no SDK raises when an answer of either
+names it, so their reads return what such a replica serves. An `automatic_read` of an op
+that checks the field, such as `knowledge.get`, raises `NotAppliedError` there. A
+rollback leaves nothing behind.
 
 ## Writes drawn from per-item reads
 
@@ -909,6 +926,14 @@ answer 503 `derivation_pending` and store nothing:
   writes are held for up to that window and the margin after the last beat of a process
   below 435. `Retry-After` names the wait. Neither a new run nor reading the mirror again
   passes it sooner.
+
+The holds cover only the reads recorded where a write looks for them: its run and the runs
+it continues or cites, its MCP session's run, and a bot's token run for the write's own
+delegator and audience. A read a process below 435 served that left no row there holds
+nothing: a person's read made in no run (the dashboard, the CLI, or an SDK call with no run
+header), or a bot's read under another delegator, audience or token. A content write drawn
+from such a read within `labels_token_run_window_s` after the rollout is stored for every
+reader of its target without those items, as the previous build stores it.
 
 ## Rows derived from a decision a provider's terms remove
 
@@ -1869,7 +1894,9 @@ a replica of the previous release streams is bounded by its reads alone, as it w
 the check holds for every answer once every replica runs this release. No step is needed.
 
 The chat app's check of a conversation just before it posts an answer holds whatever
-release the server runs: it reads only the platform and the audience the answer echoes.
+release the server runs: it reads the platform, the audience the answer echoes and, for a
+mapped private conversation, `identity.members_in`, which every server release the chat
+app supports serves.
 
 ## Keyword search in Chinese, Japanese and Thai
 
@@ -4244,8 +4271,9 @@ reader of its namespace; a build below the block release reads a block under its
 namespace alone; a build below the writing release stores a bot's write without the label
 its reads call for; a build below the reading release serves labelled rows to every
 reader of the namespace. Before any rollback, run the check on the build you roll back
-from, with the target build's schema version (its `loom doctor --json` prints
-`schema_version`):
+from, with the target build's schema version: the number of its last migration, the
+highest-numbered file in that release's `schemas/migrations/`, which its processes write
+into `loom.instances` as `schema_version`:
 
 ```bash
 loom doctor --rollback-to 340

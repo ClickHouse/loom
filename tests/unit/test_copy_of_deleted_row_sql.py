@@ -276,14 +276,14 @@ async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:
         version_from=then.version + 1,
         version_to=then.version,
     )
+    plan, at = RollbackPlan(reinstate=[action], remove=[]), datetime.now(UTC)
     applied = namespace_rollback.Applied()
+    # Checked and then applied, as the handler runs them.
+    checked = await namespace_rollback.refuse_before_writes(
+        "o", [("n", plan)], applied_at=at, ch=world.ch
+    )
     await namespace_rollback.apply_rollback(
-        "o",
-        "n",
-        RollbackPlan(reinstate=[action], remove=[]),
-        applied_at=datetime.now(UTC),
-        ch=world.ch,
-        applied=applied,
+        "o", "n", plan, applied_at=at, ch=world.ch, applied=applied, checked=checked
     )
     return then, applied
 

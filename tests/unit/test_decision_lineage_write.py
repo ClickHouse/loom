@@ -1020,7 +1020,8 @@ async def test_a_source_whose_decisions_carry_removals_writes_its_own_decision_b
     planes: _Planes,
 ) -> None:
     """Fails when a decision whose row lacks the source's removal is a target, or costs a
-    model call: the candidate is written as its own decision, with its label."""
+    model call: the placement finds none, so the run reconciles the candidate under its own
+    key as a new one, and writes nothing there when another document's decision holds it."""
     planes.add("decision:plain")
     planes.add(_key(), reach_removed=["h#2:ops"])
     ctx = planes.ctx(removals=frozenset({"h#1:hr"}))

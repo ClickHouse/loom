@@ -66,8 +66,9 @@ Field lists: [operations reference](../../reference/operations.md#procedure).
 - Node kinds: `step`, `action` (a tool call; `tool` names it), `memory`,
   `consolidation`, `decision`, `template_ref`.
 - Edge kinds: `dep`, `dataflow`, `branch`, `converge`.
-- `procedure.add` rejects duplicate node ids, edges to unknown nodes, self-loops and
-  cycles with no exit.
+- `procedure.add` and `procedure.revise` reject duplicate node ids, edges to unknown
+  nodes, self-loops, cycles with no exit, and a node's run count or an edge's weight
+  that is no finite number from -9223372036854775807 to 9223372036854775807.
 - Caps: 256 nodes, 1,024 edges, 512 characters per edge attribute.
 - A procedure registered with `steps` only gets a linear graph with ids `n1`, `n2`, ….
 
@@ -133,7 +134,11 @@ condition, guidance, pitfalls and how often earlier runs took it and succeeded, 
 prompt-ready `rendered` text. With `recent_path` it marks visited transitions, sets
 `looping` with the untaken `exits` on a revisit, and attaches other runs'
 `failure_notes`. When `at` matches nothing, `matched=false` and `entry_nodes` say where
-to start.
+to start: at most 256 ids, the first of a stored graph that holds more. The transitions
+ahead are at most 1,024 over all hops and the proven path (`dominant_next`) at most 256
+ids, cut the same way: the caps of a graph `procedure.add` and `procedure.revise`
+accept, so a graph they wrote is listed whole, and one an earlier build's runs grew past
+1,024 edges is cut there.
 
 ### Learning from runs
 
@@ -143,8 +148,10 @@ a run (with an empty path) for any procedure key in `memories_used`; an agent th
 `record_run` itself should leave the key out of `memories_used`
 ([runs](../runs.md)).
 
-`procedure.evolve` folds runs newer than the `ledger_folded_through` watermark. Once
-`min_runs` (default 3) are in, it:
+`procedure.evolve` folds runs newer than the `ledger_folded_through` watermark. A fold
+adds an edge for a transition a run took that the graph lacks, until the graph holds
+1,024 edges: past that the run still counts on its nodes and on the edges the graph has.
+Once `min_runs` (default 3) are in, it:
 
 - follows the edges with the most successful traversals as the proven path;
 - flags step and action nodes no run used as dead ends (reversible);
@@ -178,6 +185,35 @@ The gate:
 The sequential test decides as soon as the evidence is strong enough. A reverted revision
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless
 `force=true`.
+
+### A stored procedure in another shape
+
+A procedure is a memory row, so the row under a procedure's key can hold `revision`,
+`steps`, `tags`, `metadata`, `graph` or a run count in another shape than `procedure.add`
+writes. `procedure.match`, `procedure.list` and `procedure.locate` serve such a field by
+its default and the rest of the row as it is:
+
+- a `revision` that is no integer from 1 to 4294967295 reads as 1, and
+  `procedure.record_run` records its run against revision 1;
+- `steps` and `tags` read as the strings of the list the row holds, and as none where it
+  holds no list; the `status` still reads `mined` from `tags` held as a string or an
+  object, so a never-run row that names it there stays a `candidate`;
+- `metadata` that is no object reads as empty;
+- a run count (`total`, `ok`) that is no integer from 0 to 9223372036854775807 reads as 0;
+- a `graph` its model refuses, or one that holds a node's run count or an edge's weight
+  that is no finite number from -9223372036854775807 to 9223372036854775807, is not
+  served on a match, and `procedure.locate` matches no node of it and lists no entry.
+
+`procedure.evolve`, `procedure.revise` and `procedure.fork` over such a row are refused,
+whichever of the five fields it is (`revision`, `steps`, `tags`, `metadata`, `graph`), so
+no version is written over a row the reads serve by a default: each answers 422
+`VALIDATION_FAILED`, reason `procedure_unreadable`, names the `fields` at fault and
+writes nothing. The check of a correction plan's `procedure` item refuses such a row the
+same way ([corrections](../../architecture/corrections.md#checks-at-submission)). A run
+count read as 0 refuses no write. The row's writer writes it again in Loom's shape: with
+`procedure.add` when a name makes its key (`procedure_<slug of name>`), and with
+`memory.set` of the value otherwise. A row copied from outside Loom is written again by
+the import that copied it: `procedure.add` would store it as the caller's own text.
 
 ### Whose procedures a pack carries
 
@@ -315,6 +351,12 @@ candidate does. Field lists:
 - **A path must name real node ids** of the stored graph.
 - **The graph keeps the last 50 traces**; aggregate run statistics survive truncation.
 - **Forked procedures start without evidence.**
+- **A fork into another namespace is read as copied text.** Its row stores `imported`, or
+  `external` for a source read as `external`, whatever class the source's row stores; a
+  fork inside one namespace keeps a `derived`, `imported` or `external` class its source
+  is read by. The fork's answer names the class its row stores in each of those cases, so
+  over MCP its `name` and `steps` are fenced as a later read of the copy fences them
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - **A labelled namespace forks no procedure out.** With sign-in on, `procedure.fork` from a
   namespace with a [default label](../../architecture/labels.md#default-label) into another
   namespace is refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: the fork

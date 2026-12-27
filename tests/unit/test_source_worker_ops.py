@@ -1551,10 +1551,13 @@ def test_a_stored_title_drops_line_and_paragraph_separators() -> None:
 
 def test_a_source_with_a_pending_retirement_is_not_claimed(world: _World) -> None:
     """Fails when a removal that queued its retirement entry before the row went
-    inactive still hands out a turn."""
+    inactive still hands out a turn, or a claim that names the source answers the short
+    wait of one another turn holds, though the source will not be claimable soon."""
     row = world.assign()
     world.retiring.add(row.source_id)
     assert _claim().status == "none" and world.leases == {}
+    named = _claim(namespace=HOME, name="notes")
+    assert (named.status, named.retry_after_s) == ("none", INTERVAL)
     world.retiring.clear()
     assert _claim().status == "claimed"
 

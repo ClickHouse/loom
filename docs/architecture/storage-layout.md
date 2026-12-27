@@ -2659,12 +2659,13 @@ erases what they copied, or reads it, as the paragraph on the document vector in
 below says. `heads_copied:working_memory` leaves `loom.working_memory` frozen and
 `heads_copied:conflict_allowlist` leaves `loom.conflict_allowlist` frozen, whose rows the
 sagas' ClickHouse steps and an org's deletion still delete. The first leaves out an
-unfinished saga's block only by its namespace or its user, and the second a pair only by its
-namespace, since a session saga deletes raw turns alone and a pair has no user. Both refuse
-to run while the ledger holds a namespace list they cannot read or a scope type no build
-knows, whose org they would otherwise hide whole, and the boot stops until the row is
-corrected: the boot makes every open step before it runs one, so no other step has copied or
-cleared a row of that org. A session scope they cannot read reaches no block or pair.
+unfinished saga's block only by its namespace or its user, a derived shadow's block also by
+its target namespace, whose erasure deletes the shadow's rows too, and the second a pair
+only by its namespace, since a session saga deletes raw turns alone and a pair has no user.
+Both refuse to run while the ledger holds a namespace list they cannot read or a scope type
+no build knows, whose org they would otherwise hide whole, and the boot stops until the row
+is corrected: the boot makes every open step before it runs one, so no other step has copied
+or cleared a row of that org. A session scope they cannot read reaches no block or pair.
 `heads_copied:working_memory` also leaves out, counted in the log, a block whose key
 Postgres cannot store, which no request can address, and one whose label entries or removal
 entries it cannot store: its copy's statement refuses them, and a block copied without its

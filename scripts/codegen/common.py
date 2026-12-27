@@ -195,7 +195,7 @@ def reason_classes(rows: Sequence[Refusal] | None = None) -> dict[str, str]:
 
 
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
-_EACH_ENTRY = "entries[]."
+EACH_ENTRY = "entries[]."
 
 
 def _entry_model(op: Operation) -> type[BaseModel]:
@@ -300,18 +300,20 @@ def contract_fields(op: Operation) -> tuple[str, ...]:
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
-    entry's), each proof is one of its output's, and a field of each entry names a proof,
-    since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so, and the first field of `UNCHECKED_CONTRACT_FIELDS` that is
-    not one of the `contract_fields` of an op with a contract, that its row checks, or that
-    gives no reason. After the table's rows, every op whose input takes `ReplyResume` gets
-    `reply_offset` with no proof (a continuation a server a release behind serves from the
-    start names it in `ignored_args`), every content read (`Operation.returns_content`)
-    gets `"audience": "audience"` (its answer echoes the audience it was read for), and
-    every op with a contract gets each of its `contract_fields` the row does not hold and
-    `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: a server a release behind
-    names a field of a pinned op it does not know in `ignored_args`, so a client raises for
-    every such field that went unapplied, whatever the server table says."""
+    entry's) and not deprecated (a server may name a deprecated field while it goes, and
+    every SDK checks a field of the row), each proof is one of its output's, and a field
+    of each entry names a proof, since a server that does not know it drops it without
+    naming it. ValueError names the first entry that is not so, and the first field of
+    `UNCHECKED_CONTRACT_FIELDS` that is not one of the `contract_fields` of an op with a
+    contract, that its row checks, or that gives no reason. After the table's rows, every
+    op whose input takes `ReplyResume` gets `reply_offset` with no proof (a continuation a
+    server a release behind serves from the start names it in `ignored_args`), every
+    content read (`Operation.returns_content`) gets `"audience": "audience"` (its answer
+    echoes the audience it was read for), and every op with a contract gets each of its
+    `contract_fields` the row does not hold and `UNCHECKED_CONTRACT_FIELDS` does not name,
+    with no proof: a server a release behind names a field of a pinned op it does not know
+    in `ignored_args`, so a client raises for every such field that went unapplied,
+    whatever the server table says."""
     from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
     from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -323,12 +325,16 @@ def applied_fields() -> dict[str, dict[str, str]]:
             raise ValueError(f"APPLIED_FIELDS: no op is named {name}")
         for field, proof in fields.items():
             model, key = op.input_model, field
-            if field.startswith(_EACH_ENTRY):
+            if field.startswith(EACH_ENTRY):
                 if not proof:
                     raise ValueError(f"APPLIED_FIELDS: {name} {field} names no proof field")
-                model, key = _entry_model(op), field.removeprefix(_EACH_ENTRY)
+                model, key = _entry_model(op), field.removeprefix(EACH_ENTRY)
             if key not in model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
+            if model.model_fields[key].deprecated:
+                raise ValueError(
+                    f"APPLIED_FIELDS: {name} {field} is deprecated: take it out of the row"
+                )
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
     for name, fields in UNCHECKED_CONTRACT_FIELDS.items():

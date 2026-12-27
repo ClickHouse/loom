@@ -14,6 +14,7 @@ from server.code.app.repo_scope import Repository
 from server.code.domain.index.repos import RegistryUnread
 from server.identity.app import namespace_ontology
 from server.identity.app import vocabulary as voc
+from server.identity.domain import ontology_layers
 from server.identity.domain import vocabulary_render as render
 from server.identity.domain.vocabulary_compile import CompiledVocabulary, compile_vocabulary
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
@@ -60,9 +61,11 @@ class Store:
         # (name, parent type) of each accepted entity type
         self.types: list[tuple[str, str]] = []
         self.type_reads = 0
+        # `fresh` of each snapshot read
+        self.fresh: list[bool] = []
         monkeypatch.setattr(store, "any_vocabulary", self._any)
         monkeypatch.setattr(store, "read_vocabulary", self._read)
-        monkeypatch.setattr(store, "read_type_parents", self._types)
+        monkeypatch.setattr(namespace_ontology, "load_snapshot", self._snapshot)
         monkeypatch.setattr(refs_store, "delivery_states", self._states)
         monkeypatch.setattr(
             voc, "repositories_by_id", lambda org: {REPO: Repository(REPO, "acme/billing", "cns")}
@@ -89,9 +92,14 @@ class Store:
         self.state_reads += 1
         return self.states
 
-    async def _types(self, org: str, namespace: str) -> list[tuple[str, str]]:
+    async def _snapshot(self, org: str, namespace: str, *, fresh: bool = False) -> Any:
+        """The namespace's merged view, of `rows` and the accepted types of `types`."""
         self.type_reads += 1
-        return self.types
+        self.fresh.append(fresh)
+        held = {r["name"]: r for r in self.rows}
+        for n, p in self.types:
+            held[n] = {**held.get(n, _row(n)), "parent_type": p}
+        return ontology_layers.derive(ontology_layers.build_base(), list(held.values()))
 
 
 @pytest.fixture
@@ -343,9 +351,9 @@ def test_a_build_takes_each_refs_place_and_state_from_its_live_row(reads: Store)
 
 def test_a_line_names_a_parent_type_only_while_the_type_tree_links_it(reads: Store) -> None:
     """Fails when a delivered line names a stored parent type the tree cuts (one no longer
-    accepted, or on a cycle), which relations no longer read as above the type, or when a
-    build reads the types for a namespace whose delivered types name no parent type."""
-    assert _load() is not None and reads.type_reads == 0
+    accepted, or on a cycle), which relations no longer read as above the type, or when
+    the tree is not the merged view's."""
+    assert _load() is not None
     voc.forget(ORG, NS)
     reads.rows = [
         _row("lambda", parent_type="function"),
@@ -361,12 +369,20 @@ def test_a_line_names_a_parent_type_only_while_the_type_tree_links_it(reads: Sto
         ("service", ""),
     ]
     v = _load()
-    assert v is not None and reads.type_reads == 1
+    assert v is not None
     assert {e.name: e.parent for e in v.entries} == {
         "lambda": "",
         "loop_a": "",
         "microservice": "service",
     }
+
+
+def test_a_build_merges_over_a_snapshot_read_past_the_cache(reads: Store) -> None:
+    """Fails when a build takes the cached snapshot: the build is kept the vocabulary TTL,
+    so an org change another replica made would stay undelivered for both TTLs."""
+    reads.rows = [_row("service"), _row("api", parent_type="service")]
+    assert _load() is not None
+    assert reads.fresh == [True]
 
 
 def test_none_only_when_nothing_compiles(reads: Store) -> None:
@@ -546,7 +562,8 @@ def test_the_presence_read_is_one_key_prefix_row_without_final() -> None:
     assert asyncio.run(store.any_vocabulary(ORG, NS, ch=client)) is False  # type: ignore[arg-type]
     ((sql, params),) = client.sql
     assert "FINAL" not in sql and sql.rstrip().endswith("LIMIT 1")
-    assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    # the org layer's rows reach the namespace too
+    assert "WHERE org = {org:String} AND namespace IN ({ns:String}, '_org')" in sql
     # A seed relation's row that applies delivers too (`ontology_layers.refs_live`).
     live = "status IN ('accepted', 'follows', 'unused')"
     assert f"{live} AND (usage_notes != '' OR notEmpty(code_refs))" in sql
@@ -557,6 +574,8 @@ def test_the_build_read_is_final_and_cut_at_the_cap() -> None:
     client = _Recording()
     asyncio.run(store.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=client))  # type: ignore[arg-type]
     ((sql, params),) = client.sql
-    assert "FINAL" in sql and "ORDER BY kind, name LIMIT {cap:UInt32}" in sql
-    assert "count() OVER () AS total" in sql
+    # each layer cut at the cap apart, counted apart, the org's merged in Python
+    assert "FINAL" in sql and "ORDER BY kind, name LIMIT {cap:UInt32} BY namespace" in sql
+    assert "count() OVER (PARTITION BY namespace) AS total" in sql
+    assert "namespace = '_org'" in sql
     assert params == {"org": ORG, "ns": NS, "chars": 640, "cap": 5_000}

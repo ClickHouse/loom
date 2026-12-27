@@ -257,6 +257,10 @@ Then it writes from each build and reads from the other, and checks:
   file while N-1 serves (a 503 `rollout_incomplete` with a 30-second retry beside an N-1
   without the ontology types migration) and records its version, and N-1's register of
   the term the file wrote keeps the term's `source` (skipped where N-1 serves the plan);
+- N-1 answers `org.register_ontology` 404; while N-1 serves, N refuses it with a 503
+  `rollout_incomplete` and a 30-second retry and stores no org term; once N-1 stops, N
+  stores it and lists it in a namespace as the org's, and N-1, started again, lists no
+  such term (skipped where N-1 carries the org gate migration);
 - a branch's `inherits_trunk_access` sent alone to `code.repo.set_access` on N-1 is
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
@@ -323,6 +327,14 @@ Then it writes from each build and reads from the other, and checks:
   derived shadow and tombstones its row under the target at the same version, and the
   base build, started again, reads one head for the key at most, never its own earlier
   text (skipped where N-1 carries the gate);
+- a `namespace.snapshot` either build takes restores on the other into a namespace of its
+  own, and the restored row reads back with the source's text: N restores an N-1 file,
+  whose rows carry no seal and no `version_text`, by the version each row holds in the
+  source, writing none as the restorer's content, and N-1 restores an N file, ignoring
+  `labelled_memories`, its counts and each row's `seal` and `version_text`; a row written
+  with `labels` restores into the target's derived shadow with the source row's label
+  entries (skipped where N-1 has no derived label columns). The gate stores no per-item
+  row, so the N file's `labelled_memories` is empty;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -1334,6 +1346,7 @@ class Scenario:
         self.labelled_rows_across()
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
+        self.snapshot_restore_across()
         self.default_label_across()
         self.answer_sets_across()
         self.workstream_briefs_across()
@@ -1341,6 +1354,7 @@ class Scenario:
         self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
+        self.org_layer_waits_for_the_fleet()
         self.ontology_files_across()
         self.branch_access_across()
         self.repo_audience_across()
@@ -1446,6 +1460,80 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def snapshot_restore_across(self) -> None:
+        """A snapshot one build takes restores on the other, into a namespace of its own.
+        N restores an N-1 file, whose rows carry no seal and no `version_text`, by the
+        version each holds in the source, so no row is the restorer's content; N-1 restores
+        an N file and ignores what it does not know (`labelled_memories` and its counts,
+        each row's `seal` and `version_text`). Each restored row reads back on the build
+        that restored it with the text the source holds. Where N-1 carries the derived
+        label columns, without which a snapshot of a labelled row is refused, the source
+        also holds a row written with `labels` naming `r1`, which the taker stores in the
+        source's derived shadow: the restored row sits in the target's derived shadow with
+        the same label entries. The gate stores no per-item row (that takes a mirrored
+        source), so `labelled_memories` is empty here."""
+        from server.core.naming import shadow_of
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        labelled = any(migrations.glob("*_derived_label_columns.sql"))
+        tag = uuid.uuid4().hex[:6]
+        for taker, restorer in (("N-1", "N"), ("N", "N-1")):
+            name = taker.lower().replace("-", "")
+            source, target = f"snap-{name}-{tag}", f"snap-{name}-to-{tag}"
+            r1 = f"snap-{name}-r1-{tag}"
+            token = mint(self.org, source, subject=f"sa:snap-{name}-{tag}", also=(target, r1))
+            text = f"the snapshot {taker} took"
+            at = {"org": self.org, "agent": "gate", "memory_key": "fact"}
+            summary = {
+                **at,
+                "namespace": source,
+                "memory_key": "summary",
+                # Far from `text`: a value close to another key's would be merged into it.
+                "value": f"the north stairwell holds {tag} folding chairs",
+                "labels": [r1],
+            }
+            what = f"{restorer} restores a snapshot {taker} took"
+            try:
+                self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                if labelled:
+                    self.call(taker, "memory.set", summary, token)
+                payload = self.call(
+                    taker, "namespace.snapshot", {"org": self.org, "namespace": source}, token
+                )
+                body = {"org": self.org, "target_namespace": target, "payload": payload}
+                out = self.call(restorer, "namespace.restore", body, token)
+                got = self.call(restorer, "memory.get", {**at, "namespace": target}, token)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, what)
+                continue
+            counts = out.get("counts") or {}
+            self.check(
+                out.get("restored") is True and "written_as_content" not in counts,
+                f"{what}, each row by its stored version",
+            )
+            served = dict(got.get("memory") or got)
+            self.check(served.get("value") == text, f"{restorer} serves the row it restored")
+            if labelled:
+                held = self.label_entries(shadow_of(source), "summary")
+                restored = self.label_entries(shadow_of(target), "summary")
+                self.check(
+                    bool(held) and restored == held,
+                    f"{restorer} restores the labelled row {taker} took with its entries "
+                    f"({held!r}, restored {restored!r})",
+                )
+
+    def label_entries(self, namespace: str, key: str) -> str:
+        """The label entries of the live row of `key` in `namespace`, sorted and joined by
+        commas; '' when the row holds none or there is no such row."""
+        return sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(arraySort(input_namespaces), ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": namespace, "key": key},
+        )
 
     def shared_history_across(self) -> None:
         """A promote by each build, and a demote by N-1, are in the history of shared
@@ -5293,6 +5381,58 @@ class Scenario:
             stored() == {"blocks": "follows", "fixes": "unused"},
             "N-1 serves the seed relations' rows N stored as follows and unused, not accepted",
         )
+
+    def org_layer_waits_for_the_fleet(self) -> None:
+        """An org's vocabulary (rule 943). N-1 has no org vocabulary op: it answers
+        `org.register_ontology` 404. While N-1 serves, N refuses it with a 503, a 30-second
+        retry and reason `rollout_incomplete`, and the gate's namespace lists no org term.
+        Once N-1 stops, N stores the term and the namespace lists it as the org's; N-1,
+        started again for the cases after this one, never reads the org layer, so it lists
+        no such term. Skipped where N-1 carries the gate migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_ontology_org_gate.sql")):
+            print("  skip  org vocabulary: N-1 carries the gate migration")
+            return
+        admin = mint(self.org, "*", role="org_admin")
+        name = "gate_invoice"
+        body = {"org": self.org, "kind": "entity_type", "name": name, "description": "A bill."}
+        status, _ = self.answer("N-1", "org.register_ontology", body, admin)
+        self.check(status == 404, f"N-1 answers org.register_ontology 404 ({status})")
+
+        def origins(build: str) -> list[str]:
+            listed = self.call(
+                build,
+                "namespace.list_ontology",
+                {"org": self.org, "namespace": self.ident["namespace"], "status": None},
+            )
+            return [e.get("origin", "") for e in listed.get("entries") or [] if e["name"] == name]
+
+        status, detail = self.answer("N", "org.register_ontology", body, admin)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses org.register_ontology with a 503 rollout_incomplete and a 30-second "
+            "retry while N-1 serves",
+        )
+        self.check(origins("N") == [], "N stores no org term while N-1 serves")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, detail = self.answer("N", "org.register_ontology", body, admin)
+            # until N-1's stop row lands, or its last beat leaves the live window
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+                status, detail = self.answer("N", "org.register_ontology", body, admin)
+            self.check(
+                status == 200,
+                f"N serves org.register_ontology once N-1 has stopped "
+                f"({status} {detail.get('reason')})",
+            )
+            self.check(origins("N") == ["org"], "N lists the org's term in every namespace")
+        finally:
+            base.start()
+        self.check(origins("N-1") == [], "N-1 lists no org term: it never reads the org layer")
 
     def ontology_files_across(self) -> None:
         """A `loom-ontology/1` file's plan and apply (rule 910). N-1 has neither op: it
