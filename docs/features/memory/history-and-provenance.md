@@ -1015,19 +1015,19 @@ keeps.
 | Python SDK     | `agent.decision.review(memory_id, "confirm", if_match_sha256=sha)`; `"correct"` with `outcome=`, `reasoning=`, `alternatives=`, `owner=`, `due=`, `decision_maker=`; `"reject"` with `reason=`; `"accept"` and `"decline"` with `proposed_revision_id=`; `"withdraw"` |
 | TypeScript SDK | The generated op call for `decision.review`                                                                                                                                                                                                                           |
 | CLI            | `loom review confirm\|correct\|reject\|accept <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review decline ... --revision <id>`, `loom review withdraw ...`                                                                                            |
-| Dashboard      | **Confirm**, **Edit and confirm…** (a conversation's decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                                                                                                               |
+| Dashboard      | **Confirm**, **Edit and confirm…**, **Mark as wrong…**, **Withdraw my confirmation** or **Reopen**, and a proposed revision's **Accept…** and **Decline…** in the memory drawer and the Review queue's **Decisions** tab                                              |
 
 `decision.review_queue` lists the decisions that wait for such a review, and those marked
 wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
 
-| Surface        | List the decisions that wait for review                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Op             | `POST /v1/decision.review_queue`                                                                                                          |
-| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                                    |
-| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `kind="proposed_revision"`, `marked_wrong=True`                                     |
-| TypeScript SDK | The generated op call for `decision.review_queue`                                                                                         |
-| CLI            | `loom review list --namespace <ns> --mine`, `--kind <kind>`, `--marked-wrong`                                                             |
-| Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on a decision that waits |
+| Surface        | List the decisions that wait for review                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Op             | `POST /v1/decision.review_queue`                                                                                               |
+| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                         |
+| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `kind="proposed_revision"`, `marked_wrong=True`                          |
+| TypeScript SDK | The generated op call for `decision.review_queue`                                                                              |
+| CLI            | `loom review list --namespace <ns> --mine`, `--kind <kind>`, `--marked-wrong`                                                  |
+| Dashboard      | The Review queue's **Decisions** tab, with its count; the memory drawer's confirmation label opens it on a decision that waits |
 
 ## A name a replaced decision was about
 

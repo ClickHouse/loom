@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -103,3 +104,33 @@ def read_scopes(files: list[Mapping[str, Any]], remaining: int) -> tuple[LocalFu
             if usable:
                 result.append(item)
     return tuple(result) if count == expected else None
+
+
+# A word in a signature, comment or caller is not evidence of a throw.
+# Match only the first statements of an indexed function. A complex condition
+# or a computed message leaves the question to live search.
+_START = re.compile(
+    r"[ \t]*(?:async[ \t]+)?function[ \t]+(\w+)[ \t]*"
+    r"\([\w$.,?: \t\[\]]*\)[ \t]*(?::[ \t]*[\w$.<>\[\]]+[ \t]*)?\{[ \t\r]*"
+)
+_LITERAL = r"""(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")"""
+_THROW = re.compile(
+    r"[ \t]*if[ \t]*\([ \t]*([\w$.]+)[ \t]*\)(?:[ \t]*\{)?\s+"
+    r"throw\s+new\s+\w*Error\s*\(\s*"
+    rf"({_LITERAL}(?:\s*\+\s*{_LITERAL}){{0,3}})\s*\)[ \t]*;?[ \t]*(?:\r?\n|$)"
+)
+
+
+def leading_error(lines: list[str], item: LocalFunction, name: str) -> str:
+    """Return the condition and a static message inside this declaration."""
+    if item.end > len(lines) or item.end - item.start < 2:
+        return ""
+    first = lines[item.start - 1]
+    if len(first) > 512 or not (header := _START.fullmatch(first)) or header[1] != name:
+        return ""
+    # Bound work even when many indexed spans overlap.
+    body = lines[item.start : min(item.start + 8, item.end)]
+    if any(len(line) > 512 for line in body):
+        return ""
+    match = _THROW.match("\n".join(body))
+    return match[1] + " " + match[2] if match else ""

@@ -75,9 +75,10 @@ CEILING_CAP = 1_000_000
 
 EXACT_SETTINGS: dict[str, Any] = {"vector_search_use_quantized_codes": 0}
 
-# How the census finds a site's table: a string literal, a module string constant, or the
-# rows label's chunk table (`code_vector_table`).
-Resolution = Literal["literal", "module constant", "code_vector_table"]
+# How the census finds a site's table: a string literal, a module string constant, the
+# rows label's chunk table (`code_vector_table`), or a field of a record parameter, one
+# site per record of its class the module holds (`module record`).
+Resolution = Literal["literal", "module constant", "code_vector_table", "module record"]
 
 
 def coded_settings(multiplier: float) -> dict[str, Any]:
@@ -344,6 +345,7 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/store/vector_copy.py",
         function="candidates",
         table="loom.memory_ivf",
+        resolved="module record",
         final=False,
         # a standard search's fact statement of 120 rows asks the ceiling's candidates,
         # over both legs of every scope of a namespace whose memory method is `ivf`;
@@ -363,6 +365,7 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/store/vector_copy.py",
         function="candidates",
         table="loom.memory_chunk_ivf",
+        resolved="module record",
         final=False,
         # the chunk leg's stage 1 of 30 rows asks a graph's or the copy's 240 candidates
         limit=240,

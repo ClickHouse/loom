@@ -14,7 +14,7 @@ from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
 from server.core.per_item_scope import LIMITS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
-from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
+from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION, ONTOLOGY_ORG_MIGRATION
 from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
@@ -579,6 +579,7 @@ def test_the_journal_files() -> None:
         "467_collection_per_item_limits.sql",
         "468_question_readers.sql",
         "469_memory_ivf.sql",
+        "470_ontology_org_gate.sql",
     ]
 
 
@@ -605,6 +606,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
+    assert (MIGRATIONS / f"{ONTOLOGY_ORG_MIGRATION}_ontology_org_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()

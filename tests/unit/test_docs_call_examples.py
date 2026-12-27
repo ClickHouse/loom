@@ -29,6 +29,9 @@ SWITCHES = frozenset({"--show-request-id", "--list"})
 # What each file an example sends with `--data @<file>` holds, as its page describes it:
 # `loom call` reads the file, and the page names it without showing it.
 DATA_FILES: dict[str, Callable[[], dict[str, Any]]] = {"composite.json": composite_decl}
+# What each file an example reads into a field with `name=@<file>` holds, as its page
+# describes it: `loom call` opens the file itself, from the working directory.
+FIELD_FILES = {"answer.md": "Rotation runs nightly [1].\n\n[1]: https://example.com/runbook\n"}
 
 
 def examples(page: str) -> list[str]:
@@ -125,7 +128,16 @@ def test_the_pages_hold_the_links_examples() -> None:
     )
 
 
+@pytest.fixture
+def field_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A working directory that holds FIELD_FILES and nothing else."""
+    for name, text in FIELD_FILES.items():
+        (tmp_path / name).write_text(text)
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.mark.parametrize("line", CASES)
+@pytest.mark.usefixtures("field_files")
 def test_an_example_builds_a_body_its_op_accepts(line: str) -> None:
     op, sent = body(line)
     OPERATIONS_BY_NAME[op].input_model.model_validate(sent)
@@ -192,6 +204,19 @@ def test_a_space_after_the_last_backslash_ends_the_example(tmp_path: Path) -> No
         tmp_path, "loom call knowledge.search query=deploy \\", "  top_k=2 \\  ", "  kind=x"
     )
     assert examples(page) == ["loom call knowledge.search query=deploy   top_k=2 \\  "]
+
+
+@pytest.mark.usefixtures("field_files")
+def test_a_field_file_sends_what_its_stand_in_holds() -> None:
+    """`loom call` sends the file's text without its last newline."""
+    _, sent = body("loom call knowledge.citations.check text=@answer.md")
+    assert sent["text"] == FIELD_FILES["answer.md"].removesuffix("\n")
+
+
+@pytest.mark.usefixtures("field_files")
+def test_a_field_file_with_no_stand_in_is_refused() -> None:
+    with pytest.raises(FieldError, match="cannot read other.md"):
+        body("loom call knowledge.citations.check text=@other.md")
 
 
 def test_a_data_file_with_no_stand_in_is_refused() -> None:

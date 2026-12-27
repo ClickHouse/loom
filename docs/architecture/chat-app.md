@@ -403,6 +403,11 @@ one listing of them, paged for a large conversation, with a lookup of each membe
 directory does not hold. A public conversation read for its guests is listed on every
 answer. These calls spend the same platform budget as the turns' own lookups, and a call
 the platform refuses for its rate sends the answer to the asker as any failed read does.
+In a mapped private conversation the membership check also asks Loom on every answer:
+one `identity.members_in` call per 500 members, which spends the bot's limit of
+membership checks per caller, the limit the periodic group count paces itself against
+(`audience.BURST`, `audience.PACE_S`). A call Loom refuses or fails reads
+`lookup_failed`: the group rule no longer holds, and the answer goes to the asker.
 
 ## Order
 

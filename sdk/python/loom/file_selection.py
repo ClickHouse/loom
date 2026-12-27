@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from textwrap import dedent
 from typing import Any
 
+from loom.file_annotations import names_annotation
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -850,6 +851,8 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         return _exact_owner(query, namespace, preview, files)
     rows = preview["results"]
     choices = _choices(query, rows, files)
+    if names_annotation(query, choices):
+        return ()
     if not query.isascii() or len(query) > 256:
         return choices
     if query.isidentifier():
@@ -870,7 +873,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
-    return _locations(query, proposed or choices)
+    return () if names_annotation(query, proposed) else _locations(query, proposed or choices)
 
 
 def _first_file(

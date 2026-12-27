@@ -848,10 +848,10 @@ async def _moved(
     revision, or a served row whose revision or label moved since. Mined under `head`'s
     label, the newer text would reach the readers a newer label leaves out. The wait is
     the document's own: the next run reads the new revision. None when nothing moved."""
-    from server.knowledge.app.document_reads import ordinary_read
+    from server.knowledge.app.document_reads import ordinary_row
 
     newest = max((c.revision for c in chunks), default=0)
-    _doc, now = await ordinary_read(address)
+    now = await ordinary_row(address)
     if newest <= head.revision and now is not None and _served_as(now) == _served_as(head):
         return None
     reason = "document_revised"
@@ -3038,12 +3038,15 @@ async def _match_scope(
     candidates and has link scopes: the run joins the two once it wrote `inp`
     (`_assert_links`). Why the comparison could not be made, for a mining of the same
     revision to make it (the link scopes unread, or the comparison's own deferral), else
-    None."""
-    if state.classify is None or state.link_scopes == ():
+    None. Unread link scopes defer only a candidate the comparison would be made for
+    (`placing.compares_scopes`)."""
+    if state.link_scopes == ():
+        return None
+    ctx = _place_context(org, t, source, section, texts, state, state.classify)
+    if not placing.compares_scopes(ctx):
         return None
     if state.link_scopes is None:
         return _SCOPES_UNREAD
-    ctx = _place_context(org, t, source, section, texts, state, state.classify)
     quotes = state.quotes.get(key, ())
     match = await placing.scope_match(ctx, key, inp, quotes, state.link_scopes, said_at=said_at)
     if isinstance(match, placing.ScopeMatch):

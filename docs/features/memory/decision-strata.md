@@ -351,9 +351,9 @@ server does not have decision labelling yet." and exits 1.
 
 ## In the dashboard
 
-Two places act on the same task: **Sample** mode of the Review queue's Meetings and chat
-tab (its **Queue** and **Sample** switch), and the **Decision labelling** tab of the
-Regression suites page. Each reads the picked namespace, or the shared collection its
+Two places act on the same task: **Sample** mode of the Review queue's Decisions tab (its
+**Queue** and **Sample** switch), and the **Decision labelling** tab of the Regression
+suites page. Each reads the picked namespace, or the shared collection its
 address names. Every control a role cannot use stays visible, unavailable with the role
 it needs.
 

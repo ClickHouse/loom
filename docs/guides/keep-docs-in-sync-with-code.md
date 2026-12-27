@@ -194,4 +194,5 @@ Yes. Set `protected: true` via `knowledge.update_metadata` to refuse agent write
 - [Living documents](../features/living-documents.md)
 - [Code anchors](../features/knowledge.md#code-anchors)
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md)
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md)
 - [Memory linked to code](../use-cases/memory-linked-to-code.md)
