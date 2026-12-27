@@ -167,9 +167,9 @@ volumes:
   # 0600 table there and no other account can enter. No `size` option: the
   # kernel default (half of RAM) is far above the table, which
   # LOOM_RATELIMIT_SHARED_SLOTS bounds (32 bytes a slot), and the server
-  # reserves the whole table when it creates it, so a cap below that leaves
-  # every web process on its own buckets. Docker keeps a volume's options once
-  # it exists: a change to `o` needs a new name.
+  # reserves the whole table when it opens it, so a cap below that leaves every
+  # web process on its own buckets. Docker keeps a volume's options once it
+  # exists: a change to `o` needs a new name.
   loom-ratelimit:
     name: loom-ratelimit
     driver_opts:

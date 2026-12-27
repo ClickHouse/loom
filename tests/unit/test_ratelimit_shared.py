@@ -135,24 +135,40 @@ def test_store_second_opener_sees_the_first_ones_tokens(tmp_path: Path) -> None:
 
 
 def _no_room(fd: int, offset: int, length: int) -> None:
-    """posix_fallocate on a filesystem that fills half way through the table."""
-    os.ftruncate(fd, offset + length // 2)
+    """posix_fallocate on a filesystem that fills half way through the table:
+    it can grow a short file, never shrink one."""
+    os.ftruncate(fd, max(os.fstat(fd).st_size, offset + length // 2))
     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
 
-def test_store_reserves_the_blocks_of_a_table_it_creates_or_grows(tmp_path: Path) -> None:
+def test_store_reserves_the_blocks_of_every_table_it_opens(tmp_path: Path) -> None:
     """A sparse table on a filesystem that fills kills the process that next
     touches one of its unbacked pages (SIGBUS)."""
     p = tmp_path / "t"
     size = HEADER_SIZE + 4096 * SLOT_STRIDE
+
+    def reserved() -> bool:
+        return p.stat().st_size == size and p.stat().st_blocks * 512 >= size
+
     st = SharedBucketStore(str(p), 4096)
-    assert p.stat().st_size == size and p.stat().st_blocks * 512 >= size
-    assert st.check([("k", 2, 0)]).allowed
+    assert reserved()
+    assert st.check([("k", 1, 0)]).allowed
+    st.close()
+    st = SharedBucketStore(str(p), 4096)  # reserving again keeps the buckets
+    assert reserved()
+    assert not st.check([("k", 1, 0)]).allowed
     st.close()
     os.truncate(p, HEADER_SIZE)  # the header agrees, the slots are gone
     st = SharedBucketStore(str(p), 4096)
-    assert p.stat().st_size == size and p.stat().st_blocks * 512 >= size
-    assert st.check([("k", 2, 0)]).allowed
+    assert reserved()
+    assert st.check([("k", 1, 0)]).allowed
+    st.close()
+    os.truncate(p, HEADER_SIZE)
+    os.truncate(p, size)  # full length but sparse, as ftruncate alone leaves it
+    assert not reserved()
+    st = SharedBucketStore(str(p), 4096)
+    assert reserved()
+    assert st.check([("k", 1, 0)]).allowed
     st.close()
 
 
@@ -172,15 +188,47 @@ def test_store_refuses_a_table_the_filesystem_has_no_room_for(
     st.close()
 
 
+def test_store_keeps_a_complete_table_it_has_no_room_to_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the process that cannot reserve the table falls back; the table
+    stays for the processes already on it."""
+    p = tmp_path / "t"
+    size = HEADER_SIZE + MIN_SLOTS * SLOT_STRIDE
+    st = SharedBucketStore(str(p), MIN_SLOTS)
+    assert st.check([("k", 1, 0)]).allowed
+    monkeypatch.setattr(os, "posix_fallocate", _no_room)
+    with pytest.raises(OSError) as raised:
+        SharedBucketStore(str(p), MIN_SLOTS)
+    assert raised.value.errno == errno.ENOSPC
+    assert p.stat().st_size == size
+    assert not st.check([("k", 1, 0)]).allowed
+    st.close()
+    monkeypatch.undo()
+    st = SharedBucketStore(str(p), MIN_SLOTS)
+    assert not st.check([("k", 1, 0)]).allowed
+    st.close()
+
+
 def test_store_without_posix_fallocate_sizes_the_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """macOS has no posix_fallocate."""
     monkeypatch.delattr(os, "posix_fallocate", raising=False)
     p = tmp_path / "t"
+    size = HEADER_SIZE + MIN_SLOTS * SLOT_STRIDE
     st = SharedBucketStore(str(p), MIN_SLOTS)
-    assert p.stat().st_size == HEADER_SIZE + MIN_SLOTS * SLOT_STRIDE
-    assert st.check([("k", 2, 0)]).allowed
+    assert p.stat().st_size == size
+    assert st.check([("k", 1, 0)]).allowed
+    st.close()
+    st = SharedBucketStore(str(p), MIN_SLOTS)  # a complete table keeps its buckets
+    assert p.stat().st_size == size
+    assert not st.check([("k", 1, 0)]).allowed
+    st.close()
+    os.truncate(p, HEADER_SIZE)
+    st = SharedBucketStore(str(p), MIN_SLOTS)
+    assert p.stat().st_size == size
+    assert st.check([("k", 1, 0)]).allowed
     st.close()
 
 

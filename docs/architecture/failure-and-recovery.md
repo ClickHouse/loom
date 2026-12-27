@@ -869,9 +869,9 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
   `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`. A process
-  reserves the table's blocks when it creates the file, so a filesystem without room for it
-  leaves each process on its own buckets, with the reason in `ratelimit.reason`, rather than
-  killing a process that touches the mapping later. The file belongs on a tmpfs, a
+  reserves the table's blocks each time it opens the file, so a filesystem without room for
+  them leaves that process on its own buckets, with the reason in `ratelimit.reason`, rather
+  than killing a process that touches the mapping later. The file belongs on a tmpfs, a
   memory-backed filesystem: on a disk filesystem a write to it can wait on the journal,
   which holds the event loop and every check on that slot
   ([deployment](../operations/deployment.md#container-images)).
