@@ -2900,11 +2900,31 @@ async def test_a_limit_after_another_change_keeps_its_summary(
 
 
 @pytest.mark.parametrize("reverse", [True, False])
-@pytest.mark.parametrize("agrees", [True, False])
+@pytest.mark.parametrize("amount", [1, 2, 4])
 @pytest.mark.parametrize("site", ["in production", "at station 1", "on node 2"])
 @pytest.mark.parametrize(
     ("earlier", "changed"),
     [
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "For billing, the retry delay is 1ms {site} instead of 2ms {site}.",
+        ),
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "The retry delay for billing {site} is 1ms instead of 2ms {site}.",
+        ),
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "The retry delay {site} is 1ms for billing instead of 2ms {site}.",
+        ),
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "The retry delay is 1ms {site}. It was 2ms {site}. It applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms for billing {site}.",
+            "For billing, the retry delay is 1ms {site}, down from 2ms {site}.",
+        ),
         (
             "The retry delay is {n}ms for billing {site}.",
             "The retry delay changed from 2ms to 1ms {site}. This applies to billing.",
@@ -2924,11 +2944,12 @@ async def test_a_limit_after_another_change_keeps_its_summary(
     ],
 )
 async def test_a_measurement_keeps_its_service_and_site_across_clauses(
-    row_env: NS, reverse: bool, agrees: bool, site: str, earlier: str, changed: str
+    row_env: NS, reverse: bool, amount: int, site: str, earlier: str, changed: str
 ) -> None:
     from server.memory.domain.conflicts import same_content_words
 
-    first = earlier.format(n=1 if agrees else 2, site=site)
+    agrees = amount == 1
+    first = earlier.format(n=amount, site=site)
     second = changed.format(site=site)
     assert same_content_words(first, second) is agrees
     _pair_values(row_env, *((second, first) if reverse else (first, second)))

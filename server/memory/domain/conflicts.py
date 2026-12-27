@@ -730,7 +730,7 @@ def _distinct_sites(text: str) -> bool:
 def _located_reading(sentence: str) -> str:
     """Keep the current site when a measured aside follows it. An
     earlier reading with its own service or site stays in the comparison."""
-    tail = _HISTORY_END.search(sentence)
+    tail = _HISTORY_END.search(_without_repeated_site(sentence))
     if tail and _MEASURED_VALUE.fullmatch(tail["previous"]):
         current, prior = _stated_values(sentence)
         if prior == [tail["previous"]]:
@@ -779,10 +779,33 @@ def _one_service(text: str) -> str:
     return claim + service + body[len(claim) :]
 
 
+def _without_repeated_site(text: str) -> str:
+    """In “1ms in production instead of 4ms in production” the
+    second location repeats the first. Keep it if either site is unclear."""
+    if not _CHANGE_WORD.search(text) or not (site := _TRAILING_SITE.search(text.rstrip(".!?"))):
+        return text
+    body = text[: site.start()]
+    tail = _HISTORY_END.search(body)
+    if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
+        return text
+    claim = body[: tail.start()]
+    location = _service_name(site["site"])
+    if _FOR_WORD.search(claim):
+        _, scope = _inline_target(claim)
+        if scope.endswith(" " + location):
+            return body
+    place = _reading_site(claim)
+    if not place and (current := _SITE_WITH_SERVICE.search(claim)):
+        place = current["site"]
+    if _service_name(place) == location:
+        return body
+    return text
+
+
 def _history_target(text: str) -> tuple[str, str]:
     """A service can follow either amount. Compare the two amounts
     without it only if the units agree and they name at most one service."""
-    body, target = _trailing_target(text)
+    body, target = _trailing_target(_without_repeated_site(text))
     tail = _HISTORY_END.search(body)
     if not tail or not _SERVICE_VALUE.fullmatch(tail["previous"]):
         return body, target
@@ -854,7 +877,7 @@ def _change_span(text: str, peer: str = "") -> tuple[int, int]:
         if (
             _CHANGE_FROM.search(sentence)
             or _WAS_NOW.search(pair)
-            or _HISTORY_END.search(pair)
+            or _HISTORY_END.search(_without_repeated_site(pair))
             or (_CHANGE_WORD.search(sentence) and _history_scope(sentence)[1])
         ):
             if end.end() > shared:
@@ -1296,7 +1319,7 @@ _VALUE_SERVICE = re.compile(
 # Compare the service and its site together in either order.
 _SERVICE_SITE = (
     rf"(?P<site>\s+(?!for\b){VALUE_QUALIFIER}"
-    rf"(?:\s+(?!(?:for|to|and|but)\b){_SERVICE_WORD}){{1,8}})"
+    rf"(?:\s+(?!(?:for|to|and|but|instead\s+of)\b){_SERVICE_WORD}){{1,8}})"
 )
 _TRAILING_SITE = re.compile(rf"{_SERVICE_SITE}\Z", re.I)
 # The service can come after the site, including before the verb or a comma.
@@ -2040,7 +2063,7 @@ def different_measured_amounts(a: str, b: str, *, old_key: str, new_key: str) ->
     """Compare the quantities even when the words on either side are identical."""
     a, b = _after_intro(a, b, for_review=True)
     a, b = _scoped_statement(a), _scoped_statement(b)
-    reading = _compare_amounts(a, b, allow_history=True)
+    reading = _compare_amounts(*_without_shared_target(a, b), allow_history=True)
     return reading in ("update", "different_values") and not _keys_name_their_values(
         a, b, old_key, new_key
     )
