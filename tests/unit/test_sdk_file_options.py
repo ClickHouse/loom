@@ -174,6 +174,9 @@ def test_the_bridge_and_two_endpoints_are_kept_in_flow_order(query, reverse, dir
     "selection",
     [
         "how it chooses the message name",
+        "how the picker picks the message name",
+        "how it is picking the message name",
+        "show me how it selects the message name",
         "the message name that it uses",
         "the message name it's choosing",
         "the message name it is selecting",
@@ -496,12 +499,21 @@ _FLOW = (
     "and how does that affect which message name is used at pick time?"
 )
 _NEED = "I need an escaped space to stay in one name."
+_PRESERVE = (
+    "How does UseEscapedName let me retain an escaped space within a single name? "
+    "Follow the admin setting into the name picker’s options and show how it picks "
+    "the message name when picking."
+)
 
 
 @pytest.mark.parametrize(
     "query",
     [
         _FLOW,
+        _PRESERVE,
+        "How does UseEscapedName let us keep an escaped dot in one name? "
+        "Trace the admin setting through the options for the name picker. "
+        "Show how the picker chooses the message name at pick time.",
         _FLOW + " " + _NEED,
         _NEED + " " + _FLOW,
         "How does the admin pass UseEscapedName into the name picker's options? "
@@ -546,6 +558,24 @@ def test_a_mismatched_effect_or_preservation_subject_cannot_select_a_route(chang
     query = _FLOW + " " + _NEED
     assert change[0] in query
     _pick(query.replace(*change))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("let me retain", "prevent me from retaining"),
+        ("escaped space", "unescaped space"),
+        ("single name", "single folder"),
+        ("name picker’s", "name sender’s"),
+        ("show how", "show why"),
+        ("it picks", "the sender picks"),
+        ("it picks", "it never picks"),
+        ("message name", "customer name"),
+        ("when picking", "when sending"),
+    ],
+)
+def test_the_preserved_value_and_choice_must_belong_to_the_same_consumer(old, new):
+    _pick(_PRESERVE.replace(old, new))
 
 
 def test_a_setting_name_as_data_or_an_unrelated_selector_cannot_supply_a_role():

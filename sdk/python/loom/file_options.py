@@ -110,12 +110,12 @@ def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
         return None
     subject = text[: stage.start()]
     picks = (
-        rf"(?:it|the {consumer})(?: (?:chooses|selects|uses)"
-        rf"|(?: is|'s) (?:choosing|selecting|using))"
+        rf"(?:it|the {consumer})(?: (?:chooses|selects|uses|picks)"
+        rf"|(?: is|'s) (?:choosing|selecting|using|picking))"
     )
     subject = re.sub(
         rf"^(?:(?:(?:the|its) )?(?:choice|selection) of|choosing|selecting|using"
-        rf"|which|what|how(?: is|'s| {picks})) ",
+        rf"|which|what|(?:show(?: me| us)? )?how(?: is|'s| {picks})) ",
         "",
         _EFFECT.sub("", subject),
     )
@@ -143,7 +143,9 @@ def _preservation(report: str, key: str, prop: str) -> str:
         rf"(?:a|one|the|a single|the same) {prop}(?: variable)?", pieces[1]
     ):
         return ""
-    need = re.match(rf"(?:how does {key}|(?:i|we) (?:need|want|expect)) ", pieces[0])
+    need = re.match(
+        rf"(?:how does {key}(?: let (?:me|us))?|(?:i|we) (?:need|want|expect)) ", pieces[0]
+    )
     body = pieces[0][need.end() :] if need else pieces[0]
     if need and (active := re.fullmatch(rf"(?:to )?(?:keep|retain|preserve|allow) {item}", body)):
         return active[1]
