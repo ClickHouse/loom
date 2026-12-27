@@ -76,13 +76,15 @@ class Validation(NamedTuple):
 
 
 _LITERAL = re.compile(r"""(?<![\w.])(?:(['"`])([\w-]+)\1|([@#~:!$%][\w-]+))(?![\w-]|\.\w)""")
-_ORDER = re.compile(r"\b(?:before|ahead of|first|at the front)\b")
+_RELATIVE = re.compile(r"\b(?:before|ahead of)\b")
+_FRONT = re.compile(r"\b(?:first|at the front)\b")
+_QUEUE = re.compile(r" (?:(?:the )?(?:my|custom|user(?:-provided)?) )?([a-z]{3,})[?.]?")
 _INTERNAL = re.compile(r"\b(?:built-in|internal|default|automatic|standard)\b")
 _SCHEDULE = re.compile(
     r"where does (?:(?:an?|the) )?(?P<owner>[a-z]+)(?: (?P<kind>[a-z]{3,}))? "
     rf"(?P<verb>arrange for|schedule) (?:(?:its|the|an?) )?{_INTERNAL.pattern} "
-    r"(?P<check>[a-z]{3,}) to run (?:before|ahead of) "
-    r"(?:my|custom|user(?:-provided)?) (?P<queue>[a-z]{3,})[?.]?"
+    r"[a-z]{3,} to run (?:before|ahead of) "
+    r"(?:my|custom|user(?:-provided)?) [a-z]{3,}[?.]?"
 )
 _EXEMPT = re.compile(r"\b(?:skip|bypass|avoid|exempt)(?:s|es|ed)?\b")
 _PATTERN = re.compile(r"\b(?:pattern|regex|regexp|regular expression)\b")
@@ -129,11 +131,15 @@ def validation_paths(
     right = lower[questions[1].start() :]
     reverse = right.startswith("where ")
     order, exception = (right, left) if reverse else (left, right)
-    pos = _ORDER.search(order)
+    # "First, before X" still asks about X. The internal check cannot
+    # supply a missing or contradictory queue name.
+    relative = _RELATIVE.search(order)
+    pos = relative or _FRONT.search(order)
     if (
         not order.startswith("where ")
         or not pos
-        or not _INTERNAL.search(order[: pos.start()])
+        or not (internal := _INTERNAL.search(order[: pos.start()]))
+        or re.search(r"\band\b", order)
         or re.search(r"\b(?:custom|my|user)\b", order[: pos.start()])
         or re.search(r"\b(?:my|user|custom|provided|and)\b", exception)
         or not _EXEMPT.search(exception)
@@ -152,14 +158,18 @@ def validation_paths(
             return ()
         topic = _parts(link.target.name)
         context = _parts(text[: questions[0].start()]) - _PROSE - topic
-        # The check cannot supply the name of the queue it precedes.
-        sequence = _parts(order[pos.end() :] if pos[0] in ("before", "ahead of") else order)
+        sequence = _parts(order)
+        if relative:
+            queue = _QUEUE.fullmatch(order, relative.end())
+            if not queue:
+                return ()
+            sequence = _parts(queue[1])
+            check = order[internal.end() : pos.start()].split()
+            if not check or _parts(check[0]) - {"check"} - sequence:
+                return ()
         if scheduled := _SCHEDULE.fullmatch(order):
-            sequence = _parts(scheduled["queue"])
-            if (
-                scheduled["owner"] != link.target.name.lower()
-                or _parts(scheduled["check"]) - {"check"} - sequence
-                or not all(_digest(t) in proof.terms for t in _parts(scheduled["kind"] or ""))
+            if scheduled["owner"] != link.target.name.lower() or not all(
+                _digest(t) in proof.terms for t in _parts(scheduled["kind"] or "")
             ):
                 return ()
             offset = questions[1 if reverse else 0].start()

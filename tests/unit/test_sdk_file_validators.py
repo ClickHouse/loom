@@ -522,3 +522,24 @@ def test_the_target_module_cannot_replace_the_imported_constructor():
     catalog, texts = _catalog(validator=_RULE + "\nGroupCode.__init__ = None\n")
     local = catalog.with_sources(texts, expected_commit=_SHA)
     assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "ref", ["first, before", "first, ahead of", "at the front, before", "before", "ahead of"]
+)
+@pytest.mark.parametrize(
+    "check,queue,ok",
+    [
+        ("filter", "user filters", True),
+        ("filter", "user names", False),
+        ("name", "user filters", False),
+        ("filter", "my names and my filters", False),
+        ("filter", "user filters and the pattern", False),
+        ("filter", "user names before user filters", False),
+    ],
+)
+def test_queue_comes_from_the_precedence_target_and_the_internal_operation(check, queue, ref, ok):
+    catalog, texts = _catalog(_FILTER, _ACCESS)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = f"For AccessKey, why does the name 'staff' bypass the pattern, and where does the internal {check} run {ref} {queue}?"
+    assert local and local.shortlist(query, expected_commit=_SHA) == (_FILES[::-1] if ok else ())
