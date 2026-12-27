@@ -23990,13 +23990,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-970. **Decisions are mined by the decision mining worker only once every live build
-     leaves mining to it** (`484_decision_mining.sql`, additive: the table
+973. **Decisions are mined by the decision mining worker only once every live build
+     leaves mining to it** (`488_decision_mining.sql`, additive: the table
      `decision_mining` and one string column `knowledge_source_controls.mining_json` with
      an empty default). N's sync pass mines nothing; N-1's mines the sources it syncs, as
      it did, and records them in the sync state's `mined` and `extract_waits` keys, which
      N's writes of the state keep. N's worker (`decision_mining`) runs no pass until
-     every live replica runs migration 484
+     every live replica runs migration 488
      (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), so a source that only N
      replicas sync waits for its mining, a delay that loses nothing. At its first pass
      over a native source the worker records as mined each revision the source's `mined`

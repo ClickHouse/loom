@@ -598,7 +598,7 @@ def test_the_journal_files() -> None:
         "485_group_members_by_member.sql",
         "486_sql_history_shadowed_keys.sql",
         "487_email_thread_shape_gate.sql",
-        "484_decision_mining.sql",
+        "488_decision_mining.sql",
     ]
 
 

@@ -38,8 +38,8 @@ from server.memory.domain import lineage
 # The migration that creates loom.decision_mining: the worker mines, and an update writes
 # an assigned source's switch, only once every live process runs it, since an older one
 # mines in its sync pass and its controls write drops the mining options
-# (schemas/migrations/484_decision_mining.sql).
-DECISION_MINING_MIGRATION: Final = 484
+# (schemas/migrations/488_decision_mining.sql).
+DECISION_MINING_MIGRATION: Final = 488
 # The origins whose documents are threads that wait the quiet period.
 THREAD_ORIGINS: Final = frozenset({"chat", "email", "issue"})
 # The `ingested_format` of a document the store wrote from another one: a meeting's
