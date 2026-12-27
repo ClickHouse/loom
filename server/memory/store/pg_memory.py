@@ -2061,14 +2061,15 @@ async def _complete_in(
     delivery still owed leaving its unconfirmed marker; a search document's names its
     model, one per seq in `models`. Returns, for each revision whose last search target
     this cleared, its projection lag and whether it was redelivered: the caller records
-    them once the transaction commits."""
+    them once the transaction commits. For a revision whose search document follows its
+    answer, that target is its memory row: the document is its step's."""
     keys = _held_keys(seqs, tokens)
     # `_lock_held`'s lock, with what is left of each delivery and the milliseconds since
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
         "SELECT d.org, d.namespace, d.seq, d.committed_at, d.targets, d.lease_token, "
-        "extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 AS lag_ms "
-        f"FROM loom.memory_deliveries d, {_HELD_LIST} "
+        "d.vectors_follow, extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 "
+        f"AS lag_ms FROM loom.memory_deliveries d, {_HELD_LIST} "
         f"WHERE {_HELD_MATCH} ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
         *keys,
     )
@@ -2118,8 +2119,8 @@ async def _complete_in(
         )
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
-        owed = int(r["targets"])
-        if owed & SEARCHED and not owed & ~done & SEARCHED:
+        timed = int(r["targets"]) & (MEMORY_ROW if r["vectors_follow"] else SEARCHED)
+        if timed and not timed & ~done:
             searchable.append((float(r["lag_ms"]), int(r["lease_token"]) > FIRST_TOKEN))
     return searchable
 

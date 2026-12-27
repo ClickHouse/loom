@@ -204,29 +204,66 @@ async def test_no_wait_waits_for_a_document_whose_vectors_follow(
     """Namespace "c" owes only a search document with no vectors staged. Marked
     `vectors_follow`, as the commit of a memory.set that answers before its embed marks it,
     it is passed by the admission's watermark, the barrier and a wait; unmarked, as when a
-    crash lost its stage after the commit, each waits for it."""
+    crash lost its stage after the commit, each waits for it. Marked but still owing its
+    memory row, each waits for the row, a key's wait for its memory row too."""
     conn, generations = seeded
     settled, parked, _ = _DELIVERIES[ORG]["c"]
     through = generations[ORG, "c"]
 
-    async def behind() -> dict[str, int]:
-        return (await pg_memory.barrier(ORG, ["c"], pg_memory.SEARCHED)).behind
+    async def behind(owed: int = pg_memory.SEARCHED) -> dict[str, int]:
+        return (await pg_memory.barrier(ORG, ["c"], owed)).behind
 
-    assert (await pg_memory.capture(ORG, "c"))[0][ORG, "c"] == settled + parked
-    assert await behind() == {"c": through}
-    assert await pg_memory.search_backlog(ORG, "c", through)
-    mark = (
-        "UPDATE loom.memory_deliveries SET vectors_follow = $3 "
+    async def waited_for() -> bool:
+        captured = (await pg_memory.capture(ORG, "c"))[0][ORG, "c"]
+        waits = [captured == settled + parked, await behind() == {"c": through}]
+        waits.append(await pg_memory.search_backlog(ORG, "c", through))
+        assert len(set(waits)) == 1, waits
+        return waits[0]
+
+    owe = (
+        "UPDATE loom.memory_deliveries SET targets = $3, vectors_follow = $4 "
         "WHERE (org, namespace, seq) = ($1, 'c', $2)"
     )
-    await conn.execute(mark, ORG, through, True)
+    assert await waited_for()
     try:
-        assert (await pg_memory.capture(ORG, "c"))[0][ORG, "c"] == through
-        assert await behind() == {}
-        assert not await pg_memory.search_backlog(ORG, "c", through)
+        await conn.execute(owe, ORG, through, pg_memory.SEARCH_DOC, True)
+        assert not await waited_for()
+        await conn.execute(owe, ORG, through, pg_memory.SEARCHED, True)
+        assert await waited_for()
+        assert await behind(pg_memory.MEMORY_ROW) == {"c": through}
     finally:
-        await conn.execute(mark, ORG, through, False)
+        await conn.execute(owe, ORG, through, pg_memory.SEARCH_DOC, False)
     await _read_through_the_index(conn, sent)
+
+
+async def test_a_document_that_follows_its_answer_times_the_lanes_by_its_memory_row(
+    seeded: tuple[Any, dict[tuple[str, str], int]],
+) -> None:
+    """A delivery marked `vectors_follow` records its projection lag when its memory row
+    clears, and none when its search document, its step's, clears later. Fails with the lag
+    taken at the last search target, as for a delivery whose vectors are staged."""
+    conn, generations = seeded
+    seqs = [(ORG, "c", generations[ORG, "c"])]
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        await conn.execute(
+            "UPDATE loom.memory_deliveries SET targets = $3, vectors_follow = true "
+            "WHERE (org, namespace, seq) = ($1, $2, $4)",
+            *seqs[0][:2],
+            pg_memory.SEARCHED,
+            seqs[0][2],
+        )
+        token = await conn.fetchval(
+            "SELECT lease_token FROM loom.memory_deliveries "
+            "WHERE (org, namespace, seq) = ($1, $2, $3)",
+            *seqs[0],
+        )
+        [(lag_ms, _)] = await pg_memory._complete_in(conn, seqs, pg_memory.MEMORY_ROW, token)
+        assert lag_ms >= 0
+        assert await pg_memory._complete_in(conn, seqs, pg_memory.SEARCH_DOC, token) == []
+    finally:
+        await tx.rollback()
 
 
 async def test_a_keys_owed_revisions_are_read_through_the_index_once(

@@ -1661,15 +1661,16 @@ another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at t
 admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a
 batch's first commit).
 
-Writes that are each other's peers therefore commit one at a time, each seeing the
-ones before it. A namespace whose admissions cannot keep up answers 503
+Writes that wait for their verdict and are each other's peers therefore commit one at a
+time, each seeing the ones before it but a new key that answered before its verdict, until
+its document is in. A namespace whose admissions cannot keep up answers 503
 `ADMISSION_CONTENDED` once a write has re-checked for `LOOM_PG_ADMISSION_DEADLINE_MS`:
-excess work is refused, never queued without bound. A head that kept changing answers
-the same after `LOOM_PG_ADMISSION_ROUNDS` starts. One namespace therefore commits no
-faster than the deployment writes: once concurrent writers into it queue longer than
-the deadline, the excess answers 503 with `retry_after_s`, where the ClickHouse
-authority would answer it later. A longer deadline trades those refusals for latency;
-more namespaces, or more replicas, raise the rate.
+excess work is refused, never queued without bound. A head that kept changing answers the
+same after `LOOM_PG_ADMISSION_ROUNDS` starts. One namespace therefore commits no faster than
+the deployment writes: once concurrent writers into it queue longer than the deadline, the
+excess answers 503 with `retry_after_s`, where the ClickHouse authority would answer it
+later. A longer deadline trades those refusals for latency; more namespaces, or more
+replicas, raise the rate.
 
 Time-based state is not tracked by a generation: a lock's or an expiry's passing is
 judged at commit, on the head as it is then.

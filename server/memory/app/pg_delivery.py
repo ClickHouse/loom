@@ -282,15 +282,11 @@ async def _send_documents(
     asked = set(keys)
     # A writer that inserts the document itself does so at the head it reads, such as a pin
     # copied over its revision (`set_after_answer`).
-    copies = [c for c in build if pg_publish.document_key(c.row) not in asked]
+    copies = {_key(c): doc for c in build if (doc := pg_publish.document_key(c.row)) not in asked}
     if copies:
-        found = await pg_publish.held_document_keys(
-            [pg_publish.document_key(c.row) for c in copies], ch=ch
-        )
-        for c in copies:
-            if (doc := pg_publish.document_key(c.row)) in found:
-                held[_key(c)] = found[doc]
-        build = [c for c in build if _key(c) not in held]
+        at_copies = await pg_publish.held_document_keys(list(copies.values()), ch=ch)
+        held |= {key: at_copies[doc] for key, doc in copies.items() if doc in at_copies}
+    build = [c for c in build if _key(c) not in held]
     late = [] if stub else [c for c in build if _stage_late(c)]
     if late:
         build = [c for c in build if not _stage_late(c)]
