@@ -667,6 +667,39 @@ async def insert_derivations(rows: list[dict[str, Any]], *, ch: _CHClient | None
     await (ch or _default_client()).insert(DERIVATION_TABLE, rows)
 
 
+# An owner's record written again under other label columns, every other column kept, at a
+# version past its own. The filter is the inner read's: the outer one replaces columns.
+_RELABEL_RECORD: Final = f"""INSERT INTO {DERIVATION_TABLE}
+SELECT * REPLACE ({{label_set_id:UInt64}} AS label_set_id,
+                  {{reach_removed:Array(String)}} AS reach_removed,
+                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
+FROM (SELECT * FROM {DERIVATION_TABLE} FINAL
+      WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri = {{uri:String}})"""
+
+
+async def relabel_record(
+    org: str,
+    namespace: str,
+    uri: str,
+    *,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    now_ns: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """The derivation record of `uri` written again with the label columns given, every
+    other column kept, at a version past its own and `now_ns`; nothing when it has none."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "uri": uri,
+        "label_set_id": label_set_id,
+        "reach_removed": list(reach_removed),
+        "now_ns": now_ns,
+    }
+    await (ch or _default_client()).execute(_RELABEL_RECORD, params)
+
+
 class DerivationRecord(NamedTuple):
     """An item's derivation record as the write path reads it."""
 

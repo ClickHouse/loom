@@ -23265,6 +23265,52 @@ in ClickHouse as before.
      `tests/unit/test_citation_credits.py` and `tests/integration/test_citation_credits.py`
      check the gate; the mixed-version gate does not.
 
+951. **`memory.ask` holds an `external` session turn out of its answer as it holds an
+     unattested `external` row** (no migration; nothing stored; no wire field added or
+     removed). While `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N reads the
+     class each turn's evidence row stores and hands synthesis no turn that stores
+     `external`: the deep pass and literal completion select `source_class` of
+     `loom.memory_evidence` in the statement each already runs, and `memory.recall` names
+     it on the dated turns of an ordering question's time window and of the second
+     reading of an answer that says the memories do not record the fact. No attestation
+     covers an evidence row, so every such turn is held. The deep pass also leaves out a
+     turn that stores no class N knows when a hit it is shown under names `external`, its
+     memory or a typed record that cites it (`probation.turn_is_probationary`), and a
+     turn of a batch still waiting for extraction is held when the request the queue
+     stores declared `external`. N-1 hands synthesis all of them. So while both builds
+     serve, the same question can be answered from such a turn on N-1 and without it on
+     N, whose `deep_chars`, `pending_evidence`, `when_evidence_turns` and count of the
+     turns that state a literal leave it out. N's literal turn hits name the class their
+     evidence row stores, `imported` for one that stores none or a class N does not know
+     (`provenance.fenced_class`), and its pending turn hits the class their batch
+     declared, `""` for a batch that declared none. N-1 names `""` on both, which an
+     answer reads as copied text: N-1's answer built on a turn hit names `imported`, and
+     over MCP that hit's text in `memory.ask`'s `results` is fenced inside such an answer
+     and unfenced inside one that names no class. N's answer reads the class each turn
+     hit names, which is no copied class for a literal turn of Loom's own text and for a
+     pending turn of a batch that declared `derived`: over MCP N serves those hits
+     unfenced, and fences a turn hit that names a copied class by that class, whatever
+     the answer names. A pending turn of a batch that declared none is served by both
+     builds alike. In the synthesis prompt N fences a kept turn of the deep pass or of
+     the dated turns that was copied from outside Loom, as it fences a memory's text
+     (`prompt_fence.fence`); N-1 sends it unfenced. In both, N names each turn's role
+     from a closed set (`prompt_fence.turn_role`); N-1 prints the role the turn's row
+     stores. An answer that read such turns names `imported` on both builds. With
+     `LOOM_MEMORY_ASK_PRECEDENTS` on, N serves no answer N-1 stored under the setting:
+     while it is on, N adds a mark to the shape a stored answer is keyed by
+     (`ask_shape_sha256`), since a stored answer names no turn it read and N-1 may have
+     written one from an `external` turn. The two builds key their stored answers apart
+     and each serves its own, so N-1 can serve such an answer until its row expires, and
+     after a rollback N-1 serves none N stored under the setting. With the setting off
+     the two builds hash one shape, and an answer stored with it off is served to no ask
+     made with it on, the setting being part of the shape. Neither build stores an answer
+     the deep pass read. N reads only columns both builds' schema holds and stores
+     nothing N-1 reads otherwise, so a rollback needs no step.
+     `tests/unit/test_ask_holds_out_external_turns.py`,
+     `tests/unit/test_ask_pool_holds_out_untrusted_rows.py` and
+     `tests/unit/test_probation.py` check N's side; the mixed-version gate does not check
+     this rule.
+
 951. **A large document namespace's coded copy is clustered for its graph, and a
      namespace admin chooses what a search reads while its graph cannot serve** (no
      migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire

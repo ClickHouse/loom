@@ -436,7 +436,8 @@ names. A successful `knowledge.get` of one document carries the span it served:
 A `live.query` row keeps no argument and no part of the answer but its outcome status
 and three measurements: `out_calls`, the number of call results; `out_upstream_calls`,
 the statements or requests the calls sent upstream, which counts no cached answer, page
-of a stored result or refused call; and `out_format`, the formats of the calls that
+of a stored result or call refused before it sent anything, and counts what the run of a
+call refused for the reply budget sent; and `out_format`, the formats of the calls that
 returned rows (`csv`, `objects` or `table`, sorted and joined by `,`, empty when none
 did). A row whose answer holds composite calls adds `out_composite_parts`, each part's
 `<status>:<milliseconds>` in call order (at most 32), and `out_composite_part_states`,

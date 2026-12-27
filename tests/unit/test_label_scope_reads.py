@@ -944,6 +944,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             # (`item_links_read.lineage_holders`)
             "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
+            "server.knowledge.store.item_links:relabel_record",
         ),
         _WRITE,
     ),

@@ -1382,8 +1382,9 @@ reads. Each trial's row holds:
   and the slowest call of each turn, summed;
 - its upstream calls: those a per-system tool answered, plus the statements or requests
   each live query sent upstream (its ledger row's `out_upstream_calls`, which counts no
-  cached answer, page of a stored result or refused call), and the Loom cost from its
-  ledger rows;
+  cached answer, page of a stored result or call refused before it sent anything, and
+  counts what the run of a call refused for the reply budget sent), and the Loom cost
+  from its ledger rows;
 - its label, and whether its arm could reach the gold evidence. A selection error is
   evidence in reach that no call addressed.
 
