@@ -3287,13 +3287,14 @@ outside it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
-bot's form, in any case, under any spelling the directory ties to the user (an entry
-declared under an address too), in both stores; a run's read of a person entry names that
-person among its `subjects`, so the same erasure reaches it. A run's item reads go with
-their mirror's namespace erasure, the user erasure of a person they were read as or for,
-and their session's erasure; a privacy removal's whole purge of a document deletes the
-item reads of its address, by `item_bloom` in ClickHouse and by `run_read_items`'
-namespace index in Postgres (`pg_run_read_items.delete` takes the other scopes there).
+bot's form, in any case, under any spelling the directory ties to the user that names no
+other account (an entry declared under an address too), in both stores; a run's read of a
+person entry names that person among its `subjects`, so the same erasure reaches it. A
+run's item reads go with their mirror's namespace erasure, the user erasure of a person
+they were read as or for, and their session's erasure; a privacy removal's whole purge of a
+document deletes the item reads of its address, by `item_bloom` in ClickHouse and by
+`run_read_items`' namespace index in Postgres (`pg_run_read_items.delete` takes the other
+scopes there).
 
 ## Rolling upgrades
 

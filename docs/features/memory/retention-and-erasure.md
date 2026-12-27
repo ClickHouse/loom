@@ -780,18 +780,35 @@ flowchart TD
   that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
   ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
   names how many documents still name the user and their namespaces.
+- **The spellings a user erasure selects by.** A user erasure selects a row by the user
+  id and by each spelling the directory ties to the id that names no other account. The
+  directory ties to an id, through active accounts alone, the emails of the account whose
+  login handle it is and the login handle of each account that stores it as an email; it
+  ties nothing through a deactivated account, so an erasure named by a login handle or an
+  email that only a deactivated account has selects by the id alone. Where exactly one
+  account holds the id as its login handle or its verified email, or no account holds it
+  and exactly one active account stores it as its email, that account is the user's: of
+  the tied spellings, its login handle is one of the user's, and so is each address that
+  it alone holds, and each address no account holds unless another person holds it as a
+  verified alias. Where no one account is the user's, the erasure selects by the id
+  alone, as does one named by an address no account holds that another person holds as a
+  verified alias. A spelling left out is selected by an `erasure.request` with that
+  spelling as its `user_id`. Each step, the census, a replay, `loom erasure-re-verify`
+  and the receipts of `erasure.export` read the spellings when they run, in up to three
+  directory reads; a read that fails stops the step, and `erasure_recovery` runs it
+  again.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
-  user under any spelling the directory ties to them (`process:<erased>` where it names a
-  service-account token of one of those spellings), on the row and on every version of
-  its history: as its verifier (`verified_by`), as the holder of its lock (`locked_by`),
-  as who settled a conflict over it in the `resolve:<decision>:<reason>:<principal>`
-  marker that `conflicts.resolve` and `conflicts.bulk_accept` add to its `source_trace`
-  (the rest of the trace is kept), and as the writer (`actor`) of a version of a memory
-  that is not their own. A memory is the user's own when its first version and its
-  current version were each written by them or by a token they made: one they wrote
-  under their own account and still hold. The erasure keeps their name as its writer on
-  every version and lists it in `memories_written_left`
+  user under any of their spellings (`process:<erased>` where it names a service-account
+  token of one of those spellings), on the row and on every version of its history: as
+  its verifier (`verified_by`), as the holder of its lock (`locked_by`), as who settled a
+  conflict over it in the `resolve:<decision>:<reason>:<principal>` marker that
+  `conflicts.resolve` and `conflicts.bulk_accept` add to its `source_trace` (the rest of
+  the trace is kept), and as the writer (`actor`) of a version of a memory that is not
+  their own. A memory is the user's own when its first version and its current version
+  were each written by them or by a token they made: one they wrote under their own
+  account and still hold. The erasure keeps their name as its writer on every version and
+  lists it in `memories_written_left`
   ([below](#memories-a-person-wrote-under-their-own-account)).
   Any other memory has each version naming the user as its writer rewritten, the current
   one included: a decision another writer recorded, or one mined from a meeting, that the
@@ -849,19 +866,18 @@ flowchart TD
   ([proven queries](../live-queries.md#proven-queries)) hold agent, user and session `-`,
   so no step that matches a user id finds them. `memory.proven_query_by_actor` finds
   the versions the live plane wrote for the user, by their reserved `source_trace` and
-  the principal their `actor` names, under every spelling the directory ties to the
-  user, in `loom.memory` and `loom.memory_versions` and, under the Postgres authority, in
-  the heads and the journal's rows. It runs before `memory.tombstone` and
-  `memory_principals.scrub`, which rewrites that writer, and removes each record with
-  every version, copy and search row, as a mined decision's purge does. A record another
-  writer also wrote a version of, by revising, pinning or deleting it, is not removed:
-  no other writer's version is deleted, and `memory_principals.scrub` rewrites the
-  user's name on it as on any memory another principal revised. The step waits for the
-  mutations that delete a record's history, which carry its tag, and for any other
-  writer's mutation on those tables, behind which it sends none of its own, up to
-  `LOOM_ERASURE_MUTATION_WAIT_S` in all. A run that outlasts the wait fails, and the
-  attempt counts. The census counts the rows left of the records the user alone
-  wrote (`proven_query:<table>`, and under the Postgres authority
+  the principal their `actor` names, under each of the user's spellings, in `loom.memory`
+  and `loom.memory_versions` and, under the Postgres authority, in the heads and the
+  journal's rows. It runs before `memory.tombstone` and `memory_principals.scrub`, which
+  rewrites that writer, and removes each record with every version, copy and search row,
+  as a mined decision's purge does. A record another writer also wrote a version of, by
+  revising, pinning or deleting it, is not removed: no other writer's version is deleted,
+  and `memory_principals.scrub` rewrites the user's name on it as on any memory another
+  principal revised. The step waits for the mutations that delete a record's history,
+  which carry its tag, and for any other writer's mutation on those tables, behind which
+  it sends none of its own, up to `LOOM_ERASURE_MUTATION_WAIT_S` in all. A run that
+  outlasts the wait fails, and the attempt counts. The census counts the rows left of the
+  records the user alone wrote (`proven_query:<table>`, and under the Postgres authority
   `proven_query:pg:<table>`), from the same read of both stores the step makes, so a
   record either store shows another writer's version of is counted in neither. Another
   person's records stay.
@@ -1133,16 +1149,16 @@ flowchart TD
   the person exists.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
   takes every consent whose person is the user, or that the user set or revoked, under
-  any spelling the directory ties to them, and a namespace erasure every consent that
-  names the namespace. It revokes each live one first, so no token issued under it is
-  served, and then deletes every version of each, since deleting only the matched version
-  would bring an older live version back; a consent narrowed out of the namespace since
-  keeps its newest version, and only its older versions that name the namespace are
-  deleted. Erasing an admin therefore ends the consents that admin revoked; they read
-  nothing already, and the audit log and the governance journal keep their history as
-  ids. An org admin's group consent names the admin who set it, so erasing that admin
-  ends it for every member of the group, its tokens first; a member's opt-out names the
-  member, so erasing the member deletes it
+  any of their spellings, and a namespace erasure every consent that names the namespace.
+  It revokes each live one first, so no token issued under it is served, and then deletes
+  every version of each, since deleting only the matched version would bring an older
+  live version back; a consent narrowed out of the namespace since keeps its newest
+  version, and only its older versions that name the namespace are deleted. Erasing an
+  admin therefore ends the consents that admin revoked; they read nothing already, and
+  the audit log and the governance journal keep their history as ids. An org admin's
+  group consent names the admin who set it, so erasing that admin ends it for every
+  member of the group, its tokens first; a member's opt-out names the member, so erasing
+  the member deletes it
   ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade
@@ -1620,9 +1636,9 @@ its own `erasure.exported` audit row, a continuation's naming its section.
 [`audit.reads`](../observability/audit.md) decides who sees which, kept within
 `retention_read_receipts_days` before `as_of`: a namespace's receipts for a `namespace`
 scope, those of each listed namespace for a `namespace_list`, those that name the user under
-every spelling the directory ties to them for a `user_id`, and those that name the person
-in the namespaces the preview searched for a `speaker` scope. A private receipt is in it
-only for a platform admin, as codes and ids. A `speaker` export is described in
+each of their spellings for a `user_id`, and those that name the person in the namespaces
+the preview searched for a `speaker` scope. A private receipt is in it only for a platform
+admin, as codes and ids. A `speaker` export is described in
 [exporting a person](../../architecture/speaker-erasure.md#exporting-a-person).
 
 #### A namespace longer than 128 characters

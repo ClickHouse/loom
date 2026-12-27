@@ -674,8 +674,8 @@ async def replay(
 async def census(entry: Mapping[str, Any]) -> dict[str, int]:
     """The residue census of a completed erasure `entry` that `replay` ran again on a
     restored ClickHouse, per table, counted as its saga's `verify.residue` counts the
-    tables: a user's under every spelling the directory ties to them and the person hashes
-    its saga pinned, a namespace scope with its mirrors, a speaker's by its own census. It
+    tables: a user's under each of their spellings and the person hashes its saga
+    pinned, a namespace scope with its mirrors, a speaker's by its own census. It
     is bounded as the replay's steps are, by the second the erasure was recorded in
     (`recorded_scope`): what the user wrote after asking is not the erasure's to delete,
     and counting it would find residue on every run. The document bucket is not counted: a

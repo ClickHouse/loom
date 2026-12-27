@@ -15242,7 +15242,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      builds; every other token's digest is the one N-1 computes. N records a person
      audience by login handle
      (`user:<handle>`), and its user erasure scrubs a ledger row whose audience names the
-     user under any spelling the directory ties to them, where N-1's matches
+     user under any of their spellings, where N-1's matches
      `user:<user id>` as given. N therefore writes the audience to the ledger only once
      `ops.capabilities.audience` reads `enforced`, when no N-1 process is left to run a
      user erasure that would miss it, and `''` before. N also names in each ledger row
@@ -23567,6 +23567,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      band too. `tests/unit/test_memory_ivf_phases.py` and
      `tests/unit/test_memory_copy_statements.py` check N's side; the mixed-version gate
      does not check this rule: it runs every build with its workers off.
+
+960. **A user erasure selects by the spellings the directory ties to the user that name
+     no other account, read by the build that runs each step** (no migration; nothing
+     stored changes form): N's user steps, its census, a replay and
+     `loom erasure-re-verify` select a row by the user id and by each spelling the
+     directory ties to the id that names no other account: of those spellings, the login
+     handle of the one account that holds the id, or that alone stores it, each address
+     that account alone holds, and each address no account holds unless another person
+     holds it as a verified alias; the id alone where no one account is the user's or
+     the directory ties nothing to the id. N-1's select by every spelling the directory
+     ties to the id. Each build reads the list when its step or its census runs: a saga
+     whose steps ran on N and whose census runs on N-1 counts a row under a spelling N
+     left out as residue, and the build that resumes it runs the steps again by its own
+     list; one whose steps ran on N-1 and whose census runs on N counts none for them.
+     Nothing is gated. Where N's list is wanted for an erasure, request it once every
+     replica runs N. A rollback needs no step. `tests/unit/test_alias_erasure.py` checks
+     N; the mixed-version gate does not check this rule.
 
 ## What checks them
 

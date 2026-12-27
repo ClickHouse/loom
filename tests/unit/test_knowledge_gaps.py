@@ -1146,6 +1146,9 @@ async def test_a_user_erasure_named_by_email_reaches_misses_under_the_login_hand
     async def spellings(org: str, subject: str) -> list[str]:
         return {"Alice@x.io": ["Alice@x.io", "alice"]}.get(subject, [subject])
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"alice"} for name in names}  # one account holds each spelling
+
     async def delete(org: str, spellings: list[str]) -> int:
         deleted.append(spellings)
         return 2
@@ -1157,15 +1160,16 @@ async def test_a_user_erasure_named_by_email_reaches_misses_under_the_login_hand
         return 0
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     monkeypatch.setattr(saga_steps.ledger_steps, "delete_search_misses_by_user", delete)
     monkeypatch.setattr(saga_steps.ledger_steps, "delete_knowledge_gaps_by_user", delete_gaps)
     assert await saga_steps._step_delete_search_misses_by_user("o", "Alice@x.io") == 2
-    # The builds of the user's namespaces go first, found through every spelling's misses,
-    # each compared lower-cased.
+    # The builds of the user's namespaces go first, found through the misses of each of
+    # the user's spellings, each compared lower-cased.
     assert gaps == deleted == [["alice", "alice@x.io"]]
 
 
-async def test_the_residue_census_counts_misses_under_every_spelling(
+async def test_the_residue_census_counts_misses_under_each_of_the_users_spellings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.erasure.app import saga_steps
@@ -1180,10 +1184,14 @@ async def test_the_residue_census_counts_misses_under_every_spelling(
     async def spellings(org: str, subject: str) -> list[str]:
         return [subject, "alice"]
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"alice"} for name in names}  # one account holds each spelling
+
     async def contact_keys(org: str, user_id: str) -> list[str]:
         return ["k1"]
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     monkeypatch.setattr(saga_steps, "verified_contact_keys", contact_keys)
     monkeypatch.setattr(saga_steps.erasure_census, "residue_census", residue)
     await saga_steps._step_verify_residue("o", "user_id", "Alice@x.io", {})

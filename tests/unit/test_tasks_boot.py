@@ -498,7 +498,7 @@ async def test_an_unfinished_erasures_scope_is_left_out(
         asked.append((org, user_id))
         return ["maya@x.test", "u-1"]
 
-    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "_tied_spellings", spellings)
     erased_ns = _task(namespace="gone")
     gone = _naming_maya()
     kept = [

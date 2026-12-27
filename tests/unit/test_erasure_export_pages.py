@@ -362,10 +362,10 @@ async def test_each_scope_reads_its_own_receipts(
         return [], None
 
     async def _spellings(org, user):
-        return [user, "U-ANA"]
+        return ["ana", "u-ana"]  # the user's spellings, lower-cased as the list is
 
     monkeypatch.setattr(h.export_receipts, "export_page", _page)
-    monkeypatch.setattr(h.aliases, "spellings", _spellings)
+    monkeypatch.setattr(h, "folded_spellings", _spellings)
     export = ErasureExportInput(
         org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"
     )
