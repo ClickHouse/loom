@@ -2079,16 +2079,25 @@ namespace's chunk copy in `memory_chunk_ivf` the same way when its chunk build i
 A write's conflict check takes its candidates from the same graph or copy
 (`memory_vector_leg.peer_keys`), over the namespace's own rows (scope `private`), when
 its scope's method is `hnsw` with a graph ready and vouched for, or `ivf` with its
-clusters serving. One read of the index asks for the candidates a search of
-`LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` rows asks for, and keeps the memory keys of the
-value rows among them, nearest first, as the scan ranks the scope by value vectors: a
-key row takes no place, nor does the write's own key, a move's renamed key or a key
-outside the writer's scope. The first `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` keys go to
-the check's first statement, which ranks their rows of `memory_embeddings` under
-`FINAL`, at full precision, so a key a dead version proposed is ranked by its live head
-or left out, and the keyed read of the memory rows receives at most as many ids. The
-index read takes the place of the scan, and the keyed rank reads about one granule of
-`memory_embeddings` for each key. A write that names its user, or whose token reads
+clusters serving. One read of the index keeps the memory keys of the value rows it
+returns, nearest first, as the scan ranks the scope by value vectors: a key row takes no
+place, nor does the write's own key, a move's renamed key or a key outside the writer's
+scope. The graph read asks for the candidates a search of
+`LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` rows asks for, half of which may be key rows. The
+copy read takes value rows alone, from the clusters nearest the write, and asks for
+twice `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` of them, since the copy keeps a replaced
+version's row until the build deletes it. The first
+`LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` keys go to the check's first statement, which
+ranks their rows of `memory_embeddings` under `FINAL`, at full precision, so a key a
+dead version proposed is ranked by its live head or left out, and the keyed read of the
+memory rows receives at most as many ids. The keyed rank reads about one granule of
+`memory_embeddings` for each key. On `hnsw`, no statement of a namespace-wide write's
+read scans the scope: the graph read's cost follows its candidates, not the scope's
+rows. On `ivf`, the read ranks the codes of every value row of the probed clusters, at
+most the scan threshold's rows (`vector_method_threshold_memory`): fewer than the scan
+ranks, yet at the defaults 64 probes of about 10,000 rows each. A copy below the
+threshold is read as one cluster, whose read would rank every value row of the scope's
+copy, so the check scans the scope instead. A write that names its user, or whose token reads
 one user or session, judges only its writer's rows, and its read is weighed as a
 filtered search is: by the share of the scope's value rows in the index that the
 writer's user or session holds, two counts of the index's own rows kept 60 seconds.

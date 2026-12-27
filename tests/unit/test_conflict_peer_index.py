@@ -10,20 +10,24 @@ it did not propose begin, or names a bound for a read that gave every key; a gra
 copy read for a scan method, under the indexes switched off, for candidates past half
 the ceiling, or for a graph that is not built, vouched for, of the write's model and
 width or within the rescoring bound, or a copy while a process below its migration is
-live; a narrowed writer read through the index when its rows are a small share of the
-scope's, or when a count failed or found no row, or with the unfiltered candidate count
-when it holds part of the scope; a share counted again within its period; a failed read
-that raises, or that is read again before its skip ends.
+live or while it is read as one cluster; a copy read of every cluster, or of the
+graph's candidate count; a narrowed writer read through the index when its rows are a
+small share of the scope's, or when a count failed or found no row, or with the
+unfiltered candidate count when it holds part of the scope; a share counted again
+within its period; a failed read that raises, or that is read again before its skip
+ends.
 """
 
 from __future__ import annotations
 
 from typing import Any, cast
 
+import numpy as np
 import pytest
 
 from server.core import instances
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import ivf
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -35,6 +39,17 @@ from server.settings import settings
 ORG, NS, MODEL = "acme", "team", "m"
 VECTOR = [0.1] * 8
 ALICE = ReadFilters(scope="own_user", user_id="alice", session_id=None)
+# The copy's serving generation: four clusters of ten rows beside the fresh tier, whose
+# check settled on a codes multiplier past the setting's.
+CENTROIDS = ivf.Centroids(
+    generation=3,
+    matrix=np.eye(4, 8, dtype=np.float32),
+    ids=np.arange(1, 5, dtype=np.uint32),
+    sizes={0: 5, 1: 10, 2: 10, 3: 10, 4: 10},
+    band=0,
+    probes=2,
+    codes_multiplier=64,
+)
 
 
 def _row(
@@ -78,12 +93,14 @@ class _Verified:
 
 @pytest.fixture
 def index(monkeypatch: pytest.MonkeyPatch):
-    """A namespace whose graph is ready and vouched for, whose copy is served as one
-    cluster, every process at the copies' migration; each read gives `rows` (`ROWS`),
-    and the scope's value rows count `total`, `writer` of them a writer's."""
+    """A namespace whose graph is ready and vouched for, whose copy is served through
+    its clusters (`cents`, None for one cluster), every process at the copies'
+    migration; each read gives `rows` (`ROWS`), and the scope's value rows count
+    `total`, `writer` of them a writer's."""
     leg.reset_caches()
     held: dict[str, Any] = {
         "verified": _Verified(),
+        "cents": CENTROIDS,
         "fleet": True,
         "fail": None,
         "reads": [],
@@ -116,8 +133,8 @@ def index(monkeypatch: pytest.MonkeyPatch):
 
         return count
 
-    async def centroids(*_args: Any) -> None:
-        return None  # a copy served as one cluster
+    async def centroids(*_args: Any) -> ivf.Centroids | None:
+        return held["cents"]
 
     async def fleet_at_cached(migration: int) -> bool:
         assert migration == MEMORY_COPY_MIGRATION
@@ -176,15 +193,31 @@ async def test_a_ready_graph_proposes_the_nearest_keys_of_the_namespaces_own_row
 async def test_served_clusters_propose_the_nearest_keys_of_the_namespaces_own_rows(
     index: dict[str, Any],
 ) -> None:
-    """The copy's value rows of the scope `private`, of every cluster for a copy served
-    as one, codes first with the setting's multiplier."""
+    """The copy's value rows of the scope `private`, of the fresh tier and the probed
+    clusters, codes first with the multiplier the clusters' check settled on. The read
+    holds no key row, so it asks for twice `limit` rows, for the replaced versions the
+    copy holds until its audit, and none of the graph's candidates for key rows."""
     assert await _keys("ivf") == leg.PeerKeys(_first(12), 0.12)
     (read,) = index["reads"]
     assert (read["index"], read["org"], read["namespace"]) == ("copy", ORG, NS)
     assert (read["scope"], read["model"], read["vector"]) == ("private", MODEL, VECTOR)
-    assert read["cids"] is None and read["count"] == leg._candidate_count(12)
-    assert read["multiplier"] == settings.vector_ivf_codes_multiplier
+    assert read["cids"][0] == 0 and sorted(read["cids"]) == [0, 1, 2, 3, 4]
+    assert read["count"] == leg._peer_count(12, clustered=True) == 24
+    assert read["count"] < (leg._candidate_count(12) or 0)
+    assert read["multiplier"] == max(settings.vector_ivf_codes_multiplier, 64)
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
+
+
+async def test_a_copy_read_as_one_cluster_reads_and_counts_nothing(
+    index: dict[str, Any],
+) -> None:
+    """A copy with no serving generation is read as one cluster: its read would rank
+    every value row of the scope's copy, which costs what the scan costs, so the check
+    scans, and sends no count for a writer that names its user."""
+    index["cents"] = None
+    assert await _keys("ivf") is None
+    assert await _keys("ivf", scope=ALICE) is None
+    assert index["reads"] == [] and index["counts"] == []
 
 
 async def test_a_key_is_placed_by_its_value_vector_alone(index: dict[str, Any]) -> None:
@@ -301,7 +334,7 @@ async def test_a_writer_holding_the_whole_scope_reads_the_index_with_the_plain_c
     index["rows"] = [_row(f"k{i:02d}", i / 100, user="alice") for i in range(30)]
     assert await _keys(method, scope=ALICE) == leg.PeerKeys(_first(12, "alice"), 0.12)
     (read,) = index["reads"]
-    assert read["count"] == leg._candidate_count(12)
+    assert read["count"] == leg._peer_count(12, clustered=method == "ivf")
     total, writer = sorted(index["counts"], key=lambda c: bool(c.get("terms")))
     assert (total["index"], total["scope"], total.get("terms", ())) == (counted, "private", [])
     assert writer["terms"] == ["user_id = {scope_uid:String}"]
@@ -361,7 +394,7 @@ async def test_a_writers_count_past_its_time_limit_reads_the_post_filter_count(
     page = await _keys("ivf", limit=2, scope=session)
     assert page is not None and [key for *_identity, key in page.keys] == ["k01", "k02"]
     wanted, _ = vi.postfilter_count(
-        leg._candidate_count(2) or 0,
+        leg._peer_count(2, clustered=True) or 0,
         settings.vector_filter_fetch_multiplier,
         settings.vector_index_candidate_ceiling,
     )

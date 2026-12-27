@@ -3,11 +3,14 @@ takes at most `memory_conflict_candidates_max` of the namespace's nearest vector
 its serving vector method (the shape the Quantized codec answers codes-first), stage B
 reads the candidates' rows by sort key with the row-side filters. It never widens and
 never scans the scope; the conflict gate reads the scope's pinned rows past a page that
-was all inside the reach and left places empty. A Postgres-authority set's stage B reads
-the candidates' heads instead. On a scope whose graph or clusters serve a namespace-wide
-read, stage A ranks the live heads of the keys they propose alone; a read narrowed to a
-user or a session, or under label removals, scans. Each statement names the peer read's
-step in the query log."""
+left places empty when a row inside the reach may lie past it: every candidate of a scan
+was inside the reach, or, on an indexed read, the index holds keys inside the reach that
+it did not propose (`PeerKeys.reaches`). A Postgres-authority set's stage B reads the
+candidates' heads instead. On a scope whose graph or clusters serve, stage A ranks the
+live heads of the keys they propose alone. A read narrowed to a user or a session reads
+the index when the writer holds at least `vector_filter_postfilter_min_share` of the
+scope, and scans below it; a read under label removals scans. Each statement names the
+peer read's step in the query log."""
 
 from __future__ import annotations
 

@@ -1073,20 +1073,19 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
             ch=ch,
         )
     if facts:
-        # A write's conflict read of the probed clusters' value rows, and of every cluster.
-        for cids in ([1, 2], None):
-            await C.value_rows(
-                ORG,
-                NS,
-                model=MODEL,
-                scope="private",
-                vector=[0.0] * 8,
-                cids=cids,
-                count=40,
-                multiplier=4.0,
-                seconds=1,
-                ch=ch,
-            )
+        # A write's conflict read of the probed clusters' value rows.
+        await C.value_rows(
+            ORG,
+            NS,
+            model=MODEL,
+            scope="private",
+            vector=[0.0] * 8,
+            cids=[1, 2],
+            count=40,
+            multiplier=4.0,
+            seconds=1,
+            ch=ch,
+        )
         await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
         writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
         bound = {"scope_uid": "u", "scope_sid": "s"}
