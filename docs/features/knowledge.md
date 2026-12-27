@@ -4105,9 +4105,10 @@ their account and who reads what it stores. `knowledge.source.list` with
 collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
 `presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
 and the current `notice_version`, and `presenter_notice`, the notice's text. A server
-that cannot answer it names `presentable` in `ignored_args`, and the dashboard and the
-CLI show nothing in its place. `loom knowledge source list --presentable` prints the
-same rows and the notice.
+that cannot answer it names `presentable` in `ignored_args`: the dashboard shows no
+**Present to** section, and `loom knowledge source list --presentable` reports the field
+as not applied and exits 1, never listing the namespace's sources. Against a server that
+answers it, the command prints the same rows and the notice.
 
 `knowledge.source.presenter_set {org, source_id, present, notice_version}` records the
 present. Only a person's own sign-in session over HTTP calls it: the dashboard, or

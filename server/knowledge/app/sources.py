@@ -86,6 +86,7 @@ from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
     ErasureRunningError,
+    LoomServerError,
     OverloadedError,
     PreconditionFailedError,
     SourcePausedError,
@@ -1126,22 +1127,29 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
 MEMBERS_NEED_AUTH = "members_need_auth"
 
 
-def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | None:
+def mirror_refusal(
+    what: str,
+    *,
+    without_sign_in: str = "",
+    error: type[LoomServerError] = BadConfigError,
+    switch_only: bool = False,
+) -> LoomServerError | None:
     """Why this deployment refuses `what`, a source or an assignment whose copies live in
-    its namespace's mirror, or None where it takes it: with mirrored sources off it is
-    refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
-    the reason, since a mirror's copies are read only by a reader who signed in. Mirrored
-    sources are off while the switch is off or mirror readiness is not green
-    (`mirror_readiness.serving_now`). A kept source's copies are read while sign-in is on,
-    whatever the setting says. Each add, update and assignment that needs a mirror reads
-    it, and so do the list's `linear_private_team_members` and
-    `slack_private_channel_members`."""
+    its namespace's mirror, as `error`, or None where it takes it: with mirrored sources
+    off it is refused (`mirrored_sources_off`), and without sign-in too where
+    `without_sign_in` names the reason, since a mirror's copies are read only by a reader
+    who signed in. Mirrored sources are off while the switch is off or mirror readiness is
+    not green (`mirror_readiness.serving_now`); with `switch_only` only the switch counts,
+    for a caller that refuses a readiness that is not green in its own words. A kept
+    source's copies are read while sign-in is on, whatever the setting says. Each add,
+    update and assignment that needs a mirror reads it, and so do the list's
+    `linear_private_team_members` and `slack_private_channel_members`."""
     if without_sign_in and not settings.auth_actually_required():
-        return BadConfigError(
+        return error(
             f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
-    if not mirror_readiness.serving_now():
-        return BadConfigError(
+    if not (mirror_readiness.asked() if switch_only else mirror_readiness.serving_now()):
+        return error(
             f"{what} needs the namespace's mirror, and mirrored sources are off on this "
             f"deployment ({mirror_readiness.why_off()})",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
@@ -3693,19 +3701,16 @@ async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
 async def _require_observed_mirror() -> None:
     """409 `PRECONDITION_FAILED` while this replica serves no per-item path: an observed
     source keeps every copy in the namespace's mirror, each read by a signed-in person.
-    `mirrored_sources_off` without sign-in or with the switch off, else
-    `mirror_readiness_red` naming each prerequisite that is not green."""
-    if not settings.auth_actually_required():
-        raise PreconditionFailedError(
-            "access: observed needs sign-in; this deployment runs without auth",
-            reason=domain.REASON_MIRRORED_SOURCES_OFF,
-        )
-    if not mirror_readiness.asked():
-        raise PreconditionFailedError(
-            "access: observed needs the namespace's mirror, and mirrored sources are off on "
-            f"this deployment ({mirror_readiness.why_off()})",
-            reason=domain.REASON_MIRRORED_SOURCES_OFF,
-        )
+    `mirrored_sources_off` without sign-in or with the switch off, worded as
+    `mirror_refusal` words them, else `mirror_readiness_red` naming each prerequisite that
+    is not green."""
+    if refused := mirror_refusal(
+        "access: observed",
+        without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF,
+        error=PreconditionFailedError,
+        switch_only=True,
+    ):
+        raise refused
     if await mirror_readiness.serving():
         return
     readiness = await mirror_readiness.state()
@@ -6442,10 +6447,7 @@ async def handle_knowledge_source_remove(
             await retire(src)
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
-            if src.access == domain.OBSERVED_ACCESS:
-                # Who presented to it: a source added again gets a new id, so no row of
-                # this one would match it.
-                await presenter_store.delete_of_source(src.org, src.source_id)
+            await _drop_presenters(src)
             await _drop_exclusions(src)
             await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
@@ -6755,6 +6757,15 @@ async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
         else:
             held = 0
     return "retiring" if held else "none"
+
+
+async def _drop_presenters(src: KnowledgeSource) -> None:
+    """The presenter rows of an observed source that was removed, or retired with its
+    namespace, go with it: the people who presented and their connection ids. A source
+    added again gets a new id, so no row of this one would match it. No statement for any
+    other source. The caller holds the sources lease."""
+    if src.access == domain.OBSERVED_ACCESS:
+        await presenter_store.delete_of_source(src.org, src.source_id)
 
 
 async def _drop_exclusions(src: KnowledgeSource) -> None:
@@ -7378,8 +7389,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     config and items unchanged and its credentials cleared (and a crawl row's selected
     addresses, approval and registrant); a mirrored or observed one, worker sources
     included, and one assigned to a worker subject have their copies queued for
-    retirement, and a source's exclusion list and extractor audits go with it. The caller
-    holds `sources_lease`. The names retired."""
+    retirement, and a source's presenter rows, exclusion list and extractor audits go
+    with it. The caller holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
@@ -7389,6 +7400,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         queued = await _queue_removal(src) if owns_copies else None
         await retire(src)
         await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
+        await _drop_presenters(src)
         await _drop_exclusions(src)
     await _drop_audits(org, namespace, found)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.

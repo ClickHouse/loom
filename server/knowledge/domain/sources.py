@@ -676,7 +676,7 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     if src.access not in MIRROR_ACCESS:
         raise ValueError("a source's access is not one this build knows")
     if not src.mirror:
-        raise ValueError("a mirrored source's mirror is not known")
+        raise ValueError("a source whose copies live in the mirror names no mirror")
     return src.mirror, copy_tag(src)
 
 
@@ -701,11 +701,11 @@ BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
 
 def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
     """The namespace and `loom.code_index_state` key of the turn backfill's state for
-    `src`: under its namespace by name, or for a mirrored source under its mirror by id,
-    as its sync state, since its cursor and failures name mirror addresses. ValueError as
-    `home`."""
+    `src`: under its namespace by name, or for a source whose copies live in the mirror
+    (`MIRROR_ACCESS`) under its mirror by id, as its sync state, since its cursor and
+    failures name mirror addresses. ValueError as `home`."""
     namespace, _tag = home(src)
-    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    who = src.source_id if src.access in MIRROR_ACCESS else src.name
     return namespace, BACKFILL_KEY_PREFIX + who
 
 
@@ -723,9 +723,10 @@ DERIVE_ALIAS_REPAIR_KEY = "item_derive_alias_repair"
 
 def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
     """The `loom.code_index_state` keys of the re-derivation's state and control rows for
-    `src`, which live where its copies do (`home`): by name, or for a mirrored source,
-    whose addresses are its mirror's, by id, as its turn backfill's."""
-    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    `src`, which live where its copies do (`home`): by name, or for a source whose
+    copies live in the mirror (`MIRROR_ACCESS`), whose addresses are its mirror's, by id,
+    as its turn backfill's."""
+    who = src.source_id if src.access in MIRROR_ACCESS else src.name
     return DERIVE_KEY_PREFIX + who, DERIVE_CONTROL_PREFIX + who
 
 
@@ -1637,11 +1638,12 @@ def retention_governed(src: KnowledgeSource) -> bool:
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
-    """Whether the sync worker writes `src` into its namespace's mirror: an observed
-    source (`is_observed`), a mirrored folder-store source, a person's connected
-    page/project source, a chat source whose private channels are read for their members,
-    a tracker source whose private teams are read for their members, or a recording source
-    whose meetings are read by their attendees."""
+    """Whether `src`'s copies live in its namespace's mirror, written by the sync worker:
+    an observed source (`is_observed`), which no pass of this build lists, a mirrored
+    folder-store source, a person's connected page/project source, a chat source whose
+    private channels are read for their members, a tracker source whose private teams are
+    read for their members, or a recording source whose meetings are read by their
+    attendees."""
     if is_worker_source(src):
         return False
     if is_observed(src):

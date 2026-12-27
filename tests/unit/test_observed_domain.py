@@ -4,8 +4,9 @@ presenters, and who reads an observed source's copies.
 
 A defect these fail on: a stopped row or a state this build does not know counted toward
 the cap, a renumbered migration the add's fleet gate would wait on, an access word the
-contract does not name, and an observed source read by the whole namespace or served with
-mirrored sources off.
+contract does not name, an observed source read by the whole namespace or served with
+mirrored sources off, and its rows in the mirror keyed by its name, which a source added
+again under it would share.
 """
 
 from __future__ import annotations
@@ -81,3 +82,17 @@ def test_an_observed_source_is_read_by_nobody_with_mirrored_sources_off_or_no_si
         domain.REASON_MIRRORED_SOURCES_OFF,
     )
     assert _rule(auth_on=False).reason == domain.REASON_AUTH_OFF
+
+
+def test_an_observed_sources_rows_in_the_mirror_are_keyed_by_its_id() -> None:
+    """Its copies, their derivation records, its re-derivation rows and its turn backfill's
+    row live in the mirror under its id, as a mirrored source's do."""
+    src = dataclasses.replace(_observed(), mirror="support.mirror")
+    sid = src.source_id
+    assert domain.copy_tag(src) == domain.source_id_tag(sid)
+    assert domain.stored_uri(src, "kb://wiki/page") == domain.mirror_uri("kb://wiki/page", sid)
+    assert domain.item_derive_keys(src) == (
+        domain.DERIVE_KEY_PREFIX + sid,
+        domain.DERIVE_CONTROL_PREFIX + sid,
+    )
+    assert domain.backfill_state_at(src) == ("support.mirror", domain.BACKFILL_KEY_PREFIX + sid)

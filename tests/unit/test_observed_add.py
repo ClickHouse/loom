@@ -7,7 +7,9 @@ A defect these fail on: an observed source stored for a kind whose listing is no
 per person, stored while an older build would serve a source whose `access` it does not
 know, stored with mirrored sources off, without sign-in or with readiness red, a dry run
 that waits on the fleet, the refusals in another order, an add stored as another
-access, or a repository tag refused in a mirrored source's words.
+access, a repository tag refused in a mirrored source's words, a removal that fails
+once link rows may exist, or presenter rows left behind by a removal or a namespace's
+deletion.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import pytest
 from server.auth import machines
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
-from server.knowledge.app import conformance, mirror_readiness
+from server.knowledge.app import conformance, item_links_write, mirror_readiness, mirrors
 from server.knowledge.app import sources as app
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
@@ -191,15 +193,68 @@ def test_removing_an_observed_source_deletes_who_presented_to_it(
 ) -> None:
     """Fails when a removed source keeps its presenters' login handles and connection ids,
     or when removing another source deletes presenter rows."""
-    deleted: list[tuple[str, str]] = []
-
-    async def _delete(org: str, source_id: str, **_: Any) -> None:
-        deleted.append((org, source_id))
-
-    monkeypatch.setattr(presenter_store, "delete_of_source", _delete)
+    deleted = _presenters_deleted(monkeypatch)
     asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
     asyncio.run(app.handle_knowledge_source_add(_add(name="plain")))
     for name in ("plain", "design-decks"):
         body = KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=name, confirm=name)
         asyncio.run(app.handle_knowledge_source_remove(body))
     assert deleted == [(ORG, fake.rows[KEY].source_id)]
+
+
+def _presenters_deleted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Each (org, source id) whose presenter rows are deleted, in order."""
+    deleted: list[tuple[str, str]] = []
+
+    async def _delete(org: str, source_id: str, **_: Any) -> None:
+        deleted.append((org, source_id))
+
+    monkeypatch.setattr(presenter_store, "delete_of_source", _delete)
+    return deleted
+
+
+def test_deleting_the_namespace_deletes_who_presented_to_its_observed_sources(
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace's deletion retires an observed source and keeps its
+    presenters' login handles and connection ids, or deletes another source's rows."""
+    deleted = _presenters_deleted(monkeypatch)
+    asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    asyncio.run(app.handle_knowledge_source_add(_add(name="plain")))
+    asyncio.run(app.deactivate_namespace_sources(ORG, NS))
+    assert not fake.rows[KEY].active
+    assert deleted == [(ORG, fake.rows[KEY].source_id)]
+
+
+@pytest.mark.parametrize("mirror", ["", "docs~mirror"])
+def test_removing_an_observed_source_retracts_its_links_where_its_copies_live(
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mirror: str
+) -> None:
+    """Once link rows may exist, the removal reads the namespace's live mirror, as for a
+    mirrored source whose registry row names none, and retracts the rows keyed by the
+    source's id there; with no mirror it retracts nothing and still removes the source.
+    Fails when the removal answers 500 for an observed source."""
+    deleted = _presenters_deleted(monkeypatch)
+    retracted: list[tuple[str, str, str]] = []
+
+    async def _opened() -> bool:
+        return True
+
+    async def _live_mirror(org: str, namespace: str) -> str:
+        return mirror
+
+    async def _retract(org: str, namespace: str, key: str, *_: Any, **__: Any) -> int:
+        retracted.append((org, namespace, key))
+        return 0
+
+    monkeypatch.setattr(item_links_write, "links_open", _opened)
+    monkeypatch.setattr(item_links_write, "may_hold_rows", _opened)
+    monkeypatch.setattr(mirrors, "live_mirror", _live_mirror)
+    monkeypatch.setattr(item_links_write.store, "retract_source_rows", _retract)
+    asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    sid = fake.rows[KEY].source_id
+    body = KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=KEY[2], confirm=KEY[2])
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    # before anything is written, and again once the source is retired
+    assert set(retracted) == ({(ORG, mirror, sid)} if mirror else set())
+    assert not fake.rows[KEY].active and deleted == [(ORG, sid)]

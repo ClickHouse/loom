@@ -25733,8 +25733,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       which stores nothing, does not wait. N-1 serves neither
       `knowledge.source.presenter_set` nor `presentable` on `knowledge.source.list`: a
       present it answers is refused as an unknown op, and a list it answers names
-      `presentable` in `ignored_args`, which the dashboard and the CLI show as no
-      presentable source, never as the namespace's sources. Presenter rows are written
+      `presentable` in `ignored_args`: the dashboard shows no Present to section, and the
+      CLI reports the field as not applied and exits 1, never listing the namespace's
+      sources in its place. Presenter rows are written
       only by N, under an observed source that exists only once the mark holds, so N-1
       never reads one. A rollback below N first removes each observed source with its
       documents while N serves, which deletes its presenter rows; the presenter table

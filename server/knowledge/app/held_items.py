@@ -8,8 +8,9 @@ no sealed value, rewrites the head with the value's mask, and deletes the docume
 versions below that rewrite and the older versions of the value's row. A rewrite that
 loses a race to another write leaves the decision to the document's next write.
 
-On a mirrored source the namespace is an access mirror: the list, a release and a purge
-admit only the documents the admin may read, and a check that cannot run refuses. A purge
+On a mirrored or observed source the namespace is an access mirror: the list, a release
+and a purge admit only the documents the admin may read, and a check that cannot run
+refuses. A purge
 of a document a legal hold covers is refused, as `knowledge.delete` refuses its delete.
 A decision is stored only once every live replica's purge of older versions keeps it.
 The list, and a release or a purge sent without its confirm, are refused where a field
@@ -91,8 +92,8 @@ async def handle_knowledge_source_held(
         # A list answers each document's title and the text around its value, and an
         # unconfirmed call the title, none of it masked.
         await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.source.held")
-    # A registry row names no mirror: a mirrored source's held rows live in its
-    # namespace's live one.
+    # A registry row names no mirror: a mirrored or observed source's held rows live in
+    # its namespace's live one.
     src = await mirrors.homed(
         await source_ops._source_or_404(input.org, input.namespace, input.name)
     )
@@ -256,15 +257,16 @@ def _after(cursor: str, digest: str) -> tuple[str, str]:
 
 
 def _home(src: KnowledgeSource) -> str:
-    """The namespace the source's documents and their held rows live in: its own, or a
-    mirrored source's mirror; '' for a source that holds no copy."""
+    """The namespace the source's documents and their held rows live in: its own, or the
+    mirror of a source whose copies live there; '' for a source that holds no copy."""
     return domain.home(src)[0] if domain.has_home(src) else ""
 
 
 async def _plan(src: KnowledgeSource) -> ReadPlan | None:
-    """A mirrored source's read plan for the caller; None for a namespace source, whose
-    documents every reader of the namespace reads."""
-    if src.access != domain.MIRRORED_ACCESS:
+    """The caller's read plan for a source whose copies live in the mirror (mirrored or
+    observed), each copy read by the readers its access admits; None for a namespace
+    source, whose documents every reader of the namespace reads."""
+    if src.access not in domain.MIRROR_ACCESS:
         return None
     return await source_access.prepare(src.org, [src.namespace])
 
