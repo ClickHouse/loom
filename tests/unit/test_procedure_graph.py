@@ -12,6 +12,7 @@ from server.memory.domain.procedure_graph import (
     ProcedureGraph,
     RunStats,
     RunTrace,
+    check_counts,
     dominant_path,
     evolve_graph,
     is_template_ready,
@@ -171,6 +172,20 @@ def test_merge_run_failure_counts_fail_not_ok():
     by_id = {n.id: n for n in g.nodes}
     assert by_id["n1"].stats.fail == 1 and by_id["n1"].stats.ok == 0
     assert stats.ok == 0 and stats.total == 1
+
+
+def test_merge_run_keeps_a_count_at_the_largest_the_reads_serve():
+    """A node whose counts are the largest a write accepts keeps them over one more run,
+    so the graph a fold stores is one `check_counts` passes. Fails when the fold adds past
+    the bound, which stores a graph every read then refuses."""
+    g = _linear(2)
+    g.nodes[0].stats.runs = g.nodes[0].stats.ok = g.nodes[1].stats.fail = COUNT_MAX
+    for ok in (True, False):
+        g, _, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "n2"], ok=ok))
+    by_id = {n.id: n.stats for n in g.nodes}
+    assert (by_id["n1"].runs, by_id["n1"].ok, by_id["n1"].fail) == (COUNT_MAX, COUNT_MAX, 1)
+    assert (by_id["n2"].runs, by_id["n2"].ok, by_id["n2"].fail) == (2, 1, COUNT_MAX)
+    check_counts(g)
 
 
 def test_merge_run_creates_unmodelled_transition_edge():

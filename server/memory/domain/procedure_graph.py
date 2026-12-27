@@ -294,7 +294,8 @@ def merge_run(
 ) -> tuple[ProcedureGraph, RunStats, list[RunTrace]]:
     """Fold one reported execution into the graph's node/edge statistics.
 
-    - Each visited node: runs += 1, and ok/fail += 1 per the run outcome.
+    - Each visited node: runs += 1, and ok/fail += 1 per the run outcome, up to
+      `COUNT_MAX`: a count stays one the reads serve.
     - Each consecutive (a, b) on the path reinforces edge a->b: `weight` is
       the traversal total, and `ok_weight` / `fail_weight` split it by the
       run's outcome so ranking can prefer transitions that were on successful
@@ -311,11 +312,11 @@ def merge_run(
     visited = [nid for nid in trace.path if nid in nodes]
     for nid in visited:
         st = nodes[nid].stats
-        st.runs += 1
+        st.runs = min(COUNT_MAX, st.runs + 1)
         if trace.ok:
-            st.ok += 1
+            st.ok = min(COUNT_MAX, st.ok + 1)
         else:
-            st.fail += 1
+            st.fail = min(COUNT_MAX, st.fail + 1)
     for a, b in zip(trace.path, trace.path[1:], strict=False):
         if a not in nodes or b not in nodes or a == b:
             continue
