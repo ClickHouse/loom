@@ -1111,6 +1111,8 @@ The coverage sweep gives the turns an extraction's first pass cited nowhere a se
 | `LOOM_OBSERVE_EXTRACT_MAX_EVENTS_PER_SESSION` | `int` | `12` | live | Most transition events written per distilled session. |
 | `LOOM_OBSERVE_EXTRACT_BACKOFF_BASE_SECONDS` | `int` | `1800` | live | Seconds a failed or empty ready session waits before a pass retakes it, doubled per further failure up to the cap; the default outlasts a pass and its interval. Above 0. |
 | `LOOM_OBSERVE_EXTRACT_BACKOFF_CAP_SECONDS` | `int` | `21600` | live | Longest wait, in seconds, of a ready session whose distillation keeps failing. Above 0. |
+| `LOOM_CAPTURE_SWEEP_INTERVAL_SECONDS` | `float` | `15.0` |  | Seconds between passes of the capture sweep (ClickHouse authority only), which lands the captures loom.capture_inbox still holds in loom.memory. |
+| `LOOM_CAPTURE_SWEEP_GRACE_SECONDS` | `float` | `30.0` | live | Seconds a capture inbox entry waits before the capture sweep lands it; until then it is left to the landing its own request runs after the answer. |
 | `LOOM_OBSERVE_SKIP_TOOLS` | `str` | `'mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_lo…` | live | Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. "" disables the skip. |
 
 ### Extraction queue
@@ -1595,7 +1597,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS_TO_READ` | `int` | `10000000` | live | Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad. |
+| `LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS_TO_READ` | `int` | `10000000` | live | Rows of loom.memory one locate statement of memory.instructions_sync or memory.instructions_plan may read; past it the statement finds nothing and the answer notes locate_too_broad, or restricted_too_broad for the rules the plan names in restricted. |
 
 ### Deployment-specific names the fact filters recognise
 
@@ -1629,7 +1631,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_CONFLICT_THRESHOLD` | `float` | `0.85` |  | memory.set flags a write `conflicted` when an active peer in the same (org, namespace, memory_type) sits at cosine ≥ this. Tuned for text-embedding-3-*; 1.0 disables. Per-namespace override: loom.namespaces.conflict_threshold. |
 | `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` | `int` | `50` | live | Nearest vectors a write's conflict check reads before it reads their rows; it never reads more. At least the 10 peers it weighs; a higher value costs both reads more. |
 | `LOOM_MEMORY_SET_OLDER_MAX` | `int` | `5` | live | Earlier notes near a new one that a memory.set waiting for its verdict (every call over MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none, and their read is not sent. |
-| `LOOM_MEMORY_SET_VERDICT_STEPS_MAX` | `int` | `64` | live | How many writes of new keys a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits. |
+| `LOOM_MEMORY_SET_VERDICT_STEPS_MAX` | `int` | `64` | live | How many `memory.set` writes a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` | `bool` | `False` |  | The conflict resolver: a leader-only worker that judges each write marked for it (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or flagged `conflicted`) against its nearest peers in one LLM call, then retires, flags or clears. Unset, it is resolved at load: off when the LLM provider or conflict_resolver_model's provider is `fake` or `none`, else on (without the key, writes are marked and judged once it is set), and over LOOM_LLM_PROVIDER=none again once a Models & keys configuration is in force. true / false force it, and true under LOOM_LLM_PROVIDER=none refuses to load. ~$0.005 per judged write on gpt-6.1-sol. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` | `float` | `0.6` |  | Peers down to this cosine (same memory_type) mark a write for the resolver and join the cluster it is judged in. The cosine `conflicted` flag stays at the conflict threshold. A peer at this cosine or above can be an update of the row; below it, almost never. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_PEERS` | `int` | `8` | live | Most peers judged with a row in one call, nearest first. |
@@ -1689,7 +1691,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | `bool` | `True` |  | Re-emit, with a tombstone, vector rows still live after their loom.memory row was tombstoned or erased, so search stops offering them. Bounded per pass; loom.integrity.orphan_vectors should read 0 between passes. |
 | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between orphan vector reconcile passes. |
 | `LOOM_ORPHAN_VECTOR_RECONCILE_MAX_KEYS_PER_PASS` | `int` | `500` |  | Orphaned keys one pass re-emits tombstones for (at least 1). |
-| `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` | `int` | `600` |  | Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write). |
+| `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` | `int` | `600` |  | Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write). A `memory.set` answered `pending` over a key's live value holds its search document's stub from the embedding worker for as long, so after its step fails or is cancelled no search serves the key until then. |
 
 ### Procedures
 

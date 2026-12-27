@@ -98,8 +98,7 @@ def _failed(e: Exception) -> int | None:
     from clickhouse_connect.driver.exceptions import DatabaseError
 
     from server.core.ch_errors import error_line
-    from server.core.errors import BACKEND_NOT_NOW
-    from server.core.pg import PostgresRefusedError, PostgresUnavailableError
+    from server.core.pg import STORE_NOT_NOW, PostgresRefusedError
     from server.core.retirement import unfinished
     from server.insights.app.sql_access import AccessRefused
 
@@ -115,7 +114,7 @@ def _failed(e: Exception) -> int | None:
         line = f"ClickHouse failed the command: {error_line(e)}"
     elif isinstance(e, asyncpg.PostgresError):
         line = f"Postgres failed the command: {error_line(e)}"
-    elif isinstance(e, (*BACKEND_NOT_NOW, PostgresUnavailableError, PostgresRefusedError)):
+    elif isinstance(e, (*STORE_NOT_NOW, PostgresRefusedError)):
         # Loom's own words, which name the store that could not answer or refused.
         line = error_line(e)
     else:

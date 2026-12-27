@@ -1399,19 +1399,28 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
       repository's code and be read in the other's);
     - the repositories added from the dashboard could not be read.
 
-- **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
-  ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
+- **Labels**: each decision is labelled as a row derived from the document as stored, and from every decision its
+  placement showed the model, into the namespace the rows go to
+  ([mined decisions](../architecture/labels.md#mined-decisions)). A decision from a document of a namespace with a
   default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
-  Postgres memory authority a live record read judges the record by its row).
-  A decision the document still states whose row lacks one of them is revised with it the next time the document is
-  mined: a new revision the decision mining worker mines, or a run of this command. The worker does not mine a document
-  again for this alone, so a decision mined before its document passed the removals on, from a document unchanged
-  since, gains them when this command runs on that document. When the label names a namespace (the document's own label does, or
-  the document is outside the namespace the rows go to and not every reader there reads its namespace), nothing is
-  mined and the run exits 1 before any model call, since a decision is stored only where every reader of its namespace
-  may read it. Nor is a document of an access mirror mined. A decision that would carry removals also waits until every
-  live build keeps them on its record, and a document written again while the run read it waits for the next run,
-  which reads the new revision and its label: the run exits 1 before any model call and says what it waits for.
+  Postgres memory authority a live record read judges the record by its row), and so does one compared with a decision
+  that carries removals. A farther decision that would add a removal is not shown beside a closer one, only in a second
+  call when the closer ones give no target, and a candidate is placed only onto a decision that carries every removal
+  of its document and of the other decisions shown. A decision the document still states whose row lacks one of them
+  is revised with it the next time the document is mined: a new revision the decision mining worker mines, or a run of
+  this command. One the run leaves as it is (pinned, attested, edited, or with a recorded outcome) is reported
+  `deferred` instead, its lineage edge from the document left as it was, so the newer quotes reach no reader the
+  removal leaves out. The worker does not mine a document again for this alone, so a decision mined before its
+  document passed the removals on, from a document unchanged since, gains them when this command runs on that
+  document. When the label names a namespace (the document's own label does, or the document is outside the namespace
+  the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
+  model call, since a decision is stored only where every reader of its namespace may read it. Nor is a document of an
+  access mirror mined. A decision that would carry removals also waits until every live build keeps them on its
+  record, and a document written again while the run read it waits for the next run, which reads the new revision and
+  its label: the run exits 1 before any model call and says what it waits for. A candidate whose found decisions'
+  label cannot be derived or kept yet is left for the next run, which the run reports on its line and by exit 2. So is
+  the link of a candidate to a decision of a link scope whose label cannot be derived or kept yet: the candidate is
+  written, or left as it is, and the next run compares it again.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a
@@ -1646,8 +1655,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
   **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
   lineage edge yet, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads
-  count too, and so does a window or a support check the model could not answer readably while others were read),
-  else 0; a race or an unwritten lineage edge does not change the exit code.
+  count too, and so does a window or a support check the model could not answer readably while others were read), or
+  a candidate waits for the label of the decisions its placement or its link scopes' search found, else 0; a race or
+  an unwritten lineage edge does not change the exit code.
 
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted

@@ -1089,6 +1089,11 @@ fn memory_instructions_plan() {
         "memory.instructions_plan:copied"
     );
     assert_eq!(
+        encoded["restricted"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:restricted"
+    );
+    assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.instructions_plan:reason"
@@ -18324,6 +18329,11 @@ fn observe_record() {
         encoded["skipped_reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "observe.record:skipped_reason"
+    );
+    assert_eq!(
+        encoded["queued"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "observe.record:queued"
     );
 }
 #[test]

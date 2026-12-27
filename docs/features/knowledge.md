@@ -3836,6 +3836,17 @@ the copies as the copies themselves do: a channel only some readers may read sho
 to them, by name alone to an admin it does not admit, and to nobody else
 ([channels per viewer](#channels-per-viewer)).
 
+A memory written from what a copy said carries the copy as a per-item item when Loom can
+attribute the write to the read, and is served only to the readers every such copy's list
+admits, or kept for its person and served to that person alone
+([per-item labels](../architecture/per-item-labels.md)). Content carried where Loom
+cannot attribute it is outside the technical guarantee by design: what a person remembers
+of a copy or retypes from it, a write made through a credential other than the one that
+read the copy, and a write from another run or session once
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../reference/configuration.md) has passed since the
+read. The read audit records who read which item: each copy served leaves a
+[read receipt](../architecture/read-receipts.md) that names its reader.
+
 A mirrored source's `disclosure` control says who may publish a memory drawn from its
 items to readers the items' lists do not admit
 ([disclosure](../architecture/labels.md#disclosure)): `declassify_role`, the default, lets
@@ -5115,11 +5126,20 @@ while the switch cannot be read are left the same way, with no try counted. A de
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
 a document that waits shows `not_searchable`, `pending_notice` or `no_entry` for a Slack
-channel that waits for its notice, or `label:<reason>` for one whose decisions cannot be
-labelled yet: `label:rollout_incomplete` waits until every live build stores the label
-and keeps a decision's removals on its record, `label:derivation_pending` until the
+channel that waits for its notice, or `label:<reason>` while its decisions' label cannot
+be derived or kept yet ([labels](../architecture/labels.md#mined-decisions)): the label
+its document gives them, or the one the decisions a candidate's placement or link scopes'
+search found add. `label:rollout_incomplete` waits until every live build stores the
+label and keeps a decision's removals on its record, `label:derivation_pending` until the
 label state can be read, and `label:document_revised` marks a document written again
-while the run read it.
+while the run read it. A label wait counts no try, but a candidate's, which comes after
+the document's model calls, counts one once the document has waited for that label three
+times in a row at its revision, and a wait for every live build to keep the label is
+mined again only once each does. Each decision is labelled from its document and the
+decisions its placement showed the model, so one compared with a decision read under a
+removal carries that removal too. A label wait that every document of the namespace
+shares (the document carries no label of its own) leaves the source's later documents
+for a later pass as well.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks

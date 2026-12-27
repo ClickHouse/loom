@@ -251,7 +251,9 @@ class ReadPlan:
     # The (mirror, source id) of each bound source whose writer classes its lists, a
     # worker's: an `anyone` entry stored with no class is read as shared by link.
     classified: frozenset[tuple[str, str]] = frozenset()
-    # The recheck age of each bound source that sets one, by (mirror, source id) (`confirm`).
+    # The recheck age of each bound or left-out source that sets one, by (mirror, source id):
+    # `confirm` asks a served copy's source live, and a count's `past_age` admits no copy
+    # past it.
     recheck_ages: dict[tuple[str, str], RecheckAge] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
@@ -630,9 +632,7 @@ class ReadPlan:
             if self.stale_sources.get(key) == original
         }
         self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
-        self.recheck_ages = {
-            key: age for key, age in snapshot.recheck_ages.items() if key in self.sources
-        }
+        self.recheck_ages = {key: age for key, age in snapshot.recheck_ages.items() if key in held}
         self.reader, self.mappings = snapshot.reader, snapshot.mappings
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:

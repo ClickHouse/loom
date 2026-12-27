@@ -7,8 +7,9 @@ counts the items the limit refuses and names it, the same whether or not a row m
 check that fails, and a set a bound leaves unchecked, name no count, which a read that
 counts rows answers even where nothing else counted. A request that serves only its own
 rows of items its check admits (an earlier client's keyed read) counts the items of the
-sets whose other writers' rows it leaves out; one whose items are `none` is admitted no
-item, so it serves no row that carries one, and one whose rows are `none` checks none. The
+sets whose other writers' rows it leaves out; one whose items are `none` and rows its own
+checks the sets that hold a row its writer wrote as one that serves items, and serves its
+own rows of them alone, and one whose rows are `none` checks none. The
 count reaches the answer of a read that counts rows (`memory.list`, `context.pack`) or of
 another read of the request that counts, never of a read that counts nothing.
 `memory.list` by score with its total, the pinned and recent sections of
@@ -103,8 +104,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The loader of `c`'s scope over `SETS`, whose item check admits the items of
     `admits` and answers apart those a limit of the request's clamp refuses (`LIMITS`), as
     `item_check.check` does, or raises with `fail`. Under a scope whose items are `none` it
-    admits none, as the read plan it checks through binds no source there."""
-    w = SimpleNamespace(admits={P, Q}, fail=False, unverified=0, principal=SimpleNamespace())
+    admits none, as the read plan it checks through binds no source there. The label sets
+    of `own_sets` hold a row `ME` wrote."""
+    w = SimpleNamespace(
+        admits={P, Q}, fail=False, unverified=0, principal=SimpleNamespace(), own_sets=set()
+    )
 
     async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked:
         if w.fail:
@@ -141,6 +145,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     def note_answered_unverified() -> None:
         w.unverified += 1
 
+    async def read_own_sets(org: str, actor: str, pairs: Any) -> set[tuple[str, int]]:
+        return set(pairs) & w.own_sets if actor == ME else set()
+
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(namespace_labels, "_state", state)
@@ -151,6 +158,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.auth.context.current_auth", lambda: w.principal)
     monkeypatch.setattr(label_scope, "_item_check", check)
     monkeypatch.setattr(fail_closed, "note_answered_unverified", note_answered_unverified)
+    monkeypatch.setattr(namespace_labels, "_read_own_sets", read_own_sets)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
     return w
 
 
@@ -315,27 +324,30 @@ async def test_an_earlier_clients_keyed_read_counts_the_documents_of_the_rows_it
         pytest.param(None, CensusClass.BULK, id="bulk unsent"),
     ],
 )
-async def test_a_request_whose_items_are_none_serves_no_row_that_carries_one(
+async def test_a_request_whose_items_are_none_serves_its_own_rows_of_a_set_that_carries_one(
     world: Any, sent: Any, cls: CensusClass
 ) -> None:
-    """Fails when a request whose items are `none` is served a row that carries an item,
-    or answers a count of rows it did not count: its check admits no item, so no set that
-    carries one is read, the caller's own rows of it neither."""
+    """Fails when a request whose items are `none` and whose rows are its own is served
+    another writer's row that carries an item, none of its own, or answers a count of rows
+    it did not count: it checks the items of the sets that hold a row its writer wrote as
+    a request that serves them, and reads those on its own rows alone."""
+    world.own_sets = {(SHADOW, 21)}
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 22, OTHER), _row(SHADOW, 24, OTHER)]
     served, entry = await _read(world, rows, _scope(sent, cls))
-    assert served == [_row(SHADOW, 24, OTHER)] and entry is None
+    assert served == [_row(SHADOW, 21, ME), _row(SHADOW, 24, OTHER)] and entry is None
 
 
 @pytest.mark.parametrize(
     "cause", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX", "unread item sets", "failed"]
 )
-async def test_a_request_whose_items_are_none_checks_no_item_and_keeps_its_count(
+async def test_a_request_whose_items_are_none_checks_no_item_its_writer_holds_no_row_of(
     world: Any, monkeypatch: pytest.MonkeyPatch, cause: str
 ) -> None:
-    """Fails when a request whose items are `none` checks the items of the sets it reads:
-    its check admits none, so a set a bound leaves unchecked, an item set it could not read
-    or a check that fails leaves out no row it would serve, yet each marked its count
-    incomplete and another read's count answered `left_out: null`."""
+    """Fails when a request whose items are `none` checks the items of a set that holds no
+    row its writer wrote: no read of it serves a row of that set, so a set a bound leaves
+    unchecked, an item set it could not read or a check that fails leaves out no row it
+    would serve, yet each marked its count incomplete and another read's count answered
+    `left_out: null`."""
     if cause == "failed":
         world.fail = True
     elif cause == "unread item sets":
@@ -350,6 +362,28 @@ async def test_a_request_whose_items_are_none_checks_no_item_and_keeps_its_count
     served, entry = await _read(world, rows, _scope("own", CensusClass.READ), documents=())
     assert served == [_row(SHADOW, 24, OTHER)] and world.unverified == 0
     assert entry is not None and (entry.reason, entry.left_out) == ("left_out", 0)
+
+
+@pytest.mark.parametrize("cause", ["unread item sets", "failed"])
+async def test_a_request_whose_own_rows_go_unchecked_names_no_count(
+    world: Any, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """Fails when a request that serves its own rows answers an exact count after it left
+    some of them out unchecked: an item set it could not read, or a check that failed, of
+    a set that holds a row its writer wrote."""
+    if cause == "failed":
+        world.fail = True
+    else:
+
+        async def down(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+            raise ConnectionError("replica down")
+
+        monkeypatch.setattr(namespace_labels, "_read_item_sets", down)
+    world.own_sets = {(SHADOW, 21)}
+    rows = [_row(SHADOW, 21, ME), _row(SHADOW, 22, OTHER), _row(SHADOW, 24, OTHER)]
+    served, entry = await _read(world, rows, _scope("own", CensusClass.READ), documents=())
+    assert served == [_row(SHADOW, 24, OTHER)]
+    assert entry is not None and entry.left_out is None
 
 
 @pytest.mark.parametrize(

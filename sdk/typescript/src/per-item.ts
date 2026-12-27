@@ -18,16 +18,18 @@
  *
  * A framework store, session or chat memory reads back its own scope as an automatic read:
  * a row there that carries per-item content, one its token kept or labelled, comes back
- * only at `true`, when the token's per-item check admits its documents. A save that drew on
- * per-item content can be kept for the caller's person, filed under that person's user, as
- * the write's answer says (`withheld.kept_in`). A `memory.get`, `memory.list` or
- * `memory.bulk_get` the client makes on its own at `true` reads the caller's own kept rows
- * of the namespace back whatever user it names; below `true` it takes none filed under
- * another user (`readBackUser`). A row kept in another namespace than the store reads, or
- * under another user than a reader of one user reads (`memory.get` and the rest below
- * `true`, a recall through `memory.search` or `context.pack` under a named user, or a store
- * that checks the user of each row it reads), is never read back, so the writer warns of it
- * (`warnKept`, `LoomKeptWriteWarning`).
+ * when the token's per-item check admits its documents, at `true`, and at `"own"` when the
+ * token wrote it. Of the rows other writers drew from per-item documents, a memory recall
+ * serves those the check admits at `true` alone. A save that drew on per-item content can
+ * be kept for the caller's person, filed under that person's user, as the write's answer
+ * says (`withheld.kept_in`). A `memory.get`, `memory.list` or `memory.bulk_get` the client
+ * makes on its own at `true` reads the caller's own kept rows of the namespace back
+ * whatever user it names; below `true` it takes none filed under another user
+ * (`readBackUser`). A row kept in another namespace than the store reads, or under another
+ * user than a reader of one user reads (`memory.get` and the rest below `true`, a recall
+ * through `memory.search` or `context.pack` under a named user, or a store that checks the
+ * user of each row it reads), is never read back, so the writer warns of it (`warnKept`,
+ * `LoomKeptWriteWarning`).
  */
 
 import { LoomError } from "./errors.js";

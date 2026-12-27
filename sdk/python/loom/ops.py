@@ -39236,6 +39236,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
     copied: NotRequired[list["InstructionCopied"]]
+    restricted: NotRequired[list["InstructionRestricted"]]
     reason: NotRequired[
         Literal[
             "",
@@ -39317,6 +39318,14 @@ class InstructionCopied(TypedDict, total=False):
     namespace: Required[str]
     source_class: Required[str]
     reason: NotRequired[str]
+
+
+class InstructionRestricted(TypedDict, total=False):
+    "A rule the plan left out because it drew on items only some readers may open."
+
+    memory_id: Required[str]
+    key: Required[str]
+    namespace: Required[str]
 
 
 class InstructionsScanned(TypedDict, total=False):
@@ -45872,6 +45881,7 @@ class ObserveRecordOutput(TypedDict, total=False):
     has_error: NotRequired[bool]
     narrative_chars: NotRequired[int]
     skipped_reason: NotRequired[str]
+    queued: NotRequired[bool]
 
 
 class OpsCapabilitiesInput(TypedDict, total=False):
