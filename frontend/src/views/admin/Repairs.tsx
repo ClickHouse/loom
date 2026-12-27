@@ -379,7 +379,7 @@ function LeftOutText({ left, namespace }: { left: SnapshotLeftOut; namespace: st
       {`${namespace}: they are not in the file, and restoring it does not bring them back. `}
       <code className="code-inline text-xs">loom call namespace.snapshot</code>
       {" with "}
-      <code className="code-inline text-xs">include_per_item</code>
+      <code className="code-inline text-xs">include_per_item: true</code>
       {" carries the ones you can read with their entries, within the collection's "}
       <code className="code-inline text-xs">bulk_per_item</code>
       {" limit; the deployment's backup carries all of them."}

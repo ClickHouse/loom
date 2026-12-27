@@ -798,9 +798,13 @@ async def restored_label(
 
 def held_by_writer(ctx: WriteContext, entry: str) -> bool:
     """Whether the person entry `entry`, plain or kept, names the write's own writer: the
-    person its request reads as, or its writer identity. Every entry with auth off, which
-    has one user."""
-    return ctx.auth is None or _held_by(ctx.auth, label_scope.person_of(entry))
+    person its request reads as, or its writer identity (`_holders`), compared in any case
+    since an entry lower-cases both (`label_scope.person_of`). Every entry with auth off,
+    which has one user; none for a request that holds neither."""
+    if ctx.auth is None:
+        return True
+    person = label_scope.person_of(entry)
+    return any(i.lower() == person for i in _holders(ctx.auth))
 
 
 async def resolve_outcome(
@@ -1258,12 +1262,8 @@ def holds_line(kept_person: str) -> bool:
 
 
 def _held_by(auth: AuthInfo, kept_person: str) -> bool:
-    """Whether `auth` is the holder of a row or line kept for `kept_person` (`_holders`),
-    compared in any case, since a kept entry lower-cases both (`label_scope.kept_entry`)
-    and a line stores its writer identity as spelled. A request that reads as no person
-    holds no person's row."""
-    held = kept_person.lower()
-    return any(i.lower() == held for i in _holders(auth))
+    """Whether `auth` is the holder of a line kept for `kept_person` (`_holders`)."""
+    return kept_person in _holders(auth)
 
 
 def _holders(auth: AuthInfo) -> tuple[str, ...]:

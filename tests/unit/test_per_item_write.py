@@ -662,23 +662,29 @@ async def test_a_restore_by_a_bot_that_read_nothing_is_not_refused(world: World)
     assert (read.entries, read.declaration) == ((), "implicit")
 
 
-def test_a_person_entry_is_its_writers_by_person_or_writer_identity_in_any_case(
+async def test_a_person_entry_is_its_writers_by_person_or_writer_identity_in_any_case(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a restore keeps a row whose person entry, plain or kept, names someone
     other than its writer, which would file the row in that person's scope, or refuses the
-    writer's own: a kept entry lower-cases the writer identity that a line stores as
-    spelled."""
+    writer's own: a kept entry lower-cases the writer identity. A line keeps that identity
+    as spelled, so its writes and its reads hold it at that spelling alone, and agree."""
     other = "p2@example.com"
     mine = (f"user:{P1}", f"user:{P1.upper()}/helper", label_scope.kept_entry(P1))
     theirs = (f"user:{other}", f"user:{other}/helper", label_scope.kept_entry(other))
     assert all(labels.held_by_writer(_ctx(PERSON), e) for e in mine)
     assert not any(labels.held_by_writer(_ctx(PERSON), e) for e in theirs)
     bot = _auth("sa:Helper", "jti-h", is_service_account=True, bot_flags=BotFlags())
+    assert label_scope.kept_entry("bot:sa:Helper") == "user:bot:sa:helper#kept"
     assert labels.held_by_writer(_ctx(bot), label_scope.kept_entry("bot:sa:Helper"))
     assert not labels.held_by_writer(_ctx(bot), label_scope.kept_entry("bot:sa:other"))
     monkeypatch.setattr(auth_context, "current_auth", lambda: bot)
-    assert labels.holds_line("bot:sa:Helper")
+    ctx = _ctx(bot, "task.complete")
+    for holder, held in (("bot:sa:Helper", True), ("bot:sa:helper", False)):
+        assert labels.holds_line(holder) is held, holder
+        # A write that read no item over the line describes it as its own or another's.
+        left = (await labels.line_label(ctx, stored=labels.Line(5, holder))).left
+        assert left is not None and (left.message != labels.LINE_HELD_MESSAGE) is held, holder
 
 
 async def test_a_calls_rows_kept_for_one_person_read_the_directory_once(

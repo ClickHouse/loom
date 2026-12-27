@@ -154,7 +154,7 @@ async def handle_namespace_snapshot(
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
-    # Over each row as the payload serves it, its lineage as cut above.
+    # Seal each row as the payload serves it, after the lineage cut above.
     memory_snapshot.seal_rows(input.org, input.namespace, [*memories, *labelled])
     audit_tail = [
         _SnapshotAuditRow(
@@ -267,7 +267,7 @@ async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _
             actor=writer_actor(),
         )
     )
-    # One row a planned row, in order.
+    # Each built row matches the planned row at the same position.
     plan_of = {memory_snapshot.row_key(r): p for r, p in zip(built, planned, strict=True)}
     rows, protected = await memory_snapshot.without_protected(built, ch=get_client())
     await blacklist_guard.enforce_named(rows)
@@ -485,7 +485,8 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
-    # What was written: a row protected since the restore judged it is not.
+    # Count only the rows written: the insert leaves out a row that became protected
+    # after the plan was checked (`late`).
     counted, left = restored.counts, {memory_snapshot.row_key(r) for r in late}
     for r, planned in zip(rows, restored.planned, strict=True):
         if memory_snapshot.row_key(r) not in left:

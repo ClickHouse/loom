@@ -97,6 +97,14 @@ def _per_item_entry(answer: dict[str, Any]) -> dict[str, Any]:
     return dict(entry)
 
 
+def _sealing_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the server a sealing root when it has none, so a case's seal checks always run.
+    No stored value is sealed under the new root: the snapshot a case takes next is the
+    first."""
+    if not secrets_at_rest.configured():
+        monkeypatch.setattr(settings, "sealing_secret", "it-sealing-root-" + "0" * 32)
+
+
 async def _readers(team: Writes, namespace: str, mint_test_token: Any, org: str = "") -> None:
     """l and r read `namespace` of `org` (the world's by default), each with a token of its
     own (`l-<ns>`, `r-<ns>`) that reads `eng` and `r1` too."""
@@ -159,7 +167,9 @@ async def test_an_admin_the_items_refuse_takes_neither_per_item_row_and_is_told_
 
 async def test_a_person_on_the_list_takes_every_per_item_row_with_its_entries_and_seal(
     team: Writes,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _sealing_root(monkeypatch)
     w = team.w
     snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
     held = {m["memory_key"]: m for m in snap["labelled_memories"]}
@@ -169,8 +179,7 @@ async def test_a_person_on_the_list_takes_every_per_item_row_with_its_entries_an
     assert all(m["items"] == [item] for m in held.values())
     assert kept_entries(held["kept-note"]["input_namespaces"]) == ["user:x#kept"]
     assert all(m["version_text"] == str(m["version"]) for m in held.values())
-    if secrets_at_rest.configured():
-        assert all(len(m["seal"]) == 64 for m in [*held.values(), *snap["memories"]])
+    assert all(len(m["seal"]) == 64 for m in [*held.values(), *snap["memories"]])
     # Without the option: the rows x wrote, its kept one alone.
     own = await w.ok("xa", "namespace.snapshot", {"namespace": ENG})
     assert [m["memory_key"] for m in own["labelled_memories"]] == ["kept-note"]
@@ -250,9 +259,7 @@ async def test_a_payload_restored_into_an_org_without_its_items_serves_their_row
     """Another org of the deployment holds no copy of `P`: each sealed row is reinstated
     there with its entries and items, so l, on `P`'s list, reads neither row that carries
     it, while a row with no item reads as in `eng`."""
-    if not secrets_at_rest.configured():
-        # A root no stored value is sealed under: the snapshot below is the first.
-        monkeypatch.setattr(settings, "sealing_secret", "it-sealing-root-" + "0" * 32)
+    _sealing_root(monkeypatch)
     w = team.w
     snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
     other = unique_org("per-item-other")
@@ -281,9 +288,7 @@ async def test_a_sealed_row_whose_version_is_gone_keeps_its_entries_by_its_seal(
     retention merge removed its history: each row is reinstated by its seal, with its
     entries and items, read by exactly the readers it was, and none is the restorer's
     content."""
-    if not secrets_at_rest.configured():
-        # A root no stored value is sealed under: the snapshot below is the first.
-        monkeypatch.setattr(settings, "sealing_secret", "it-sealing-root-" + "0" * 32)
+    _sealing_root(monkeypatch)
     w = team.w
     snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
     for table in ("loom.memory_versions", "loom.memory"):

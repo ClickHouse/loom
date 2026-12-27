@@ -425,7 +425,7 @@ describe("RepairsPanel", () => {
         "of them that you can read and 1 memory kept for a person (a memory kept for you is in both counts). " +
         "They stay in team: they are not in the file, and restoring it does not bring them back.",
     );
-    expect(status).toHaveTextContent("loom call namespace.snapshot with include_per_item carries");
+    expect(status).toHaveTextContent("loom call namespace.snapshot with include_per_item: true carries");
     expect(status).toHaveTextContent("within the collection's bulk_per_item limit; the deployment's backup");
     // The command is set as code, never as Markdown the page would show as written.
     expect(within(status).getByText("loom call namespace.snapshot").tagName).toBe("CODE");
