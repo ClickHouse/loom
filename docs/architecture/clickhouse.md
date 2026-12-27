@@ -2294,7 +2294,7 @@ rows would, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`, and a statement of
 rows than half the ceiling, which a read of half key rows could not fill, is scanned
 (`page_size`: a pool above 125 at the defaults). Writes send key rows once every live
 process runs migration 450 (`instances.fleet_at_cached`,
-[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 479,
+[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 483,
 from which each scope builds apart): no build begins while a process below it is live,
 so a build's walk always copies both legs. The
 recall check samples both legs, at least ten rows of each the staging table holds,
@@ -2328,7 +2328,7 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   drops every namespace that holds a row of the user in the index or in `memory`: a
   summary or a shared copy of the user's memories is a search document of another
   identity in those namespaces. With the partitions it deletes each such namespace's
-  `build` row, which a build below migration 479 or the namespace's `ivf` build wrote
+  `build` row, which a build below migration 483 or the namespace's `ivf` build wrote
   for the whole namespace: no scope's graph build rewrites it, and its cursor and recall
   sample may be keys of the erased rows.
 - A redaction and the refusal cleanup of an orphan vector delete rows and then write a
@@ -2403,7 +2403,7 @@ the newer of the bare `reset`, which an erasure and a provider rebuild write, an
 row in the statement of the scope's own reset when the set turns the chunk method to
 `hnsw` from another, so the chunk graph holds none of the rows written meanwhile, or
 when the chunk build failed (`methods.Switch.followers`); a set that leaves the chunk
-method `hnsw` leaves its graph serving. With no scope row, as before migration 479, it
+method `hnsw` leaves its graph serving. With no scope row, as before migration 483, it
 reads the bare rows alone. Its gate is migration 458: no chunk build begins or vouches
 while a process below it is live. The worker `memory_vector_index` runs the chunk
 index's turns and the memory index's in one pass and budget, each pass the other one
