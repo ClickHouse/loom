@@ -22886,14 +22886,14 @@ in ClickHouse as before.
      which N reads as 1 and writes no version over. `procedure.locate` of a row whose
      `graph` the model refuses matches no node and lists no entry on N; N-1 fails with
      an internal error, or walks the row's steps for a `graph` that is neither an object
-     nor null. For a `graph` whose only fault is a node's count or an edge's `weight`
-     outside that range, N-1's model accepts it and N-1 serves its nodes and
-     transitions; for an `ok_weight` or a `fail_weight` that is not finite on a
-     transition it lists, N-1 fails with an internal error. For an `at` that names no
-     node N lists at most 256 entry ids in `entry_nodes` and `rendered`, the most a
-     graph `procedure.add` or `procedure.revise` accepts holds, where N-1 lists every
-     one a stored graph has. N lists at most 1,024 transitions over all the layers of
-     `hops`, the layer that reaches that number cut there, and at most 256 ids in
+     nor null. For a `graph` whose only fault is a node's count or an edge's `weight`,
+     `ok_weight` or `fail_weight` outside that range, N-1's model accepts it and N-1
+     serves its nodes and transitions; for an `ok_weight` or a `fail_weight` that is not
+     finite on a transition it lists, N-1 fails with an internal error. For an `at` that
+     names no node N lists at most 256 entry ids in `entry_nodes` and `rendered`, the
+     most a graph `procedure.add` or `procedure.revise` accepts holds, where N-1 lists
+     every one a stored graph has. N lists at most 1,024 transitions over all the layers
+     of `hops`, the layer that reaches that number cut there, and at most 256 ids in
      `dominant_next`, which bounds `exits` and `rendered` with them; N-1 lists every
      transition and every id of a stored graph that holds more, as a graph N-1's fold
      grew past 1,024 edges does. `procedure.record_run` records its run against revision
@@ -22908,24 +22908,27 @@ in ClickHouse as before.
      not published by an accept on N: its item is recorded `refused` with that reason,
      or `stale` where N reads the row's `graph` as one its model refuses, whose digest N
      reads as an empty graph's; such a row is none the plan published, whatever graph
-     the item proposes. The check on N judges a row whose `steps` or `tags` are null as
-     `procedure.revise` writes over it, where N-1 fails with an internal error for null
-     `tags`. A read of a plan serves the `existing` of a `procedure` item on N by the
-     defaults above, its `graph` through the graph's model as a procedure read serves
-     it, with no `graph` and the digest of an empty one for a `graph` N reads as one its
-     model refuses; N-1 serves the `revision` and `steps` it converts and the `graph` as
-     the row holds it, or fails the read with an internal error. A client of either
-     build reads the refusal as any other 422. A fork N writes into another namespace
-     than its source's stores `imported`, or `external` for a source read as `external`;
-     a fork inside one namespace stores what rule 905 says on both builds. N's answer
-     names the class its write declares, and the class of its source's row where the
-     write declares none; N-1's names the class of its source's row. So over MCP N
-     fences the `name` and `steps` it answers for a fork into another namespace of a
-     source read as `asserted`, `extracted`, `observed` or `derived`, where N-1 serves
-     them as written. N-1 stores a fork across namespaces as it stores one inside a
-     namespace, so a copy it wrote of an `asserted` or `derived` source is read by that
-     class on both builds until a write stores another, and N repairs no such row. Over
-     MCP N fences the `agent` and `src` of each of `failure_notes` beside its `note` on
+     the item proposes. Nor is a row that serves the item's graph and holds another of
+     those fields in another shape: N records the item `stale`, where N-1 records it
+     `applied` or fails on a `revision` it cannot convert. The check on N judges a row
+     whose `steps` or `tags` are null as `procedure.revise` writes over it, where N-1
+     fails with an internal error for null `tags`. A read of a plan serves the
+     `existing` of a `procedure` item on N by the defaults above, its `graph` through
+     the graph's model as a procedure read serves it, with no `graph` and the digest of
+     an empty one for a `graph` N reads as one its model refuses; N-1 serves the
+     `revision` and `steps` it converts and the `graph` as the row holds it, or fails
+     the read with an internal error. A client of either build reads the refusal as any
+     other 422. A fork N writes into another namespace than its source's stores
+     `imported`, or `external` for a source read as `external`; a fork inside one
+     namespace stores what rule 905 says on both builds. N's answer names the class its
+     write declares, and the class of its source's row where the write declares none;
+     N-1's names the class of its source's row. So over MCP N fences the `name` and
+     `steps` it answers for a fork into another namespace of a source read as
+     `asserted`, `extracted`, `observed` or `derived`, where N-1 serves them as written.
+     N-1 stores a fork across namespaces as it stores one inside a namespace, so a copy
+     it wrote of an `asserted` or `derived` source is read by that class on both builds
+     until a write stores another, and N repairs no such row. Over MCP N fences the
+     `agent` and `src` of each of `failure_notes` beside its `note` on
      `procedure.locate` of a copied or unclassed procedure, where N-1 fences the `note`
      alone; each process fences its own answers. For a row that holds those fields in
      the shape Loom writes, with a graph of at most 256 nodes and 1,024 edges, the two

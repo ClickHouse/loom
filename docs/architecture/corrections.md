@@ -508,7 +508,8 @@ promotion and a report's resolution) says `single_user: true`
    recorded only when the shared layer also holds that content; when it does not, the
    promotion is made here and its outcome recorded
    ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
-   the procedure serves the item's graph.
+   the procedure serves the item's graph and its row holds its fields in the shape Loom
+   writes.
 5. **The recheck** of the items still to publish, all of it before any of their writes.
    A `revise` needs the row it was written against: the item's `memory_id` and type,
    holding the item's `content_sha256`, served to readers and not `high`, at whichever
@@ -619,11 +620,11 @@ stored the outcome. When none does, the promotion is made, with no recheck and n
 version of the row, before the plan's other items are judged: a stale item does not
 leave a written definition unpromoted. A procedure item is found again by the digest of
 the graph the procedure serves: when it is the digest of the item's graph, whoever
-revised to it, the item is `applied` with the procedure's current `revision`, the row's
-`version`, the `digest` and whether the row holds a revision under test. So an accept
-stopped between a write and a promotion, between a promotion and its outcome, or
-between a revision and its outcome ends with one row version, one served definition and
-one revision.
+revised to it, and the row holds its fields in the shape Loom writes, the item is
+`applied` with the procedure's current `revision`, the row's `version`, the `digest` and
+whether the row holds a revision under test. So an accept stopped between a write and a
+promotion, between a promotion and its outcome, or between a revision and its outcome
+ends with one row version, one served definition and one revision.
 
 ### Outcomes
 
