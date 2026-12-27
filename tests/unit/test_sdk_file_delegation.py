@@ -332,3 +332,36 @@ def test_typed_parameters_must_reach_the_call_and_ignore_the_package_name():
     assert local.shortlist(q, expected_commit=_SHA) == tuple(sources)
     for wrong in ("receipt", "certificate"):
         assert not local.shortlist(q.replace("manifest", wrong), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "decl", ["var m Certificate", "var (\n            m Certificate\n        )"]
+)
+def test_a_local_declaration_cannot_borrow_the_outer_parameter_type(decl):
+    caller = f"""// AddBundle imports a bundle.
+func (a *Archive) AddBundle(m Manifest) {{
+    if a.pending {{
+        {decl}
+        a.files, a.err = validate(m)
+    }}
+}}
+"""
+    helper = _HELPER.replace("data []byte", "data Certificate").replace(
+        "a manifest", "a certificate"
+    )
+    catalog, sources = _catalog(caller, helper)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(f"{_REPORT} {_QUESTIONS}", expected_commit=_SHA)
+
+
+def test_a_created_value_in_the_caller_name_does_not_supply_an_input():
+    caller = """// CreateReceipt creates a receipt from a manifest.
+func (a *Archive) CreateReceipt(data []byte) error {
+    a.receipt, a.err = validate(data)
+    return a.err
+}
+"""
+    catalog, sources = _catalog(caller, _HELPER.replace("[]string", "*Receipt"))
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    q = "My archive fails when I send a bad receipt to CreateReceipt. Where does it delegate receipt validation? Which helper propagates the decode error?"
+    assert local and not local.shortlist(q, expected_commit=_SHA)

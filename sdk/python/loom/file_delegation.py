@@ -291,7 +291,7 @@ def _parameters(params: str) -> dict[str, str]:
     return typed
 
 
-def _inputs(header: str, name: str, doc: str, call: re.Match[str]) -> set[str]:
+def _inputs(header: str, name: str, doc: str, call: re.Match[str], earlier: str) -> set[str]:
     params, _, result = header.partition(name + "(")[2].partition(")")
     args = call[0].partition("(")[2][:-1].rstrip().removesuffix("...")
     if not params or "(" in params or '"' in args or "'" in args:
@@ -299,6 +299,11 @@ def _inputs(header: str, name: str, doc: str, call: re.Match[str]) -> set[str]:
     typed = _parameters(params)
     names = typed.keys() - {call[2]}
     passed = names & {arg.strip() for arg in args.split(",")}
+    # A short declaration or a grouped var can introduce a nearer binding.
+    if re.search(r"\b(?:var|const|type)\b|:=", earlier) and passed.intersection(
+        re.findall(r"\w+", earlier)
+    ):
+        return set()
     inputs = _parts(" ".join(passed))
     for param in passed:
         if typed[param] not in _PRIMITIVES:
@@ -308,10 +313,14 @@ def _inputs(header: str, name: str, doc: str, call: re.Match[str]) -> set[str]:
     if passed and passed == names and inputs <= _GENERIC:
         verb, _, description = doc.partition(" ")
         obj = re.fullmatch(r"(?:(?:an?|the) )?([a-zA-Z]+)", description)
-        hints = _parts(name)
-        if obj and verb in _INPUT_VERBS:
-            hints.update(_parts(obj[1]))
-        inputs |= hints - _parts(result)
+        if verb in _INPUT_VERBS:
+            hints = _parts(obj[1]) if obj else set()
+            # A named regular expression input can be documented as a
+            # property of a collection of arguments.
+            spellings = {"regex", "regexp"}
+            if _parts(name) & spellings and _parts(description) & spellings:
+                hints.add("pattern")
+            inputs |= hints - _parts(result)
     return inputs
 
 
@@ -322,11 +331,12 @@ def _subjects(lines: list[str], row: _Declaration, caller: list[str]) -> tuple[s
     inputs: set[str] = set()
     # An add operation is evidence of registration only if it consumes the returned value.
     value = ""
-    for line in caller[1:-1]:
+    for i, line in enumerate(caller[1:-1], start=1):
         code = line.partition("//")[0].strip()
         if (m := _ASSIGN.fullmatch(code)) and m[1] != "_":
             value = code.partition(",")[0]
-            inputs = _inputs(caller[0], row.name, doc, m)
+            earlier = " ".join(s.partition("//")[0] for s in caller[1:i])
+            inputs = _inputs(caller[0], row.name, doc, m, earlier)
         elif (
             value
             and value.isidentifier()
