@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import pydantic
 import pytest
 
 from server.memory.domain.procedure_graph import (
@@ -687,6 +688,34 @@ def test_node_cap_admits_a_tool_catalog_sized_graph():
     assert len(g.nodes) == 131
 
 
+def test_a_stored_graph_is_within_its_bound_up_to_each_count_and_not_one_past_it():
+    """A stored graph holds at most the nodes a write accepts and, in edges, what a write
+    accepts beside one for each ordered pair of those nodes, which covers every edge a
+    fold with no bound adds: one for each transition between two nodes that the graph
+    lacks. One node or one edge more is a graph no procedure write and its folds leave."""
+    from server.memory.domain.procedure_graph import MAX_STORED_EDGES, within_stored_bound
+
+    assert (MAX_NODES, MAX_EDGES, MAX_STORED_EDGES) == (256, 1024, 66_560)
+    assert within_stored_bound(0, 0) and within_stored_bound(MAX_NODES, MAX_EDGES)
+    assert within_stored_bound(MAX_NODES, MAX_STORED_EDGES)
+    assert not within_stored_bound(MAX_NODES + 1, 0)
+    assert not within_stored_bound(MAX_NODES, MAX_STORED_EDGES + 1)
+
+
+def test_a_graph_is_refused_at_the_first_entry_in_another_shape_of_each_list():
+    """The model refuses a list of nodes or edges at its first entry in another shape, so a
+    stored graph of thousands of them costs one entry's errors. Fails when the model
+    reads every entry: the errors then name each index."""
+    with pytest.raises(pydantic.ValidationError) as refused:
+        ProcedureGraph.model_validate({"nodes": [{}] * 3, "edges": [{}] * 3})
+    named = {error["loc"][:2] for error in refused.value.errors()}
+    assert named == {("nodes", 0), ("edges", 0)}
+    # The first entry in another shape, not the first entry: the ones before it are read.
+    with pytest.raises(pydantic.ValidationError) as refused:
+        ProcedureGraph.model_validate({"nodes": [{"id": "a"}, {}, {}]})
+    assert {error["loc"][:2] for error in refused.value.errors()} == {("nodes", 1)}
+
+
 # --- localize / render --------------------------------------
 
 
@@ -819,7 +848,7 @@ def test_localize_unmatched_returns_entry_nodes():
 
 
 def test_localize_lists_no_more_entry_ids_than_a_graph_a_write_accepts_holds_nodes():
-    """A stored graph of more nodes than a write accepts, none with an incoming edge: an
+    """A graph of more nodes than a write accepts, none with an incoming edge: an
     unmatched `at` is answered the first `MAX_NODES` entry ids."""
     from server.memory.domain.procedure_graph import localize
 
@@ -830,7 +859,7 @@ def test_localize_lists_no_more_entry_ids_than_a_graph_a_write_accepts_holds_nod
 
 
 def test_localize_lists_no_more_transitions_than_a_graph_a_write_accepts_holds_edges():
-    """A stored graph of more edges than a write accepts: the layers hold `MAX_EDGES`
+    """A graph of more edges than a write accepts: the layers hold `MAX_EDGES`
     transitions in all, the layer that reaches the bound cut there and no layer after it,
     which bounds the rendered text and the untaken exits with them."""
     from server.memory.domain.procedure_graph import localize, render_local_context
@@ -850,9 +879,9 @@ def test_localize_lists_no_more_transitions_than_a_graph_a_write_accepts_holds_e
 
 
 def test_localize_names_no_more_of_the_proven_path_than_a_graph_a_write_accepts_holds_nodes():
-    """A stored chain of more nodes than a write accepts, every edge taken by a run: the
-    proven path from its first node names the next `MAX_NODES` ids, in `dominant_next`
-    and in the rendered text alike."""
+    """A chain of more nodes than a write accepts, every edge taken by a run: the proven
+    path from its first node names the next `MAX_NODES` ids, in `dominant_next` and in
+    the rendered text alike."""
     from server.memory.domain.procedure_graph import localize, render_local_context
 
     length = MAX_NODES + 40

@@ -571,16 +571,20 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
         h.code_rev = code_change.anchored_commit(shown)
         h.code_moved = relocated(shown)
         # the served window moves it down after the verdict (`code_change.rank_down`)
-        h._code_ranked_down = bool(
-            m
-            and settings.memory_code_links_enabled
-            and h.code_state in code_change.DEMOTED
-            and not code_change.held(m)
-        )
+        h._code_ranked_down = bool(m and demote_for_code(m, h.code_state))
         if unlinked(h):
             h.code_state = code_change.UNLINKED
         kept.append(h)
     hits[:] = kept
+
+
+def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
+    """Apply the same code and lock checks on the first and later pages."""
+    return (
+        settings.memory_code_links_enabled
+        and state in code_change.DEMOTED
+        and not code_change.held(row)
+    )
 
 
 def _hidden(memory: dict[str, Any], links: list[LinkRow], policies: dict[str, str]) -> bool:

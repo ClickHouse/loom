@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import random
+from typing import Any
 
 import pytest
 
@@ -225,3 +226,27 @@ def test_k_is_read_from_the_settings_at_each_search(monkeypatch: pytest.MonkeyPa
     sem = [ChunkHit("acme", "a.md", 0, "a", [], 0.1)]
     (hit,) = search.fuse_rrf({"semantic": sem}, top_k=1, weights=weights, k=k)
     assert hit.score == 1 / 11
+
+
+@pytest.mark.parametrize(("sent", "lexical"), [({}, 0.5), ({"lexical_weight": 1.0}, 1.0)])
+async def test_a_search_fuses_its_lexical_leg_by_the_request_s_weight(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], lexical: float
+) -> None:
+    """Fails when `knowledge.search` leaves its measured default of 0.5, or stops fusing
+    the BM25 leg by the request's `lexical_weight`: the hit both legs rank first scores
+    1/61 from the vector leg and the weight over 61 from the BM25 leg."""
+    sem = [ChunkHit("team", "a.md", 0, "a", [], 0.1), ChunkHit("team", "b.md", 0, "b", [], 0.2)]
+    lex = [dataclasses.replace(sem[0], lexical_score=2.0)]
+
+    async def legs(
+        query: search.HybridSearchQuery, mode: str, *, fusion: search_legs.Fusion, **_k: object
+    ) -> search_legs.LegPools:
+        assert mode == "hybrid"
+        pools: dict[source_candidates.Leg, list[ChunkHit]] = {"semantic": sem, "lexical": lex}
+        return search_legs.LegPools(query, pools, query.top_k, fusion)
+
+    monkeypatch.setattr(search_legs, "collect", legs)
+    rows = [_row("a.md", {}), _row("b.md", {})]
+    out = await _search(monkeypatch, rows, None, search_mode="hybrid", **sent)
+    scores = {hit.source_uri: hit.score for hit in out.results}
+    assert scores == {"a.md": pytest.approx((1 + lexical) / 61), "b.md": 1 / 62}

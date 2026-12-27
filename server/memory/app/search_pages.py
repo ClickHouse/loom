@@ -47,7 +47,6 @@ from contextlib import nullcontext
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
-from server.core import pg
 from server.core.ch import get_client, sequential_reads
 from server.core.ch_writes import unawaited_insert_settings
 from server.core.datetimes import naive_utc_now
@@ -134,6 +133,8 @@ _DERIVED = frozenset(
         "private_to",
         "names_replaced",
         "names_replaced_more",
+        "upstream_changed",
+        "upstream_change",
     }
 )
 
@@ -142,8 +143,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
     """A hit as a page stores it, with what a later page's checks read, off the wire: the
     row's identity, which tells a shared definition, and the namespace it is in where that
     is not the hit's, its tags, which shape its body and kind, the label columns of a row
-    with no head of its own, and under the Postgres authority what its check reads
-    (`row_chunk`, `row_version`, `chunk_typed`). `code_state` holds a link state or none: a
+    with no head of its own, the row's version, and the identity of a passage. A check of
+    the row's digest cannot attest that passage. `code_state` holds a link state or none: a
     build that serves the page may not know another value. What a later page derives again
     (the use guidance, `said_by`, `stage`, the scope, whether it is a private note, what it
     names of a replaced decision and the audience label) is not stored."""
@@ -178,7 +179,7 @@ def parked_row(hit: Any) -> dict[str, Any]:
     # with no head of its own (`guidance._label_denied`).
     if (label := getattr(hit, "_row_label", None)) is not None:
         out["row_label"] = [label[0], list(label[1]), list(label[2])]
-    if pg.enabled() and getattr(hit, "_row_chunk", None) is not None:
+    if getattr(hit, "_row_chunk", None) is not None:
         out["row_chunk"] = list(hit._row_chunk)
     if getattr(hit, "_row_version", 0):
         out["row_version"] = int(hit._row_version)
@@ -187,12 +188,19 @@ def parked_row(hit: Any) -> dict[str, Any]:
     # the Postgres authority it is the hash `pg_validation.doc_sha256` sends for the first
     # page, so a later page's head read drops the document of a commit the authority lost.
     served = hit._guidance_content_sha256
-    if not served and hit._row_chunk is None and not hit._chunk_typed:
+    # A folded chunk with a known parent keeps the hash of the whole
+    # value, even when the optional head read returned no row.
+    if not served and (
+        (hit._row_chunk is None and not hit._chunk_typed)
+        or (hit._chunk_typed and hit._row_fact is not None)
+    ):
         served = hit._row_content_sha256
     if served:
         out["guidance_content_sha256"] = served
     if getattr(hit, "_chunk_typed", False):
         out["chunk_typed"] = True
+    if fact := getattr(hit, "_row_fact", None):
+        out["row_fact"] = list(fact)
     return out
 
 
@@ -211,6 +219,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     label = r.pop("row_label", None)
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
+    fact = r.pop("row_fact", None)
     digest = str(r.pop("guidance_content_sha256", "") or "")
     warned = r.pop("kept_warning", False) is True
     basis = str(r.pop("named_basis", "") or "")
@@ -231,6 +240,12 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
         hit._row_label = _row_label(label)
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
+    if fact is not None:
+        match fact:
+            case [str(kind), str(status), str(source), bool(verified)]:
+                hit._row_fact = kind, status, source, verified
+            case _:
+                return None
     hit._guidance_content_sha256 = digest
     hit._kept_warning = warned
     hit._named_basis = basis
@@ -264,6 +279,7 @@ def history_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "row_version",
         "row_chunk",
         "chunk_typed",
+        "row_fact",
         "row_tags",
         "guidance_content_sha256",
         "named_basis",

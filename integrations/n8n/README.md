@@ -51,9 +51,10 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
   how many previous interactions the agent sees; older messages stay stored until cleared.
   The history's reads send Per-Item Content: Own Only (the default), None or All
   Readable. A turn drawn from documents read through their own access lists comes back
-  under All Readable alone, when the token may read each of them, and a turn Loom kept
-  for the token's person then comes back under any user the history names. Clearing
-  reaches the turns the history reads back, so under Own Only and None such a turn stays.
+  when the token may read each of them: under All Readable, where a turn Loom kept for the
+  token's person comes back under any user the history names, and under Own Only when
+  the history's token saved it. Clearing reaches the turns the history reads back, so
+  under None such a turn stays, and under Own Only one another token saved.
   A saved turn Loom kept in another namespace or, under Own Only and None, under another
   user than the history's, which the history does not read back, is written to the
   execution's memory log and the n8n log. Once an answer to the history, or to a Loom

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import NamedTuple
 
 _REQUEST = re.compile(r"\b(?:where|which|what|why|how|who)\b", re.I)
@@ -64,6 +65,37 @@ def command_text(query: str) -> str:
     if opening and _COMMAND.match(query, opening.end()):
         return query[opening.end() :]
     return query
+
+
+_INLINE = re.compile(r"(?<!\S)`([a-zA-Z_]\w*)`(?=[.,?]?(?: |$))", re.ASCII)
+
+
+def inline_names(query: str, owners: Collection[str]) -> str:
+    """Read standalone inline code names only when every span names a declaration."""
+    if "`" not in query or len(query) > 256:
+        return query
+    # Quoted strings, operators and code fragments can carry literal backticks.
+    prose = query.replace("’", "'")
+    if not re.fullmatch(r"[a-zA-Z0-9_ ,.?'`-]+", prose) or re.search(
+        r"(?<!\w)['-]|['-](?!\w)", prose
+    ):
+        return query
+    names = _INLINE.findall(query)
+    if len(names) * 2 != query.count("`"):
+        return query
+    # A capital at the start of a word or sentence is not enough evidence.
+    if any(
+        name not in owners
+        or not name.strip("_")
+        or not ("_" in name or re.search("[A-Z]", name[1:]))
+        for name in names
+    ):
+        return query
+    return query.replace("`", "")
+
+
+def source_command(query: str, owners: Collection[str]) -> str:
+    return command_text(inline_names(query, owners))
 
 
 class Sentence(NamedTuple):

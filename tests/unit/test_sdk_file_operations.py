@@ -277,3 +277,150 @@ def test_qualifier_has_to_agree_with_the_copied_field():
         texts
     )
     assert not local.shortlist(_STORE.replace("keys", "key events"), expected_commit=_SHA)
+
+
+_DUPLICATE = """    for _, item := range a {
+        for _, prior := range b {
+            if item == prior {
+                return fmt.Errorf("duplicate variable %s", item)
+            }
+        }
+    }
+"""
+_COMPARE = _RIGHT[: _RIGHT.index("    if len(a)")] + _DUPLICATE + "    return nil\n}\n"
+_ACTIVE = (
+    "We configured Title before Captions and reused {label} in both templates. "
+    "Where does saving the captions run the check against the title, "
+    "and where does the helper compare the names and report the duplicate?"
+)
+
+
+def _active(query, expected=(), *, source=_COMPARE, caller=_LEFT):
+    catalog, texts = _catalog(left=caller, right=source)
+    for index in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert index
+        assert index.shortlist(query, expected_commit=_SHA) == expected
+
+
+def test_a_reported_order_can_identify_the_two_operands_of_a_comparison():
+    _active(_ACTIVE, ("view.go", "support.go"))
+    _active(
+        _ACTIVE.split(". ")[1].replace("run the check against", "compare with"),
+        ("view.go", "support.go"),
+    )
+    _active(_ACTIVE.replace("Title before Captions", "Captions before Title"))
+    _active(_ACTIVE.replace("Title before Captions", "Title before Author"))
+    _active(_ACTIVE.replace("against the title", "against the author"))
+    _active(_ACTIVE.replace("names", "sizes"))
+    _active(_ACTIVE.replace("names", "values"))
+    _active(_ACTIVE.replace("names", "other"))
+    _active(_ACTIVE.replace("names", "x"))
+    _active(_ACTIVE.replace("saving", "deleting"))
+    _active(_ACTIVE.replace("report the duplicate", "ignore the duplicate"))
+    _active(_ACTIVE.replace("report the duplicate", "report the missing value"))
+    _active(_ACTIVE.replace("check against", "check without"))
+    _active(_ACTIVE.replace("reused", "did not reuse"))
+
+
+@pytest.mark.parametrize("operator", ("!=", ">", "<", "<=", ">="))
+def test_only_equal_elements_can_establish_a_duplicate_name(operator):
+    _active(_ACTIVE, source=_COMPARE.replace("item == prior", "item " + operator + " prior"))
+
+
+@pytest.mark.parametrize(
+    ("original", "change"),
+    [
+        ("item == prior", "len(item) == len(prior)"),
+        ("item == prior", "item == item"),
+        ("range b", "range item"),
+        ("range b", "range a"),
+        ("prior := range b", "item := range b"),
+        ("duplicate variable", "not a duplicate variable"),
+        ("if item == prior", "if prior := item; item == prior"),
+    ],
+)
+def test_duplicate_evidence_needs_both_original_inputs(original, change):
+    _active(_ACTIVE, source=_COMPARE.replace(original, change))
+
+
+@pytest.mark.parametrize("diagnostic", ("duplicate_name", "duplicateName", "DUPLICATE_NAME"))
+def test_duplicate_operands_use_the_same_terms_as_the_diagnostic(diagnostic):
+    source = _COMPARE.replace("duplicate variable", diagnostic)
+    _active(_ACTIVE, ("view.go", "support.go"), source=source)
+    _active(_ACTIVE, source=source.replace("item == prior", "item != prior"))
+
+
+@pytest.mark.parametrize(
+    "change", ("text = c.title", "c.title = text", "text, err := c.title, 1", "text = other")
+)
+def test_changed_operands_cannot_prove_order(change):
+    _active(_ACTIVE, caller=_LEFT.replace("if err :=", change + "; if err :="))
+
+
+def test_unrelated_logging_does_not_change_a_comparison():
+    for source in (
+        _RIGHT.replace("if len(a)", 'if fmt.Println("checking width"); len(a)'),
+        _RIGHT.replace(
+            'width mismatch")\n    }',
+            'width mismatch")\n    } else {fmt.Println("widths match")}',
+        ),
+    ):
+        assert source != _RIGHT
+        _active(_CHECK, ("view.go", "support.go"), source=source)
+
+
+def test_the_width_comparison_can_follow_a_modified_input():
+    caller = _LEFT.replace("if err :=", 'text = append(text, "extra"); if err :=')
+    _active(_CHECK, ("view.go", "support.go"), source=_RIGHT, caller=caller)
+
+
+@pytest.mark.parametrize(
+    "style",
+    (
+        "var text = c.title",
+        "text := append([]string(nil), c.title...)",
+        "text := c.title",
+        "text := copyOf(c.title)",
+    ),
+)
+def test_a_new_local_cannot_represent_both_sides_of_the_comparison(style):
+    caller = _LEFT.replace("SaveText(text []string)", "SaveText()").replace(
+        "if err :=", style + "; if err :="
+    )
+    _active(_ACTIVE, caller=caller)
+
+
+def test_an_enclosing_initializer_can_shadow_the_new_value():
+    caller = _LEFT.replace("if err :=", "if text := c.title; text != nil { if err :=").replace(
+        "c.captions = text", "c.captions = text }"
+    )
+    _active(_ACTIVE, caller=caller)
+
+
+@pytest.mark.parametrize(
+    "negative",
+    ("not_duplicate_name", "noDuplicateName", "NOT_DUPLICATE_NAME", "non-duplicate name"),
+)
+def test_spelling_cannot_hide_a_negation(negative):
+    _active(_ACTIVE, source=_COMPARE.replace("duplicate variable", negative))
+
+
+@pytest.mark.parametrize(
+    ("parameter", "prefix", "expected"),
+    [
+        ("raw []string", "", ("view.go", "support.go")),
+        ("", "raw := c.title; ", ()),
+        ("raw []string", "raw = c.title; ", ()),
+        ("", "first := c.title; raw := first; ", ()),
+        ("", "raw := clone(c.title); ", ()),
+    ],
+)
+def test_an_independent_call_uses_a_parameter_and_not_a_stored_value(parameter, prefix, expected):
+    caller = _LEFT.replace("SaveText(text []string)", f"SaveText({parameter})")
+    caller = caller.replace(
+        "if err :=", prefix + "text := append([]string(nil), raw...); if err :="
+    )
+    _active(_ACTIVE, expected, caller=caller)
