@@ -230,7 +230,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     return hit
 
 
-def first_page_row(hit: Any) -> dict[str, Any]:
+def first_page_row(hit: Any, *, history: bool = False) -> dict[str, Any]:
     """What a page keeps of a hit of the first page, without its text, so a later page
     counts the rows its caller reads: the namespace, identity and source the namespace and
     read scope checks take, and the key, the namespace the row is in where that is not
@@ -242,9 +242,32 @@ def first_page_row(hit: Any) -> dict[str, Any]:
         "source": hit.source,
         "memory_key": hit.memory_key,
     }
-    # A later page may need the intervening decisions to follow a replacement.
-    if successor := getattr(hit, "superseded_by", None):
-        out["superseded_by"] = successor
+    if history:
+        # Only rows that may explain a predecessor need a head check again.
+        # Keep the same revision and admission fields as a later page.
+        row = parked_row(hit)
+        for key in (
+            "memory_type",
+            "distance",
+            "similarity",
+            "version",
+            "status",
+            "source_class",
+            "verified",
+            "governed",
+            "row_version",
+            "row_chunk",
+            "chunk_typed",
+            "row_tags",
+            "guidance_content_sha256",
+            "named_basis",
+            "named_floor",
+            "superseded_by",
+        ):
+            if key in row:
+                out[key] = row[key]
+        if row.get("score_components", {}).get("named_match"):
+            out["score_components"] = {"named_match": 1.0}
     if (stored := getattr(hit, "_row_namespace", "")) and stored != hit.namespace:
         out["row_namespace"] = stored
     if (label := getattr(hit, "_row_label", None)) is not None:
@@ -324,7 +347,11 @@ def encode_page(
     }
     # Scope metadata lets later pages count the original hits without keeping their text; the
     # key is always present, so a page without it was parked before it existed.
-    page["first_page_scope"] = [first_page_row(hit) for hit in first_page]
+    answers = set((extra or {}).get("answer_positions") or ())
+    page["first_page_scope"] = [
+        first_page_row(hit, history=bool(answers) and (i in answers or bool(hit.superseded_by)))
+        for i, hit in enumerate(first_page)
+    ]
     if degraded:
         page["degraded"] = list(degraded)
     if reviewed_only:

@@ -277,25 +277,27 @@ async def _page_successors(
     readable: set[str],
     denied: set[int],
 ) -> tuple[dict[str, Any], ...]:
-    """An offset can pass a deleted answer while filling an earlier page.
-    Recheck just the earlier answers and links using the same admission rules.
-    The first page stores only the identities of rows it actually served.
+    """Recheck answers and links from every earlier page. A writer can edit
+    a decision after the reader sees it, including on the first page.
     """
     positions = set(payload.get("answer_positions") or ())
     if not positions:
         return ()
-    start = len(payload.get("first_page_scope") or ())
-    rows = payload.get("hits") or []
+    first = payload.get("first_page_scope") or []
+    # The first page retained revision metadata only. These rows qualify
+    # history, so their text is neither stored nor returned again.
+    rows = [dict(row, content_excerpt="") for row in first]
+    rows.extend((payload.get("hits") or [])[:offset])
     earlier = [
         i
-        for i, row in enumerate(rows[:offset], start)
+        for i, row in enumerate(rows)
         if i not in denied and (i in positions or row.get("superseded_by"))
     ]
     if earlier:
         checked: list[int] = []
         await _parked_slice(
             input.model_copy(update={"top_k": len(earlier)}),
-            {**payload, "hits": [rows[i - start] for i in earlier]},
+            {**payload, "hits": [rows[i] for i in earlier]},
             0,
             readable,
             served_at=checked,

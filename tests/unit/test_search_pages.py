@@ -304,6 +304,22 @@ async def test_a_history_reference_requires_the_original_ranking(
         assert found is None
 
 
+def test_only_an_earlier_answer_or_link_keeps_its_revision_without_its_text() -> None:
+    first = cut_answer("other", "current", "middle", "old").results
+    first[1].content_excerpt = "A private explanation."
+    first[1]._guidance_content_sha256 = "a" * 64
+    first[2].superseded_by = "current"
+    first[3].superseded_by = "middle"
+    raw = _encode(3, 4, first[3:], first_page=first[:3], extra={"answer_positions": [1]})
+    other, current, middle = json.loads(raw)["first_page_scope"]
+    assert "row_version" not in other
+    assert current["row_version"] == middle["row_version"] == 7
+    assert current["guidance_content_sha256"] == "a" * 64
+    assert middle["superseded_by"] == "current"
+    assert "A private explanation." not in raw
+    assert all("content_excerpt" not in row for row in (other, current, middle))
+
+
 @pytest.mark.asyncio
 async def test_two_skipped_answers_still_refer_directly_to_the_original_page(
     monkeypatch: pytest.MonkeyPatch,

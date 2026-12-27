@@ -845,17 +845,13 @@ async def test_only_a_visible_decision_can_explain_a_later_result(
     assert ("old" in shown) == ("new" in shown)
 
 
-@pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("state", ["live", "deleted", "edited", "stale", "chain"])
-async def test_a_refill_cannot_vouch_for_a_skipped_successor(
+def _hold_decisions_for_paging(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     decision_versions: dict[str, str],
     state: str,
+    size: int,
 ) -> None:
-    from server.memory.api.models_loom_search import SearchInput
-    from tests.unit._search_plan import plan_of
-
     async def empty(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
         return []
 
@@ -863,10 +859,14 @@ async def test_a_refill_cannot_vouch_for_a_skipped_successor(
     monkeypatch.setattr(PageStore, "query_all", empty, raising=False)
     _hold(world, first=(HERE,), new=(HERE,), spare=(HERE,), old=(HERE,))
     world.heads["old"] = {"status": "superseded"}
-    if state == "chain":
+    first, new, spare, old = world.hits_by_ns["ns"]
+    if state == "replaced":
+        new = replace(new, content_sha256="a" * 64)
+        world.heads["new"] = {"version": 1, "content_sha256": "a" * 64}
+    chain = state == "chain"
+    if chain:
         decision_versions["new"] = "first"
         world.heads["new"] = {"status": "superseded"}
-    first, new, spare, old = world.hits_by_ns["ns"]
     world.hits_by_ns["ns"] = [
         replace(
             first,
@@ -878,13 +878,91 @@ async def test_a_refill_cannot_vouch_for_a_skipped_successor(
         replace(
             new,
             memory_type="decision",
-            status="superseded" if state == "chain" else "active",
-            distance=0.7 if state == "chain" else 0.12,
+            status="superseded" if chain else "active",
+            distance=0.7 if chain else 0.12,
             rank_score=0.88,
         ),
         replace(spare, memory_type="decision", distance=0.16, rank_score=0.84),
-        replace(old, memory_type="decision", status="superseded", distance=0.90, rank_score=0.10),
+        replace(old, memory_type="decision", status="superseded", distance=0.9, rank_score=0.1),
     ]
+    if size == 3:
+        world.hits_by_ns["ns"].insert(
+            0,
+            replace(
+                first,
+                memory_key="extra",
+                content_sha256="extra",
+                content_excerpt="Extra",
+                distance=0.02,
+                rank_score=0.98,
+            ),
+        )
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2, 3])
+@pytest.mark.parametrize("state", ["live", "edited", "replaced", "deleted", "stale", "chain"])
+async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    size: int,
+    state: str,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from tests.unit._search_plan import NO_DEADLINE, plan_of
+
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, state, size)
+    shown: list[str] = []
+    page = ""
+    for _ in range(5):
+        asked = SearchInput(
+            org="o",
+            namespace="ns",
+            query="AccountSweep",
+            top_k=size,
+            sections=["memory"],
+            include_superseded=True,
+            page=page,
+        )
+        plan = replace(plan_of(asked), sections=frozenset({"memory"}))
+        payload, _ = await fanout.search_sections(plan, NO_DEADLINE)
+        section = payload["memory"]
+        keys = [row["memory_key"] for row in section["results"]]
+        shown.extend(keys)
+        if "new" in keys:
+            assert "old" not in shown
+            if state == "replaced":
+                world.heads["new"] = {"version": 1, "content_sha256": "b" * 64}
+            elif state in ("edited", "chain"):
+                world.heads["new"] = {"version": 2, "content_sha256": "changed"}
+            elif state == "deleted":
+                world.heads["new"] = {"status": "deleted"}
+            elif state == "stale":
+                _stale_key(monkeypatch, "new")
+        if not section.get("cut"):
+            break
+        page = section["cut"]["next"]["arguments"]["page"]
+    expected = ["first", "new", "spare"]
+    if size == 3:
+        expected.append("extra")
+    if state == "live":
+        expected.append("old")
+    assert sorted(shown) == sorted(expected)
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("state", ["live", "deleted", "edited", "stale", "chain"])
+async def test_a_refill_cannot_vouch_for_a_skipped_successor(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    state: str,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from tests.unit._search_plan import plan_of
+
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, state, 1)
     page = ""
     shown: list[str] = []
     for _ in range(4):
@@ -1057,23 +1135,48 @@ async def test_a_lost_name_leaves_its_place_to_conversation_evidence(
     assert not out.next_page
 
 
+@pytest.mark.parametrize("with_fact", [False, True])
+def test_a_chunk_can_fill_a_place_only_when_no_more_facts_fit(with_fact: bool) -> None:
+    from server.memory.app.search.knobs import fill_places
+    from tests.unit._search_pages_fakes import search_hit
+
+    kept = search_hit("chunk:a:1", 0.95, session="a")
+    second = search_hit("chunk:b:1", 0.9, session="b")
+    third = search_hit("chunk:c:1", 0.85, session="c")
+    fourth = search_hit("chunk:d:1", 0.8, session="d")
+    guide = search_hit("guide", 0.7, session="b")
+    ranked = [second, third, fourth]
+    if with_fact:
+        ranked.append(guide)
+    added = fill_places(
+        _asked(top_k=3, chunk_cap_share=0.5), [kept], ranked, 2, session_cap=1, per_key_cap=1
+    )
+    assert added == ([third, guide] if with_fact else [second, third])
+
+
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize(
     ("source", "limit"), [("chunk", {"chunk_cap_share": 0.5}), ("summary", {"summary_cap": 1})]
 )
 @pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("shared", ["neither", "session", "excerpt"])
 async def test_a_lost_name_still_honours_the_conversation_limit(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     source: str,
     limit: dict[str, float],
     postgres: bool,
+    shared: str,
 ) -> None:
     key = "accounts/review"
     _hold(world, **{key: (HERE,), "guide": (HERE,)})
     fact, guide = world.hits_by_ns["ns"]
     first = _session_hit(fact, source, "first", 0.91)
     second = _session_hit(fact, source, "second", 0.89)
+    if shared == "session":
+        guide = replace(guide, session_id="second", identity=("a", "-", "second"))
+    elif shared == "excerpt":
+        guide = replace(guide, content_excerpt=second.content_excerpt)
     world.hits_by_ns["ns"] = [
         first,
         second,
@@ -1088,6 +1191,8 @@ async def test_a_lost_name_still_honours_the_conversation_limit(
             query=key,
             top_k=2,
             paging=True,
+            diversify="session",
+            diversify_session_cap=1,
             key_match_mode="always",
             retrieval_budget="deep",
             **limit,

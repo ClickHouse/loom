@@ -292,13 +292,24 @@ def is_chunk_hit(hit: Any) -> bool:
     return str(getattr(hit, "memory_key", "") or "").startswith("chunk:")
 
 
+def surplus_chunks(
+    final: list[Any], *, top_k: int, max_share: float, held_chunks: int = 0
+) -> list[Any]:
+    """Lowest ranked chunks that can give a place to an eligible fact."""
+    k = max(1, int(top_k))
+    allowed = max(0, int(k * max(0.0, min(1.0, float(max_share)))) - held_chunks)
+    chunks = [h for h in final if is_chunk_hit(h)]
+    if len(chunks) <= allowed:
+        return []
+    return sorted(chunks, key=_rank_of)[: len(chunks) - allowed]
+
+
 def cap_chunk_share(
     final: list[Any],
     pool: list[Any],
     *,
     top_k: int,
     max_share: float,
-    held_chunks: int = 0,
 ) -> tuple[list[Any], int]:
     """Fact rows first for a single-fact question. When more
     than ``max_share`` of the block is verbatim chunks, the lowest-ranked
@@ -309,10 +320,8 @@ def cap_chunk_share(
     period digests are never displaced or admitted here, nor is a replaced row the block
     left to the row that holds its text (`without_held_values`). Returns
     (block, rows_replaced); the block keeps its rank order."""
-    k = max(1, int(top_k))
-    allowed = max(0, int(k * max(0.0, min(1.0, float(max_share)))) - held_chunks)
-    chunks = [h for h in final if is_chunk_hit(h)]
-    if len(chunks) <= allowed:
+    surplus = surplus_chunks(final, top_k=top_k, max_share=max_share)
+    if not surplus:
         return final, 0
     in_block = {id(h) for h in final}
     candidates = [
@@ -323,7 +332,6 @@ def cap_chunk_share(
     if not candidates:
         return final, 0
     candidates.sort(key=lambda h: (-_rank_of(h), float(getattr(h, "distance", 1.0) or 1.0)))
-    surplus = sorted(chunks, key=_rank_of)[: len(chunks) - allowed]
     replace = min(len(surplus), len(candidates))
     if replace <= 0:
         return final, 0
