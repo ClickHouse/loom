@@ -99,6 +99,8 @@ class _Store:
         self.short = False
         self.confirmed: int | None = None
         self.stored: dict[Any, list[LineageEdge]] = {}
+        # The pipeline actor each purge ran under: the one its lineage link sends carry.
+        self.purge_actors: list[str] = []
 
         async def set_edge_state(edges: Any, **kw: Any) -> int:
             self.calls.append(("set_edge_state", ([e.source_uri for e in edges], kw)))
@@ -121,6 +123,7 @@ class _Store:
 
         async def purge(org: str, keys: Any, **kw: Any) -> int:
             self.calls.append(("purge_decisions", (list(keys), kw)))
+            self.purge_actors.append(pipeline_actor_var.get())
             return len(keys) if self.confirmed is None else self.confirmed
 
         async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
@@ -479,6 +482,7 @@ async def test_phase_two_purges_by_cause_in_the_window_and_leaves_the_unconfirme
         "vectors": "window",
         "due_by": T0 + PURGE_DUE_BY,
     }
+    assert fake.purge_actors == [CASCADE_ACTOR]
     assert batch.counts == Counter(deleted=1)
     assert batch.subjects[0]["reason"] == "source_removed:retention"
 

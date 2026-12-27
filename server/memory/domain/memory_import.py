@@ -22,6 +22,7 @@ LabelRefusal = Literal[
     "derivation_required",
     "derivation_unknown",
     "derived_from_mirror",
+    "per_item_label_over_limit",
     "label_too_wide",
     "label_shadow",
     "label_person",
