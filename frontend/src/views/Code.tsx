@@ -40,7 +40,6 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
 import { administersAccess, claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
@@ -2594,18 +2593,18 @@ function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
 /**
  * Why the caller cannot call code.refresh (WRITER) on the repository, or null: `callReason`
  * named by the repository's label, as the Access tab names it. A repository has readers and
- * maintainers only, so the grant that reaches WRITER is maintainer. A restricted one's gate
- * asks more, of an admin claim's token too (`restrictedMisses`), from grant rows read even
- * where the role read skips list_mine.
+ * maintainers only, so the grant that reaches WRITER is maintainer. The role is the
+ * repository's own, as the Access tab reads it (`useRepositoryRoleRead`): an org or platform
+ * admin's own reach covers no repository, and code.refresh is no op that administers
+ * access. A restricted one's gate asks more, of an admin claim's token too
+ * (`restrictedMisses`), from the same grant rows.
  */
 function useRefreshReason(id: CodeId, repo: CodeRepoSummary): string | null {
-  const read = useNamespaceRoleRead(id.namespace);
+  const read = useRepositoryRoleRead(id.org, id.namespace);
   const whoami = useStore((s) => s.whoami);
-  const restricted = repo.classification === "restricted" && whoami?.authenticated !== false;
-  const grants = useGrantRows(id.org, restricted);
   const name = `${repo.repo} @ ${repo.branch}`;
-  if (restricted) {
-    const gate = restrictedReason(grants, whoami, id, {
+  if (repo.classification === "restricted") {
+    const gate = restrictedReason(read, whoami, id, {
       name,
       adminWord: "maintainer",
       what: "its index",

@@ -689,6 +689,8 @@ describe("AccessTab for a caller with no row on the repository", () => {
   });
 
   // The gate's claim step admits a `*` admin claim on a repository its token does not name.
+  // Pins the claim's side of the cases above, which hold an own reach to the repository's
+  // rows; passes before this change, where every admin claim read as maintainer.
   it("offers a `*` admin claim every maintainer control", async () => {
     useStore.setState({
       whoami: {

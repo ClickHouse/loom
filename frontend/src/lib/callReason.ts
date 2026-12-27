@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { adminOn, rolePerRow, starOnly } from "./role";
+import { rolePerRow, starOnly } from "./role";
 import {
   canWrite,
   needsRole,
@@ -333,10 +333,10 @@ function minOf(op: GatedNamespaceOp): MinRole {
     : OP_MIN_ROLE[op as GatedOp].min;
 }
 
-/** `canCall` for a control that needs `min` on `namespace`: a known role reaching it, or,
- *  with no role read, an admin claim that reaches the namespace (`adminOn`). */
-function allows(min: MinRole, role: HeldRole | null, whoami: WhoAmI | null, namespace: string): boolean {
-  return role === null ? adminOn(whoami, namespace) : RANK[role] >= RANK[min];
+/** `canCall` for a control that needs `min`: a known role reaching it. No role read allows
+ *  nothing: the role read is where an admin claim becomes a role (`roleOnNamespace`). */
+function allows(min: MinRole, role: HeldRole | null): boolean {
+  return role !== null && RANK[role] >= RANK[min];
 }
 
 /** The loading line, named by `name` where it is not the namespace (a repository's label). */
@@ -402,9 +402,9 @@ export function roleGap(
 
 /** Why the caller may not manage `name` once its grants are read and show it no admin: the
  *  server decides for a scoped token with no direct grant row there (`scopedUnseen`), else the
- *  role managing takes (`needsRole`, with `held`, list_mine's `token_role` there). The members
- *  dialog, the namespace picker's Invite, the settings dialog and a repository's Access tab
- *  say it. */
+ *  role managing takes (`needsRole`, with `held`, the role read there: `rowRole`, or a
+ *  repository's `roleOnRepository`). The members dialog, the namespace picker's Invite, the
+ *  settings dialog, the reminder inbox setting and a repository's Access tab say it. */
 export function manageLine(
   whoami: WhoAmI | null,
   direct: boolean,
@@ -456,7 +456,7 @@ export function roleReason(
   repository?: string,
   name: string = repository ?? namespace,
 ): string | null {
-  if (allows(min, read.role, whoami, namespace)) return null;
+  if (allows(min, read.role)) return null;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
   return needsRoleLine(min, read, whoami, namespace, repository, name) ?? serverDecides(name);
@@ -484,7 +484,7 @@ function needsRoleLine(
   repository?: string,
   name: string = repository ?? namespace,
 ): string | null {
-  if (allows(min, read.role, whoami, namespace) || roleGap(read, whoami, namespace)) return null;
+  if (allows(min, read.role) || roleGap(read, whoami, namespace)) return null;
   if (scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))) return null;
   return needsRole(min, name, whoami, read.role, !!repository);
 }

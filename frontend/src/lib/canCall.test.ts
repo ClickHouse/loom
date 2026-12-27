@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAuthDisabled, isProxyMode, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { OP_MIN_ROLE, canCall, canCallCodeRepos } from "./canCall";
+import { OP_MIN_ROLE, RANK, canCall, canCallCodeRepos, isMinRole, type GatedOp } from "./canCall";
+import { roleOnNamespace } from "./namespaceRole";
 import { type RepoRow, canCallOn } from "./namespaceUpdate";
 import { must } from "../test/must";
 import { generatedOpsText } from "../test/opNames";
@@ -19,20 +20,20 @@ const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@ex
 
 describe("canCall", () => {
   it("a writer reaches proposal decisions: in its own namespace it decides its session memories", () => {
-    expect(canCall("memory.proposal_decide", "admin", user(["ADMIN"]), "team")).toBe(true);
-    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]), "team")).toBe(true);
-    expect(canCall("memory.proposal_decide", "viewer", user(["VIEWER"]), "team")).toBe(false);
+    expect(canCall("memory.proposal_decide", "admin")).toBe(true);
+    expect(canCall("memory.proposal_decide", "writer")).toBe(true);
+    expect(canCall("memory.proposal_decide", "viewer")).toBe(false);
   });
+
+  // Whatever the token claims: the role read is where a claim becomes a role.
   it("an unknown role never sends a request — the token-only principal's case", () => {
-    expect(canCall("conflicts.list", null, user(["VIEWER"]), "team")).toBe(false);
-    expect(canCall("cost.budget_status", null, user(["WRITER"]), "team")).toBe(false);
-    expect(canCall("agents.connected", null, null, "team")).toBe(false);
+    for (const op of Object.keys(OP_MIN_ROLE) as GatedOp[]) expect(canCall(op, null)).toBe(false);
   });
 
   it("a known role at or above the registry minimum may call", () => {
-    expect(canCall("conflicts.list", "viewer", user(["VIEWER"]), "team")).toBe(true);
-    expect(canCall("cost.budget_status", "writer", user(["WRITER"]), "team")).toBe(true);
-    expect(canCall("audit.list", "admin", user(["WRITER"]), "team")).toBe(true);
+    expect(canCall("conflicts.list", "viewer")).toBe(true);
+    expect(canCall("cost.budget_status", "writer")).toBe(true);
+    expect(canCall("audit.list", "admin")).toBe(true);
   });
 
   it.each([
@@ -41,69 +42,75 @@ describe("canCall", () => {
     "knowledge.source.remove",
     "knowledge.source.sync_now",
   ] as const)("%s admits a writer but refuses a viewer or unknown role", (op) => {
-    expect(canCall(op, "writer", user(["WRITER"]), "team")).toBe(true);
-    expect(canCall(op, "viewer", user(["VIEWER"]), "team")).toBe(false);
-    expect(canCall(op, null, user(["WRITER"]), "team")).toBe(false);
+    expect(canCall(op, "writer")).toBe(true);
+    expect(canCall(op, "viewer")).toBe(false);
+    expect(canCall(op, null)).toBe(false);
   });
 
-  it("an admin claim the server admits past its claim, or auth off, opens everything", () => {
-    expect(canCall("conflicts.list", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true }, "team")).toBe(
-      true,
-    );
-    expect(canCall("conflicts.list", null, { ...user(["org_admin"]), reads_org: true }, "team")).toBe(true);
-    expect(canCall("conflicts.list", null, { authenticated: false }, "team")).toBe(true);
+  // The role read is the one place a claim becomes a role: canCall itself reads no claim.
+  it("an admin claim the server admits past its claim, or auth off, opens everything through the role read", () => {
+    const star: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true };
+    const orgAdmin: WhoAmI = { ...user(["org_admin"]), reads_org: true };
+    for (const whoami of [star, orgAdmin, { authenticated: false }]) {
+      expect(canCall("blacklist.remove", roleOnNamespace(whoami, null, "team"))).toBe(true);
+      // No namespace picked: no role, and nothing is sent.
+      expect(canCall("blacklist.remove", roleOnNamespace(whoami, null, ""))).toBe(false);
+    }
   });
 
   it("a flat admin claim over named namespaces goes by its role there, as a writer claim does", () => {
-    expect(canCall("conflicts.list", null, user(["ADMIN"]), "team")).toBe(false);
-    expect(canCall("conflicts.list", "viewer", user(["ADMIN"]), "team")).toBe(true);
-    expect(canCall("blacklist.remove", "viewer", user(["ADMIN"]), "team")).toBe(false);
-    expect(canCall("blacklist.remove", "admin", user(["ADMIN"]), "team")).toBe(true);
+    const named = user(["ADMIN"]);
+    expect(canCall("conflicts.list", roleOnNamespace(named, null, "team"))).toBe(false);
+    expect(canCall("conflicts.list", "viewer")).toBe(true);
+    expect(canCall("blacklist.remove", "viewer")).toBe(false);
+    expect(canCall("blacklist.remove", "admin")).toBe(true);
   });
 
-  it("goes by a known role over an admin claim the server admits past its claim", () => {
-    // A `*` admin token that also names the namespace is capped there at the grant its
-    // subject holds (`authz.claim_cap`): the role read from that row decides.
-    const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
-    expect(canCall("conflicts.list", "viewer", starNamed, "team")).toBe(true);
-    expect(canCall("blacklist.add", "viewer", starNamed, "team")).toBe(false);
-    expect(canCall("blacklist.remove", "viewer", starNamed, "team")).toBe(false);
-    expect(canCall("blacklist.remove", "admin", starNamed, "team")).toBe(true);
-  });
-
-  it("with no role read, goes by the admin claim on that namespace, not on every one", () => {
+  it("with no role read, a `*` admin claim counts on a namespace its token does not name, not on every one", () => {
     // The gate caps a `*` admin claim at the grant held on a namespace the token also names
     // (`authz.claim_cap`): unread, waiting or revoked there, the role is unknown.
     const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
-    expect(canCall("conflicts.list", null, starNamed, "team")).toBe(false);
-    expect(canCall("blacklist.add", null, starNamed, "team")).toBe(false);
-    // A namespace it does not name, and none picked: the claim stands.
-    expect(canCall("blacklist.add", null, starNamed, "ops")).toBe(true);
-    expect(canCall("conflicts.list", null, starNamed, "")).toBe(true);
+    expect(canCall("conflicts.list", roleOnNamespace(starNamed, null, "team"))).toBe(false);
+    // A namespace it does not name: the claim stands.
+    expect(canCall("blacklist.add", roleOnNamespace(starNamed, null, "ops"))).toBe(true);
     // An org admin's own reach is capped by no row.
     const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), namespaces: ["team"], reads_org: true };
-    expect(canCall("blacklist.remove", null, orgAdmin, "team")).toBe(true);
+    expect(canCall("blacklist.remove", roleOnNamespace(orgAdmin, null, "team"))).toBe(true);
   });
 
-  it("sends nothing where the server answered that the token holds no role", () => {
-    expect(canCall("memory.list", "none", user(["ADMIN"]), "team")).toBe(false);
-    expect(canCall("conflicts.list", "none", user(["VIEWER"]), "team")).toBe(false);
+  // `none` is a rank of its own, below viewer: the comparison refuses it by rank, not by a
+  // key the table lacks. Fails without that rank, or if the role read answers the claim.
+  it("sends nothing where the server answered that the token holds no role, which ranks below viewer", () => {
+    expect(RANK.none).toBeLessThan(RANK.viewer);
+    for (const op of Object.keys(OP_MIN_ROLE) as GatedOp[]) expect(canCall(op, "none")).toBe(false);
+    // The role read answers it over an admin claim: the gate refuses a platform admin's
+    // token on a restricted namespace it names with no direct grant.
+    const platform: WhoAmI = { ...user(["PLATFORM_ADMIN"]), namespaces: ["sealed"], reads_org: true };
+    const mine = Object.assign([{ namespace: "sealed", role: "jwt", token_role: null }] as MyNamespaceEntry[], {
+      token_roles_read: true,
+    });
+    expect(canCall("memory.list", roleOnNamespace(platform, mine, "sealed"))).toBe(false);
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
     // Setup's "Never save" panel — the deploy-delta's ten
     // AUTH_INSUFFICIENT from a viewer token with no memory namespace.
-    expect(canCall("blacklist.list", null, user(["VIEWER"]), "team")).toBe(false);
-    expect(canCall("blacklist.list", "viewer", user(["VIEWER"]), "team")).toBe(true);
-    expect(canCall("blacklist.add", "viewer", user(["VIEWER"]), "team")).toBe(false);
-    expect(canCall("blacklist.add", "writer", user(["WRITER"]), "team")).toBe(true);
-    expect(canCall("blacklist.remove", "writer", user(["WRITER"]), "team")).toBe(false);
-    expect(canCall("blacklist.remove", "admin", user(["WRITER"]), "team")).toBe(true);
-    expect(canCall("blacklist.remove", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true }, "team")).toBe(
-      true,
-    );
-    expect(canCall("memory.list", null, user(["VIEWER"]), "team")).toBe(false);
-    expect(canCall("memory.list", "viewer", user(["VIEWER"]), "team")).toBe(true);
+    expect(canCall("blacklist.list", null)).toBe(false);
+    expect(canCall("blacklist.list", "viewer")).toBe(true);
+    expect(canCall("blacklist.add", "viewer")).toBe(false);
+    expect(canCall("blacklist.add", "writer")).toBe(true);
+    expect(canCall("blacklist.remove", "writer")).toBe(false);
+    expect(canCall("blacklist.remove", "admin")).toBe(true);
+    expect(canCall("memory.list", null)).toBe(false);
+    expect(canCall("memory.list", "viewer")).toBe(true);
+  });
+});
+
+describe("isMinRole: a rank lookup takes a role an op can ask for", () => {
+  it("takes viewer, writer and admin, and no other key of the rank table or of an object", () => {
+    for (const role of ["viewer", "writer", "admin"]) expect(isMinRole(role)).toBe(true);
+    for (const word of ["none", "", "jwt", "ADMIN", "constructor", "toString", "__proto__"])
+      expect(isMinRole(word)).toBe(false);
   });
 });
 

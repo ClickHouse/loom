@@ -525,21 +525,15 @@ export function Documents() {
   const knownReadOnly = !!add && !add.waits;
   // Shared sources require the same admin standing as credential rotation. An admin claim
   // reaches no collection, so only the collection's own role decides.
-  const sourcesAdmin = shown
-    ? shown.role === "admin"
-    : canCall("knowledge.source.rotate", roleRead.role, whoami, picked.namespace);
+  const sourcesAdmin = shown ? shown.role === "admin" : canCall("knowledge.source.rotate", roleRead.role);
   const sourcesConnected =
     canCallOwnConnections(whoami) &&
     whoami?.org === identity.org &&
-    (shown
-      ? shown.role === "writer" || shown.role === "admin"
-      : canCall("knowledge.source.add", roleRead.role, whoami, picked.namespace));
+    (shown ? shown.role === "writer" || shown.role === "admin" : canCall("knowledge.source.add", roleRead.role));
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
   const sourcesOpen = useUrlParam("sources") === "open";
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
-  const seesGaps = shown
-    ? shown.role === "admin"
-    : canCall("knowledge.gaps.list", roleRead.role, whoami, picked.namespace);
+  const seesGaps = shown ? shown.role === "admin" : canCall("knowledge.gaps.list", roleRead.role);
   // The document check reads one namespace: no collection, and not All documents.
   const seesChecks = !shown && callReason("knowledge.inspect", roleRead, whoami, identity.namespace) === null;
   const checksOpen = useUrlParam("checks") === "1";
@@ -1269,12 +1263,15 @@ export function Documents() {
     reloadAfterWrite();
   };
   // Whether the caller may add a row's source's exclusion rules (a namespace admin): an
-  // admin claim reaches no collection, so only the collection's own role decides.
+  // admin claim reaches no collection, so only the collection's own role decides. On a
+  // row's namespace other than the header's the page reads no role: only an admin claim
+  // that reaches it counts, which the role read answers with no rows.
   const addsRules = (r: KnowledgeEntry): boolean => {
     const ns = placeOf(r).namespace;
     const c = byName.get(ns);
     if (c) return c.role === "admin";
-    return canCall("knowledge.source.set_rules", ns === picked.namespace ? roleRead.role : null, whoami, ns);
+    const held = ns === picked.namespace ? roleRead.role : roleOnNamespace(whoami, null, ns);
+    return canCall("knowledge.source.set_rules", held);
   };
   // Excludes a source's copy from its source: the copy is retired and later syncs skip
   // the document, where a delete would see it imported again. For an admin the document
@@ -2298,7 +2295,7 @@ export function Documents() {
       : undefined;
   // Where documents can go from the place they are in: the header's namespace when the person
   // adds there, and the collections they write, in tree order; not their own place.
-  const addsToHeader = memoryShelf && canCall("knowledge.add", roleRead.role, whoami, picked.namespace);
+  const addsToHeader = memoryShelf && canCall("knowledge.add", roleRead.role);
   const placesFrom = useCallback(
     (from: string): MovePlace[] => {
       const out: MovePlace[] = [];

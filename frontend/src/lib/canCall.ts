@@ -1,5 +1,5 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { adminOn, hasAdminClaim } from "./role";
+import { hasAdminClaim } from "./role";
 import type { HeldRole } from "./namespaceRole";
 
 /**
@@ -8,8 +8,8 @@ import type { HeldRole } from "./namespaceRole";
  *
  * Every background read the dashboard fires on mount or on a timer goes
  * through `canCall` first. It answers from what the client already holds —
- * the whoami claims and the caller's role on the current namespace
- * (`roleOnNamespace`) — and never from a probe request.
+ * the caller's role on the current namespace, which `roleOnNamespace` reads
+ * from the whoami claims and list_mine's rows — and never from a probe request.
  *
  * Each entry is a registry op (`server/operations/*.py`, `required_role`).
  * The transport refuses it with AUTH_INSUFFICIENT unless the principal
@@ -95,16 +95,21 @@ export type GatedOp = keyof typeof OP_MIN_ROLE;
 // `none`: the server answered that the token holds no role there (`HeldRole`), below viewer.
 export const RANK: Record<HeldRole, number> = { none: 0, viewer: 1, writer: 2, admin: 3 };
 
+/** Whether `role` is one an op can ask for: `RANK`'s keys but `none`, which no op asks. */
+export function isMinRole(role: string): role is MinRole {
+  return role === "viewer" || role === "writer" || role === "admin";
+}
+
 /**
  * True when the client can show that the current principal is allowed to
- * call `op` on `namespace`: a known `role` there that reaches the op's minimum, which
- * `roleOnNamespace` reads as admin for an admin claim that reaches the namespace. With no
- * role read (`null`: no namespace, list_mine not loaded, failed, or holding no row for the
- * namespace), an admin claim that reaches the namespace (`adminOn`; or auth off) is enough
- * for anything, and any other caller is "unknown", which never sends a request.
+ * call `op`: a known `role` on the op's namespace that reaches the op's minimum. The role
+ * read is the one place a claim becomes a role: `roleOnNamespace` reads admin for an admin
+ * claim that reaches the namespace (or auth off), with list_mine's rows or without. With
+ * no role read (`null`: no namespace, list_mine not loaded, failed, or holding no row for
+ * the namespace, under no such claim) the caller is "unknown", which never sends a request.
  */
-export function canCall(op: GatedOp, role: HeldRole | null, whoami: WhoAmI | null, namespace: string): boolean {
-  return role === null ? adminOn(whoami, namespace) : RANK[role] >= RANK[OP_MIN_ROLE[op].min];
+export function canCall(op: GatedOp, role: HeldRole | null): boolean {
+  return role !== null && RANK[role] >= RANK[OP_MIN_ROLE[op].min];
 }
 
 /**

@@ -4,7 +4,7 @@
 // the badge importing the assistant's client would put all of it in the boot chunk.
 import { post } from "../api";
 import type { Identity } from "../api";
-import { RANK, type MinRole } from "../lib/canCall";
+import { RANK, isMinRole } from "../lib/canCall";
 import type { HeldRole } from "../lib/namespaceRole";
 
 /** Every kind the Review queue counts, in the worklist's order. A server a release behind
@@ -117,9 +117,10 @@ export async function readReviewWork(
   return { counts, hidden, unknown: [...unknown, ...answers.flatMap((a) => a.unknown_kinds ?? [])] };
 }
 
-/** Whether `role` settles a kind whose settling role is `settleRole`. */
+/** Whether `role` settles a kind whose settling role is `settleRole`: a role an op can ask
+ *  for (`isMinRole`). Any other word the server sends settles nothing. */
 export function settles(role: HeldRole | null, settleRole: string): boolean {
-  return role !== null && Object.hasOwn(RANK, settleRole) && RANK[role] >= RANK[settleRole as MinRole];
+  return role !== null && isMinRole(settleRole) && RANK[role] >= RANK[settleRole];
 }
 
 /** What the badge counts: the decisions of every kind `role` settles. A role that settles

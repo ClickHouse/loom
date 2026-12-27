@@ -249,3 +249,44 @@ describe("Memories on a trunk", () => {
     });
   }
 });
+
+describe("Memories on a trunk: the repository's own role", () => {
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate. The tab adds the trunk's row, which answers no role.
+  const reach = (role: string, row: Partial<MyNamespaceEntry>) => {
+    seed("admin");
+    const mine = useStore.getState().myNamespaces ?? [];
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [role], namespaces: [], reads_org: true },
+      myNamespaces: Object.assign(
+        mine.filter((m) => m.namespace === NS).map((m) => ({ ...m, ...row })),
+        { token_roles_read: true },
+      ),
+    });
+  };
+  const openStatus = async () => {
+    render(<Recent />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Memories in acme/shop" }, WAIT)).toBeInTheDocument();
+    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("live")).not.toBeNull());
+  };
+
+  // Fails if the page reads the admin claim as a role on the repository: Status would offer
+  // Conflicted, a read of conflicts.list, to a caller with no role there.
+  it.each([
+    ["an org admin's own token", "ORG_ADMIN"],
+    ["a platform admin", "PLATFORM_ADMIN"],
+  ])("Status offers no Conflicted to %s with no grant on the repository", async (_, role) => {
+    reach(role, { role: "jwt", added: true });
+    await openStatus();
+    expect(item("conflicted")).toBeNull();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant is offered it; passes
+  // before this change.
+  it("Status offers Conflicted to an org admin who is a maintainer by grant", async () => {
+    reach("ORG_ADMIN", { role: "admin" });
+    await openStatus();
+    expect(item("conflicted")).not.toBeNull();
+  });
+});

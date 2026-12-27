@@ -31,10 +31,12 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   (`rowRole`): the gate counts it only where the token names the namespace, and caps it
  *   at a grant held there.
  * - `adminOn`: that claim on one namespace, which is every one but a namespace the token
- *   names under a claim below org admin.
- * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
- *   admin claim that reaches it (`adminOn`), or an active row from `namespace.list_mine`
- *   whose role there is `admin` (`rowRole`).
+ *   names under a claim below org admin, and a collection, which no claim below platform
+ *   admin reaches.
+ * - `heldRole`: the caller's role on one namespace — the gate's own answer on its row from
+ *   `namespace.list_mine`, else an admin claim that reaches it (`adminOn`), else what the
+ *   row answers (`rowRole`).
+ * - `isNamespaceAdmin`: that role on the current namespace is `admin`.
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
  * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
@@ -118,10 +120,14 @@ export function starOnly(whoami: WhoAmI, namespace: string): boolean {
  *  the token names, a claim below org admin is capped at the grant its subject holds
  *  (`authz.claim_cap`), so list_mine's row decides (`rowRole`); an org or platform admin's
  *  own reach is capped by no row (`authz._platform_covers`), and auth off checks nothing.
- *  That reach covers no repository, which its Access tab and members dialog read apart
+ *  A collection is reached only through grants (`server/auth/sharing.py`): no claim and no
+ *  org admin's reach covers one, and a platform admin passes its gate (`sharing.check`).
+ *  The reach covers no repository either, which the pages that show one read apart
  *  (`roleOnRepository` in `lib/namespaceUpdate.ts`). */
 export function adminOn(whoami: WhoAmI | null, namespace: string): boolean {
-  return adminEverywhere(whoami) && (hasOrgAdminClaim(whoami) || !whoami?.namespaces?.includes(namespace));
+  if (!adminEverywhere(whoami)) return false;
+  if (isCollectionName(namespace)) return hasPlatformAdminClaim(whoami);
+  return hasOrgAdminClaim(whoami) || !whoami?.namespaces?.includes(namespace);
 }
 
 /** A token whose role on each namespace is its own, which list_mine answers as `token_role` on
@@ -228,10 +234,20 @@ export function tokenRolesUnread(whoami: WhoAmI, mine: readonly MyNamespaceEntry
   return rolePerRow(whoami) && !(mine as MineRows).token_roles_read;
 }
 
+/** The caller's role on `namespace`, from list_mine's rows (`mine`, null while unread) and
+ *  the claim. The gate's own answer on the namespace's row wins: its `token_role`, or no
+ *  role (`"none"`), as on a restricted namespace an org or platform admin's token names
+ *  with no direct grant. Then an admin claim that reaches the namespace (`adminOn`), then
+ *  what else the row answers (`rowRole`); null where none of them says. */
+export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | null, namespace: string): HeldRole | null {
+  const row = mine?.find((m) => m.namespace === namespace);
+  const held = mine && row ? rowRole(whoami, row, mine) : null;
+  if (held && (held === "none" || row?.token_role)) return held;
+  return adminOn(whoami, namespace) ? "admin" : held;
+}
+
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {
-  if (adminOn(whoami, namespace)) return true;
   if (!whoami) return false;
-  if (mine === null || tokenRolesUnread(whoami, mine)) return true;
-  const row = mine.find((m) => m.namespace === namespace);
-  return !!row && rowRole(whoami, row, mine) === "admin";
+  const held = heldRole(whoami, mine, namespace);
+  return held ? held === "admin" : mine === null || tokenRolesUnread(whoami, mine);
 }

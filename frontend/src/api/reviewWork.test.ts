@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repositoryText } from "../test/opNames";
-import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge } from "./reviewWork";
+import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge, settles } from "./reviewWork";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -172,5 +172,16 @@ describe("reviewBadge", () => {
     expect(reviewBadge(work, "writer")).toBe(2);
     expect(reviewBadge(work, "viewer")).toBe(0);
     expect(reviewBadge(work, null)).toBe(0);
+  });
+
+  // Fails if a settling role of "none", which is the rank of a token with no role and no
+  // role an op asks for, is read as one every role reaches.
+  it("counts a kind settled by `none` for nobody", () => {
+    const odd = { counts: { odd: { n: 4, capped: false, settleRole: "none" } }, hidden: [], unknown: [] };
+    for (const role of ["admin", "writer", "viewer", "none", null] as const) {
+      expect(reviewBadge(odd, role), String(role)).toBe(0);
+      expect(settles(role, "none"), String(role)).toBe(false);
+    }
+    expect(settles("admin", "admin")).toBe(true);
   });
 });

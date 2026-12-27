@@ -379,4 +379,47 @@ describe("MemoryInspector on a trunk", () => {
     expect(link).toHaveAttribute("href", "https://github.com/acme/shop/pull/7");
     expect(screen.getByText("“Retries stay under the client's budget.”")).toBeInTheDocument();
   });
+
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate. The tab adds the trunk's row, which answers no role.
+  const reach = (role: string, row: MyNamespaceEntry) => {
+    seed("admin");
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [role], namespaces: [], reads_org: true },
+      myNamespaces: Object.assign([row], { token_roles_read: true }),
+    });
+  };
+
+  // Fails if the drawer reads the admin claim as a role on the repository: it would offer a
+  // decision and an edit the server refuses.
+  it.each([
+    ["an org admin's own token", "ORG_ADMIN"],
+    ["a platform admin", "PLATFORM_ADMIN"],
+  ])("%s with no grant on the repository: pin, Edit and Delete need its maintainer", async (_, role) => {
+    reach(role, { ...member("jwt"), added: true });
+    await open();
+    for (const name of ["Edit", "Delete"]) {
+      const button = within(footer()).getByRole("button", { name });
+      await waitFor(() => expect(button).toHaveAccessibleDescription(MAINTAINER));
+      expect(button).toHaveAttribute("aria-disabled", "true");
+    }
+    const items = await menu();
+    const pin = await within(items).findByRole("menuitem", { name: "Pin and decide" });
+    expect(pin).toHaveAttribute("aria-disabled", "true");
+    expect(pin).toHaveAccessibleDescription(MAINTAINER);
+    await userEvent.click(pin);
+    expect(pinMemory).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant decides and edits; passes
+  // before this change.
+  it("an org admin who is a maintainer by grant keeps pin, Edit and Delete", async () => {
+    reach("ORG_ADMIN", member("admin"));
+    await open();
+    for (const name of ["Edit", "Delete"])
+      await waitFor(() => expect(within(footer()).getByRole("button", { name })).not.toHaveAttribute("aria-disabled"));
+    const items = await menu();
+    const pin = await within(items).findByRole("menuitem", { name: "Pin and decide" });
+    expect(pin).not.toHaveAttribute("aria-disabled", "true");
+  });
 });

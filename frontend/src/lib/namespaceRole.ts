@@ -2,27 +2,30 @@ import { useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { adminOn, rolePerRow, rowRole } from "./role";
+import { adminOn, heldRole, rolePerRow } from "./role";
 import { repoRoleWord } from "./namespace";
 
 /**
  * The caller's role on one namespace — what the role chip next to ScopeBadge shows and
  * what gates the write CTAs.
  *
- * Sources, in order:
+ * Sources, in order (`heldRole` in `lib/role.ts`):
+ * - the gate's own answer on the namespace's row from `namespace.list_mine`: the role the
+ *   server's gate gives the token there (`token_role`), or `"none"` where the gate answered
+ *   that it holds no role. It wins over any claim: the gate refuses an org or platform
+ *   admin's token on a restricted namespace it names with no direct grant;
  * - auth off (`authenticated: false` for the server's single user, `authOffWhoami`):
  *   the operator is the user — admin everywhere;
  * - a PLATFORM_ADMIN claim the token wields (`wieldedRoles`), or an ADMIN / ORG_ADMIN
  *   claim on a token the server admits past what its claim names and its grants (whoami's
  *   `reads_org`: an org admin's own reach, or a flat `*` claim), on a token that is not
  *   delegated: admin (`adminOn`), but on a namespace the token names under a claim below
- *   org admin, where the gate caps the claim at a grant its subject holds. Any other admin
- *   claim is read from the namespace's row, as a writer claim is;
- * - the namespace's row from `namespace.list_mine`, by `rowRole`: the role the server's gate
- *   gives the token there (`token_role`), `"none"` where the gate answered that it holds no
- *   role, the grant row's role (or a `*` claim's, where that is higher), or the flat claim
- *   on a claim-only row the gate did not answer and on one the tab added under a `*` claim
- *   (`lib/ownReach.ts`);
+ *   org admin, where the gate caps the claim at a grant its subject holds, and on a
+ *   collection, which no claim below platform admin reaches. Any other admin claim is
+ *   read from the namespace's row, as a writer claim is;
+ * - what else the row answers, by `rowRole`: the grant row's role (or a `*` claim's, where
+ *   that is higher), or the flat claim on a claim-only row the gate did not answer and on
+ *   one the tab added under a `*` claim (`lib/ownReach.ts`);
  * - anything else (list_mine not loaded yet, failed, a pending request, or no row):
  *   `null`, so no gated request is sent and no write is locked. A pending row is unknown
  *   on purpose, whatever the token claims. No row on a named namespace means a revoked
@@ -75,11 +78,7 @@ export function roleOnNamespace(
   mine: MyNamespaceEntry[] | null,
   namespace: string,
 ): HeldRole | null {
-  if (!whoami || !namespace) return null;
-  if (adminOn(whoami, namespace)) return "admin";
-  if (mine === null) return null;
-  const row = mine.find((m) => m.namespace === namespace);
-  return row ? rowRole(whoami, row, mine) : null;
+  return whoami && namespace ? heldRole(whoami, mine, namespace) : null;
 }
 
 /** True unless the role is known to be below writer (viewer, or none): an unknown role
@@ -123,9 +122,12 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
   const stored = useStore((s) => s.myNamespaces);
   // The rows list_mine answered for `org`; null rows when the read failed.
   const [fetched, setFetched] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
-  // list_mine is only needed when the claim alone doesn't settle the role
-  // and the store doesn't already hold the rows.
-  const needsFetch = !!whoami && !adminOn(whoami, namespace ?? "") && stored === null;
+  // list_mine is skipped only where the store holds the rows, or the claim settles the role
+  // without them: an admin claim that reaches this namespace (`adminOn`, which reaches no
+  // collection), on a token that names no namespace its claim is capped on.
+  const settled =
+    adminOn(whoami, namespace ?? "") && !whoami?.namespaces?.some((n) => n !== "*" && !adminOn(whoami, n));
+  const needsFetch = !!whoami && !settled && stored === null;
   useEffect(() => {
     if (!org || !needsFetch) return;
     let cancelled = false;

@@ -76,9 +76,33 @@ describe("callReason", () => {
     expect(callReason("memory.set", { role: null, loading: false, rows: null }, flat, "team")).toBe(
       "Couldn't check your access to team.",
     );
-    // A `*` admin claim, which the server admits past what the token names, needs no row.
+    // A `*` admin claim, which the server admits past what the token names, needs no row:
+    // the role read says admin with no list.
     const star = { ...token(["ADMIN"], ["*"]), reads_org: true };
-    expect(callReason("memory.unpin", { role: null, loading: false, rows: null }, star, "team")).toBeNull();
+    const claimed = { role: roleOnNamespace(star, null, "team"), loading: false, rows: null };
+    expect(claimed.role).toBe("admin");
+    expect(callReason("memory.unpin", claimed, star, "team")).toBeNull();
+  });
+
+  // Fails if a call's reason turns the claim into a role itself: a read that found no role
+  // would then be passed over for the claim, on a page whose role is not the claim's to give.
+  it("goes by the role read alone, also under an admin claim", () => {
+    const star = { ...token(["ADMIN"], ["*"]), reads_org: true };
+    const platform = { ...token(["PLATFORM_ADMIN"], []), reads_org: true };
+    for (const who of [star, platform]) {
+      expect(callReason("memory.list", { role: null, loading: false, rows: null }, who, "team")).toBe(
+        "Couldn't check your access to team.",
+      );
+      expect(callReason("memory.list", { role: null, loading: true, rows: null }, who, "team")).toBe(ROLE_LOADING);
+      // The gate's own answer of no role is a known role, said as the role the op needs.
+      expect(callReason("memory.list", { role: "none", loading: false, rows: [] }, who, "team")).toBe(
+        "Needs viewer on team. An admin of it can grant that.",
+      );
+      expect(needsLine("memory.unpin", { role: "none", loading: false, rows: [] }, who, "team")).toBe(
+        "Needs admin on team. An admin of it can grant that.",
+      );
+    }
+    expect(callReason("memory.list", { role: null, loading: false, rows: [] }, star, "team")).toBe(SERVER);
   });
 
   it("leaves it to the server for a token scoped per namespace with no direct grant row there", () => {
@@ -220,7 +244,8 @@ describe("callReason", () => {
     // Its role there is unknown while list_mine is unread; elsewhere the claim needs no row.
     const unread = { role: null, loading: false, rows: null };
     expect(callReason("memory.set", unread, starNamed, "team")).toBe("Couldn't check your access to team.");
-    expect(callReason("memory.unpin", unread, starNamed, "elsewhere")).toBeNull();
+    const elsewhere = { role: roleOnNamespace(starNamed, null, "elsewhere"), loading: false, rows: null };
+    expect(callReason("memory.unpin", elsewhere, starNamed, "elsewhere")).toBeNull();
   });
 
   // Fails when the register asks a reader for more than the read needs, or offers a writer

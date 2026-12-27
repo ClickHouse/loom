@@ -350,20 +350,61 @@ describe("useNamespaceRoleRead", () => {
     await act(async () => {});
     expect(result.current).toMatchObject({ role: "viewer", loading: false });
     expect(listMine).toHaveBeenCalledTimes(1);
-    // A namespace it does not name needs no row.
-    resetNamespaceRoleCache();
-    listMine.mockClear();
-    expect(renderHook(() => useNamespaceRoleRead("elsewhere")).result.current).toEqual({
-      role: "admin",
-      loading: false,
-      rows: null,
-    });
-    expect(listMine).not.toHaveBeenCalled();
+    // On a namespace it does not name the claim is admin with no row.
+    expect(roleOnNamespace(useStore.getState().whoami, null, "elsewhere")).toBe("admin");
     // With the rows in the store, a write on the named namespace needs writer.
     useStore.setState({ myNamespaces: listed([row("team", "viewer")], true) });
     const reason = renderHook(() => useWriterReason()).result.current;
     expect(reason("team")).toBe("Needs writer on team. An admin of it can grant that.");
     expect(reason("elsewhere")).toBeNull();
+  });
+
+  // Fails if the skip goes by the hook's own namespace: after a boot read that failed, a
+  // `*` admin token that also names a namespace would never read its rows from a page on
+  // another namespace, and its capped role on the named one would stay unread.
+  it("reads list_mine for a `*` admin claim that names a namespace, from a page on any other", async () => {
+    const rows = listed([row("team", "viewer")], true);
+    listMine.mockResolvedValue(rows);
+    signIn();
+    useStore.setState({ whoami: { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true } });
+    const { result } = renderHook(() => useNamespaceRoleRead("elsewhere"));
+    // The claim is admin there at once; the rows are still read.
+    expect(result.current).toMatchObject({ role: "admin", rows: null });
+    await act(async () => {});
+    expect(listMine).toHaveBeenCalledTimes(1);
+    expect(result.current).toEqual({ role: "admin", loading: false, rows });
+  });
+
+  // Fails if a `*` admin claim settles the role on a collection, which only a grant
+  // reaches: its row there would never be read while the store holds none.
+  it("reads list_mine for a `*` admin claim on a collection, and takes the row's role", async () => {
+    listMine.mockResolvedValue(listed([row("col-q3", "viewer")], true));
+    signIn();
+    useStore.setState({ whoami: { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true } });
+    const { result } = renderHook(() => useNamespaceRoleRead("col-q3"));
+    expect(result.current).toMatchObject({ role: null, loading: true });
+    await act(async () => {});
+    expect(listMine).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ role: "viewer", loading: false });
+  });
+
+  // Pins the skip that stays: a claim that reads the same on every namespace needs no row;
+  // passes before this change.
+  it("reads no list_mine for an admin claim that is capped on no namespace", async () => {
+    signIn();
+    const settled: WhoAmI[] = [
+      { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true },
+      // An org admin's own reach is capped on no namespace its token names.
+      { ...user(["ORG_ADMIN"]), namespaces: ["team"], reads_org: true },
+      { authenticated: false },
+    ];
+    for (const whoami of settled) {
+      act(() => useStore.setState({ whoami }));
+      const { result } = renderHook(() => useNamespaceRoleRead("elsewhere"));
+      await act(async () => {});
+      expect(result.current).toEqual({ role: "admin", loading: false, rows: null });
+    }
+    expect(listMine).not.toHaveBeenCalled();
   });
 
   it("tells a token the server said holds no role on a namespace that a write there needs writer", () => {

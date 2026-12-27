@@ -7,6 +7,7 @@ import {
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
   hasOwnReach,
+  heldRole,
   isNamespaceAdmin,
   readsOrg,
   wieldedRoles,
@@ -366,6 +367,98 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
     const flat = Object.assign([row("team-a", "writer")], { token_roles_read: false });
     expect(isNamespaceAdmin(writerJwt, flat, "team-a")).toBe(false);
     expect(canSeeReads(writerJwt, flat)).toBe(false);
+  });
+});
+
+describe("the role read on a row the gate answered (heldRole)", () => {
+  // A namespace the token names, where its subject holds no direct grant: list_mine answers
+  // a claim-only `jwt` row, in a list that read the token's roles.
+  const named = (who: WhoAmI): WhoAmI => ({ ...who, namespaces: ["sealed"] });
+  const answered = (token_role: "admin" | null) => listed([{ ...row("sealed", "jwt", "active"), token_role }], true);
+
+  // Fails if an org or platform admin's reach is read over the gate's answer of no role, as
+  // on a restricted namespace its token names with no direct admin grant there.
+  it("reads no role where the gate answered none, under an org or platform admin", () => {
+    for (const who of [named(orgAdmin), named(platform)]) {
+      expect(adminOn(who, "sealed")).toBe(true);
+      expect(roleOnNamespace(who, answered(null), "sealed")).toBe("none");
+      expect(isNamespaceAdmin(who, answered(null), "sealed")).toBe(false);
+      expect(heldRole(who, answered(null), "sealed")).toBe("none");
+    }
+  });
+
+  // Pins the standard-namespace twin, where the gate answers admin on the same row; passes
+  // before this change.
+  it("reads admin where the gate answered admin on the same row", () => {
+    for (const who of [named(orgAdmin), named(platform)]) {
+      expect(roleOnNamespace(who, answered("admin"), "sealed")).toBe("admin");
+      expect(isNamespaceAdmin(who, answered("admin"), "sealed")).toBe(true);
+    }
+  });
+
+  // Pins what the gate was not asked about: a list that did not read the roles, a row the
+  // tab added, a direct grant row and no row leave the reach to decide; passes before this
+  // change.
+  it("goes by the reach where the row carries no answer of the gate", () => {
+    const who = named(orgAdmin);
+    const unread = listed([{ ...row("sealed", "jwt", "active"), token_role: null }], false);
+    expect(roleOnNamespace(who, unread, "sealed")).toBe("admin");
+    const added = listed([{ ...row("sealed", "jwt", "active"), added: true }], true);
+    expect(roleOnNamespace(who, added, "sealed")).toBe("admin");
+    expect(roleOnNamespace(who, listed([row("sealed", "viewer", "active")], true), "sealed")).toBe("admin");
+    expect(roleOnNamespace(who, listed([], true), "sealed")).toBe("admin");
+    expect(roleOnNamespace(who, null, "sealed")).toBe("admin");
+    // Below the reach, the row's role, and nothing with no row.
+    expect(roleOnNamespace(writerJwt, listed([row("team-a", "viewer", "active")], true), "team-a")).toBe("viewer");
+    expect(roleOnNamespace(writerJwt, listed([], true), "team-a")).toBeNull();
+    expect(roleOnNamespace(writerJwt, null, "team-a")).toBeNull();
+  });
+});
+
+describe("adminOn on a collection (reached only through grants)", () => {
+  // Fails if a `*` admin claim or an org admin's own reach is read as admin on a collection,
+  // which the gate opens to a grant and to a platform admin alone.
+  it("is a platform admin's, and no `*` admin claim's or org admin's", () => {
+    expect(adminOn(starAdmin, "col-q3")).toBe(false);
+    expect(adminOn(orgAdmin, "col-q3")).toBe(false);
+    expect(adminOn(heldOnly, "col-q3")).toBe(false);
+    expect(adminOn(platform, "col-q3")).toBe(true);
+    expect(adminOn(authOff, "col-q3")).toBe(true);
+  });
+
+  it("leaves the role there to the row a grant gives", () => {
+    const viewer = listed([row("col-q3", "viewer", "active")], true);
+    for (const who of [starAdmin, orgAdmin]) {
+      expect(roleOnNamespace(who, viewer, "col-q3")).toBe("viewer");
+      expect(isNamespaceAdmin(who, viewer, "col-q3")).toBe(false);
+      expect(roleOnNamespace(who, listed([], true), "col-q3")).toBeNull();
+      expect(isNamespaceAdmin(who, listed([], true), "col-q3")).toBe(false);
+      expect(roleOnNamespace(who, null, "col-q3")).toBeNull();
+      expect(holdsAdminGrant(who, undefined, null, "col-q3")).toBe(false);
+      expect(holdsAdminGrant(who, { role: "admin", status: "active" }, null, "col-q3")).toBe(true);
+      // A namespace of the same org is the claim's as before.
+      expect(roleOnNamespace(who, listed([], true), "team-b")).toBe("admin");
+    }
+    expect(roleOnNamespace(platform, listed([], true), "col-q3")).toBe("admin");
+    expect(roleOnNamespace(authOff, null, "col-q3")).toBe("admin");
+  });
+});
+
+describe("the role read with no rows (an admin claim's role where none are read)", () => {
+  // Pins what a page with no rows for a namespace passes to `canCall`; passes before this
+  // change.
+  it("is admin for a claim that reaches the namespace, and unknown otherwise", () => {
+    expect(roleOnNamespace(starAdmin, null, "team-b")).toBe("admin");
+    expect(roleOnNamespace(orgAdmin, null, "team-b")).toBe("admin");
+    expect(roleOnNamespace(authOff, null, "team-b")).toBe("admin");
+    // A flat admin claim over named namespaces, a lower claim and no whoami give none.
+    expect(roleOnNamespace(adminJwt, null, "team-a")).toBeNull();
+    expect(roleOnNamespace(writerJwt, null, "team-a")).toBeNull();
+    expect(roleOnNamespace(null, null, "team-a")).toBeNull();
+    // A `*` admin claim on a namespace its token also names is capped at the grant there.
+    expect(roleOnNamespace({ ...starAdmin, namespaces: ["*", "team-a"] }, null, "team-a")).toBeNull();
+    // No namespace is no role, whatever the claim.
+    expect(roleOnNamespace(starAdmin, null, "")).toBeNull();
   });
 });
 
