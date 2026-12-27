@@ -717,6 +717,16 @@ RECALL_FIELDS = {
 }
 
 
+def _listed_input_fields(schema: dict[str, Any], name: str, toolset: str) -> dict[str, Any]:
+    """Recall names the fields to keep. Other toolsets name fields to omit."""
+    omitted = (
+        schema["properties"].keys() - RECALL_FIELDS[name]
+        if toolset == RECALL_TOOLSET
+        else _unlisted(name, toolset)
+    )
+    return _without(schema, omitted) if omitted else schema
+
+
 def recall_connection(requested: str | None) -> bool:
     """Whether the resolved connection serves only exact reads and searches."""
     from server.settings import settings
@@ -1208,12 +1218,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        if toolset == RECALL_TOOLSET:
-            input_schema = _without(
-                input_schema, input_schema["properties"].keys() - RECALL_FIELDS[op.name]
-            )
-        if unlisted := _unlisted(op.name, toolset):
-            input_schema = _without(input_schema, unlisted)
+        input_schema = _listed_input_fields(input_schema, op.name, toolset)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":

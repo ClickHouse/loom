@@ -73,7 +73,7 @@ async def test_a_context_connection_reads_and_writes_nothing(
     admin = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="owner")
     ident = {"org": ORG, "namespace": ns, "agent": "writer"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
-        body = {**ident, "memory_key": "deploy/window", "value": "Tuesdays"}
+        body = {**ident, "memory_key": "deploy/window", "value": "Tuesdays", "labels": []}
         r = await _post(c, writer, "memory.set", body)
         assert r.status_code == 200, r.text[:400]
 
@@ -159,7 +159,7 @@ async def test_recall_reads_another_agents_case_without_startup_context(
     key = {"namespace": ns, "memory_key": "case/queue/finding"}
     value = "Recovery paused when the disk filled."
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
-        body = {**key, "org": ORG, "agent": "first", "value": value, "pinned": True}
+        body = {**key, "org": ORG, "agent": "first", "value": value, "pinned": True, "labels": []}
         saved = await _post(c, writer, "memory.set", body)
         assert saved.status_code == 200, saved.text[:400]
         start = await _rpc(c, viewer, "initialize", {}, "recall")
