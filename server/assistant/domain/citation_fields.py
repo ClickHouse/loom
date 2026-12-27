@@ -59,15 +59,15 @@ def display_fields(
     result: Mapping[str, Any],
     arguments: Mapping[str, Any],
     reads: Sequence[Mapping[str, Any]] = (),
-    versions: Sequence[object] = (),
+    decision_versions: Sequence[object] = (),
 ) -> dict[str, Any]:
     """The citation fields `node`, the item of `op`'s `result` a citation matched, carries:
     '' or empty for one it lacks. `arguments` are the call's own, naming the namespace a
     node names none of, and for a statement its document sets as the op applied them. For
     a memory citation, `reads` are the items of every read that holds its version, `node`
-    first, and `versions` the decision versions their `memory.history` reads served: when
-    they name a decision (`decision_fields`), they give the citation its decision, title,
-    link and said date. Never raises on an odd shape."""
+    first, and `decision_versions` the decision versions their `memory.history` reads
+    served: when they name a decision (`decision_fields`), they give the citation its
+    decision, title, link and said date. Never raises on an odd shape."""
     synced = as_mapping(node.get("synced_from"))
     discussion = as_mapping(node.get("discussion"))
     lifecycle = as_mapping(as_mapping(node.get("use_guidance")).get("lifecycle"))
@@ -94,7 +94,7 @@ def display_fields(
     if op == "insights.query":
         fields["sql_digest"] = as_text(result.get("sql_digest"))
         fields["doc_sets"] = _doc_sets(arguments.get("doc_sets"), result.get("doc_sets"))
-    if (cited := decision_fields(reads, versions)) is not None:
+    if (cited := decision_fields(reads, decision_versions)) is not None:
         # A decision's citation shows its quote's source title, its link at its offset
         # and, as its modified date, the decision's said time. No memory read serves a
         # title of its own.

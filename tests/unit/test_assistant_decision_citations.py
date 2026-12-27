@@ -508,11 +508,11 @@ CURRENT = decision_reads.version(
 
 
 def _history(
-    *versions: Any, version: int = 7, reads: tuple[dict[str, Any], ...] = ()
+    *decision_versions: Any, version: int = 7, reads: tuple[dict[str, Any], ...] = ()
 ) -> CitedDecision | None:
     """The decision of a citation of memory version `version` that `reads` and a
-    memory.history read listing `versions` hold."""
-    answer = decision_reads.history(*versions, version=version, value="Ship it on Monday.")
+    memory.history read listing `decision_versions` hold."""
+    answer = decision_reads.history(*decision_versions, version=version, value="Ship it on Monday.")
     return decision_fields([*reads, *answer["rows"]], answer["decision_versions"])
 
 

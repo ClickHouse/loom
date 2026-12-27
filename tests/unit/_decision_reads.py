@@ -57,9 +57,11 @@ def version(*sources: dict[str, Any], **fields: Any) -> DecisionVersionOut:
     return DecisionVersionOut(lineage=[LineageOut(**source) for source in sources], **fields)
 
 
-def history(*versions: DecisionVersionOut, **row: Any) -> dict[str, Any]:
+def history(*decision_versions: DecisionVersionOut, **row: Any) -> dict[str, Any]:
     """A memory.history answer of a decision key: one row, of `row`'s fields, and the
-    decision's `versions`."""
+    decision's `decision_versions`."""
     written = datetime(2026, 3, 1, tzinfo=UTC)
     rows = [_MemoryHistoryRow(memory_id="mem-0a1b", confidence=1.0, created_at=written, **row)]
-    return MemoryHistoryOutput(rows=rows, decision_versions=list(versions)).model_dump(mode="json")
+    return MemoryHistoryOutput(rows=rows, decision_versions=list(decision_versions)).model_dump(
+        mode="json"
+    )

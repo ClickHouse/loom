@@ -66,25 +66,25 @@ class CitedDecision(NamedTuple):
 
 
 def decision_fields(
-    reads: Sequence[Mapping[str, Any]], versions: Sequence[object] = ()
+    reads: Sequence[Mapping[str, Any]], decision_versions: Sequence[object] = ()
 ) -> CitedDecision | None:
-    """The decision a memory citation names, off `reads`, the items that hold its version
-    in the order the answer read them, and `versions`, the decision versions their
-    `memory.history` reads served (`DecisionVersionOut`); None when neither a read nor a
-    source of its version names a known `origin`. A `memory.history` row names no origin:
-    it is a decision through the version of `versions` that holds its memory version
-    (`_holding`), which gives the citation its state. The quote is a source of that
-    version (`_quoted_source`), else the quote of the decision whose quote is fullest
-    (`_quote_rank`, the first of equals). The origin and source title are that source's,
-    else the decision's origin and the first quote's title, which only a `search.query`
-    hit serves; and each person comes from the read that names them most fully
-    (`_named`). A field of the wrong shape reads as absent."""
+    """The decision a memory citation names, off `reads`, the items that hold its memory
+    version in the order the answer read them, and `decision_versions`, the decision
+    versions their `memory.history` reads served (`DecisionVersionOut`); None when neither
+    a read nor a source of its decision version names a known `origin`. A `memory.history`
+    row names no origin: it is a decision through the decision version that holds its
+    memory version (`_holding`), which gives the citation its state. The quote is a source
+    of that decision version (`_quoted_source`), else the quote of the decision whose quote
+    is fullest (`_quote_rank`, the first of equals). The origin and source title are that
+    source's, else the decision's origin and the first quote's title, which only a
+    `search.query` hit serves; and each person comes from the read that names them most
+    fully (`_named`). A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     node: Mapping[str, Any] = max(decisions, key=_quote_rank, default={})
     memory_version = next(filter(None, map(_version, reads)), "")
-    version = _holding(versions, memory_version)
+    decision_version = _holding(decision_versions, memory_version)
     row_quote = as_mapping(node.get("quote"))
-    source = _quoted_source(version, quoted=bool(row_quote))
+    source = _quoted_source(decision_version, quoted=bool(row_quote))
     quote = source or row_quote
     origin = source["origin"] if source else node.get("origin")
     if origin not in ORIGINS:
@@ -97,19 +97,19 @@ def decision_fields(
         "origin": origin,
         "source_title": title,
         "speaker": _one_line(quote.get("speaker")),
-        # When the quoted words were said, else when the version was, else the row's
-        # `valid_at`: when the decision was made, for one mined from a meeting or a chat
-        # when its outcome was said.
+        # When the quoted words were said, else when the decision version was, else the
+        # row's `valid_at`: when the decision was made, for one mined from a meeting or a
+        # chat when its outcome was said.
         "said_at": (
             as_iso(quote.get("said_at"))
-            or as_iso(version.get("said_at"))
+            or as_iso(decision_version.get("said_at"))
             or as_iso(node.get("valid_at"))
         ),
         "offset_ms": offset,
         "recording_file": recording,
         **_people(decisions),
         "version": memory_version,
-        "state": _state(version),
+        "state": _state(decision_version),
     }
     link = link_at(
         display_link(as_text(quote.get("link"))) or "",
@@ -169,25 +169,25 @@ def _quote_rank(decision: Mapping[str, Any]) -> int:
     return 2 if "time_precision" in quote else 1
 
 
-def _holding(versions: Sequence[object], memory_version: str) -> Mapping[str, Any]:
-    """The first decision version of `versions` whose `memory_versions` names
-    `memory_version`; {} for none, and for no `memory_version`."""
+def _holding(decision_versions: Sequence[object], memory_version: str) -> Mapping[str, Any]:
+    """The first of `decision_versions` whose `memory_versions` names `memory_version`; {}
+    for none, and for no `memory_version`."""
     if not memory_version:
         return {}
-    for version in map(as_mapping, versions):
-        held = version.get("memory_versions")
+    for decision_version in map(as_mapping, decision_versions):
+        held = decision_version.get("memory_versions")
         if isinstance(held, list) and memory_version in held:
-            return version
+            return decision_version
     return {}
 
 
-def _quoted_source(version: Mapping[str, Any], *, quoted: bool) -> Mapping[str, Any]:
-    """The source of a decision version the citation quotes, in a quote's shape (its
+def _quoted_source(decision_version: Mapping[str, Any], *, quoted: bool) -> Mapping[str, Any]:
+    """The source of `decision_version` the citation quotes, in a quote's shape (its
     `offset_ms` as `offset_start_ms`): of its `lineage` sources of a known origin, the one
     said last that the reader can open, else, when no row `quoted` the decision, the one
     said last (`_source_order`); {} for none. Its link opens at its offset only as a
     quote's does (`_plays_from_offset`)."""
-    lineage = version.get("lineage")
+    lineage = decision_version.get("lineage")
     sources = (
         [s for s in lineage if isinstance(s, Mapping) and s.get("origin") in ORIGINS]
         if isinstance(lineage, list)
@@ -213,12 +213,12 @@ def _opens(source: Mapping[str, Any]) -> bool:
     return bool(as_text(source.get("address")) or as_text(source.get("link")))
 
 
-def _state(version: Mapping[str, Any]) -> str:
-    """`current` for the version the decision serves now, `superseded` for one a later
-    version replaced; '' for neither, and for no version."""
-    if version.get("current") is True:
+def _state(decision_version: Mapping[str, Any]) -> str:
+    """`current` for the decision version the decision serves now, `superseded` for one a
+    later version replaced; '' for neither, and for no decision version."""
+    if decision_version.get("current") is True:
         return "current"
-    return "superseded" if version.get("superseded") is True else ""
+    return "superseded" if decision_version.get("superseded") is True else ""
 
 
 def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:

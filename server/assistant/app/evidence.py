@@ -634,16 +634,16 @@ def _memory_reads(
     """The items of every read that holds a memory citation's version, `node`, the one
     that verified it, first, and the decision versions each `memory.history` read among
     them served: a later read can serve its decision more fully, and only a history read
-    names its version's sources (`display_fields`)."""
+    names the sources of its decision version (`display_fields`)."""
     reads: list[dict[str, Any]] = [node]
-    versions: list[object] = []
+    decision_versions: list[object] = []
     for receipt in receipts:
         held = [n for n, _ in _candidates(citation, receipt)]
         reads += (n for n in held if n is not node)
         if held and receipt.op == "memory.history":
             served = receipt.result.get("decision_versions")
-            versions += served if isinstance(served, list) else ()
-    return reads, versions
+            decision_versions += served if isinstance(served, list) else ()
+    return reads, decision_versions
 
 
 def _verified(
@@ -694,12 +694,14 @@ def _verified(
             receipt = found.receipt
             # A statement's display fields name its document sets as the op applied them.
             args = _applied(receipt.arguments) if citation.kind == "sql" else receipt.arguments
-            reads, versions = (
+            reads, decision_versions = (
                 _memory_reads(citation, pool.reads, found.node)
                 if citation.kind == "memory"
                 else ([], [])
             )
-            fields = display_fields(receipt.op, found.node, receipt.result, args, reads, versions)
+            fields = display_fields(
+                receipt.op, found.node, receipt.result, args, reads, decision_versions
+            )
             quote = found.quote
             if spanned is not None:
                 fields["snippet"] = _flat(spanned, SNIPPET_CHARS)

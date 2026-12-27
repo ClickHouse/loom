@@ -290,7 +290,7 @@ class CitationDocSet(BaseModel):
 
 
 class CitationDecision(BaseModel):
-    """The decision a verified memory citation names, as the read it matched served it."""
+    """The decision a verified memory citation names, as the reads holding its version served it."""
 
     origin: Origin = Field(
         description=(
