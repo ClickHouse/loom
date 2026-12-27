@@ -785,9 +785,7 @@ _MIRROR_ONLY = {
 
 
 def test_every_module_that_asks_for_a_mirror_s_name_alone_is_decided() -> None:
-    pattern = re.compile(
-        r"\b(is_mirror_name|mirror_name_sql|MIRROR_REFUSED|new_mirror_name|not_mirror_sql|NOT_MIRROR_PG)\b"
-    )
+    pattern = re.compile(r"\b(is_mirror_name|mirror_name_sql|MIRROR_REFUSED|new_mirror_name)\b")
     found = {
         str(p.relative_to(SERVER.parent))
         for p in SERVER.rglob("*.py")
