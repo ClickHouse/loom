@@ -10855,7 +10855,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf` read's probes are cut to it."
         },
         "vector_method_threshold_other": {
           "default": 1070000,

@@ -1,10 +1,10 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
-removals or rows whose label carries items exist (below the release whose writes keep a
-row's items, too), warns while per-item reads an older build cannot erase are held or a
-bot keeps contexts apart, and never passes on a store it could not read. The registered
-bots and the blocks come from the store that holds them, and a writer's age from
-ClickHouse's clock."""
+removals, rows whose label carries items (below the release whose writes keep a row's
+items, too) or link target checks that carry removals exist, warns while per-item reads an
+older build cannot erase are held or a bot keeps contexts apart, and never passes on a
+store it could not read. The registered bots and the blocks come from the store that
+holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from server.core.label_scope import (
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.settings import settings
 from server.tasks.store import pg_task_outbox
 from tests.unit import clickhouse_local
@@ -66,6 +67,7 @@ class FakeCH:
         item_reads: bool = False,
         line_table: str = "",
         question_lines: int = 0,
+        check_removals: int = 0,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -79,6 +81,7 @@ class FakeCH:
         self.item_reads, self.line_table = item_reads, line_table
         self.line_reads: list[str] = []
         self.question_lines = question_lines
+        self.check_removals = check_removals
         self.tables: list[str] = []
         self.derived_tables: list[str] = []
         self.sent: list[str] = []
@@ -115,6 +118,8 @@ class FakeCH:
         if "block_key" in sql:
             assert params["suffix"] == "~derived"
             return self.blocks
+        if "holder_removed" in sql:
+            return [{"n": min(self.check_removals, 1)}]
         if "shadow_rows" not in sql:
             self.derived_tables.append(sql.rsplit("FROM ", 1)[1].removesuffix("FINAL").strip())
             return [{"reach_removed_rows": self.derived if not self.derived_tables[1:] else 0}]
@@ -142,7 +147,23 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_that_serves_question_lines_checks_nothing_more() -> None:
+def test_a_target_whose_checks_carry_removals_checks_nothing_more() -> None:
+    ch = FakeCH(
+        bots=[_bot("x")],
+        derived=1,
+        per_item=1,
+        item_reads=True,
+        line_table="loom.tasks",
+        question_lines=1,
+        check_removals=1,
+    )
+    lines = _lines(LINK_CHECK_LABELS_MIGRATION, ch)
+    assert list(lines) == ["rollback_target"]
+    assert lines["rollback_target"][0] == PASS
+    assert ch.sent == []
+
+
+def test_a_target_that_serves_question_lines_checks_only_the_link_checks() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -152,8 +173,38 @@ def test_a_target_that_serves_question_lines_checks_nothing_more() -> None:
         question_lines=1,
     )
     lines = _lines(QUESTION_READERS_MIGRATION, ch)
-    assert list(lines) == ["rollback_target"]
-    assert lines["rollback_target"][0] == PASS
+    assert list(lines) == ["rollback_target", "rollback_link_check_labels"]
+    assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
+
+
+@pytest.mark.parametrize(
+    "target", [LINK_CHECKS_MIGRATION, PER_ITEM_MIGRATION, LINK_CHECK_LABELS_MIGRATION - 1]
+)
+def test_below_the_link_check_release_a_check_that_carries_removals_fails(target: int) -> None:
+    """An older build rewrites a check row without its removals, and its report counts the
+    link for every admin."""
+    ch = FakeCH(check_removals=3)
+    grade, detail = _lines(target, ch)["rollback_link_check_labels"]
+    assert grade == FAIL and detail.startswith("Link target checks carry removals.")
+    assert f"below migration {LINK_CHECK_LABELS_MIGRATION}" in detail
+    assert "Roll forward instead." in detail
+    [sql] = [q for q in ch.sent if "holder_removed" in q]
+    assert "notEmpty(reach_removed) OR notEmpty(holder_removed)" in sql and "LIMIT 1" in sql
+
+
+def test_a_target_without_link_target_checks_reads_none() -> None:
+    """A build without the table neither rewrites nor reports a check row: a rollback to it
+    truncates the table, so no line reads it."""
+    ch = FakeCH(check_removals=3)
+    lines = _lines(LINK_CHECKS_MIGRATION - 1, ch)
+    assert "rollback_link_check_labels" not in lines
+    assert not [q for q in ch.sent if "holder_removed" in q]
+
+
+def test_an_unread_link_check_store_fails() -> None:
+    ch = FakeCH(broken="holder_removed")
+    grade, detail = _lines(PER_ITEM_MIGRATION, ch)["rollback_link_check_labels"]
+    assert grade == FAIL and detail.startswith("could not read the link target checks")
 
 
 def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_rows() -> None:
@@ -167,6 +218,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_isolating_bots",
         "rollback_task_lines",
         "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -184,6 +236,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_isolating_bots",
         "rollback_task_lines",
         "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -283,7 +336,8 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
 
 def test_below_the_question_release_a_question_line_fails() -> None:
     """A build that reads task lines but not a question's serves a kept or labelled
-    question to every reader of its inbox; it checks nothing else."""
+    question to every reader of its inbox; it checks nothing else but the link target
+    checks."""
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -293,7 +347,11 @@ def test_below_the_question_release_a_question_line_fails() -> None:
         question_lines=1,
     )
     lines = _lines(LINE_PER_ITEM_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_question_lines"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
+    ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
     assert _lines(LINE_PER_ITEM_MIGRATION, FakeCH())["rollback_question_lines"][0] == PASS
@@ -306,9 +364,9 @@ def test_below_the_question_release_a_question_line_fails() -> None:
 def test_under_postgres_a_question_line_postgres_holds_fails(
     monkeypatch: pytest.MonkeyPatch, target: int
 ) -> None:
-    """Below every target: an answer kept for another identity on a question asked with no
-    line leaves no item set on the row, and its event may still wait in the outbox, so
-    neither the task lines nor ClickHouse show it; the twin's question read does."""
+    """Below the question release: an answer kept for another identity on a question asked
+    with no line leaves no item set on the row, and its event may still wait in the outbox,
+    so neither the task lines nor ClickHouse show it; the twin's question read does."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
     def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -341,7 +399,12 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
     every reader of its inbox, run board or run."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, line_table=table)
     lines = _lines(target, ch)
-    assert list(lines) == ["rollback_target", "rollback_task_lines", "rollback_question_lines"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
+    ]
     grade, detail = lines["rollback_task_lines"]
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
     none = FakeCH()
@@ -390,6 +453,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
         "rollback_per_item_rows",
         "rollback_task_lines",
         "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
@@ -408,6 +472,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_isolating_bots",
         "rollback_task_lines",
         "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -423,6 +488,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_isolating_bots",
         "rollback_task_lines",
         "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 
@@ -911,8 +977,11 @@ def test_an_unread_label_state_fails() -> None:
     assert grade == FAIL
 
 
+# Below the label reader every label line reads; the link target checks' line reads only
+# for a target that has the table.
+@pytest.mark.parametrize("target", [BELOW, LINK_CHECKS_MIGRATION])
 def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, target: int
 ) -> None:
     """Fails when a statement goes to ClickHouse without `FORMAT JSONEachRow`: its answer is
     tab-separated, and every line reads 'could not read'."""
@@ -930,7 +999,7 @@ def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
     monkeypatch.setattr(doctor_rollback, "_doctor_ch_query", answer)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 1234.0)
-    lines = doctor_rollback.rollback_checks(BELOW)
+    lines = doctor_rollback.rollback_checks(target)
     assert sent and all(sql.endswith(" FORMAT JSONEachRow") for sql in sent)
     assert not [line for line in lines if "could not read" in line[2]]
     # The bot writers' reads cover weeks of the ledger and the audit rows, and the labelled

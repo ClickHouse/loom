@@ -2,7 +2,8 @@
 
 Verifies:
   - user_id erasure deletes memory + memory_embeddings, leaving no tombstone; scrubs
-    agent_events, the rows whose audience names the user included
+    agent_events, the rows whose audience names the user included, and the entries of
+    other callers' rows that name the user
   - user_id erasure deletes the exposure rows of the user's reads
   - other users' data is untouched
   - audit_log gets erasure.started + erasure.completed rows with chain
@@ -238,6 +239,48 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
     )
     assert rows[requests[target]] == (caller, "<erased>", "<erased>")
     assert rows[requests[other]] == (caller, f"user:{other}", "notes/plan.md")
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_scrubs_the_entries_of_other_callers_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """A ledger row of another caller whose `subject` entry is the user's id, alone or
+    after `user:` in another letter case, reads `<erased>` there and in the digest of its
+    arguments after the user's erasure, keeps its `role` entry and its caller's user_id,
+    and is counted by the step; a row whose entry names another user keeps every entry."""
+    ns = admin_agent.namespace
+    suffix = uuid.uuid4().hex[:6]
+    caller, target, other = f"ci-{suffix}", f"u1-{suffix}", f"u2-{suffix}"
+    subjects = {"alone": target, "principal": f"User:{target.upper()}", "other": other}
+    requests = {name: uuid.uuid4().hex for name in subjects}
+    for name, subject in subjects.items():
+        ch_client.command(
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, args) VALUES "
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', {caller:String}, '-', "
+            "'grants.create', {request:String}, 10, true, 'request', "
+            "map('_sha256', '0123456789abcdef', 'role', 'viewer', 'subject', {subject:String}))",
+            parameters={"ns": ns, "caller": caller, "request": requests[name], "subject": subject},
+        )
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["agent_events.scrub"]["rows_affected"] == 2
+
+    rows = dict(
+        ch_client.query(
+            "SELECT request_id, (user_id, args['subject'], args['_sha256'], args['role']) "
+            "FROM loom.agent_events "
+            "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
+            parameters={"ids": list(requests.values())},
+        ).result_rows
+    )
+    assert rows[requests["alone"]] == (caller, "<erased>", "<erased>", "viewer")
+    assert rows[requests["principal"]] == (caller, "<erased>", "<erased>", "viewer")
+    assert rows[requests["other"]] == (caller, other, "0123456789abcdef", "viewer")
 
 
 @pytest.mark.slow

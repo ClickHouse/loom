@@ -10,24 +10,25 @@ dict by its values). A string imported from another module counts for the tables
 itself, never for those of the names it holds, so an imported tuple of statement names
 reads nothing. A module-level constant built of calls that each name a table
 (`table="loom.documents"`) reads each one, as the statements its functions build from it
-do. A function reads a field of a parameter annotated with a bare class name of its
-module (`copy: Copy`, `copy.dead_keys`) as the strings each module-level instance
-(`FACTS = Copy(dead_keys=...)`) gives that field by keyword; a field given by a name or by
-position, or a parameter annotated otherwise (`Copy | None`, `mod.Copy`, `"Copy"`), is not
-followed. A function also reads the tables of each statement builder it calls (a function
-`analyse` is told builds a statement around the condition its caller hands it), so a
-caller that hands a builder the plain namespace term is a read without the condition. A
-function is guarded when it calls a `label_scope` condition (`where`, `where_pg`, `terms`,
-`fill`, `filled`, `namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`),
-asks for a labelled org scope (`resolve_org_scope` or `every_namespace_scope` with
-`labelled=True`), calls a guarded function that reads no labelled table itself (a
-condition builder, in its module or imported), or is nested in a guarded function. A
-`fill` or `filled` whose statements, as far as the function's own strings and the module
-strings they name show them, hold the `/*key*/` place and no `/*label*/` or
-`/*newest_label*/` one renders the names alone, as `key_sql` does, and guards nothing. A
-function that applies `admits` to rows it is handed (`ROW_FILTERS`) builds no condition: a
-call to it guards no read of its caller. A function that takes the plain filter
-(`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
+do. A function reads a field of a parameter annotated with a bare class name of its module
+(`copy: Copy`, `copy.dead_keys`), its own or that of a function it is nested in, as the
+strings each module-level instance (`FACTS = Copy(dead_keys=...)`) gives that field by
+keyword; a field given by a name or by position, or a parameter annotated otherwise
+(`Copy | None`, `mod.Copy`, `"Copy"`), is not followed. A function also reads the tables
+of each statement builder it calls (a function `analyse` is told builds a statement around
+the condition its caller hands it), so a caller that hands a builder the plain namespace
+term is a read without the condition. A function is guarded when it calls a `label_scope`
+condition (`where`, `where_pg`, `terms`, `fill`, `filled`, `namespaces_sql`,
+`pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled org scope
+(`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a guarded
+function that reads no labelled table itself (a condition builder, in its module or
+imported), or is nested in a guarded function. A `fill` or `filled` whose statements, as
+far as the function's own strings and the module strings they name show them, hold the
+`/*key*/` place and no `/*label*/` or `/*newest_label*/` one renders the names alone, as
+`key_sql` does, and guards nothing. A function that applies `admits` to rows it is handed
+(`ROW_FILTERS`) builds no condition: a call to it guards no read of its caller. A function
+that takes the plain filter (`label_scope.every_row`), or builds a `LabelScope` by hand,
+is marked too.
 """
 
 from __future__ import annotations

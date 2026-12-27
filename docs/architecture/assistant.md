@@ -519,9 +519,10 @@ every read the answer made that holds the cited version
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
   (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
-  `memory.get` row names them. Each comes from the read that names them most fully: the
-  first with the reader's address of them, else the first with their basis, which a
-  `memory.get` projected to some `fields` leaves out.
+  `memory.get` row names them. Every read holds the cited version, so each field comes
+  from its own read of those naming the person: the name from the first, the basis from
+  the first that has one, which a `memory.get` projected to some `fields` leaves out, and
+  resolved when any has the reader's address of the person.
 - `version`: the memory version, as a decimal string.
 - `line`: the one line every client shows.
 

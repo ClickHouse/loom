@@ -1190,7 +1190,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf` read's probes are cut to it. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
