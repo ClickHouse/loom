@@ -466,11 +466,32 @@ def receiver_owners(
     scoped: set[str],
 ) -> set[str]:
     """The bare-name maps can describe one reachable package for each type."""
-    from server.code.domain.extract.go_receivers import GoReceiverTyper
+    from server.code.domain.extract.go_receivers import GoReceiverTyper, receiver_types
 
+    typer = GoReceiverTyper(pf)
+    directories = set(packages.values()) - {""}
+    competing = {
+        name
+        for name in scoped
+        if len(
+            {
+                qn
+                for _, qn, kind in table.get(name, ())
+                if kind in ("type", "struct", "interface")
+                and (
+                    qn == f"{own}::{name}"
+                    or qn.partition("::")[0].rpartition(".")[0] in directories
+                )
+            }
+        )
+        > 1
+    }
+    used = receiver_types(pf, typer) if competing else set()
     selected: dict[str, set[tuple[bool, str]]] = {}
-    for written in GoReceiverTyper(pf).type_spellings():
+    for written in set(typer.type_spellings()) | used:
         alias, _, name = written.rpartition(".")
+        if name in competing and ("" in used or written not in used):
+            continue
         if name in scoped:
             selected.setdefault(name, set()).add(
                 (bool(alias), packages.get(alias, "") if alias else own)

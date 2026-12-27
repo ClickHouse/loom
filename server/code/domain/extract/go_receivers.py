@@ -744,6 +744,24 @@ def go_receiver_chain(node: Any, source: bytes) -> str:
     return ""
 
 
+def receiver_types(pf: ParsedFile, typer: GoReceiverTyper) -> set[str]:
+    """Include inline literals, assertions and new(T). An empty spelling
+    means that a later return or field lookup can still change the owner."""
+    out = set()
+    if pf.tree is not None:
+        for call in named_descendants(pf.tree.root_node):
+            if call.type != "call_expression":
+                continue
+            fn = call.child_by_field_name("function")
+            if fn is None or fn.type != "selector_expression":
+                continue
+            value = fn.child_by_field_name("operand")
+            if value is not None:
+                written = go_value_spelling(value, pf.source)
+                out.add(typer.type_of(call.start_point[0] + 1, written))
+    return out
+
+
 def unbound_receiver_heads(pf: Any, typer: GoReceiverTyper) -> set[str]:
     """The heads of member-call receivers this file's tree does not type — `ColumnTypeInt8` of
     `ColumnTypeInt8.Array()` — that may be package-level consts or vars declared in another file:

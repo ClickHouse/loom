@@ -557,7 +557,10 @@ func Imported(c other.Clock) { c.Tick() }
         (b"struct{item Middle}", b"c.item"),
     ],
 )
-async def test_a_tagged_receiver_cannot_inherit_a_sibling_import(monkeypatch, reverse, decl, call):
+@pytest.mark.parametrize("in_caller", [False, True])
+async def test_a_tagged_receiver_cannot_inherit_a_sibling_import(
+    monkeypatch, reverse, decl, call, in_caller
+):
     files = {
         "go.mod": _FILES["go.mod"],
         "proto/clock.go": b"//go:build linux\n\npackage proto\ntype Clock " + decl + b"\n",
@@ -569,6 +572,11 @@ func read(c Clock,x Middle) { lib.Touch(); recv.Tick() }
         "real/data.go": b"package real\ntype Detail struct{}\nfunc (Detail) Tick(){}",
         "wrong/data.go": b"package wrong\ntype Detail struct{}\nfunc (Detail) Tick(){}\nfunc Touch(){}",
     }
+    if in_caller:
+        del files["proto/clock.go"]
+        files["proto/use_test.go"] = (
+            b"//go:build linux\n\n" + files["proto/use_test.go"] + b"\ntype Clock " + decl + b"\n"
+        )
     pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
     edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
     assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == ["wrong.wrong::Touch"]
@@ -606,3 +614,43 @@ def test_joined_type_uses_the_parser_owner_without_changing_the_row(scope):
     assert sigs == {scip: "type Clock struct{+Wall}"}
     assert [r["qualified_name"] for r in rows] == [item.qualified_name]
     assert joined[0]["qualified_name"] == qn
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("receiver", "returns"),
+    [
+        ("other.Clock{}", {}),
+        ("new(other.Clock)", {}),
+        ("value.(other.Clock)", {}),
+        ("other.NewClock()", {"other.NewClock": "Clock"}),
+    ],
+)
+async def test_an_unused_parameter_does_not_type_an_imported_receiver(
+    monkeypatch, reverse, receiver, returns
+):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "proto/use_test.go": b"""package proto
+import "example.com/m/other"
+func Attach(c Clock){}
+func Imported(value any) { recv.Tick() }
+""".replace(b"recv", receiver.encode()),
+        "other/other.go": b"""package other
+type Clock struct{Timer}
+type Timer struct{}
+func (Timer) Tick(){}
+type Wall struct{}
+func (Wall) Tick(){}
+func NewClock() Clock {return Clock{}}
+""",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, None, returns, ctx)
+    ticks = [e.to_qualified_name for e in edges if e.to_qualified_name.endswith("::Tick")]
+    if returns:
+        # A return type may arrive after the receiver rows. Neither scope is proven.
+        assert ticks in ([], ["other.other::Timer::Tick"])
+    else:
+        assert ticks == ["other.other::Timer::Tick"]

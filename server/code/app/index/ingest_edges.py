@@ -662,9 +662,11 @@ def _go_receiver_rows(
         if any(kind == "interface" for _, _, kind in name_table.get(name, ())):
             scoped.add(name)
     keep = receiver_owners(pf, name_table, packages, own, scoped) if scoped else set()
+    caller_tagged = any(" [go:build " in s.signature for s in pf.symbols)
     blocked = (
         unverified_imports(rows)
-        if any(
+        if caller_tagged
+        or any(
             r["kind"] != "function" and " [go:build " in str(r.get("signature") or "") for r in rows
         )
         else set()
@@ -679,11 +681,16 @@ def _go_receiver_rows(
         by_id[symbol_id] = declaration
         if kind in ("struct", "type") and row["name"] in scoped and qn not in keep:
             continue
-        if kind != "function" and declaration != signature:
-            if qn in blocked or (kind not in ("type", "struct") and qn.partition("::")[0] != own):
-                if kind == "field":
-                    by_id[symbol_id] = ""
-                continue
+        if (
+            kind != "function" and qn in blocked and (declaration != signature or caller_tagged)
+        ) or (
+            declaration != signature
+            and kind not in ("function", "type", "struct")
+            and qn.partition("::")[0] != own
+        ):
+            if kind == "field":
+                by_id[symbol_id] = ""
+            continue
         if kind in ("struct", "type", "const", "var"):
             named[qn] = row
     # Package documentation shares the qualified name of a declaration
