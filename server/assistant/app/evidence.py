@@ -397,7 +397,7 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
         key = (live, id(node))
         if key not in pool.folded:
             pool.folded[key] = quotes.fold(text_of(node))
-        if any(form in pool.folded[key] for form in wanted):
+        if quotes.quote_held(wanted, pool.folded[key]):
             return Match(None, receipt, node)
     return Match("quote_not_found")
 

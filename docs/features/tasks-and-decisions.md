@@ -2049,7 +2049,9 @@ conversation. Over MCP a call that names no agent, or names its connection's, is
 three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is judged as
 a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and session
 the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a call of
-that op sent with the same three.
+that op sent with the same three. Each memory citation of a draft sent to `knowledge.citations.check`
+([checking a draft](knowledge.md#checking-a-draft)) is judged as a `memory.get` call under the agent, user and session
+the citation check is recorded under, which its decision row carries, and a read a rule refuses answers `policy`.
 A `breadth_within` leaf keyed by agent, user or session counts the exposure rows. The rows a call files carry the agent
 of the call's own input, whatever read its handler makes, and the user and session of that read. Where the call names
 no agent, that is the op's own default: `*` for `memory.search`, `memory.ask`, `decision.precedents`,
