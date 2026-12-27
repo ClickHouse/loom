@@ -244,6 +244,14 @@ marker. A key can hold a row today in the namespace and one in its derived shado
 row a read with no time field serves, a served row before a newer one, under either
 memory authority.
 
+A row drawn from documents read through their own access lists ([which reads serve
+per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
+is served at another time as today under `include_per_item: true`, and under `false`
+never. Under `"own"`, a list at another time lists the ones the caller wrote, as today's
+list does, but a read by key and a search at another time serve none of them, the
+caller's own included: their statements judge a row by its label set alone, not by its
+writer.
+
 `memory.get_by_id` finds the id's namespace as a read with no time field does, so it
 leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
 that never existed, and `memory.get` with the namespace and key reads it
@@ -1104,14 +1112,15 @@ while True:
 
 `loom history list --namespace <ns> --known-as-of <time>` prints a page with its
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
-the answer has a gap. `--include-per-item` sends `include_per_item: true`, which asks for
-every key drawn from documents read through their own access lists that you may read,
-within each collection's `bulk_per_item` limit ([which reads serve per-item
+the answer has a gap. Of the keys drawn from documents read through their own access
+lists, a list lists those you wrote. `--include-per-item` sends `include_per_item: true`,
+which asks for every such key you may read, within each collection's `bulk_per_item`
+limit ([which reads serve per-item
 content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). When
 an answer counts keys it left out for want of it, a line before the coverage sentence
-gives the count: each page counts those of its own window, and `--all` adds the pages'
-counts up. When an answer names a collection limit that withheld such keys, a line names
-that limit.
+gives the count and names the flag: each page counts those of its own window, and
+`--all` adds the pages' counts up. When an answer names a collection limit that
+withheld such keys, a line names that limit.
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
 result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:

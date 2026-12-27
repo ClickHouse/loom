@@ -153,6 +153,8 @@ class _AskRun:
     # The pool the bridge entities were read from: the answer takes its class too.
     followed_from: list[Any] = dc_field(default_factory=list)
     pending_evidence_n: int = 0
+    # The turns literal completion read, those it counted without showing included.
+    literal_turns_n: int = 0
     model: str = ""  # the retrieval's embedding model
     query_text: str = ""  # the retrieval text (the stem under a scaffold)
     idents: list[str] = dc_field(default_factory=list)  # the hedge's identifiers
@@ -739,7 +741,10 @@ async def _complete_facets(run: _AskRun) -> None:
         # Literal completion: the raw turns that name the asked value — a fact the extractor
         # dropped is still a turn. Its statement leaves out the turns probation holds, so
         # none widens the window, is counted as a statement or takes a row of the read.
-        from server.memory.app.ask_literal_evidence import literal_complete
+        from server.memory.app.ask_literal_evidence import (
+            LAST_LITERAL_STATEMENTS,
+            literal_complete,
+        )
 
         turns = await literal_complete(
             search_input,
@@ -748,6 +753,7 @@ async def _complete_facets(run: _AskRun) -> None:
             max_hits=int(_settings.memory_ask_literal_completion_max or 40),
             held_out=run.held_out,
         )
+        run.literal_turns_n = LAST_LITERAL_STATEMENTS.get()
         if turns:
             run.window = max(
                 run.window + len(turns),

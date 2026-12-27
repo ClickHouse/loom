@@ -43,6 +43,7 @@ from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from server.memory.domain.vector_index import SCOPE_BUILD_MIGRATION
+from server.memory.store.capture_inbox import MIGRATION as CAPTURE_INBOX_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -600,6 +601,7 @@ def test_the_journal_files() -> None:
         "486_sql_history_shadowed_keys.sql",
         "487_email_thread_shape_gate.sql",
         "488_decision_mining.sql",
+        "489_capture_inbox.sql",
         "489_memory_scope_builds.sql",
     ]
 
@@ -618,6 +620,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{LINK_CHECK_LABELS_MIGRATION}_link_check_labels.sql").is_file()
     assert (MIGRATIONS / f"{DERIVED_RULES_MIGRATION}_namespace_ontology_derived.sql").is_file()
     assert (MIGRATIONS / f"{SERVED_TEXT_MIGRATION}_served_text_derive_gate.sql").is_file()
+    assert (MIGRATIONS / f"{CAPTURE_INBOX_MIGRATION}_capture_inbox.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
     assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
     assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()

@@ -5115,11 +5115,20 @@ while the switch cannot be read are left the same way, with no try counted. A de
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
 a document that waits shows `not_searchable`, `pending_notice` or `no_entry` for a Slack
-channel that waits for its notice, or `label:<reason>` for one whose decisions cannot be
-labelled yet: `label:rollout_incomplete` waits until every live build stores the label
-and keeps a decision's removals on its record, `label:derivation_pending` until the
+channel that waits for its notice, or `label:<reason>` while its decisions' label cannot
+be derived or kept yet ([labels](../architecture/labels.md#mined-decisions)): the label
+its document gives them, or the one the decisions a candidate's placement or link scopes'
+search found add. `label:rollout_incomplete` waits until every live build stores the
+label and keeps a decision's removals on its record, `label:derivation_pending` until the
 label state can be read, and `label:document_revised` marks a document written again
-while the run read it.
+while the run read it. A label wait counts no try, but a candidate's, which comes after
+the document's model calls, counts one once the document has waited for that label three
+times in a row at its revision, and a wait for every live build to keep the label is
+mined again only once each does. Each decision is labelled from its document and the
+decisions its placement showed the model, so one compared with a decision read under a
+removal carries that removal too. A label wait that every document of the namespace
+shares (the document carries no label of its own) leaves the source's later documents
+for a later pass as well.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks
@@ -6748,7 +6757,7 @@ an exact-key leg, and fuses them by weighted reciprocal rank
 | `match`              | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
 | `contains`           | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
 | `contains_whole`     | `false`     | With `true`, match `contains` only as a whole identifier ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                             |
-| `lexical_weight`     | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
+| `lexical_weight`     | `0.5`       | A factor on the BM25 leg's weight in fusion; 1 weighs it as the vector leg under the default settings. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                     |
 | `namespace_scope`    | `all_mine`  | `this` searches only `namespace`, and for a collection the collections inside it the caller reads; `all_mine` fans out over the caller's namespaces.                                                                                             |
 | `uri_prefix`         | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
 | `tags`               | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
@@ -6814,10 +6823,12 @@ a JSON object such as `{"lexical": 1.2}` with weights from 0 to 4; a leg it does
 weighs 1, and a request's `lexical_weight` scales the BM25 leg's. The setting also
 accepts a weight for `live`, the live sources' leg, which document search does not fuse.
 Both are runtime settings, read once when a search starts: every pass of the search and
-its preferences use the values read then. Under the defaults the order is the one plain
-reciprocal-rank fusion gives. A change to either ships only with a `pass` from
-`bench/retrieval_gate.py`, the paired nDCG@10 verdict per query class
-([running the benchmarks](../benchmarks/running.md#document-search)).
+its preferences use the values read then. Under the defaults every leg weighs 1 but the BM25
+leg, which `lexical_weight` halves
+([measured](../benchmarks/results.md#document-search-weight-of-the-lexical-leg)). A change
+to either ships only with a `pass` from `bench/retrieval_gate.py`, the paired nDCG@10
+verdict per query class ([running the
+benchmarks](../benchmarks/running.md#document-search)).
 
 `prefer` reorders the hits the legs ranked, before the reranker, and never removes one:
 

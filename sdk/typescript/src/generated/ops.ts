@@ -8954,7 +8954,7 @@ export interface DisclosedItem {
 }
 
 export interface DisclosedSource {
-  /** The source the items came from; '' for items whose source cannot be named: erased, no longer served, or from a source no longer registered. */
+  /** The source the items came from; '' for items whose source cannot be named: erased, no longer served, from a source no longer registered, or unread (`degraded`). */
   source: string;
   /** How many of the disclosure's items came from it. */
   count: number;
@@ -26920,6 +26920,7 @@ export interface ObserveRecordOutput {
   has_error?: boolean;
   narrative_chars?: number;
   skipped_reason?: string;
+  queued?: boolean;
 }
 
 export interface OpsCapabilitiesInput {

@@ -84,6 +84,14 @@ _INSERT = (
     "Adding null at index 3 to the list view of a parcel queue fails. "
     "Where is the view built and where does it reject the item before changing the underlying list?"
 )
+_ADD_CALL = (
+    "Calling add(2, null) on the list I got from ParcelQueue.contents() fails. "
+    "Can you show me both where the live list view is built and where indexed insertion rejects null?"
+)
+_SET_CALL = (
+    "ParcelQueue.contents().set(3,null) throws. "
+    "Where is the list view returned, and where does indexed replacement reject Java null?"
+)
 _INVALID = (
     "When I give slashes to setBoundary for compact output, "
     "where is the value validated to accept only commas and dots?"
@@ -141,6 +149,8 @@ def _catalog(texts: dict[str, str], stale: str = "") -> FileCatalog:
     "query,expected",
     [
         (_INSERT, (_OWNER, _WRAPPER)),
+        (_ADD_CALL, (_OWNER, _WRAPPER)),
+        (_SET_CALL, (_OWNER, _WRAPPER)),
         (
             _INSERT.replace("Adding", "Setting").replace("parcel queue", "ParcelQueue"),
             (_OWNER, _WRAPPER),
@@ -259,11 +269,27 @@ def test_no_advice_when_the_forwarded_value_or_the_guard_changes(
     assert index and not index.shortlist(
         _INVALID if path == _STYLE else _INSERT, expected_commit=_HEAD
     )
+    if path != _STYLE:
+        assert not index.shortlist(_ADD_CALL, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
     "query",
     [
+        _ADD_CALL.replace("ParcelQueue", "OtherQueue"),
+        _ADD_CALL.replace("contents", "other"),
+        _ADD_CALL.replace("contents()", "contents(1)"),
+        _ADD_CALL.replace("2, null", "null, 2"),
+        _ADD_CALL.replace("2, null", "null"),
+        _ADD_CALL.replace("2, null", "-1, null"),
+        _ADD_CALL.replace("2, null", "4294967296, null"),
+        _ADD_CALL.replace("2, null", "1, value"),
+        _ADD_CALL.replace("indexed insertion", "indexed replacement"),
+        _ADD_CALL.replace("add(", "put("),
+        _ADD_CALL.replace("live list", "copied list"),
+        _ADD_CALL.replace("rejects", "accepts"),
+        _SET_CALL.replace("indexed replacement", "indexed insertion"),
+        _SET_CALL.replace("Java null?", "Java null and how is the failure logged?"),
         _INSERT.replace("null", "a blank string"),
         _INSERT.replace("parcel queue", "outbox"),
         _INSERT.replace("parcel queue", "par celqueue"),
@@ -292,6 +318,10 @@ def test_contradictions_and_mixed_requests_need_live_search(query: str) -> None:
     "name,query",
     [
         (".contents", _INSERT),
+        (".contents", _SET_CALL),
+        (".set", _SET_CALL),
+        (".add", _ADD_CALL),
+        (".check", _ADD_CALL),
         (".CheckedView", _INSERT),
         (".add", _INSERT),
         (".check", _INSERT),

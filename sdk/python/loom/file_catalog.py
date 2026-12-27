@@ -13,6 +13,7 @@ from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_intervals import names_boundary
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
@@ -36,6 +37,7 @@ from loom.file_sources import (
     source_catalog,
     source_paths,
 )
+from loom.file_string_parts import string_request
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -273,7 +275,11 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
-        if response_header(query, self) or reports_tie(query, self._owners):
+        if (
+            response_header(query, self)
+            or reports_tie(query, self._owners)
+            or names_boundary(query)
+        ):
             return ()
         anchors = _ordered_anchors(query)
         if self._unresolved_definitions(parts, anchors):
@@ -296,7 +302,7 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        if needs_copy(query, self):
+        if needs_copy(query, self) or string_request(self, query) is not None:
             return ()
         answer = _locations(query, match(self._modules, query)) or _locations(
             query, connected(query, (), self._owners, self._links)

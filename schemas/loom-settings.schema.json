@@ -624,6 +624,18 @@
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
+        "capture_sweep_grace_seconds": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a capture inbox entry waits before the capture sweep lands it; until then it is left to the landing its own request runs after the answer."
+        },
+        "capture_sweep_interval_seconds": {
+          "default": 15.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between passes of the capture sweep (ClickHouse authority only), which lands the captures loom.capture_inbox still holds in loom.memory."
+        },
         "catalog_lint_agent_phrases": {
           "default": "you must,agents must,ignore previous,call <op>,run <tool>",
           "type": "string",
@@ -6426,7 +6438,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages while memory_ask_exclude_unverified_external is on. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages while memory_ask_exclude_unverified_external is on, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,
@@ -7706,7 +7718,7 @@
         "memory_search_tier_stop_similarity": {
           "default": 0.4,
           "type": "number",
-          "description": "Tier waterfall stop: a per-tier best similarity at or above this stops the search before lower-priority tiers. A control cutoff, not a return filter (memory_search_min_similarity still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides a stronger one."
+          "description": "Tier waterfall stop: a per-tier best similarity at or above this stops the vector search of the question before lower-priority tiers; the legs that read every namespace go on. A control cutoff, not a return filter (memory_search_min_similarity still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides a stronger one."
         },
         "memory_search_top_k_ceiling_viewer": {
           "default": 0,

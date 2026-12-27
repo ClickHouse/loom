@@ -9,7 +9,18 @@ neither, is still served the copy. LangChain's knowledge retriever, which needs 
 A search that served the copy is a read of it: the reader's personal agent token then
 writes into the namespace, which a reader the copy's list leaves out reads too, and the
 write is kept in the reader's own scope. After a search that served no copy the write is
-stored for every reader of the namespace."""
+stored for every reader of the namespace.
+
+A framework's memory recall, in this process (`per_item_writes`), on the token of a
+person's agent: at `"own"` it serves the memory rows drawn from a copy that the agent
+wrote, and none another writer drew from it, without marking the answer as one that read
+a mirror; at `False` none; at `True` every one the reader's check admits, marked, and
+under collection limits at `off` the agent's own alone, while the application's own
+search takes no limit. A previous release's search serves the agent's own row alone,
+and the write it sends next is kept for the agent's person, as that row is.
+`loom history list` lists the rows its sign-in wrote and counts the rest it may read,
+naming `--include-per-item`, which lists them. LangChain's memory retriever and AutoGen's
+memory, which need their extras, read the same way."""
 
 from __future__ import annotations
 
@@ -19,6 +30,7 @@ import warnings
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -27,6 +39,18 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration.per_item_world import ROWS as STORED
+from tests.integration.per_item_world import PerItemWorld
+from tests.integration.per_item_writes import AGENT as WRITER_AGENT
+from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    ENG,
+    R1,
+    Writes,
+    labelled_reads,
+    per_item,
+    served,
+    writes,
+)
 
 
 @dataclass(frozen=True)
@@ -108,9 +132,10 @@ class _Reader:
 async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_the_client_asks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from loom import Agent, LoomPerItemWarning, per_item
+    from loom import Agent, LoomPerItemWarning
+    from loom import per_item as sdk_per_item
 
-    monkeypatch.setattr(per_item, "_WARNED", set())
+    monkeypatch.setattr(sdk_per_item, "_WARNED", set())
     async with _mirrored_copy("sdk-per-item-recall") as copy:
         answers: list[dict[str, Any]] = []
 
@@ -142,7 +167,7 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             for answer in (outsiders, owners, owners):
-                per_item.warn_left_out(_Reader(), answer)
+                sdk_per_item.warn_left_out(_Reader(), answer)
         said = [str(w.message) for w in caught if issubclass(w.category, LoomPerItemWarning)]
         assert len(said) == 1 and said[0].startswith("_Reader left out 1 document you may read")
         assert "automatic_per_item=True" in said[0]
@@ -324,10 +349,11 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
     `automatic_per_item=True` it serves the copy to the reader its list names."""
     pytest.importorskip("langchain_core", reason="needs the langchain extra")
     from langchain_core.tools.retriever import create_retriever_tool
-    from loom import Agent, LoomPerItemWarning, per_item
+    from loom import Agent, LoomPerItemWarning
+    from loom import per_item as sdk_per_item
     from loom.integrations.langchain import LoomKnowledgeRetriever
 
-    monkeypatch.setattr(per_item, "_WARNED", set())
+    monkeypatch.setattr(sdk_per_item, "_WARNED", set())
     async with _mirrored_copy("sdk-per-item-retriever") as copy:
 
         async def retrieved(**options: Any) -> tuple[list[str], str]:
@@ -355,3 +381,284 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
 
         docs, said = await retrieved(automatic_per_item=True)
         assert copy.secret in docs and copy.secret in said
+
+
+# --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`).
+#
+# `P`'s list names x and l. Bot w's rows of `eng~derived` carry `P` (`pricing` among them:
+# A, labelled for `P`'s readers by another writer), and so does the decision w's run drew
+# from `P`. x's personal agent read `P`, then wrote B, which Loom kept for x. Each recall
+# below runs on a fresh token of that agent: its writer is the agent's, so B is its own,
+# and its writes gather only the reads that token made.
+
+ROW_A = "pricing"
+DECISION = "decision"
+ROW_B = "kept-b"
+# What each of the three rows holds, which a recall for it finds.
+TEXTS = {
+    ROW_A: STORED[ROW_A],
+    DECISION: "Ship the price list with the export screen next quarter.",
+    ROW_B: "Next quarter the price list moves to the east archive.",
+}
+RECALLED = set(TEXTS)
+
+
+def _agent_token(w: PerItemWorld) -> str:
+    """A new token of x's personal agent, which writes as the agent and reads as x."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        "sa:x-agent",
+        w.org,
+        [ENG, R1],
+        ["writer"],
+        ttl_seconds=600,
+        creator="x",
+        reads_as_creator=True,
+    )
+
+
+async def _memory_rows(made: Writes) -> PerItemWorld:
+    """The decision bot w's run drew from `P`, and B, which x's agent wrote after it read
+    `P`, kept for x."""
+    w = made.w
+    sent = await made.bot_run("decision-run", w.item_p)
+    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": DECISION}
+    decided = await w.ok(
+        "wr", "memory.set", {**body, "value": TEXTS[DECISION], "memory_type": "decision"}, **sent
+    )
+    assert decided["withheld"]["kept_in"] is None, decided
+    w.tokens["x-agent"] = _agent_token(w)
+    fetched = {"namespace": ENG, "source_uri": w.p.public_uri, "include_per_item": True}
+    assert (await w.ok("x-agent", "knowledge.get", fetched))["found"]
+    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": ROW_B, "value": TEXTS[ROW_B]}
+    kept = await w.ok("x-agent", "memory.set", body)
+    assert kept["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, kept
+    return w
+
+
+@asynccontextmanager
+async def _in_process(w: PerItemWorld, token: str, **options: Any) -> AsyncIterator[Any]:
+    """An SDK `Agent` of `eng` on `token`, sending to this process's server."""
+    from loom import Agent
+
+    async with Agent(
+        org=w.org,
+        namespace=ENG,
+        agent="recaller",
+        base_url="http://test",
+        api_key=token,
+        auto_run=False,
+        **options,
+    ) as agent:
+        built = agent.transport._client
+        agent.transport._client = httpx.AsyncClient(
+            transport=w.http._transport,
+            base_url="http://test",
+            headers=built.headers,
+            auth=built.auth,
+            event_hooks=built.event_hooks,
+            timeout=60.0,
+        )
+        await built.aclose()
+        yield agent
+
+
+async def _recall(agent: Any, *, automatic: bool = True) -> tuple[set[str], list[dict[str, Any]]]:
+    """The rows of `TEXTS` a framework recall's `memory.search` finds, one search for each
+    row's text, and the answers: an automatic read unless `automatic` is False, when the
+    application sends the search itself."""
+    from loom.memory import recall_body
+
+    found: set[str] = set()
+    answers = []
+    for text in TEXTS.values():
+        body = recall_body(text, top_k=10)
+        if automatic:
+            answer = await agent.automatic_read("memory.search", body)
+        else:
+            answer = await agent.call("memory.search", body)
+        answers.append(answer)
+        found |= {hit["memory_key"] for hit in answer["results"]}
+    return found & RECALLED, answers
+
+
+async def _then_writes(w: PerItemWorld, token: str, key: str, **headers: str) -> dict[str, Any]:
+    """The answer of the write the recall's caller sends next, on the recall's token, with
+    `headers` beside it."""
+    body = {"org": w.org, "namespace": ENG, "agent": WRITER_AGENT, "memory_key": key}
+    r = await w.http.post(
+        "/v1/memory.set",
+        json={**body, "value": f"After the task: {key}."},
+        headers={"Authorization": f"Bearer {token}", **headers},
+    )
+    assert r.status_code == 200, r.text[:400]
+    return dict(r.json())
+
+
+async def test_a_memory_recall_serves_per_item_rows_as_the_client_asks(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an automatic recall at `"own"` serves another writer's row drawn from
+    `P` or leaves out the agent's own, or marks the answer as one that read a mirror;
+    when one at `False` serves any such row; when one at `True` serves fewer than the
+    check admits, or does not mark the answer; when the collection limits at `off` leave
+    out the agent's own row or let another's in; or when the application's own search
+    under those limits leaves out a row the check admits."""
+    w = await _memory_rows(writes)
+
+    # "own", the default: B alone, unmarked; x's agent's next write draws on B's `P`.
+    token = _agent_token(w)
+    async with _in_process(w, token) as agent:
+        found, answers = await _recall(agent)
+    assert found == {ROW_B}
+    assert not any(answer.get("mirrored") for answer in answers)
+    after = await _then_writes(w, token, "after-own")
+    assert after["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, after
+    # A read of B by key serves it too, and none of A.
+    for key, user, serves in ((ROW_B, "x", True), (ROW_A, "-", False)):
+        body = {"namespace": ENG, "agent": WRITER_AGENT, "user_id": user, "memory_key": key}
+        got = await w.ok(
+            "x-agent",
+            "memory.get",
+            {**body, "include_per_item": "own"},
+            **{"X-Loom-Read": "automatic"},
+        )
+        assert got["found"] is serves, (key, got)
+
+    # False: none of them, and the next write is stored in `eng` itself.
+    token = _agent_token(w)
+    async with _in_process(w, token, automatic_per_item=False) as agent:
+        found, answers = await _recall(agent)
+    assert found == set()
+    assert not any(answer.get("mirrored") for answer in answers)
+    after = await _then_writes(w, token, "after-none")
+    assert after["withheld"] is None, after
+    assert [h["namespace"] for h in await writes.heads("after-none")] == [ENG]
+
+    # True: every row the check admits, and the answer is marked.
+    token = _agent_token(w)
+    async with _in_process(w, token, automatic_per_item=True) as agent:
+        found, answers = await _recall(agent)
+    assert found == RECALLED
+    assert any(answer.get("mirrored") for answer in answers)
+    after = await _then_writes(w, token, "after-all")
+    assert after["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, after
+
+    # With `eng`'s limits at `off`, an automatic recall serves the agent's own row alone;
+    # its listing names the limit. The application's own search takes no limit.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_bulk_per_item_default", "off")
+    monkeypatch.setattr(settings, "knowledge_recall_per_item_default", "off")
+    token = _agent_token(w)
+    async with _in_process(w, token, automatic_per_item=True) as agent:
+        found, _ = await _recall(agent)
+        assert found == {ROW_B}
+        listed = await agent.automatic_read("memory.list", {"user_id": "*", "agent": "*"})
+        entry = _per_item(listed)
+        assert entry is not None and entry["reason"] == "clamped", listed
+        found, _ = await _recall(agent, automatic=False)
+    assert found == RECALLED
+
+
+async def test_a_previous_release_s_memory_search_serves_its_own_row(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """A previous release's SDK sends no `include_per_item` and no mark: its memory search
+    is an earlier client's read, served the rows its writer wrote and none another writer
+    drew from `P`, and the write it sends next draws on what it read. Fails when it serves
+    A or the decision, leaves out B, or the next write is not kept for x as B is."""
+    w = await _memory_rows(writes)
+    token = _agent_token(w)
+    build = {"X-Loom-SDK": _previous_build("loom-py")}
+    found: set[str] = set()
+    for text in TEXTS.values():
+        r = await w.http.post(
+            "/v1/memory.search",
+            json={"org": w.org, "namespace": ENG, "agent": "*", "query": text, "top_k": 10},
+            headers={"Authorization": f"Bearer {token}", **build},
+        )
+        assert r.status_code == 200, r.text[:400]
+        found |= {hit["memory_key"] for hit in r.json()["results"]}
+    assert found & RECALLED == {ROW_B}
+    after = await _then_writes(w, token, "after-previous", **build)
+    assert after["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, after
+
+
+async def test_the_history_list_lists_its_own_per_item_rows_and_counts_the_rest(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """`loom history list` from x's CLI sign-in, which wrote neither A nor B: without
+    `--include-per-item` it sends no `include_per_item`, lists the row x wrote that carries
+    `P`, and prints the count of the rest with the flag's name; with it, A and B are
+    listed. Fails when the list leaves out x's own row, serves A or B unasked, or counts
+    none of them."""
+    from loom import cli, cli_history
+    from loom import per_item as sdk_per_item
+
+    w = await _memory_rows(writes)
+    await writes.read(w.item_p)
+    await writes.ok("login-note", "The price list is final.", per_item_outcome="labelled")
+    known = datetime.now(UTC).isoformat()
+
+    async def listed(*flags: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        argv = ["history", "list", "--namespace", ENG, "--org", w.org, "--user-id", "*"]
+        args = cli.build_parser().parse_args([*argv, "--known-as-of", known, *flags])
+        body = cli_history.list_request(args, None)
+        return body, await w.ok("xw", "memory.list", {"namespace": ENG, **body})
+
+    body, answer = await listed()
+    assert sdk_per_item.FIELD not in body
+    keys = {e["memory_key"] for e in answer["entries"]}
+    assert "login-note" in keys and not keys & {ROW_A, ROW_B}, keys
+    lines = cli_history.left_out_lines(sdk_per_item.left_out(answer), set())
+    assert sdk_per_item.left_out(answer) >= 2 and "--include-per-item" in lines[0], answer
+
+    body, answer = await listed("--include-per-item")
+    assert body[sdk_per_item.FIELD] is True
+    assert {ROW_A, ROW_B} <= {e["memory_key"] for e in answer["entries"]}
+
+
+async def test_framework_recalls_read_as_the_client_asks(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """LangChain's memory retriever and AutoGen's context update, which need their extras,
+    send the client's setting: at `"own"` they serve B alone, at `True` A and B too."""
+    w = await _memory_rows(writes)
+    readers: list[Any] = []
+    try:
+        from loom.integrations.langchain import LoomMemoryRetriever
+
+        async def langchain(agent: Any) -> set[str]:
+            retriever = LoomMemoryRetriever(agent=agent, k=10, honour_abstain=False)
+            docs = [d for text in TEXTS.values() for d in await retriever.ainvoke(text)]
+            return {str(d.metadata.get("memory_key")) for d in docs}
+
+        readers.append(langchain)
+    except ImportError:
+        pass
+    try:
+        from autogen_core.model_context import BufferedChatCompletionContext
+        from autogen_core.models import UserMessage
+        from loom.integrations.autogen import LoomMemory
+
+        async def autogen(agent: Any) -> set[str]:
+            memory, keys = LoomMemory(agent, top_k=10, honour_abstain=False), set()
+            for text in TEXTS.values():
+                context = BufferedChatCompletionContext(buffer_size=4)
+                await context.add_message(UserMessage(content=text, source="user"))
+                result = await memory.update_context(context)
+                keys |= {str(m.metadata["memory_key"]) for m in result.memories.results}
+            return keys
+
+        readers.append(autogen)
+    except ImportError:
+        pass
+    if not readers:
+        pytest.skip("needs the langchain or autogen extra")
+    for read in readers:
+        for setting, expected in (("own", {ROW_B}), (True, RECALLED)):
+            async with _in_process(w, _agent_token(w), automatic_per_item=setting) as agent:
+                assert await read(agent) & RECALLED == expected, (read.__name__, setting)

@@ -544,6 +544,14 @@ _WORKERS: tuple[_Worker, ...] = (
     # Always on: recounts the label removal summary, an estimate no read is decided by.
     # A pass with no entry due a count is one statement an org.
     _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
+    # Always on under the ClickHouse authority: lands the captures the inbox still holds.
+    _Worker(
+        "capture_sweep",
+        "server.memory.workers.capture_sweep",
+        None,
+        "capture_sweep_interval_seconds",
+        runs_under="clickhouse",
+    ),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -1754,6 +1762,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.workers.conversation_embed_repair.run_pass",
         "server.knowledge.workers.conversation_embed_repair._takes",
     ),
+    "capture_sweep": _picks("server.memory.workers.capture_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
         "server.knowledge.workers.conversation_titler.run_pass",
@@ -1976,6 +1985,10 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.erasure.store.key_retirement._SKIP_HELD": (
+        "re-wraps the rows of an org its retirement claimed in the other tables of keys, "
+        "skipping a row a delete holds"
+    ),
     "server.erasure.store.key_retirement._heap_page": (
         "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
     ),
@@ -2090,6 +2103,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.erasure.store.key_retirement.heap_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.key_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.rewrap_held": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.table_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held_rows": _KEY_RETIRE,
     "server.erasure.store.key_retirement.finish": _KEY_RETIRE,
     # Called by `key_tables.rewrite`, its own module, after the rewrite's dedicated session.
     "server.erasure.store.key_tables._record": (),

@@ -14,8 +14,8 @@ from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import merged_coverage
 from server.core.read_envelope import (
+    LIMIT_REASONS,
     SERVED_STATES,
-    UNREAD_REASONS,
     Applied,
     Coverage,
     CoverageView,
@@ -532,8 +532,10 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
         return  # the refs the caller has already seen may have answered it
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest
-    if payload.get("tracker") or any(leg.reason in UNREAD_REASONS for leg in cov.legs):
-        return  # tracker evidence answered, or the fan-out stopped short
+    if payload.get("tracker") or any(leg.reason in LIMIT_REASONS for leg in cov.legs):
+        # Tracker evidence answered, or a limit left namespaces out. A tier stop left
+        # none out of the scope, and `memory.search` records its miss in that state too.
+        return
     if any(leg.state in ("unavailable", "cut_off") for leg in cov.legs):
         return  # a section failed or ran out of time
     if cov.trimmed.get("archived"):

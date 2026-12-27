@@ -58,6 +58,11 @@ _SCHEDULED = (
     "Where does a GroupCode field arrange for its built-in check to run before my rules? "
     "What lets a code ending in ~pilot bypass the usual suffix pattern?"
 )
+_CONDITIONAL = (
+    "Why is the suffix exempt from the regex when a GroupCode field lets a code "
+    "ending with ~sandbox through? I also want to know where the field runs its default "
+    "rule ahead of my rules."
+)
 _FIELD = _FORM.replace("class GroupCode(Base):", 'class GroupCode(Base):\n    """A code field."""')
 _FILES = ("src/acme/forms.py", "src/acme/rules.py")
 
@@ -133,6 +138,23 @@ def _catalog(caller=_FORM, validator=_RULE, *, extra="", mode="normal"):
         ),
         (_FILTER, _ACCESS, _SECOND, _FILES[::-1]),
         (_FIELD, _RULE, _SCHEDULED, _FILES),
+        (_FIELD, _RULE, _CONDITIONAL, _FILES[::-1]),
+        (_FIELD.replace("insert(0", "insert(1"), _RULE, _CONDITIONAL, ()),
+        (_FIELD, _RULE.replace("suffix not in", "suffix in"), _CONDITIONAL, ()),
+        (
+            _FILTER,
+            _ACCESS,
+            "When AccessKey accepts the name 'staff', what lets it bypass the pattern? "
+            "I'd like to see where it registers its internal filter before user filters.",
+            _FILES[::-1],
+        ),
+        (
+            _FILTER,
+            _ACCESS,
+            "Where is the default filter put before my filters? "
+            "What exempts the name from the usual regex when AccessKey accepts 'staff'?",
+            _FILES,
+        ),
         (
             _FORM,
             _RULE,
@@ -878,6 +900,35 @@ def test_admission_needs_the_same_inserted_rule_and_exception():
         catalog, texts = _catalog(owner, rule)
         local = catalog.with_sources(texts, expected_commit=_SHA)
         assert local and local.shortlist(_ADMITTED, expected_commit=_SHA) == expected
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("exempt from", "checked against"),
+        ("when", "only when"),
+        ("field lets", "field doesn't let"),
+        ("field lets", "field might let"),
+        ("field lets", "cache lets"),
+        ("ending with", "starting with"),
+        ("a code", "a password"),
+        ("the suffix", "the label"),
+        ("~sandbox", "~other"),
+        ("want to know", "want to change"),
+        ("field runs", "field skips"),
+        ("ahead of", "after"),
+        ("my rules", "my hooks"),
+    ],
+)
+def test_the_condition_and_indirect_question_keep_their_operands(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    assert old in _CONDITIONAL
+    query = _CONDITIONAL.replace(old, new)
+    for reader in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert reader and not reader.shortlist(query, expected_commit=_SHA)
 
 
 _LET_CONTRAST = (

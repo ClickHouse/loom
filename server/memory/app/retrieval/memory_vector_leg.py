@@ -123,6 +123,9 @@ from server.memory.app.retrieval.fact_sql import candidate_params, fact_limit
 from server.memory.app.retrieval.retry import _spanned
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_sql import (
+    CHUNKS,
+    EMBEDDINGS,
+    fact_table,
     hard_tag_filter,
     identity_bounds,
     label_of,
@@ -345,8 +348,9 @@ def _request_reason(q: SearchQuery) -> str:
     """Why no graph serves this request, whatever its scope's state; '' when one may."""
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
-    # The graph holds the namespace's own rows: a readable shadow's are in no partition.
-    if label_scope.read_names(label_of(q)) != [q.namespace]:
+    # The graph holds the namespace's own rows: a readable shadow's are in no partition, nor
+    # are the caller's rows of a shadow's sets read on those alone (`LabelScope.own_only`).
+    if label_scope.read_names(label_of(q), table=EMBEDDINGS) != [q.namespace]:
         return vi.SKIP_FILTERED
     return ""
 
@@ -354,7 +358,7 @@ def _request_reason(q: SearchQuery) -> str:
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
     """The terms of `where` that a count weighs: the request's filters, and apart from
     them the namespace term when it leaves rows of the namespace out."""
-    names = names_sql(q, {})
+    names = names_sql(q, {}, table=fact_table(q))
     held = _HELD | _CLOCK | {names}
     removals = names if label_of(q).narrows and names in where else None
     return Narrowing([w for w in where if w not in held], removals)
@@ -1024,7 +1028,7 @@ def _scans_chunks(q: SearchQuery) -> bool:
     private notes and the parents the read does not serve leave few chunks out: stage 1
     applies them, and a page they leave short falls to the scan."""
     labels = label_of(q)
-    if label_scope.read_names(labels) != [q.namespace] or labels.narrows:
+    if label_scope.read_names(labels, table=CHUNKS) != [q.namespace] or labels.narrows:
         return True
     hard = hard_tag_filter(q)
     return bool(

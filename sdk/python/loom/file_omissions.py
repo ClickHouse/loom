@@ -25,21 +25,26 @@ class _Request(NamedTuple):
 
 
 _LOCATION = re.compile(
-    r"^(?:where (?:(?:does|is|are) )?|(?:which|what) (?:function|method|code|line) )"
+    r"^(?:(?:(?:point out|show|identify) )?where (?:(?:does|is|are) )?|"
+    r"(?:which|what) (?:function|method|code|line) )"
 )
 _OWNER = r"(?:(?:the|an?|my|our) )?(?:returned |resulting )?([a-z]+)"
 _SUFFIX = r"(?:(?:(?:the|that|an?) )?(?:valid )?(?:([a-z]+) )?suffix|it)"
 _RESULT = ("result", "value", "object")
+_SUCCESS = r"(?:successfully|correctly|fine)"
 _ACCEPTS = re.compile(
-    rf"{_OWNER} (parses (?:(?:successfully|correctly|fine) )?)?with {_SUFFIX}"
-    r"( parses(?: (?:successfully|correctly|fine))?)?"
+    rf"{_OWNER} (parses (?:{_SUCCESS} )?)?with {_SUFFIX}( parses(?: {_SUCCESS})?)?"
+)
+_CONTRAST = re.compile(
+    rf"(?:how|why) (?:can|does|could|would) {_OWNER} parse (?:{_SUCCESS} )?with {_SUFFIX}"
+    r",? (?:but|yet) (?:retain|contain|include|have) no \2 ([a-z]+)"
 )
 _ABSENT = re.compile(
     rf"{_OWNER}(?: i get back)? (?:lacks|has no|(?:doesn't|does not) "
     r"(?:include|contain|have|retain)) ([a-z]+) ([a-z]+)"
 )
 _VALIDATES = re.compile(
-    r"^(?:(?:check|validate)s?|verify|verifies) | (?:checked|validated|verified)$"
+    r"^(?:(?:check|validate)s?|verify|verifies) | (?:is )?(?:checked|validated|verified)$"
 )
 _OMITS = re.compile(
     r"^(?:omit|exclude|drop|leave)s? |^before (?:dropping|omitting|excluding) |"
@@ -67,7 +72,7 @@ def _reported(text: str) -> tuple[str, str, str] | None:
 def _omission(text: str) -> tuple[str, str] | None:
     """A parser can drop an input, or construct the result without that input."""
     if builds := re.fullmatch(
-        rf"{_OWNER} (?:built|assembled|constructed|created) without {_SUFFIX}", text
+        rf"{_OWNER} (?:is )?(?:built|assembled|constructed|created) without {_SUFFIX}", text
     ):
         return builds[1], builds[2] or ""
     if builds := re.fullmatch(
@@ -107,6 +112,13 @@ def _request(query: str) -> _Request | None:
         ):
             return None
         text = part.action.lower()
+        if contrast := _CONTRAST.fullmatch(text):
+            if description:
+                return None
+            owner, value, description = contrast.groups()
+            owners.add(owner)
+            values.add(value)
+            continue
         if not _LOCATION.match(text):
             if part.asked:
                 return None
