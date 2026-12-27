@@ -2510,7 +2510,7 @@ class CodeSettings(BaseModel):
     # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
     # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
-    # of the pass time; also what a first index slice's drains share.
+    # of the pass time.
     code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Bind unresolved calls at 0.6 when a name the commit adds has one live
     # definition in the repository. With dependent repair on, Java callers

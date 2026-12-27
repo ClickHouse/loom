@@ -1817,7 +1817,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share."
+          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time."
         },
         "code_ingest_dependents_enabled": {
           "default": true,

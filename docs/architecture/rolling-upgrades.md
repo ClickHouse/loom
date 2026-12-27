@@ -23178,7 +23178,10 @@ in ClickHouse as before.
      names the watermark N's run pinned behind, which N-1 never reads. While both builds
      serve, an N-1 slice, which under ClickHouse alone takes no refresh lease, beside N's
      pin still advances the cursor on the tip's files; files it leaves out of the pinned
-     tree are re-ingested by content reconciliation after the watermark.
+     tree are re-ingested by content reconciliation after the watermark. An N-1 slice
+     still queues and drains dependent lookups; N's slices drain none, so lookups an N-1
+     slice left wait for the drain leg after the watermark, which re-extracts files the
+     edge pass already resolved.
 
 ## What checks them
 

@@ -32,12 +32,12 @@ REBIND_ROUNDS = 3
 
 
 def edge_source(
-    git_dir: str, head: str, sem: asyncio.Semaphore, *, failed: list[str]
+    git_dir: str, head: str, sem: asyncio.Semaphore, *, failed: list[str], label: str
 ) -> Callable[[str], Awaitable[tuple[str, bytes | None]]]:
     """The edges-only pass's reader: a file over `code_ingest_max_file_bytes` reads as
     absent, its row left as the index phase (this run's or an earlier one's) wrote it. A
     read that timed out also reads as absent, and its path joins `failed`, which the pass
-    tries once more."""
+    tries once more; `label` names the entry in its warning."""
     from server.code.app.index import gitrepo
     from server.code.app.index.gitrepo import BlobTooLarge, GitTimedOut
 
@@ -49,7 +49,7 @@ def edge_source(
             except BlobTooLarge:
                 return path, None
             except GitTimedOut as e:
-                logger.warning("edge pass: %s: %s", path, e)
+                logger.warning("edge pass: %s %s: %s", label, path, e)
                 failed.append(path)
                 return path, None
 
@@ -184,9 +184,9 @@ class _Resolver:
         """How many of `paths`, in order, were taken on before the budget (none with
         `budget` off). The files that failed, a source read among them, are tried once more
         whatever the budget, as `loom code backfill` does: the pass moves past them for
-        good. Every read is
-        sequential: the name table's last rows came from other connections, this slice's
-        index phase among them, and a replica that has yet to receive them binds nothing."""
+        good. Every read is sequential: the name table's last rows came from other
+        connections, this slice's index phase among them, and a replica that has yet to
+        receive them binds nothing."""
         with sequential_reads():
             attempted = await self._rounds(paths, budget)
             if again := self.failed:
@@ -205,7 +205,9 @@ class _Resolver:
             self.cfg.org,
             self.cfg.namespace,
             paths,
-            source=edge_source(self.cfg.git_dir, self.head, self.sem, failed=self.failed),
+            source=edge_source(
+                self.cfg.git_dir, self.head, self.sem, failed=self.failed, label=self.cfg.label
+            ),
             one=self._one,
             denylist=self.denylist,
             stop_after=self.stop_after if budget else None,
