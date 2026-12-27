@@ -2083,7 +2083,8 @@ async def tombstone_embeddings(
 
 class WalkedTurn(NamedTuple):
     """A turn the conversation embedding repair walk reads (`turns_to_embed`): its place in
-    the walk, then whom its embed is for."""
+    the walk, then whom its embed is for, and its label set, which in a derived shadow
+    names the copy walked (`TurnHome.label_sets`)."""
 
     ts: datetime
     org: str
@@ -2093,6 +2094,7 @@ class WalkedTurn(NamedTuple):
     msg_id: str
     writer: str = ""
     user_id: str = ""
+    label_set_id: int = 0
 
 
 # The registry's columns the walk reads: a namespace's turns are walked while it is live and
@@ -2145,7 +2147,8 @@ async def turns_to_embed(
         rows = await ch.query_all(
             f"""
             SELECT c.ts AS ts, c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
-                   c.agent AS agent, c.msg_id AS msg_id, c.writer AS writer, c.user_id AS user_id
+                   c.agent AS agent, c.msg_id AS msg_id, c.writer AS writer, c.user_id AS user_id,
+                   c.label_set_id AS label_set_id
             FROM loom.conversations AS c
             INNER JOIN (
                 SELECT org, namespace FROM {namespaces}
@@ -2178,6 +2181,7 @@ async def turns_to_embed(
             str(r["msg_id"]),
             str(r["writer"]),
             str(r["user_id"]),
+            int(r["label_set_id"]),
         )
         for r in rows
     ]

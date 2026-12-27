@@ -3009,13 +3009,17 @@ only where the request's label condition admits it, and a read of the turn by it
 keeps to the label sets of the copies it admits (`TurnHome.label_sets`): a copy another
 reader holds reads as absent, so the request stores its own turn under the msg_id and its
 answer tells it nothing of the other. The msg_id is looked up before the turn's label, so a
-re-sent turn writes nothing, records no label set and meets none of a label's refusals. Each
-copy keeps its own insert identity, saved owner and saved flags, and a save, an unsave or an
-undo reads and changes only the copies the request admits. Two copies under one msg_id in
-the shadow share that key's vector row, as two agents' turns under one msg_id do in a
-namespace: the copy stored second writes no vector (`StoredEmbedding.key_held`) and answers
-as one stored with its own, so its reader finds it by the thread's reads and the lexical
-search, never by the vector search. Under the Postgres authority a turn's head is keyed
+re-sent turn writes nothing, records no label set and meets none of a label's refusals. A
+save takes the label of every turn it stores: a turn found before the thread's lock and gone
+under it is labelled then, and a turn found and then read as gone answers `deleted`, so no
+turn is stored without the label its writer's reads give it. Each copy keeps its own insert
+identity, saved owner and saved flags, and a save, an unsave or an undo reads and changes
+only the copies the request admits; an undo reconciles the vector rows of its own copies
+alone. Two copies under one msg_id in the shadow share that key's vector row, as two agents'
+turns under one msg_id do in a namespace: the copy stored second writes no vector
+(`StoredEmbedding.key_held`), sends its text to no embedder and answers as one stored with
+its own, so its reader finds it by the thread's reads and the lexical search, never by the
+vector search. Under the Postgres authority a turn's head is keyed
 without its label set: a save of one copy refuses another reader's save of theirs under the
 same key, and an undo of one reader's import tombstones another's unsaved copy under it. The
 reads of a thread take the label condition on each row, so a shared conversation serves a
@@ -3026,8 +3030,9 @@ for any other reader: a turn's ref is the reader's, and two readers of a thread 
 turn number the turns after it apart. A search hit and a ref read name the thread's
 namespace, never the shadow. No derivation reads a shadow turn (`labels.derivable`), so no
 title, summary or extraction holds its text, and compaction leaves it live and verbatim.
-The embedding repair walk reads a shadow turn with its namespace's, so a vector its append
-did not store is repaired.
+The embedding repair walk reads a shadow turn with its namespace's recording state and as
+the copy it walked, by its label set, so a vector its append did not store is repaired from
+that copy's own text.
 
 A session delete, its census and its Postgres heads cover both names
 (`predicates.SESSION_THREAD`); a namespace erasure reaches the shadow with its target, and

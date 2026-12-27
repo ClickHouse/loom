@@ -338,23 +338,39 @@ async def test_a_turn_kept_for_its_person_names_no_other_user(
     assert turns.rows == [] and turns.recorded == []
 
 
+# The turn a save of `_save` stores, as it reads it back: kept for P1 under label set 7.
+_SAVED = StoredMessage(
+    role="assistant",
+    content="A saved answer",
+    run_id="-",
+    ts=datetime(2026, 1, 1),
+    owners=(P1,),
+    tombstoned=False,
+    unsaved=0,
+    label_set_id=7,
+)
+
+
+def _save() -> ConversationSaveMessageInput:
+    return ConversationSaveMessageInput(
+        org="acme",
+        namespace="team",
+        agent="client",
+        conversation_id="c-1",
+        message_id="m-1",
+        role="assistant",
+        content="A saved answer",
+        user_id=P1,
+    )
+
+
 async def test_a_save_of_a_turn_drawn_from_a_read_is_kept_in_the_shadow(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     person_read(1)
     world.admitted = frozenset({P1})
     turns = _Turns(monkeypatch)
-    mine = StoredMessage(
-        role="assistant",
-        content="A saved answer",
-        run_id="-",
-        ts=datetime(2026, 1, 1),
-        owners=(P1,),
-        tombstoned=False,
-        unsaved=0,
-        label_set_id=7,
-    )
-    store = _Store(monkeypatch, [None, mine], StoredEmbedding(current=0, unsaved=0, foreign=0))
+    store = _Store(monkeypatch, [None, _SAVED], StoredEmbedding(current=0, unsaved=0, foreign=0))
     homes: list[str | None] = []
 
     async def home(org: str, namespace: str, *_a: Any) -> str | None:
@@ -363,18 +379,7 @@ async def test_a_save_of_a_turn_drawn_from_a_read_is_kept_in_the_shadow(
         return found
 
     monkeypatch.setattr(repo, "message_home", home)
-    out = await app.handle_conversation_save_message(
-        ConversationSaveMessageInput(
-            org="acme",
-            namespace="team",
-            agent="client",
-            conversation_id="c-1",
-            message_id="m-1",
-            role="assistant",
-            content="A saved answer",
-            user_id=P1,
-        )
-    )
+    out = await app.handle_conversation_save_message(_save())
     ((msg, _),) = store.appends
     [(_, _, label)] = turns.recorded
     assert (msg.namespace, msg.user_id, msg.label_set_id) == (SHADOW, P1, label.label_set_id)
@@ -395,38 +400,82 @@ async def test_a_refused_save_of_a_turn_it_stored_answers_the_turns_outcome(
     person_read(1)
     world.admitted = frozenset({P1})
     _Turns(monkeypatch)
-    mine = StoredMessage(
-        role="assistant",
-        content="A saved answer",
-        run_id="-",
-        ts=datetime(2026, 1, 1),
-        owners=(P1,),
-        tombstoned=False,
-        unsaved=0,
-        label_set_id=7,
-    )
-    store = _Store(monkeypatch, [None, mine], StoredEmbedding(current=0, unsaved=0, foreign=0))
+    store = _Store(monkeypatch, [None, _SAVED], StoredEmbedding(current=0, unsaved=0, foreign=0))
     store.embed_error = "the provider refused the text"
 
     async def no_home(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(repo, "message_home", no_home)
-    out = await app.handle_conversation_save_message(
-        ConversationSaveMessageInput(
-            org="acme",
-            namespace="team",
-            agent="client",
-            conversation_id="c-1",
-            message_id="m-1",
-            role="assistant",
-            content="A saved answer",
-            user_id=P1,
-        )
-    )
+    out = await app.handle_conversation_save_message(_save())
     assert len(store.appends) == 1
     assert (out.indexed, out.reason) == (False, "embed_failed")
     assert out.withheld is not None and out.withheld.kept_in is not None
+
+
+def _homes(monkeypatch: pytest.MonkeyPatch, *homes: repo.TurnHome | None) -> None:
+    """`message_home` answers `homes` in order, the last answer repeating."""
+    answers = list(homes)
+
+    async def home(*_a: Any, **_k: Any) -> repo.TurnHome | None:
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(repo, "message_home", home)
+
+
+async def test_a_save_whose_turn_is_gone_under_the_lock_stores_it_with_its_label(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save computes its turn's label only when the look before the thread
+    lock finds no turn: a turn found then and removed before the look under the lock (an
+    unsave of a turn its namespace does not record, an erasure) would be written into the
+    namespace with no label, for every reader of it, although its writer read an item."""
+    person_read(1)
+    world.admitted = frozenset({P1})
+    turns = _Turns(monkeypatch)
+    store = _Store(monkeypatch, [None, _SAVED], StoredEmbedding(current=0, unsaved=0, foreign=0))
+    _homes(monkeypatch, repo.TurnHome(SHADOW, (7,)), None)
+    out = await app.handle_conversation_save_message(_save())
+    ((msg, _),) = store.appends
+    [(_, _, label)] = turns.recorded
+    assert (msg.namespace, msg.user_id, msg.label_set_id) == (SHADOW, P1, label.label_set_id)
+    assert out.indexed is True and out.withheld is not None and out.withheld.kept_in is not None
+
+
+async def test_a_save_whose_found_turn_reads_as_gone_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a save writes the turn its lookup found, once it reads as gone (removed
+    between the two reads): the save computed no label for it, so the row would land in
+    the shadow with no label set, or in the namespace for every reader of it."""
+    turns = _Turns(monkeypatch)
+    store = _Store(monkeypatch, [None], StoredEmbedding(current=0, unsaved=0, foreign=0))
+    _homes(monkeypatch, repo.TurnHome(SHADOW, (7,)))
+    out = await app.handle_conversation_save_message(_save())
+    assert (store.appends, store.embeddings, turns.recorded) == ([], [], [])
+    assert (out.indexed, out.reason, out.withheld) == (False, "deleted", None)
+
+
+async def test_a_save_under_a_key_another_readers_copy_holds_embeds_nothing(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save of a new turn whose key another reader's copy holds in the shadow
+    still embeds it: no vector of the turn is stored there, so the provider call is paid
+    for nothing."""
+    person_read(1)
+    world.admitted = frozenset({P1})
+    _Turns(monkeypatch)
+    held = StoredEmbedding(current=0, unsaved=0, foreign=0, key_held=1)
+    store = _Store(monkeypatch, [None, _SAVED], held)
+    _homes(monkeypatch, None)
+
+    async def no_embed(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no vector is stored, so none is built")
+
+    monkeypatch.setattr(app, "_embed_turns", no_embed)
+    out = await app.handle_conversation_save_message(_save())
+    assert len(store.appends) == 1 and store.embeddings == []
+    assert (out.indexed, out.reason) == (True, "")
 
 
 # --- a turn is addressed only where the request reads it ----------------------------------
@@ -671,7 +720,9 @@ def _as(monkeypatch: pytest.MonkeyPatch, person: str) -> LabelSet:
     return label
 
 
-def _import(agent: str = "a", content: str = "the same words") -> ConversationImportInput:
+def _import(
+    agent: str = "a", content: str = "the same words", **kw: Any
+) -> ConversationImportInput:
     return ConversationImportInput(
         org="acme",
         namespace="team",
@@ -681,6 +732,7 @@ def _import(agent: str = "a", content: str = "the same words") -> ConversationIm
         role="user",
         content=content,
         ts=datetime.now(UTC) - timedelta(days=1),
+        **kw,
     )
 
 
@@ -753,3 +805,66 @@ async def test_a_save_and_an_import_under_another_readers_kept_msg_id_answer_as_
     ]
     # x's vector row is as x's import left it: neither replaced nor saved for another
     assert await _rows(ch, "conversation_embeddings") == held
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_an_undo_of_one_readers_import_leaves_another_readers_vector_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an undo reconciles a shadow turn's embeddings across label sets: the
+    key's one vector row is the first reader's, which the reconcile does not count as held
+    by that reader's turn under the same agent, so the second reader's undo would tombstone
+    it and the first reader's live turn would lose its vector search for good."""
+    from server.knowledge.api.models_conversations import ConversationUndoImportInput
+    from server.knowledge.app import conversation_undo
+    from server.knowledge.store import conversation_batches
+
+    ch = _readers(monkeypatch, tmp_path)
+    ch.create(ddl("conversation_threads"))
+    monkeypatch.setattr(conversation_batches, "_default_client", lambda: ch)
+    batch = {"import_batch": "imp_0123456789abcdef"}
+    for person in ("x", "y"):
+        _as(monkeypatch, person)
+        monkeypatch.setattr(app, "session_owner", lambda person=person: f"human:{person}")
+        await app.handle_conversation_import(_import(metadata=batch))
+
+    async def writers(org: str, me: str) -> tuple[str, ...]:
+        return (me,)
+
+    monkeypatch.setattr(conversation_undo, "session_owner", lambda: "human:y")
+    monkeypatch.setattr(conversation_undo, "my_writer_list", writers)
+    out = await conversation_undo.handle_conversation_undo_import(
+        ConversationUndoImportInput(org="acme", namespace="team", batch_id=batch["import_batch"])
+    )
+    assert (out.turns_removed, out.more) == (1, False)
+    live = "SELECT user_id, tombstoned_at IS NULL AS live FROM loom.{} ORDER BY user_id"
+    turns = await ch.query_all(live.format("conversations"))
+    assert [(r["user_id"], r["live"]) for r in turns] == [("x", 1), ("y", 0)]
+    vectors = await ch.query_all(live.format("conversation_embeddings FINAL"))
+    assert [(r["user_id"], r["live"]) for r in vectors] == [("x", 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_the_repair_walk_embeds_the_shadow_copy_it_walked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the repair walk reads a shadow turn across label sets: x's live copy,
+    whose sibling under the same msg_id was undone, would read as tombstoned and never get
+    its vector, and a repair would embed the latest copy's text, another reader's."""
+    from server.knowledge.workers import conversation_embed_repair
+
+    ch = _readers(monkeypatch, tmp_path)
+    await ch.execute(
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " content, ts, user_id, label_set_id, tombstoned_at) VALUES"
+        " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'what x said',"
+        " '2026-01-01 10:00:00', 'x', 9, NULL),"
+        " ('acme', 'team~derived', 'a', 't', 'm1', 'user', 'what y said',"
+        " '2026-01-01 10:01:00', 'y', 7, '2026-01-02 00:00:00')"
+    )
+    walked = repo.WalkedTurn(datetime(2026, 1, 1, 10), "acme", SHADOW, "t", "a", "m1", "", "x", 9)
+    assert await conversation_embed_repair._repair(walked) == "embedded"
+    vectors = await ch.query_all(
+        "SELECT user_id, label_set_id, content_excerpt FROM loom.conversation_embeddings FINAL"
+    )
+    assert [tuple(r.values()) for r in vectors] == [("x", 9, "what x said")]

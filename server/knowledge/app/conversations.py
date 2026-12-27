@@ -1364,38 +1364,57 @@ async def handle_conversation_save_message(
     The turn is addressed in its thread's namespace and that namespace's derived shadow
     alike (`message_home`). A save that writes a turn not stored yet stores it as an
     append does: drawn from per-item reads, in the shadow with its label (`_turn_label`),
-    answering its outcome."""
+    answering its outcome. The label is computed for every turn the save writes: before the
+    thread lock for a turn found under neither name, and under it for one gone since that
+    first look (unsaved or erased meanwhile)."""
     from server.knowledge.store import conversations as conversation_repo
 
     org, namespace = input.org, input.namespace
-    key = (input.conversation_id, input.agent, input.message_id)
-    label, user_id = None, input.user_id
-    turn = (input.agent, input.conversation_id, input.message_id)
-    with traced("ch.query.conversation_message_exists"):
-        found = await conversation_repo.message_home(org, namespace, *turn)
-    if found is None:
-        label, user_id = await _turn_label(
-            org,
-            namespace,
-            "conversation.save_message",
-            user_id=input.user_id,
-            requested=input.per_item_outcome,
-        )
+    head_key = (input.conversation_id, input.agent, input.message_id)
+    labelled: tuple[LabelSet | None, str] | None = None
+    if await _saved_turn_home(input) is None:
+        labelled = await _saved_turn_label(input)
     async with conversation_repo.saved_message_write_lock(org, namespace, input.conversation_id):
-        with traced("ch.query.conversation_message_exists"):
-            found = await conversation_repo.message_home(org, namespace, *turn)
+        found = await _saved_turn_home(input)
         if found is not None:
             # Stored meanwhile, or before: the save writes no turn of its own.
             label, user_id = None, input.user_id
+        else:
+            if labelled is None:
+                # Found by the first look and gone since (unsaved or erased meanwhile): the
+                # save stores the turn, so it takes its label now.
+                labelled = await _saved_turn_label(input)
+            label, user_id = labelled
         home = found or _turn_home(namespace, label)
         if pg.enabled():
-            state_saves.refuse_headless(org, home.namespace, key, user_id)
-        out, pending = await _save_message(input, home, label, user_id)
+            state_saves.refuse_headless(org, home.namespace, head_key, user_id)
+        out, pending = await _save_message(input, home, label, user_id, writes=found is None)
     if pending is not None:
         raise pending
     if pg.enabled() and out.indexed:
-        await state_publish.replayed(org, home.namespace, [key])
+        await state_publish.replayed(org, home.namespace, [head_key])
     return out
+
+
+async def _saved_turn_home(input: ConversationSaveMessageInput) -> TurnHome | None:
+    """Where the save's turn is stored, under either name of its namespace (`message_home`)."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    with traced("ch.query.conversation_message_exists"):
+        return await conversation_repo.message_home(
+            input.org, input.namespace, input.agent, input.conversation_id, input.message_id
+        )
+
+
+async def _saved_turn_label(input: ConversationSaveMessageInput) -> tuple[LabelSet | None, str]:
+    """The label and user of the turn the save writes (`_turn_label`)."""
+    return await _turn_label(
+        input.org,
+        input.namespace,
+        "conversation.save_message",
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
 
 
 async def _claim(
@@ -1424,20 +1443,27 @@ async def _claim(
 
 
 async def _save_message(
-    input: ConversationSaveMessageInput, home: TurnHome, label: LabelSet | None, user_id: str
+    input: ConversationSaveMessageInput,
+    home: TurnHome,
+    label: LabelSet | None,
+    user_id: str,
+    *,
+    writes: bool,
 ) -> tuple[ConversationSaveMessageOutput, PublicationPending | None]:
     """The save's answer, and the PublicationPending of a claim whose publication did not
     land, which the caller raises once the embedding rows are written. The turn is the one
-    `home` holds, or written there for `user_id` with `label` when none is; a turn this
-    save writes answers its outcome whatever else the save answers (`_save_outcome`). A key
-    another reader's copy holds in the shadow (`StoredEmbedding.key_held`) takes no vector
-    row of this turn, which answers as one that has its own."""
+    `home` holds or, with `writes` (a turn found under neither name, whose `label` the caller
+    computed), written there for `user_id` with `label` when none is; a turn this save
+    writes answers its outcome whatever else the save answers (`_save_outcome`). A turn
+    `home` held that reads as gone, removed since it was found, answers `deleted`: no turn
+    is written without the label its writer's reads give it. A key another reader's copy
+    holds in the shadow (`StoredEmbedding.key_held`) takes no vector row of this turn,
+    which answers as one that has its own."""
     from server.knowledge.store import conversations as conversation_repo
 
     key = _key(input.org, home, input.agent, input.conversation_id, input.message_id)
     changed = False
-    # The label of the turn this save wrote, once written.
-    wrote: LabelSet | None = None
+    written_label: LabelSet | None = None
     embedded: EmbeddedTurn | None = None
     pending: PublicationPending | None = None
     stored = await _stored_turn(key, user_id)
@@ -1445,6 +1471,8 @@ async def _save_message(
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
             return _save_refused(input, refusal), pending
+    elif not writes:
+        return _save_refused(input, "deleted"), pending  # nothing written
     elif await asyncio.to_thread(reads_high, input.content):
         return _save_refused(input, "high_sensitivity"), pending  # nothing written
 
@@ -1473,30 +1501,12 @@ async def _save_message(
         _raise_embedding_key_conflict(key.thread_id, key.msg_id)
 
     if stored is None:
-        # The vector is needed either way, so embed while the row is written.
-        _, embedded = await asyncio.gather(
-            _write_saved_turn(input, key.namespace, label, user_id, once_per_identity=True),
-            _embed_turn(
-                input.content,
-                org=key.org,
-                namespace=key.namespace,
-                thread_id=key.thread_id,
-                msg_id=key.msg_id,
-            ),
-        )
-        stored = await _stored_turn(key, user_id)
-        if stored is None:
-            # The deduplication window still holds a block of this turn whose rows
-            # were since erased, and dropped this one.
-            note_budget_shape("rewrite")
-            await _write_saved_turn(input, key.namespace, label, user_id, once_per_identity=False)
-            stored = await _stored_turn(key, user_id)
-        if stored is None:
-            raise RuntimeError("conversation turn vanished between its write and its re-read")
-        changed, wrote = True, label
+        # A key another reader's copy holds takes no vector of this turn (below).
+        stored, embedded = await _write_new_turn(input, key, label, user_id, embed=not emb.key_held)
+        changed, written_label = True, label
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
-            return _save_outcome(_save_refused(input, refusal), wrote), pending
+            return _save_outcome(_save_refused(input, refusal), written_label), pending
 
     if stored.unsaved:
         claimed, pending = await _claim(key, stored, user_id)
@@ -1506,11 +1516,11 @@ async def _save_message(
         # Another user's save claimed the turn first.
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
-            return _save_outcome(_save_refused(input, refusal), wrote), pending
+            return _save_outcome(_save_refused(input, refusal), written_label), pending
         if not claimed:
             # Tombstoned in ClickHouse alone, or taken by an erasure still running: answered
             # as ClickHouse-only answers a turn another user claimed.
-            return _save_outcome(_save_refused(input, "owner_mismatch"), wrote), pending
+            return _save_outcome(_save_refused(input, "owner_mismatch"), written_label), pending
         changed = True
     if emb.current == 0 and not emb.key_held:
         # A save interrupted between its two writes, a failed embed's placeholder, or
@@ -1543,7 +1553,7 @@ async def _save_message(
             embedded,
         )
         if embedded.error:
-            return _save_outcome(_save_refused(input, "embed_failed"), wrote), pending
+            return _save_outcome(_save_refused(input, "embed_failed"), written_label), pending
         changed = True
     elif emb.unsaved:
         await _mark_saved(key, user_id, tables=("loom.conversation_embeddings",))
@@ -1555,7 +1565,45 @@ async def _save_message(
         reason="" if changed else "duplicate",
         ts=stored.ts,
     )
-    return _save_outcome(out, wrote), pending
+    return _save_outcome(out, written_label), pending
+
+
+async def _write_new_turn(
+    input: ConversationSaveMessageInput,
+    key: TurnKey,
+    label: LabelSet | None,
+    user_id: str,
+    *,
+    embed: bool,
+) -> tuple[StoredMessage, EmbeddedTurn | None]:
+    """Write the turn a save stores where `key` addresses it, with `label`
+    (`_write_saved_turn`), embedding its text meanwhile when `embed`: the turn as it reads
+    back, and the embed."""
+    write = _write_saved_turn(input, key.namespace, label, user_id, once_per_identity=True)
+    embedded = None
+    if embed:
+        _, embedded = await asyncio.gather(
+            write,
+            _embed_turn(
+                input.content,
+                org=key.org,
+                namespace=key.namespace,
+                thread_id=key.thread_id,
+                msg_id=key.msg_id,
+            ),
+        )
+    else:
+        await write
+    stored = await _stored_turn(key, user_id)
+    if stored is None:
+        # The deduplication window still holds a block of this turn whose rows
+        # were since erased, and dropped this one.
+        note_budget_shape("rewrite")
+        await _write_saved_turn(input, key.namespace, label, user_id, once_per_identity=False)
+        stored = await _stored_turn(key, user_id)
+    if stored is None:
+        raise RuntimeError("conversation turn vanished between its write and its re-read")
+    return stored, embedded
 
 
 def _save_outcome(

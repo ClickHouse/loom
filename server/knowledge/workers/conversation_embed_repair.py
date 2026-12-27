@@ -105,7 +105,7 @@ def _resumed() -> WalkedTurn | None:
 
 
 def _set_cursor(turn: WalkedTurn) -> None:
-    ts, org, namespace, thread_id, agent, msg_id, _, _ = turn
+    ts, org, namespace, thread_id, agent, msg_id = turn[:6]
     pass_context.set_cursor(json.dumps([ts.isoformat(), org, namespace, thread_id, agent, msg_id]))
 
 
@@ -119,8 +119,12 @@ def _attribution(turn: WalkedTurn) -> customer.Attribution:
 async def _repair(turn: WalkedTurn) -> conversations.TurnEmbedding:
     """Embed `turn` for whom it is for: `embedded`, `failed` when its embed brought no
     vector, or `left` for a turn that gets none (deleted, expired, never embedded or
-    embedded meanwhile)."""
-    key = conversations.TurnKey(turn.org, turn.namespace, turn.agent, turn.thread_id, turn.msg_id)
+    embedded meanwhile). In a derived shadow only the copy walked is read and embedded, not
+    another reader's copy under the same msg_id."""
+    sets = (turn.label_set_id,) if naming.is_shadow(turn.namespace) else None
+    key = conversations.TurnKey(
+        turn.org, turn.namespace, turn.agent, turn.thread_id, turn.msg_id, sets
+    )
     with customer.attributed(_attribution(turn)):
         return await conversations.finish_turn_embedding(key)
 

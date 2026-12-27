@@ -25,8 +25,9 @@ from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_threads
 from server.memory.app.provenance import session_owner
 
-# not a setting: bounds one request's embedding reconciles (two per thread and name that
-# holds its turns), and the titles it blanks that an earlier call left
+# not a setting: bounds one request's embedding reconciles (two per page key: a thread
+# under each name that holds its turns, by its copies' label set), and the titles it blanks
+# that an earlier call left
 UNDO_THREADS_PER_CALL: Final = 10
 # not a setting: bounds the page read; page_of cuts it to one bound parameter
 UNDO_TURNS_PER_CALL: Final = 1000
@@ -115,47 +116,43 @@ async def handle_conversation_undo_import(
 
 async def _tombstone_page_heads(
     input: ConversationUndoImportInput,
-    page: Mapping[tuple[str, str, str], Sequence[str]],
+    page: Mapping[batches.PageKey, Sequence[str]],
     rows: Sequence[Mapping[str, Any]],
     when: datetime,
 ) -> tuple[int, int]:
     """Under the Postgres authority, one page's tombstones as heads, in
-    `tombstone_batch_page`'s order: each thread's embeddings, the turns under each name
-    that holds them, the titles of the threads it emptied, the embeddings again. Returns
-    the turns and the threads it tombstoned, which leave out a turn saved or tombstoned
-    since the page was read. A publication of the page's turns that has not landed, its own
-    or a call's before it, answers PUBLICATION_PENDING once the writes are done."""
+    `tombstone_batch_page`'s order: each page key's embeddings, the turns under each name
+    that holds them, the titles of the threads it emptied, the embeddings again. A head is
+    keyed by its name and turn alone, so the copies of one turn there take one head, at
+    their newest `ts`. Returns the turns and the threads it tombstoned, which leave out a
+    turn saved or tombstoned since the page was read. A publication of the page's turns
+    that has not landed, its own or a call's before it, answers PUBLICATION_PENDING once
+    the writes are done."""
     org, namespace = input.org, input.namespace
-    newest = {
-        (str(r["namespace"]), str(r["agent"]), str(r["thread_id"]), str(r["msg_id"])): r["last_ts"]
-        for r in rows
-    }
-    keys: dict[str, list[tuple[str, str, str]]] = {}
-    for (name, agent, tid), ids in page.items():
-        keys.setdefault(name, []).extend((tid, agent, mid) for mid in ids)
-    for (name, agent, tid), ids in page.items():
-        await conversation_repo.tombstone_embeddings(
-            org, name, agent, tid, msg_ids=list(ids), when=when
-        )
+    newest: dict[tuple[str, str, str, str], datetime] = {}
+    for r in rows:
+        turn = (str(r["namespace"]), str(r["thread_id"]), str(r["agent"]), str(r["msg_id"]))
+        newest[turn] = max(r["last_ts"], newest.get(turn, r["last_ts"]))
+    keys: dict[str, set[tuple[str, str, str]]] = {}
+    for (name, agent, tid, _), ids in page.items():
+        keys.setdefault(name, set()).update((tid, agent, mid) for mid in ids)
+    await batches.tombstone_page_embeddings(org, page, when=when)
     taken: set[tuple[str, str, str]] = set()
     pending = None
     for name, held in keys.items():
         tombstoned, missed = await state_tombstones.tombstone(
-            org, name, [(t, a, m, newest[(name, a, t, m)]) for t, a, m in held], at=when
+            org, name, [(*key, newest[(name, *key)]) for key in sorted(held)], at=when
         )
         taken |= tombstoned
         pending = pending or missed
     await conversation_repo.untitle_emptied_threads(
-        org, namespace, {tid for _, _, tid in page}, when=when
+        org, namespace, {tid for _, _, tid, _ in page}, when=when
     )
-    for (name, agent, tid), ids in page.items():
-        await conversation_repo.tombstone_embeddings(
-            org, name, agent, tid, msg_ids=list(ids), when=when
-        )
+    await batches.tombstone_page_embeddings(org, page, when=when)
     if pending is not None:
         raise pending
     for name, held in keys.items():
-        await state_publish.replayed(org, name, held)
+        await state_publish.replayed(org, name, sorted(held))
     return len(taken), len({(agent, tid) for tid, agent, _ in taken})
 
 

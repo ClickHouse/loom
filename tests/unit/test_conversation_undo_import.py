@@ -44,6 +44,7 @@ class Row:
     is_saved: bool = False
     tombstoned_at: datetime | None = None
     namespace: str = "n"
+    label_set_id: int = 0
 
 
 @dataclass
@@ -52,7 +53,7 @@ class BatchCH:
     them: the page and size reads and the page mutation are evaluated over `rows`, the
     emptied-thread reads and the insert over `threads` (thread id to its live version),
     the first `failing_inserts` inserts raise; embedding reconciles are logged with the
-    name they reconcile."""
+    name they reconcile and the label sets they keep to (None: every one)."""
 
     rows: list[Row]
     leases: list[HeldLease] = field(default_factory=list)
@@ -98,11 +99,23 @@ class BatchCH:
                 }
             ]
         if "SELECT DISTINCT namespace, agent, thread_id, msg_id" in sql:
-            keys = sorted({(r.agent, r.thread_id, r.msg_id, r.namespace) for r in self._batch(p)})
+            # A copy's label set in the shadow, 0 in the namespace (`_COPY_SET`).
+            keys = sorted(
+                {
+                    (
+                        r.agent,
+                        r.thread_id,
+                        r.msg_id,
+                        r.namespace,
+                        0 if r.namespace == p["ns"] else r.label_set_id,
+                    )
+                    for r in self._batch(p)
+                }
+            )
             self.events.append(("page", None))
             return [
-                {"namespace": ns, "agent": a, "thread_id": t, "msg_id": m}
-                for a, t, m, ns in keys[: p["turns"]]
+                {"namespace": ns, "agent": a, "thread_id": t, "msg_id": m, "copy_set": copy_set}
+                for a, t, m, ns, copy_set in keys[: p["turns"]]
             ]
         if sql.startswith("SELECT 1 FROM ("):  # the reconcile's check: nothing left unheld
             return []
@@ -137,7 +150,10 @@ class BatchCH:
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
         p = dict(params or {})
         if sql.startswith("INSERT INTO loom.conversation_embeddings"):
-            self.events.append(("reconcile", (p["ns"], p["agent"], p["tid"], tuple(p["ids"]))))
+            sets = None if p.get("every", True) else tuple(p["sets"])
+            self.events.append(
+                ("reconcile", (p["ns"], p["agent"], p["tid"], tuple(p["ids"]), sets))
+            )
             return
         assert "ALTER TABLE loom.conversations" in sql and "mutations_sync = 2" in sql
         self.alters.append(p)
@@ -205,13 +221,14 @@ async def test_undo_reaches_the_batch_turns_in_the_derived_shadow(
     """Fails when a dry run or an undo reads only the namespace: the turns the run drew
     from per-item reads, which it stored in the derived shadow, would survive the undo and
     go uncounted. A turn held under both names is one turn, and its thread one thread; the
-    embeddings are reconciled under each name that holds the thread's turns, and the title
-    of a thread the namespace holds no live turn of is blanked."""
+    embeddings are reconciled under each name that holds the thread's turns, in the shadow
+    for the label set of the caller's copies alone, and the title of a thread the namespace
+    holds no live turn of is blanked."""
     rows = [
         Row("ingest-cli", "t1", "a"),
-        Row("ingest-cli", "t1", "kept", namespace=SHADOW),
-        Row("ingest-cli", "t1", "a", namespace=SHADOW),
-        Row("ingest-cli", "t2", "only-kept", namespace=SHADOW),
+        Row("ingest-cli", "t1", "kept", namespace=SHADOW, label_set_id=9),
+        Row("ingest-cli", "t1", "a", namespace=SHADOW, label_set_id=9),
+        Row("ingest-cli", "t2", "only-kept", namespace=SHADOW, label_set_id=7),
         Row("ingest-cli", "t2", "other-batch", namespace=SHADOW, batch=OTHER_BATCH),
     ]
     ch = _install(monkeypatch, rows, leases)
@@ -231,9 +248,9 @@ async def test_undo_reaches_the_batch_turns_in_the_derived_shadow(
     assert [lease.name for lease in leases] == [_lease_name("t1"), _lease_name("t2")]
     reconciled = [state for event, state in ch.events if event == "reconcile"]
     assert reconciled[:3] == [
-        ("n", "ingest-cli", "t1", ("a",)),
-        (SHADOW, "ingest-cli", "t1", ("a", "kept")),
-        (SHADOW, "ingest-cli", "t2", ("only-kept",)),
+        ("n", "ingest-cli", "t1", ("a",), None),
+        (SHADOW, "ingest-cli", "t1", ("a", "kept"), (9,)),
+        (SHADOW, "ingest-cli", "t2", ("only-kept",), (7,)),
     ]
     assert ch.threads["t2"]["title"] == ""
 
@@ -336,8 +353,8 @@ async def test_undo_reconciles_embeddings_before_and_after_the_mutation(
     rows = [Row("ingest-cli", "t1", "a"), Row("ingest-cli", "t1", "b"), Row("bot", "t2", "c")]
     ch = _install(monkeypatch, rows, leases)
     await _undo()
-    reconcile_t1 = ("reconcile", ("n", "ingest-cli", "t1", ("a", "b")))
-    reconcile_t2 = ("reconcile", ("n", "bot", "t2", ("c",)))
+    reconcile_t1 = ("reconcile", ("n", "ingest-cli", "t1", ("a", "b"), None))
+    reconcile_t2 = ("reconcile", ("n", "bot", "t2", ("c",), None))
     assert [e if e[0] != "alter" else ("alter",) for e in ch.events] == [
         ("page", None),
         reconcile_t2,
@@ -518,30 +535,39 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
     """Under the Postgres authority a page's tombstones are heads: no mutation of
     loom.conversations, each head at the newest ts the page read under the name that holds
     it, and the turns and threads counted from the keys the heads took, which leave out a
-    turn saved since; a turn held under both names counts once."""
+    turn saved since; a turn held under both names counts once, and two of the caller's
+    copies of one turn in the shadow take one head, at their newest ts, while each copy's
+    embeddings are reconciled for its own label set."""
     from server.core import pg
     from server.knowledge.app import state_publish, state_tombstones
 
     at = datetime(2026, 9, 1, 12, 0)
-    page = [
-        {"namespace": "n", "agent": "cli", "thread_id": "t1", "msg_id": "m1", "last_ts": at},
-        {"namespace": "n", "agent": "cli", "thread_id": "t1", "msg_id": "m2", "last_ts": at},
-        {"namespace": SHADOW, "agent": "cli", "thread_id": "t1", "msg_id": "m2", "last_ts": at},
-        {
-            "namespace": "n",
+    later = datetime(2026, 9, 1, 12, 5)
+
+    def row(name: str, tid: str, mid: str, copy_set: int = 0, ts: datetime = at) -> dict[str, Any]:
+        return {
+            "namespace": name,
             "agent": "cli",
-            "thread_id": "t2",
-            "msg_id": "saved-since",
-            "last_ts": at,
-        },
+            "thread_id": tid,
+            "msg_id": mid,
+            "copy_set": copy_set,
+            "last_ts": ts,
+        }
+
+    page = [
+        row("n", "t1", "m1"),
+        row("n", "t1", "m2"),
+        row(SHADOW, "t1", "m2", 9),
+        row(SHADOW, "t1", "m2", 10, later),
+        row("n", "t2", "saved-since"),
     ]
     events: list[Any] = []
 
     async def batch_page(org, namespace, writers, batch_id, *, turns):
         return page
 
-    async def embeddings(org, namespace, agent, tid, *, msg_ids, when):
-        events.append(("embeddings", namespace, tid, tuple(msg_ids)))
+    async def embeddings(org, namespace, agent, tid, *, msg_ids, when, label_sets, ch):
+        events.append(("embeddings", namespace, tid, tuple(msg_ids), label_sets))
 
     async def tombstone(org, namespace, rows, *, at, summary_msg_id=""):
         events.append(("heads", namespace, sorted(rows)))
@@ -564,7 +590,7 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
     monkeypatch.setattr("server.core.ch.get_client", lambda: _NoStatements())
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(conversation_undo.batches, "batch_page", batch_page)
-    monkeypatch.setattr(conversation_undo.conversation_repo, "tombstone_embeddings", embeddings)
+    monkeypatch.setattr(conversation_undo.batches, "tombstone_embeddings", embeddings)
     monkeypatch.setattr(conversation_undo.conversation_repo, "untitle_emptied_threads", untitle)
     monkeypatch.setattr(conversation_undo, "_left_titled_heads", no_left)
     monkeypatch.setattr(state_tombstones, "tombstone", tombstone)
@@ -576,14 +602,15 @@ async def test_undo_under_postgres_counts_the_keys_the_heads_took(
     keys = [("t1", "cli", "m1"), ("t1", "cli", "m2"), ("t2", "cli", "saved-since")]
     shadowed = [("t1", "cli", "m2")]
     embeddings_of_page = [
-        ("embeddings", "n", "t1", ("m1", "m2")),
-        ("embeddings", SHADOW, "t1", ("m2",)),
-        ("embeddings", "n", "t2", ("saved-since",)),
+        ("embeddings", "n", "t1", ("m1", "m2"), None),
+        ("embeddings", SHADOW, "t1", ("m2",), (9,)),
+        ("embeddings", SHADOW, "t1", ("m2",), (10,)),
+        ("embeddings", "n", "t2", ("saved-since",), None),
     ]
     assert events == [
         *embeddings_of_page,
         ("heads", "n", [(*key, at) for key in keys]),
-        ("heads", SHADOW, [(*key, at) for key in shadowed]),
+        ("heads", SHADOW, [(*key, later) for key in shadowed]),
         ("untitle", ["t1", "t2"]),
         *embeddings_of_page,
         ("probe", "n", keys),

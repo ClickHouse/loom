@@ -37,9 +37,9 @@ Log one chat turn (role + content) to a thread.
 | `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted before this call or, for an import, while it ran. |
+| `stored` | `bool` | False when recording is off, a new import is older than the retention of the name that stores it (for a turn drawn from per-item reads, the org's default), or the turn was deleted before this call or, for an import, while it ran. |
 | `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
-| `indexed` | `bool` | True when the turn holds a search vector after this call: an import's, written now, or one already there on a duplicate; false when it is not stored or has none yet. |
+| `indexed` | `bool` | True when the turn's msg_id holds a search vector after this call (an import's written now, or one already there), for a turn drawn from per-item reads possibly another reader's; false when it is not stored or has none yet. |
 | `not_indexed` | `Literal['', 'pending', 'embed_failed', 'high_sensitivity', 'role']` | "pending": an appended turn's vector is built after this answer, and conversation search finds the turn by meaning once it lands (a turn left without one is embedded by a worker); "embed_failed": no vector under the current embedder (the… |
 
 ## `conversation.compact`
@@ -189,9 +189,9 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted before this call or, for an import, while it ran. |
+| `stored` | `bool` | False when recording is off, a new import is older than the retention of the name that stores it (for a turn drawn from per-item reads, the org's default), or the turn was deleted before this call or, for an import, while it ran. |
 | `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
-| `indexed` | `bool` | True when the turn holds a search vector after this call: an import's, written now, or one already there on a duplicate; false when it is not stored or has none yet. |
+| `indexed` | `bool` | True when the turn's msg_id holds a search vector after this call (an import's written now, or one already there), for a turn drawn from per-item reads possibly another reader's; false when it is not stored or has none yet. |
 | `not_indexed` | `Literal['', 'pending', 'embed_failed', 'high_sensitivity', 'role']` | "pending": an appended turn's vector is built after this answer, and conversation search finds the turn by meaning once it lands (a turn left without one is embedded by a worker); "embed_failed": no vector under the current embedder (the… |
 
 ## `conversation.list`
@@ -276,8 +276,8 @@ Save one chat message a user picked for search, whether or not the namespace rec
 | `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `conversation_id` | `str` |  |
 | `message_id` | `str` |  |
-| `indexed` | `bool` | True when the turn is saved and has a vector the saved search ranks: a new write, a re-save (finishing what an interrupted save left behind), and a transcript turn that is now flagged saved. |
-| `reason` | `Literal['', 'duplicate', 'owner_mismatch', 'deleted', 'unsupported_role', 'embed_failed', 'high_sensitivity']` | "duplicate": already saved, nothing changed. "owner_mismatch": the stored turn belongs to another user. "deleted": the stored turn was tombstoned. "unsupported_role": the stored turn is a system or tool turn, which is not embedded.… |
+| `indexed` | `bool` | True when the turn is saved and its msg_id holds a vector (for a turn drawn from per-item reads, possibly another reader's): a new write, a re-save (finishing what an interrupted save left behind), and a transcript turn now flagged saved. |
+| `reason` | `Literal['', 'duplicate', 'owner_mismatch', 'deleted', 'unsupported_role', 'embed_failed', 'high_sensitivity']` | "duplicate": already saved, nothing changed. "owner_mismatch": the stored turn belongs to another user. "deleted": the stored turn was tombstoned, or removed while the save ran. "unsupported_role": the stored turn is a system or tool turn… |
 | `ts` | `datetime` | The stored turn's timestamp; the time of the refusal when one is refused. |
 
 ## `conversation.saved_status`

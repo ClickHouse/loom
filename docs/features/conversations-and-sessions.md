@@ -117,9 +117,11 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   its writer read an item behind a source's permission lists is stored with that read's
   outcome: kept for its writer (`withheld` with `kept_in`), or stored for the readers every
   item's list admits (`withheld_from_readers`). `per_item_outcome` (`auto`, `labelled` or
-  `kept`) asks for one, and `applied` says when it was served otherwise. In a shared
-  conversation the other readers do not read such a turn, and their reads of the thread do
-  not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
+  `kept`) asks for one, and `applied` says when it was served otherwise. Such a turn under
+  a msg_id another reader's such turn already holds gets no vector of its own: it answers
+  `indexed: true`, which shows nothing of the other turn, and search finds it by its words.
+  In a shared conversation the other readers do not read such a turn, and their reads of
+  the thread do not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 
 ### Saving single messages
 

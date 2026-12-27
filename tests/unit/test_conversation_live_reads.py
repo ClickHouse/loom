@@ -263,7 +263,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 # What ClickHouse-only sends, by builder: the SHA-256 of its statements (`_digest`), cut to
 # 16 hex digits. A change of a builder's ClickHouse-only text pins its new digest here.
 DIGESTS = {
-    "batch_page": "2dc35c330ebe55dc",
+    "batch_page": "fa7b825bf597a264",
     "batch_size": "3143b2ffe4efe944",
     "candidate_partitions": "5fcf6ec01c29fbfa",
     "conversation_turn_numbers": "725182be4be5fd92",

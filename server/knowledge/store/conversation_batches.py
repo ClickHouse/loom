@@ -14,7 +14,9 @@ tombstones of the batch's own threads (`turn_liveness`).
 A batch's turns are read and tombstoned under both names of its namespace
 (`naming.key_names`): its derived shadow holds the turns an import drew from per-item
 reads. A thread's title is its namespace's, so whether a thread was emptied is judged on
-the namespace's turns.
+the namespace's turns. In the shadow a turn's vector row is reconciled only for the label
+set of the caller's copy (`PageKey`): another reader's copy under the same msg_id keeps the
+row it holds.
 """
 
 from __future__ import annotations
@@ -40,6 +42,9 @@ _BATCH = (
     " AND writer IN {writers:Array(String)}"
     " AND JSONExtractString(metadata, 'import_batch') = {batch:String}"
 )
+# A page row's label set: in the derived shadow its copy's own, 0 in the namespace, where a
+# turn's every copy is addressed (`TurnHome.label_sets`).
+_COPY_SET = "if(namespace = {ns:String}, 0, label_set_id) AS copy_set"
 # The projection's rows of the batch's own threads, a primary-key range of it.
 _BATCH_THREADS = (
     "org = {org:String} AND namespace IN {nss:Array(String)}"
@@ -65,22 +70,23 @@ def _batch_where() -> str:
 
 
 def _page_sql() -> str:
-    """The next keys of the batch, each with the name that holds it. Under the Postgres
-    authority each carries the newest `ts` of its rows, which its head takes; the
-    tombstone filter comes before the LIMIT, since undo has no cursor and each call reads
-    from the start."""
+    """The next keys of the batch, each with the name that holds it and its copy's label
+    set there (`_COPY_SET`). Under the Postgres authority each carries the newest `ts` of
+    its rows, which its head takes; the tombstone filter comes before the LIMIT, since undo
+    has no cursor and each call reads from the start."""
     if pg.enabled():
         return (
-            "SELECT namespace, agent, thread_id, msg_id, max(ts) AS last_ts"
+            f"SELECT namespace, agent, thread_id, msg_id, {_COPY_SET}, max(ts) AS last_ts"
             " FROM loom.conversations WHERE"
             + _batch_where()
-            + "GROUP BY namespace, agent, thread_id, msg_id"
-            " ORDER BY agent, thread_id, msg_id, namespace LIMIT {turns:UInt32}"
+            + "GROUP BY namespace, agent, thread_id, msg_id, copy_set"
+            " ORDER BY agent, thread_id, msg_id, namespace, copy_set LIMIT {turns:UInt32}"
         )
     return (
-        "SELECT DISTINCT namespace, agent, thread_id, msg_id FROM loom.conversations WHERE"
+        f"SELECT DISTINCT namespace, agent, thread_id, msg_id, {_COPY_SET}"
+        " FROM loom.conversations WHERE"
         + _batch_where()
-        + "ORDER BY agent, thread_id, msg_id, namespace LIMIT {turns:UInt32}"
+        + "ORDER BY agent, thread_id, msg_id, namespace, copy_set LIMIT {turns:UInt32}"
     )
 
 
@@ -162,6 +168,11 @@ ORDER BY thread_id LIMIT {{threads:UInt32}}
     )
 
 
+# A page's key: the name that holds a thread's turns, the thread (agent, thread_id), and the
+# label set of the caller's copies under that name (`_COPY_SET`).
+type PageKey = tuple[str, str, str, int]
+
+
 def _params(org: str, namespace: str, writers: Sequence[str], batch: str) -> dict[str, Any]:
     return {
         "org": org,
@@ -181,8 +192,8 @@ async def batch_page(
     turns: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The next `turns` distinct `{namespace, agent, thread_id, msg_id}` of the batch, in
-    key order."""
+    """The next `turns` distinct `{namespace, agent, thread_id, msg_id, copy_set}` of the
+    batch, in key order."""
     ch = ch or _default_client()
     params = {**_params(org, namespace, writers, batch), "turns": turns}
     return await ch.query_all(_page_sql(), params=params)
@@ -198,29 +209,53 @@ async def batch_size(
     return {"turns": int(row.get("turns") or 0), "threads": int(row.get("threads") or 0)}
 
 
-def page_of(
-    rows: Sequence[Mapping[str, Any]], *, max_threads: int
-) -> dict[tuple[str, str, str], list[str]]:
+def page_of(rows: Sequence[Mapping[str, Any]], *, max_threads: int) -> dict[PageKey, list[str]]:
     """The leading rows whose keys fit one bound parameter, stopping before a thread
-    (agent, thread_id) past `max_threads`, grouped by (namespace, agent, thread_id): a
-    thread's turns under each name that holds them. The page read orders by (agent,
-    thread_id, msg_id, namespace), so a thread's rows are contiguous."""
+    (agent, thread_id) past `max_threads`, grouped by `PageKey`: a thread's turns under
+    each name that holds them, by their copies' label set. The page read orders by (agent,
+    thread_id, msg_id, namespace, copy_set), so a thread's rows are contiguous."""
     keys = [
-        (str(r["agent"]), str(r["thread_id"]), str(r["msg_id"]), str(r["namespace"])) for r in rows
+        (
+            str(r["agent"]),
+            str(r["thread_id"]),
+            str(r["msg_id"]),
+            str(r["namespace"]),
+            int(r["copy_set"]),
+        )
+        for r in rows
     ]
-    page: dict[tuple[str, str, str], list[str]] = {}
+    page: dict[PageKey, list[str]] = {}
     threads: set[tuple[str, str]] = set()
-    for agent, tid, mid, name in fitting(keys):
+    for agent, tid, mid, name, copy_set in fitting(keys):
         if (agent, tid) not in threads and len(threads) == max_threads:
             break
         threads.add((agent, tid))
-        page.setdefault((name, agent, tid), []).append(mid)
+        page.setdefault((name, agent, tid, copy_set), []).append(mid)
     return page
 
 
-def page_turns(page: Mapping[tuple[str, str, str], Sequence[str]]) -> list[tuple[str, str, str]]:
+def page_turns(page: Mapping[PageKey, Sequence[str]]) -> list[tuple[str, str, str]]:
     """The (agent, thread_id, msg_id) of each turn of `page`, once whichever names hold it."""
-    return sorted({(agent, tid, mid) for (_, agent, tid), ids in page.items() for mid in ids})
+    return sorted({(agent, tid, mid) for (_, agent, tid, _), ids in page.items() for mid in ids})
+
+
+async def tombstone_page_embeddings(
+    org: str, page: Mapping[PageKey, Sequence[str]], *, when: datetime, ch: _CHClient | None = None
+) -> None:
+    """Reconcile the embeddings of each page key's turns under the name that holds them
+    (`tombstone_embeddings`); in the derived shadow only the rows of the caller's copies'
+    label set, so another reader's copy under the same msg_id keeps the row it holds."""
+    for (name, agent, tid, copy_set), ids in page.items():
+        await tombstone_embeddings(
+            org,
+            name,
+            agent,
+            tid,
+            msg_ids=list(ids),
+            when=when,
+            label_sets=(copy_set,) if naming.is_shadow(name) else None,
+            ch=ch,
+        )
 
 
 async def tombstone_batch_page(
@@ -228,20 +263,19 @@ async def tombstone_batch_page(
     namespace: str,
     writers: Sequence[str],
     batch: str,
-    page: Mapping[tuple[str, str, str], Sequence[str]],
+    page: Mapping[PageKey, Sequence[str]],
     *,
     when: datetime,
     ch: _CHClient | None = None,
 ) -> None:
-    """Tombstone one page: each thread's embeddings under each name, the turns in one
-    waited mutation, the title of each thread it emptied, then the embeddings again for a
-    hand-off that landed meanwhile (the order of `tombstone_messages`)."""
+    """Tombstone one page: each page key's embeddings (`tombstone_page_embeddings`), the
+    turns in one waited mutation, the title of each thread it emptied, then the embeddings
+    again for a hand-off that landed meanwhile (the order of `tombstone_messages`)."""
     if not page:
         return
     ch = ch or _default_client()
-    tids = sorted({tid for _, _, tid in page})
-    for (name, agent, tid), ids in page.items():
-        await tombstone_embeddings(org, name, agent, tid, msg_ids=list(ids), when=when, ch=ch)
+    tids = sorted({tid for _, _, tid, _ in page})
+    await tombstone_page_embeddings(org, page, when=when, ch=ch)
     await ch.execute(
         _TOMBSTONE_PAGE_SQL,
         params={
@@ -252,8 +286,7 @@ async def tombstone_batch_page(
         },
     )
     await untitle_emptied_threads(org, namespace, tids, when=when, ch=ch)
-    for (name, agent, tid), ids in page.items():
-        await tombstone_embeddings(org, name, agent, tid, msg_ids=list(ids), when=when, ch=ch)
+    await tombstone_page_embeddings(org, page, when=when, ch=ch)
 
 
 async def left_titled_threads(

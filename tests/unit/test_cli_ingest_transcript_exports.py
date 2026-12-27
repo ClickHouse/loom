@@ -1678,7 +1678,8 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     assert written_embs[0].is_saved is False
     assert written_embs[0].saved_at is None
 
-    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations.
+    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations
+    # a turn not stored yet.
     async def no_stored(*_a: Any, **_kw: Any) -> None:
         return None
 
@@ -1688,6 +1689,7 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     async def track_write(*_a: Any, **_kw: Any) -> None:
         conv_writes.append("write")
 
+    monkeypatch.setattr(conversation_repo, "message_home", no_stored)
     monkeypatch.setattr(h, "_stored_turn", no_stored)
     monkeypatch.setattr(conversation_repo, "embedding_state", foreign_emb)
     monkeypatch.setattr(h, "_write_saved_turn", track_write)

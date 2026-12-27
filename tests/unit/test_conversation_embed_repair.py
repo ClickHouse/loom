@@ -41,6 +41,7 @@ class _Walk:
         self.vectors: set[str] = set()  # turns holding a vector, which the statement drops
         self.pages: list[tuple] = []
         self.tried: list[str] = []
+        self.keys: list[Any] = []  # the key each try reads the turn by
         self.attributions: list[customer.Attribution] = []
         self.embedded: list[str] = []
         self.no_vector: set[str] = set()  # embeds that bring no vector
@@ -64,6 +65,7 @@ class _Walk:
 
     async def finish(self, key):
         self.tried.append(key.msg_id)
+        self.keys.append(key)
         self.attributions.append(customer.attribution())
         self.shut = key.msg_id == self.shut_after
         if key.msg_id == self.stop_after:
@@ -516,6 +518,18 @@ async def test_each_embed_is_for_the_turns_writer_and_user(walk) -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_shadow_turn_is_read_as_the_copy_walked(walk) -> None:
+    """Fails when the walk keys a shadow turn with no label set: the repair would read every
+    reader's copy under its msg_id as one turn, so a live copy whose sibling was undone would
+    never be repaired, and the vector would be built from the latest copy's text. A turn of
+    the namespace is read with every copy, as its other writes read it."""
+    kept = _turn(29, "kept")._replace(namespace="ns~derived", label_set_id=9)
+    walk.turns = [_turn(30, "plain"), kept]
+    await _pass()
+    assert [(k.namespace, k.label_sets) for k in walk.keys] == [("ns", None), ("ns~derived", (9,))]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
 @pytest.mark.asyncio
 async def test_the_walk_reads_a_shadow_turn_with_its_namespace() -> None:
@@ -548,7 +562,10 @@ async def test_the_walk_reads_a_shadow_turn_with_its_namespace() -> None:
     turns = await conversation_repo.turns_to_embed(
         after, since=after.ts, until=_NOW, limit=10, ch=ch
     )
-    assert [(t.namespace, t.msg_id) for t in turns] == [("ns", "m0"), ("ns~derived", "m1")]
+    assert [(t.namespace, t.msg_id, t.label_set_id) for t in turns] == [
+        ("ns", "m0", 0),
+        ("ns~derived", "m1", 9),
+    ]
 
 
 @pytest.mark.asyncio
