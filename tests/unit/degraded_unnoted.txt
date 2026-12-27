@@ -257,6 +257,7 @@ server/knowledge/app/ingest_lane.py::_unfurled::2                               
 server/knowledge/app/ingest_lane.py::_with_pages::1                                    answer  # one entry's unfurl failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_write::1                                         answer  # the write is whole or absent: its first entry answers the error and the rest not_attempted
 server/knowledge/app/ingest_lane.py::_write_planned::1                                 fail_closed  # an unreadable keep-out list writes nothing: the first planned entry answers its error and the rest not_attempted
+server/knowledge/app/ingest_lane.py::_write_thread::1                                  answer  # one thread's failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_run.py::_delete_unsent::1                                  logged_only_nonanswer  # the ingest worker's delete of the chunk version a run whose job row is gone saved as its own clock stamp: the run ends as a deleted job's and the failure is logged with the job's id
 server/knowledge/app/ingest_run.py::_delete_unsent::2                                  logged_only_nonanswer  # the same run's delete of that version's dataset rows: logged with the job's id, and the run ends the same way
 server/knowledge/app/ingest_run.py::_gone::1                                           logged_only_nonanswer  # the ingest or transcribe worker's one read of its job after a lost lease: unread, the run deletes nothing and ends as a lost lease
@@ -845,7 +846,7 @@ server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                    
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
-server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
+server/memory/app/search/evidence.py::mark_below_floor::1                              full_answer_fallback  # a hit that refuses the write keeps its excerpt: the row is served whole, marked below the floor
 server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
 server/memory/app/search/output.py::_embedder_name::1                                  telemetry
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
@@ -871,7 +872,6 @@ server/memory/app/search_tag_filter.py::stamp_row_tags::1                       
 server/memory/app/sensitivity_sweep.py::_close_mined_facts::1                          logged_only_nonanswer
 server/memory/app/sensitivity_sweep.py::_close_owed_now::1                             logged_only_nonanswer
 server/memory/app/sensitivity_sweep.py::apply::1                                       logged_only_nonanswer
-server/memory/app/served_duplicates.py::_substitute::1                                 full_answer_fallback
 server/memory/app/served_reads.py::records_served.wrap.handle.record::1                telemetry  # the served-day row of an answer already built; the read returns it whole
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
