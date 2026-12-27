@@ -450,9 +450,11 @@ async def _order_pool(run: _AskRun) -> None:
     from server.core import request_work as _rw
 
     _rw.mark_stage("retrieval")
-    run.ranked, run.pending_evidence_n = await _pending_evidence_stage(
-        search_input, question, run.ranked
-    )
+    pooled, added = await _pending_evidence_stage(search_input, question, run.ranked)
+    # Probation before a pending turn joins the pool or counts in `pending_evidence`: the
+    # stage puts the turns it read first.
+    pending = _hold_out_unattested(run, pooled[:added])
+    run.ranked, run.pending_evidence_n = pending + pooled[added:], len(pending)
     _rw.mark_stage("pending")
     if run.recency_weight > 0 and run.ranked:
         run.ranked = _recency_rerank(run.ranked, run.recency_weight)
@@ -729,14 +731,19 @@ async def _complete_facets(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
         # Literal completion: the raw turns that name the asked value — a fact the extractor
-        # dropped is still a turn.
+        # dropped is still a turn. Probation before a turn widens the window, as for every
+        # leg; the completion's statement count leaves out the turns it holds.
         from server.memory.app.ask_literal_evidence import literal_complete
 
-        turns = await literal_complete(
-            search_input,
-            run.query_text,
-            run.ranked,
-            max_hits=int(_settings.memory_ask_literal_completion_max or 40),
+        turns = _hold_out_unattested(
+            run,
+            await literal_complete(
+                search_input,
+                run.query_text,
+                run.ranked,
+                max_hits=int(_settings.memory_ask_literal_completion_max or 40),
+                held_out=bool(_settings.memory_ask_exclude_unverified_external),
+            ),
         )
         if turns:
             run.window = max(

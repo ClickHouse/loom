@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from server.memory.domain.provenance import fenced_class
+from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.domain.trust import attests
 
 # Set while memory.ask fills a pool that holds such rows out, so a figure a search computes
@@ -60,6 +60,15 @@ def read_row_is_probationary(row: Mapping[str, Any]) -> bool:
     return fenced_class(str(row.get("source_class") or "")) == "external" and not bool(
         int(row.get("verified") or 0)
     )
+
+
+def turn_is_probationary(stored: str, *, behind_external: bool = False) -> bool:
+    """`is_probationary` for a raw turn memory.ask reads beside its memories, by the class
+    its evidence row stores. No attestation covers an evidence row, so a turn that stores
+    `external` is held, and so is one that stores no class Loom knows (`SOURCE_CLASSES`)
+    when the memory it stands behind names `external` (`behind_external`): that memory's
+    attestation binds its own text, not the turn's."""
+    return stored == "external" or (behind_external and stored not in SOURCE_CLASSES)
 
 
 def exclude_unverified_external[H](hits: list[H]) -> tuple[list[H], int]:

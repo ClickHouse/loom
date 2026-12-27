@@ -316,6 +316,28 @@ async def _facets(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._As
     return run
 
 
+async def _literal_turns(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._AskRun:
+    async def _turns(*_: Any, **__: Any) -> list[Any]:
+        return list(found)
+
+    monkeypatch.setattr(pool, "is_count_intent", lambda _intent: True)
+    monkeypatch.setattr(pool, "derive_key_facets", lambda *_a, **_k: [])
+    monkeypatch.setattr("server.memory.app.ask_literal_evidence.literal_complete", _turns)
+    run = _leg_run("how many events are in Chicago", [_hit("user_event_location")])
+    await pool._complete_facets(run)
+    return run
+
+
+async def _pending_turns(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._AskRun:
+    async def _stage(_inp: Any, _question: str, ranked: list[Any]) -> tuple[list[Any], int]:
+        return [*found, *ranked], len(found)
+
+    monkeypatch.setattr(pool, "_pending_evidence_stage", _stage)
+    run = _leg_run("what did we decide about the cache", [_hit("cache_cap")])
+    await pool._order_pool(run)
+    return run
+
+
 _LEGS = {
     "compound_part": _compound,
     "decomposed_hop": _decomposition,
@@ -327,6 +349,8 @@ _LEGS = {
     "option_completion": _options,
     "bridge_completion": _bridges,
     "facet_completion": _facets,
+    "literal_completion": _literal_turns,
+    "pending_turns": _pending_turns,
 }
 
 
@@ -338,7 +362,8 @@ async def test_every_leg_holds_out_what_it_adds_as_it_joins_the_pool(
     """A hit any leg other than the question's own search adds (a compound part's or a
     decomposed hop's search, the bridge follow by key or by meaning, the rows and chunks
     the question names, their chase, the chunks of the dates it mentions, the rows stating
-    its options, bridge and facet completion) never joins the pool, so synthesis never
+    its options, bridge and facet completion, the turns literal completion adds and the
+    turns of batches waiting for extraction) never joins the pool, so synthesis never
     reads it, when it is an `external` row nobody attested or repeats one, whatever class
     it names; an attested one joins. The leg runs with only its reads stubbed and nothing
     after it. Fails when a leg adds a hit without passing it through probation."""

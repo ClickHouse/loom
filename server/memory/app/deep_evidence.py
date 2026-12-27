@@ -17,10 +17,11 @@ Shape:
 2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, not to every
    row of their keys: scoped rows first (`extracted_from`, `lexical_support`), window
    rows only if nothing scoped exists, bounded per memory and in total by characters so
-   a whole-window memory cannot expand into its whole conversation.
+   a whole-window memory cannot expand into its whole conversation. While the ask holds
+   unattested `external` rows out of its pool, a turn probation holds is not opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    role-tagged and labelled with each key the prompt shows its memory under so
-   citations keep working.
+   citations keep working, a turn copied from outside Loom fenced as a memory's text is.
 
 Ordinary CH or LLM failures remain best effort. Lost access propagates so the
 caller discards the generated answer. Nothing here writes.
@@ -32,7 +33,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -47,6 +48,9 @@ from server.memory.app.search.named_memories import (
     memory_terms,
     names_memory,
 )
+from server.memory.domain.probation import turn_is_probationary
+from server.memory.domain.prompt_fence import fence, new_nonce
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import RowKey, hit_row_key
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -80,6 +84,10 @@ class EvidenceTurn:
     observed_at: str
     content: str
     support_type: str = ""
+    # The copied class the turn's evidence row is read by (`provenance.copied_of`):
+    # `imported`, also for a row that stores no class Loom knows, or `external`; '' for a
+    # turn written in Loom.
+    source_class: str = ""
 
 
 @dataclass
@@ -214,13 +222,15 @@ def _links_sql(by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_sco
 # per id, no FINAL), keyed as UUIDs. `evidence_id` is last in the table's
 # primary key, so the key alone selects the namespace and the row filter
 # decides which granules' `content` is read — 256-row granules make that a
-# read of the rows asked for, not their 8,192 neighbours.
+# read of the rows asked for, not their 8,192 neighbours. The class is that of the
+# version picked: probation reads it after the read, never as a predicate here, where
+# an older version of another class would stand in for a held one.
 def _evidence_sql(in_scope: str) -> str:
     return f"""
         SELECT toString(evidence_id) AS evidence_id, role,
-               toString(observed_at) AS observed_at, content
+               toString(observed_at) AS observed_at, content, source_class
         FROM (
-            SELECT evidence_id, role, observed_at, content, tombstoned_at
+            SELECT evidence_id, role, observed_at, content, source_class, tombstoned_at
             FROM loom.memory_evidence
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -261,6 +271,7 @@ def join_links_to_evidence(
                 "role": str(ev.get("role") or ""),
                 "observed_at": str(ev.get("observed_at") or ""),
                 "content": str(ev.get("content") or ""),
+                "source_class": str(ev.get("source_class") or ""),
             }
         )
     out.sort(
@@ -275,18 +286,55 @@ def join_links_to_evidence(
     return out[:cap]
 
 
+def _shown_keys(link: Mapping[str, Any], cited: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    """The keys the prompt shows a link's memory under: its own when a hit names the
+    memory by it, then the key of each record that cites it. The model is shown the
+    record that cites a memory, not always the memory."""
+    own = [str(link.get("memory_key") or "")] if link.get("own_key") else []
+    return tuple(dict.fromkeys([*own, *cited.get(str(link.get("memory_id") or ""), ())]))
+
+
+def _unheld_links(
+    links: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+    hits: Sequence[Any],
+    cited: Mapping[str, Sequence[str]],
+) -> list[dict[str, Any]]:
+    """`links` less those whose turn probation holds (`probation.turn_is_probationary`):
+    one whose evidence row stores `external`, and one whose row stores no class Loom knows
+    when a hit the turn is shown under names `external`. A key repeats across writers, so
+    such a turn of any row of that key is left out."""
+    stored = {str(e.get("evidence_id") or ""): str(e.get("source_class") or "") for e in evidence}
+    external = {
+        str(getattr(h, "memory_key", "") or "")
+        for h in hits
+        if str(getattr(h, "source_class", "") or "") == "external"
+    }
+    return [
+        link
+        for link in links
+        if not turn_is_probationary(
+            stored.get(str(link.get("evidence_id") or ""), ""),
+            behind_external=any(key in external for key in _shown_keys(link, cited)),
+        )
+    ]
+
+
 async def fetch_raw_evidence(
     *,
     search_input: MemorySearchInput,
     hits: Sequence[Any],
     max_chars_per_memory: int,
     max_chars_total: int,
+    held_out: bool,
     ch: Any | None = None,
 ) -> list[EvidenceTurn]:
     """The source turns of the memory rows that `hits` name, scoped rows first, bounded.
     `search_input` is the search that served them. A hit of another namespace opens none:
     both reads are of the request's namespace. Nor does a computed row, an entity summary or
-    an injected chunk: its key names no memory.
+    an injected chunk: its key names no memory. When `held_out` (the ask's pool holds
+    probationary rows out), a turn probation holds is not opened either (`_unheld_links`):
+    its link leaves before the scoped-first rule and the caps below read it.
 
     Two keyed reads, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
@@ -328,7 +376,9 @@ async def fetch_raw_evidence(
         degradations.partial("memory.ask", "raw_evidence_dropped", e)
         log.warning("deep-evidence fetch failed (fail-open): %s", e)
         return []
-    rows = join_links_to_evidence(links, evidence)
+    rows = join_links_to_evidence(
+        _unheld_links(links, evidence, hits, cited) if held_out else links, evidence
+    )
 
     out: list[EvidenceTurn] = []
     # By memory, not by key: two of the memories can share one.
@@ -369,15 +419,14 @@ async def fetch_raw_evidence(
         used_per_memory[memory_id] = used_per_memory.get(memory_id, 0) + len(piece)
         total += len(piece)
         seen.add(sig)
-        # The model is shown the record that cites a memory, not always the memory.
-        own = [r["memory_key"]] if r["own_key"] else []
         out.append(
             EvidenceTurn(
-                memory_keys=tuple(dict.fromkeys([*own, *cited.get(memory_id, ())])),
+                memory_keys=_shown_keys(r, cited),
                 role=str(r.get("role") or ""),
                 observed_at=str(r.get("observed_at") or "")[:19],
                 content=piece,
                 support_type=support,
+                source_class=copied_of(str(r.get("source_class") or "")),
             )
         )
     # Keep the block chronological across memories so "what changed" reads
@@ -390,13 +439,23 @@ SUMMARY_KEY_PREFIX = "summary:"
 
 
 def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
-    """The block the synthesizer reads. Empty string when there is nothing."""
+    """The block the synthesizer reads. Empty string when there is nothing. A turn copied
+    from outside Loom (`source_class`) is fenced as a memory's text is in the window
+    (`prompt_fence.fence`), labelled with the first key it is shown under, the nonce
+    drawn from the block's own turns so the same turns render the same block."""
 
     if not turns:
         return ""
+    nonce = new_nonce(*(t.content for t in turns))
+
+    def text(t: EvidenceTurn) -> str:
+        if not t.source_class:
+            return t.content
+        return fence(t.memory_keys[0] if t.memory_keys else "", t.content, nonce)
+
     parts = [
         f"[{t.observed_at[:10] or 'undated'}] [{'] ['.join(t.memory_keys)}]"
-        f" ({t.role or 'turn'}) {t.content}"
+        f" ({t.role or 'turn'}) {text(t)}"
         for t in turns
     ]
     return "\n\n".join(parts)
@@ -412,9 +471,12 @@ async def deep_evidence_pass(
     max_memories: int,
     max_chars_per_memory: int,
     max_chars_total: int,
+    held_out: bool,
     ch: Any | None = None,
 ) -> DeepEvidence:
-    """Select, fetch, render; ordinary failures remain best effort, access loss propagates."""
+    """Select, fetch, render; ordinary failures remain best effort, access loss propagates.
+    `held_out` says whether the ask's pool holds probationary rows out: the turns then
+    leave such rows out too."""
 
     picked, fallback = await select_candidates(llm, question, candidates, max_memories=max_memories)
     picked = [m for m in picked if m.memory_key]
@@ -424,6 +486,7 @@ async def deep_evidence_pass(
         hits=[m for m in picked if not m.memory_key.startswith(SUMMARY_KEY_PREFIX)],
         max_chars_per_memory=max_chars_per_memory,
         max_chars_total=max_chars_total,
+        held_out=held_out,
         ch=ch,
     )
     block = render_raw_evidence(turns)

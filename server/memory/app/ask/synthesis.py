@@ -636,8 +636,9 @@ async def _not_recorded_turns(
     """When the first answer says the memories do not record the asked fact,
     recall the raw turns the question's words match for a second reading — on
     chat-history QA misses the fact often sat in a turn the extractor passed over or
-    in a row the chunk wall kept out of the window. Returns (rendered turns,
-    note, turn count); empty text when the fallback does not apply or
+    in a row the chunk wall kept out of the window. While the pool holds unattested
+    `external` rows out, so do the turns, which the count leaves out too. Returns
+    (rendered turns, note, turn count); empty text when the fallback does not apply or
     nothing matched."""
     from server.memory.app import ask_when_evidence as _awe
     from server.settings import settings as _s
@@ -660,6 +661,7 @@ async def _not_recorded_turns(
         user_id=getattr(search_input, "user_id", None),
         question=question,
         top_k=int(_s.memory_ask_when_evidence_top_k),
+        held_out=bool(_s.memory_ask_exclude_unverified_external),
         observation_date=getattr(search_input, "observation_date", None),
     )
     logger.info("memory.ask: not-recorded fallback recalled %d turn(s)", len(turns))

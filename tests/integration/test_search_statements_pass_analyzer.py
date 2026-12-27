@@ -858,6 +858,7 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
         ],
         max_chars_per_memory=500,
         max_chars_total=2000,
+        held_out=True,
         ch=ch,
     )
     assert len(ch.query_all_calls) == 2, "links by key, then evidence by id"

@@ -330,7 +330,9 @@ async def _order_window_turns(
     aside (the NBA game, the Brooklyn festival) is otherwise absent from a
     list the reader gives confidently, so no second reading is triggered.
     Ordering questions only: the count version measured negative on
-    multi-session. Returns (rendered turns, note) or ("", "")."""
+    multi-session. While the ask's setting holds unattested `external` rows out of its
+    pool, the turns leave out those `memory.recall` names `external`. Returns (rendered
+    turns, note) or ("", "")."""
     from server.memory.app import ask_when_evidence as _awe
     from server.memory.domain.synth_policy import _ORDER_SET_RE
 
@@ -351,6 +353,7 @@ async def _order_window_turns(
             user_id=getattr(search_input, "user_id", None),
             question=question,
             bounds=bounds,
+            held_out=bool(settings_obj.memory_ask_exclude_unverified_external),
             top_k=int(settings_obj.memory_ask_cue_window_turns_top_k or 24),
         )
     except Exception as exc:  # noqa: BLE001 — additive, never blocks the answer

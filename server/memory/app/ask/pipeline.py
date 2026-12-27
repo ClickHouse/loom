@@ -200,7 +200,7 @@ def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskB
     `imported` when a synthesis read text it cannot class: the working-memory blocks of
     the run the ask names, which name no class and can hold a tool's output, or session
     turns (the order window's, the not-recorded second reading's or the deep pass's),
-    whose stored class the ask does not read."""
+    whose class the ask reads for its probation and its fence, not for the answer's."""
     turns = reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw"
     if reader.scratchpad or turns:
         return "imported"

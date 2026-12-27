@@ -109,6 +109,7 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
         user_id=None,
         question="When did Deborah start the yoga class?",
         top_k=6,
+        held_out=True,
     )
     assert [t.day for t in turns] == ["2023-03-13"] and turns[0].content.startswith("Deborah")
     inp = seen["inp"]
@@ -121,13 +122,25 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
     monkeypatch.setattr(rh, "handle_memory_recall", boom)
     assert (
         await awe.fetch_dated_turns(
-            org="dev", namespace="ns", agent="bot", user_id=None, question="When did X?", top_k=3
+            org="dev",
+            namespace="ns",
+            agent="bot",
+            user_id=None,
+            question="When did X?",
+            top_k=3,
+            held_out=True,
         )
         == []
     )
     assert (
         await awe.fetch_dated_turns(
-            org="dev", namespace="ns", agent="bot", user_id=None, question="When?", top_k=3
+            org="dev",
+            namespace="ns",
+            agent="bot",
+            user_id=None,
+            question="When?",
+            top_k=3,
+            held_out=True,
         )
         == []
     )
@@ -205,7 +218,7 @@ async def test_window_turns_join_the_phrase_turns_when_the_setting_is_on(monkeyp
 
     calls = []
 
-    async def fake_recall(kw):
+    async def fake_recall(kw, *, held_out):
         calls.append(kw)
         if "since" not in kw:
             return [awe.DatedTurn(day="2022-04-09", role="user", content="I made beef stew.")]
@@ -225,6 +238,7 @@ async def test_window_turns_join_the_phrase_turns_when_the_setting_is_on(monkeyp
         user_id=None,
         question=q,
         top_k=6,
+        held_out=True,
         observation_date="2022-04-12",
     )
     assert [t.content for t in turns] == [
@@ -242,8 +256,8 @@ async def test_order_window_turns_join_the_first_reading_for_ordering_questions(
     import server.memory.app.ask_when_evidence as awe
     from server.memory.app.ask.retrieval_legs import _order_window_turns
 
-    async def fake_recall(kw):
-        assert kw["role"] == "user" and "since" in kw
+    async def fake_recall(kw, *, held_out):
+        assert kw["role"] == "user" and "since" in kw and held_out is True
         return [
             awe.DatedTurn(
                 day="2023-01-08",
@@ -256,6 +270,7 @@ async def test_order_window_turns_join_the_first_reading_for_ordering_questions(
     st = SimpleNamespace(
         memory_ask_order_window_max_days=95,
         memory_ask_cue_window_turns_top_k=24,
+        memory_ask_exclude_unverified_external=True,
     )
     si = SimpleNamespace(
         org="o", namespace="n", agent="a", user_id=None, observation_date="2023-01-30"

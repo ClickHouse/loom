@@ -10,7 +10,8 @@ said: the delayed-flush loss, evidence left unresolved at query time.
 This module reads the pending batches in the asked scope, ranks their turns
 by lexical overlap with the question, and hands the best few back as hits
 the synthesizer can read — labelled `source="pending"`, keyed
-`pending:<queue_id>:<turn>`, carrying the batch's session. No model call,
+`pending:<queue_id>:<turn>`, carrying the batch's session and the class its
+request declared, which the ask's probation reads. No model call,
 bounded reads, fail-open to nothing.
 """
 
@@ -25,6 +26,7 @@ from typing import Any
 from server.core import pg
 from server.core.datetimes import to_naive_utc
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -47,6 +49,10 @@ class PendingTurn:
     content: str
     score: float
     enqueued_at: str = ""
+    # The class the batch's request declared, as a read names a stored one
+    # (`provenance.fenced_class`); '' for a batch that declared none, whose class the
+    # write decides.
+    source_class: str = ""
 
 
 def _tokens(text: str) -> set[str]:
@@ -81,6 +87,7 @@ def rank_pending_turns(
             continue
         qid = str(b.get("queue_id") or "")
         sid = str(b.get("session_id") or data.get("session_id") or "")
+        declared = str(data.get("source_class") or "")
         for i, m in enumerate(msgs):
             if not isinstance(m, dict):
                 continue
@@ -100,6 +107,7 @@ def rank_pending_turns(
                     content=content[:max_chars],
                     score=round(score, 4),
                     enqueued_at=str(b.get("enqueued_at") or ""),
+                    source_class=fenced_class(declared) if declared else "",
                 )
             )
     out.sort(key=lambda t: (-t.score, t.queue_id, t.index))
@@ -109,7 +117,9 @@ def rank_pending_turns(
 def pending_hits(turns: list[PendingTurn], *, namespace: str) -> list[Any]:
     """Wire hits the synthesizer reads like any other memory. Similarity is
     a fixed mid-band value: the rows are relevant by construction (they
-    matched the question) and unranked against the cosine pool."""
+    matched the question) and unranked against the cosine pool. A hit names the
+    class its batch declared and no attestation, since nothing is written yet to
+    attest: the ask's probation holds a turn of a batch that declared `external`."""
     hits: list[Any] = []
     for t in turns:
         label = f"[{t.role}] " if t.role else ""
@@ -122,6 +132,7 @@ def pending_hits(turns: list[PendingTurn], *, namespace: str) -> list[Any]:
                 similarity=0.5,
                 rank_score=0.5,
                 source="pending",
+                source_class=t.source_class,
                 namespace=namespace,
                 session_id=t.session_id,
                 created_at=t.enqueued_at[:19],

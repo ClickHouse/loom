@@ -684,7 +684,8 @@ async def _run_deep_pass(
     settings: Any,
 ) -> Any:
     """The deep-evidence selection over the ranked pool —
-    shared by the serial call and the pre-started task."""
+    shared by the serial call and the pre-started task. The turns it opens leave out
+    what the pool's probation holds, while that setting of the ask is on."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
@@ -697,4 +698,5 @@ async def _run_deep_pass(
         max_memories=int(settings.memory_ask_deep_evidence_max_memories),
         max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
         max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
+        held_out=bool(settings.memory_ask_exclude_unverified_external),
     )

@@ -794,6 +794,7 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
         hits=[SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
         max_chars_per_memory=99,
         max_chars_total=99,
+        held_out=True,
         ch=ch,
     )
     assert len(ch.calls) == 2

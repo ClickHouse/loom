@@ -1250,8 +1250,16 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
+        held_out=True,
         ch=ch,
     )
+
+
+async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The user turns that hold a value a count question names."""
+    from server.memory.app.ask_literal_evidence import fetch_turns_with_literal
+
+    await fetch_turns_with_literal(org=ORG, namespace=NS, literal="Chicago", limit=5, ch=ch)
 
 
 # One link, so the evidence read runs.
@@ -1809,7 +1817,9 @@ def cases() -> list[Case]:
             DE,
             _deep_evidence,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
+            rows=_LINK_ROWS,
         ),
+        Case("literal_turns", "server.memory.app.ask_literal_evidence", _literal_turns, {}),
         Case(
             "source_bodies",
             "server.memory.app.search.payload",

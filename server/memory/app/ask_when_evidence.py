@@ -14,7 +14,9 @@ So: when the question asks WHEN (or how long) and the first answer says the memo
 not record it, recall the turns that carry the event phrase, render them dated, and
 synthesize once more with the turns as source evidence. The turn's date is the day it
 was said; a relative phrase inside it resolves against that day. The same second reading
-runs for any question; a when-question keeps its own note.
+runs for any question; a when-question keeps its own note. While the ask holds unattested
+`external` rows out of its pool, a turn `memory.recall` names `external` is not among the
+turns, and a kept turn copied from outside Loom is fenced as a memory's text is.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.memory.domain.probation import turn_is_probationary
+from server.memory.domain.prompt_fence import fence, new_nonce
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
 
@@ -98,14 +102,23 @@ class DatedTurn:
     day: str  # YYYY-MM-DD or "" when the turn carries no date
     role: str
     content: str
+    # The copied class `memory.recall` names for the turn: `imported`, also for a row
+    # that stores no class Loom knows, or `external`; '' for a turn written in Loom.
+    source_class: str = ""
 
 
 def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
+    """One line a turn, dated with the day it was said. A turn copied from outside Loom
+    (`source_class`) is fenced as a memory's text is in the window (`prompt_fence.fence`),
+    the nonce drawn from the turns so the same turns render the same text."""
+    nonce = new_nonce(*(t.content for t in turns))
     lines = []
     for t in turns:
         body = " ".join((t.content or "").split())
         if len(body) > max_chars:
             body = body[: max_chars - 1] + "…"
+        if t.source_class:
+            body = fence("turn", body, nonce)
         stamp = t.day or "date unknown"
         lines.append(f"[turn @ {stamp}] {t.role or 'user'}: {body}")
     return "\n".join(lines)
@@ -172,11 +185,12 @@ async def window_turns(
     user_id: str | None,
     question: str,
     bounds: tuple[str, str],
+    held_out: bool,
     top_k: int = 24,
 ) -> list[DatedTurn]:
     """The user's turns dated inside `bounds`, ranked by the question's words
     (match any) and read whole — the window recall on its own, for a first
-    reading that wants the window's asides."""
+    reading that wants the window's asides. `held_out` as `_recall_turns` reads it."""
     from datetime import datetime as _dt
 
     tokens = phrase_tokens(question)
@@ -195,7 +209,7 @@ async def window_turns(
     }
     if user_id:
         kwargs["user_id"] = user_id
-    return await _recall_turns(kwargs)
+    return await _recall_turns(kwargs, held_out=held_out)
 
 
 ORDER_TURNS_NOTE = (
@@ -208,8 +222,11 @@ ORDER_TURNS_NOTE = (
 )
 
 
-async def _recall_turns(kwargs: dict[str, Any]) -> list[DatedTurn]:
-    """One memory.recall call rendered as dated turns; fail-open to none."""
+async def _recall_turns(kwargs: dict[str, Any], *, held_out: bool) -> list[DatedTurn]:
+    """One memory.recall call rendered as dated turns; fail-open to none. When `held_out`
+    (the ask's pool holds probationary rows out), a turn the recall names `external` is
+    left out: its evidence row has no attestation, so no such turn is an attested one. A
+    held turn still takes one of the recall's `top_k`."""
     try:
         from server.memory.api.models_temporal import MemoryRecallInput
         from server.memory.app.recall import handle_memory_recall
@@ -222,11 +239,17 @@ async def _recall_turns(kwargs: dict[str, Any]) -> list[DatedTurn]:
     turns: list[DatedTurn] = []
     for t in getattr(out, "turns", None) or []:
         content = str(getattr(t, "content", "") or "").strip()
-        if not content:
+        source_class = str(getattr(t, "source_class", "") or "")
+        if not content or (held_out and turn_is_probationary(source_class)):
             continue
         observed = str(getattr(t, "observed_at", "") or "")
         turns.append(
-            DatedTurn(day=observed[:10], role=str(getattr(t, "role", "") or ""), content=content)
+            DatedTurn(
+                day=observed[:10],
+                role=str(getattr(t, "role", "") or ""),
+                content=content,
+                source_class=source_class,
+            )
         )
     # A turn that reads as high never reaches the synthesis prompt. A turn can be
     # as long as the request cap allows, so the check runs in a worker thread.
@@ -334,6 +357,7 @@ async def fetch_dated_turns(
     user_id: str | None,
     question: str,
     top_k: int,
+    held_out: bool,
     observation_date: Any = None,
 ) -> list[DatedTurn]:
     """Recall the raw turns carrying the event phrase's words (match any,
@@ -341,7 +365,7 @@ async def fetch_dated_turns(
     user's turns dated inside that window join the list whatever words they carry — the
     aside the extractor dropped ("I baked a chocolate cake for my friend") shares no token
     with "cooking something for my friend a couple of days ago". Fail-open: any error
-    means no turns."""
+    means no turns. `held_out` as `_recall_turns` reads it."""
     from server.settings import settings as _s
 
     base: dict[str, Any] = {
@@ -362,7 +386,8 @@ async def fetch_dated_turns(
                 "match": "any",
                 "order": "relevance",
                 "top_k": max(1, int(top_k)),
-            }
+            },
+            held_out=held_out,
         )
     bounds = cue_window_bounds(question, observation_date)
     if bounds:
@@ -382,7 +407,8 @@ async def fetch_dated_turns(
                 "since": _dt.fromisoformat(bounds[0]),
                 "until": _dt.fromisoformat(bounds[1] + "T23:59:59"),
                 "top_k": int(_s.memory_ask_cue_window_turns_top_k),
-            }
+            },
+            held_out=held_out,
         )
         seen = {t.content for t in turns}
         added = [t for t in extra if t.content not in seen]

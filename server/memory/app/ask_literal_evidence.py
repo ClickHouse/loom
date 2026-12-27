@@ -10,8 +10,10 @@ is a leaf, not a cache: when the question names a literal value — a place, a n
 the turns containing that literal are the complete set by construction. This module
 extracts the literals from the question stem (capitalised spans, quoted strings), reads
 the user turns containing each from `memory_evidence` with sequential consistency, and
-adds them as hits labelled with their minute so the count runs over the whole set.
-Fail-open to no extra hits.
+adds them as hits labelled with their minute so the count runs over the whole set. Each
+hit names the class its evidence row is read by, and while the ask's pool holds
+unattested `external` rows out, a turn whose row stores `external` is no hit and no
+statement of the count. Fail-open to no extra hits.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from typing import Any
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.domain.probation import turn_is_probationary
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.question_literals import question_literals
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -33,7 +37,8 @@ log = logging.getLogger(__name__)
 # How many user turns carried the question's literal on the last completion,
 # duplicates included — a generated count counts every message that
 # satisfies the predicate, so an asker who says "count every stated instance"
-# wants this number, not the number of distinct entities. Read by
+# wants this number, not the number of distinct entities. A turn probation holds
+# out of the ask's pool is not counted. Read by
 # ask_threshold.verify_statement_count; bound per request by memory.ask.
 LAST_LITERAL_STATEMENTS: contextvars.ContextVar[int] = contextvars.ContextVar(
     "loom_last_literal_statements", default=0
@@ -51,11 +56,13 @@ async def fetch_turns_with_literal(
     client = ch or get_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lit": literal, "lim": int(limit)}
     in_scope = scope_and(request_scope(), params)
-    # Versioned, not FINAL.
+    # Versioned, not FINAL. The class is that of the version picked, so probation reads
+    # it after the read and never as a predicate here.
     sql = f"""
-        SELECT session_id, role, toString(observed_at) AS observed_at, content
+        SELECT session_id, role, toString(observed_at) AS observed_at, content, source_class
         FROM (
-            SELECT session_id, role, observed_at, content, evidence_id, tombstoned_at
+            SELECT session_id, role, observed_at, content, source_class, evidence_id,
+                   tombstoned_at
             FROM loom.memory_evidence
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -75,6 +82,9 @@ async def fetch_turns_with_literal(
 
 
 def turn_hits(rows: list[dict[str, Any]], ranked: list[Any], *, max_hits: int) -> list[Any]:
+    """A hit for each turn of `rows`, one per distinct text, keyed by its session and
+    minute. A hit names the class its evidence row is read by (`provenance.fenced_class`)
+    and no attestation: an evidence row has none."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     seen_text: set[str] = set()
     out: list[Any] = []
@@ -102,6 +112,7 @@ def turn_hits(rows: list[dict[str, Any]], ranked: list[Any], *, max_hits: int) -
                     rank_score=0.0,
                     valid_at=observed,
                     source="evidence",
+                    source_class=fenced_class(str(r.get("source_class") or "")),
                     explanation="literal completion",
                 )
             )
@@ -114,10 +125,13 @@ def turn_hits(rows: list[dict[str, Any]], ranked: list[Any], *, max_hits: int) -
 
 
 async def literal_complete(
-    search_input: Any, stem: str, ranked: list[Any], *, max_hits: int
+    search_input: Any, stem: str, ranked: list[Any], *, max_hits: int, held_out: bool
 ) -> list[Any]:
     """Extra hits for the turns naming the question's literals; [] when the
-    question names none or on any failure."""
+    question names none or on any failure. When `held_out` (the ask's pool holds
+    probationary rows out), a turn whose evidence row stores `external` is left out
+    before the count and the hits, so it takes the place of no kept turn of the same
+    words."""
     LAST_LITERAL_STATEMENTS.set(0)
     lits = question_literals(stem)
     if not lits:
@@ -133,6 +147,8 @@ async def literal_complete(
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "literal_turns_dropped", e)
             log.warning("literal completion failed for %r (fail-open): %s", lit, e)
+    if held_out:
+        rows = [r for r in rows if not turn_is_probationary(str(r.get("source_class") or ""))]
     # A turn that reads as high still counts as a statement, but its text never
     # becomes a hit or reaches the synthesis prompt.
     LAST_LITERAL_STATEMENTS.set(len(rows))

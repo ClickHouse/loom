@@ -899,9 +899,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -919,7 +919,21 @@ there. The rows the legs add by identifier, complete by facet or key prefix and 
 key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
-served again.
+served again. An `external` turn is held out of synthesis as well, by the class its
+evidence row stores, since no attestation covers an evidence row, wherever an ask reads
+raw conversation turns beside its memories: among the source turns opened behind the
+selected facts for an answer of `depth` `raw`, the turns that state a value a count
+question names, the turns of a batch still waiting for extraction, by the class the batch
+declared, and the dated turns recalled for an ordering question's time window or for the
+second reading of an answer that says the memories do not record the fact. A source turn
+that stores no class Loom knows is held too when a hit it is shown under names
+`external`: its memory, or a typed record that cites it. Any other turn that stores no
+such class stays and is read as copied text; `loom reextract` stores a class on it
+([provenance](../provenance.md)). A turn that joins the pool as a hit names the class its
+evidence row stores, or the one its waiting batch declared. A held turn takes one of the
+slots its read is limited to, as a held row does. The answer's `deep_chars`,
+`pending_evidence` and `when_evidence_turns` count only the turns that stay, and a kept
+turn copied from outside Loom is fenced in the synthesis prompt as a memory's text is.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
