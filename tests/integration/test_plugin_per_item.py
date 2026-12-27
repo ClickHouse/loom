@@ -15,11 +15,12 @@ server takes it: the session primer's and the prompt recall's packs serve the ke
 session: from that call's PostToolUse on, the hooks send nothing but the run's mark, and
 the next prompt says that Loom keeps nothing from the session. The sessions that descend
 from it (a subagent, the session resumed, a `claude -p` started from its shell and a fork)
-send only the run's mark too, the child and the fork say that line, and the fork's run
-begins naming the session's run as `parent_run`. The same sessions after a search of a
-namespace with no mirrored source go on sending. With a collection's `recall_per_item` and
-`bulk_per_item` at `off`, the packs of a session at `true` leave out a row another reader
-labelled with that collection's copy and name the recall limit in their answers.
+send only the run's mark too, the child and the fork say that line once, and the fork's
+one run begins naming the session's run as `parent_run`; a write under that run is kept in
+the person's own scope. The same sessions after a search of a namespace with no mirrored
+source go on sending, every read naming the setting. With a collection's `recall_per_item`
+and `bulk_per_item` at `off`, the packs of a session at `true` leave out a row another
+reader labelled with that collection's copy and name the recall limit in their answers.
 
 A session whose first prompt reads as a bug report reads its repository's row, which the
 person wrote after its search and so is kept in their own scope, and its start lists the
@@ -154,9 +155,14 @@ def _search(c: httpx.Client, token: str, query: str, namespace: str) -> dict[str
     return result
 
 
-def _call(world: dict[str, Any], op: str, body: dict[str, Any], token: str = "") -> dict[str, Any]:
-    """`op` with `body`, sent with `token` (the person's when ''), answered."""
+def _call(
+    world: dict[str, Any], op: str, body: dict[str, Any], token: str = "", *, run: str = ""
+) -> dict[str, Any]:
+    """`op` with `body`, sent with `token` (the person's when '') under the run `run` (none
+    when ''), answered."""
     headers = {"Authorization": f"Bearer {token or world['token']}"}
+    if run:
+        headers["X-Loom-Run-Id"] = run
     with httpx.Client(base_url=world["url"], timeout=60, trust_env=False) as c:
         r = past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=body, headers=headers))
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
@@ -164,10 +170,12 @@ def _call(world: dict[str, Any], op: str, body: dict[str, Any], token: str = "")
     return out
 
 
-def _write(world: dict[str, Any], op: str, body: dict[str, Any], token: str = "") -> dict[str, Any]:
-    """`op` into `notes` by `token` (the person's when ''), answered."""
+def _write(
+    world: dict[str, Any], op: str, body: dict[str, Any], token: str = "", *, run: str = ""
+) -> dict[str, Any]:
+    """`op` into `notes` by `token` (the person's when '') under the run `run`, answered."""
     sent = {"org": world["org"], "namespace": NOTES, "agent": "claude-code", **body}
-    return _call(world, op, sent, token)
+    return _call(world, op, sent, token, run=run)
 
 
 @pytest.fixture(scope="module")
@@ -316,16 +324,15 @@ def _said(printed: list[dict[str, str]]) -> int:
     return sum(PROTECTED_LINE in hook["stdout"] for hook in printed)
 
 
-def _packs(session: dict[str, Any], peritem: str) -> list[dict[str, Any]]:
-    """The `context.pack` requests of the session primer and the prompt recall, once every
-    content read the hooks made before the agent's search names `include_per_item` as
-    `peritem` says (a rendered block none), carries `X-Loom-Read: automatic` and was taken
-    by the server."""
+def _packs(requests: list[dict[str, Any]], peritem: str) -> list[dict[str, Any]]:
+    """The last `context.pack` requests of the session primer and the prompt recall among
+    `requests`, once every content read among them names `include_per_item` as `peritem`
+    says (a rendered block none), carries `X-Loom-Read: automatic` and was taken by the
+    server."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
-    before = session["requests"][: session["read_at"]]
-    reads = [r for r in before if _op(r) in CENSUS]
+    reads = [r for r in requests if _op(r) in CENSUS]
     for r in reads:
         sent = json.loads(r["body"] or "{}")
         named = sent.get("include_per_item", "absent")
@@ -336,7 +343,7 @@ def _packs(session: dict[str, Any], peritem: str) -> list[dict[str, Any]]:
         assert status < 500 and status != 422, f"{_op(r)}: {status} {r.get('answer')}"
     # By the mode each asks.
     packs = {json.loads(r["body"]).get("mode"): r for r in reads if _op(r) == "context.pack"}
-    assert {"startup", "task"} <= set(packs), [_op(r) for r in before]
+    assert {"startup", "task"} <= set(packs), [_op(r) for r in requests]
     assert all(packs[mode].get("status") == 200 for mode in ("startup", "task")), packs
     return list(packs.values())
 
@@ -373,7 +380,7 @@ def test_a_sessions_own_reads_follow_the_setting_and_a_mirrored_search_leaves_on
     search = world["searches"][ARCHIVE]
     assert search["structuredContent"]["mirrored"] is True, search
     session = _session(world, plugin, ARCHIVE, tmp_path, peritem)
-    packs = _packs(session, peritem)
+    packs = _packs(session["requests"][: session["read_at"]], peritem)
     served = {row: _served(packs, world[row]["key"]) for row in ("kept", "labelled")}
     assert served == {"kept": peritem != "false", "labelled": peritem == "true"}, packs
     requests, read_at = session["requests"], session["read_at"]
@@ -435,7 +442,8 @@ def test_at_true_a_collection_limit_leaves_its_labelled_row_out_of_the_sessions_
     limits = {"recall_per_item": "off", "bulk_per_item": "off"}
     stored = _call(world, "collection.settings_set", {**on_handbook, **limits}, curator)
     assert {name: stored[name] for name in limits} == limits, stored
-    packs = _packs(_session(world, "claude-code", ARCHIVE, tmp_path, "true"), "true")
+    session = _session(world, "claude-code", ARCHIVE, tmp_path, "true")
+    packs = _packs(session["requests"][: session["read_at"]], "true")
     assert (_served(packs, world["kept"]["key"]), _served(packs, key)) == (True, False), packs
     for answered in packs:
         entries = json.loads(answered["answer"]).get("applied") or []
@@ -443,14 +451,28 @@ def test_at_true_a_collection_limit_leaves_its_labelled_row_out_of_the_sessions_
         assert (entry["setting"], entry["reason"]) == ("recall_per_item", "clamped"), entry
 
 
-def test_a_search_of_no_mirrored_source_leaves_the_session_sending(
-    world: dict[str, Any], tmp_path: Path
+@pytest.mark.parametrize(
+    ("plugin", "peritem"),
+    [
+        ("claude-code", "own"),
+        ("codex", "own"),
+        ("claude-code", "false"),
+        ("codex", "false"),
+        ("claude-code", "true"),
+    ],
+)
+def test_a_session_that_reads_no_mirrored_source_sends_the_setting_and_goes_on_sending(
+    world: dict[str, Any], plugin: str, peritem: str, tmp_path: Path
 ) -> None:
-    """Fails when a Loom tool's answer that served no mirrored copy flags the session: the
-    hooks send only the run's mark after it, or a prompt says that Loom keeps nothing."""
+    """Fails when a content read the hooks make on their own, after the agent's search as
+    before it, names another `include_per_item` than the setting (`true` at `own` or
+    `false` included) or no `X-Loom-Read` mark, when the server refuses one, or when a Loom
+    tool's answer that served no mirrored copy flags the session: the hooks send only the
+    run's mark after it, or a prompt says that Loom keeps nothing."""
     search = world["searches"][NOTES]
     assert search.get("structuredContent", {}).get("mirrored") is not True, search
-    session = _session(world, "claude-code", NOTES, tmp_path)
+    session = _session(world, plugin, NOTES, tmp_path, peritem)
+    _packs(session["requests"], peritem)
     after = [r for r in session["requests"][session["read_at"] :] if _op(r)]
     assert [r for r in after if not _is_mark(r)], [_op(r) for r in after]
     assert [_said(printed) for printed in session["prompts"]] == [0, 0]
@@ -508,7 +530,8 @@ def test_a_bug_reports_repository_row_and_the_starts_brief_list_serve_the_person
     answer = labelled["answer"]
     assert (answer.get("withheld"), answer.get("withheld_from_readers")) == (None, 1), answer
     session = _session(world, "claude-code", NOTES, tmp_path, peritem, prompt=BUG_REPORT)
-    _packs(session, peritem)  # every content read before the search names the setting
+    # Every content read before the search names the setting.
+    _packs(session["requests"][: session["read_at"]], peritem)
     requests = session["requests"]
     [read] = [
         r
@@ -532,10 +555,12 @@ def test_the_sessions_that_descend_from_a_session_follow_its_flag(
 ) -> None:
     """Fails when, after a search that served a mirrored copy, a subagent of the session,
     the session resumed, a `claude -p` started from its shell or a fork of it sends
-    anything but the run's mark, when the child or the fork does not say that Loom keeps
-    nothing from it, or when the fork's run does not begin naming the session's run as
-    `parent_run`; and when, after a search of no mirrored source, any of them sends nothing
-    but the run's mark or says so."""
+    anything but the run's mark, when the child or the fork does not say once that Loom
+    keeps nothing from it, when the fork's one run does not begin naming the session's run
+    as `parent_run`, or when the agent's own `memory.set` in the fork, under the fork's run,
+    is stored for every reader of `notes` and not kept under the person's user id; and
+    when, after a search of no mirrored source, any of them sends nothing but the run's mark
+    or says so."""
     flagged = searched == ARCHIVE
     session = _session(world, "claude-code", searched, tmp_path, lineage=True)
     requests, steps = session["requests"], session["lineage"]
@@ -546,14 +571,21 @@ def test_the_sessions_that_descend_from_a_session_follow_its_flag(
         # Unflagged, each sends what it reads: the subagent's start its recall.
         assert bool(others) is not flagged, f"{name}: {others}"
     for name in ("child", "fork"):
-        assert bool(_said(steps[name]["printed"])) is flagged, steps[name]["printed"]
-    fork = steps["fork"]
-    begins = [r for r in requests[fork["from"] : fork["to"]] if _op(r) == "run.begin"]
-    assert session["run_id"] and begins, (session["run_id"], [_op(r) for r in requests])
-    begin = begins[0]
-    assert json.loads(begin["body"]).get("parent_run") == session["run_id"], begin["body"]
+        assert _said(steps[name]["printed"]) == int(flagged), steps[name]["printed"]
+    fork, parent = steps["fork"], session["run_id"]
+    assert parent and fork["run_id"] not in {"", parent}, (parent, fork["run_id"])
+    [begin] = [r for r in requests[fork["from"] : fork["to"]] if _op(r) == "run.begin"]
+    assert json.loads(begin["body"]).get("parent_run") == parent, begin["body"]
     assert begin.get("status") == 200, begin
-    assert json.loads(begin["answer"]).get("parent_run") == session["run_id"], begin["answer"]
+    assert json.loads(begin["answer"]).get("parent_run") == parent, begin["answer"]
+    if flagged:
+        asked = {
+            "memory_key": f"vault-fork-{uuid.uuid4().hex[:8]}",
+            "value": "The east door of the vault opens from the inside only.",
+            "wait_for_verdict": True,
+        }
+        written = _write(world, "memory.set", asked, run=fork["run_id"])
+        assert _kept_for(world, written), written
 
 
 def _save(world: dict[str, Any], scenario: str, peritem: str, tmp: Path) -> dict[str, Any]:

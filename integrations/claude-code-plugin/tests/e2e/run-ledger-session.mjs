@@ -69,7 +69,8 @@
 // copied), each but the subagent with a prompt and a reply. The report's
 // `lineage` holds, for each of them, the indexes in `requests` of its first
 // request (`from`) and of the first after it (`to`), and what its hooks printed
-// (`printed`); `run_id` is the session's run.
+// (`printed`), and for the fork its own run (`run_id`); `run_id` is the
+// session's run.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -578,8 +579,9 @@ async function main() {
 }
 
 /** The sessions that descend from the session `self` names, played after it as Claude
- *  Code starts each, into `lineage` ({<name>: {from, to, printed}}): a subagent, the
- *  session resumed, a `claude -p` started from its shell and a fork. */
+ *  Code starts each, into `lineage` ({<name>: {from, to, printed}}, the fork's with its
+ *  `run_id`): a subagent, the session resumed, a `claude -p` started from its shell and
+ *  a fork. */
 async function descend(self, box, rec, { fire, row, heard, lineage }) {
   const { session_id: sid, env } = self;
   // One prompt and its reply in the session `as` names.
@@ -636,6 +638,7 @@ async function descend(self, box, rec, { fire, row, heard, lineage }) {
     await fire("SessionStart", { source: "resume" }, "", fork);
     await exchange(fork, "carry on from here", "Carried on from here.");
   });
+  lineage.fork.run_id = readRunState(fork.session_id, box.tmp).run_id || "";
 }
 
 main().catch((e) => {
