@@ -87,6 +87,8 @@ class CodeSearchResult:
     preview_model: str | None = None
     # Explicit location questions that can need source files alongside tests.
     preview_locations: int = 0
+    # The one exact definition a multi-stage trace must keep first.
+    preview_trace: CodeUnit | None = None
     preview_reader: PreviewReader | None = None
     # The ranked definition's file revision, keyed by unit id and physical extent.
     preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
