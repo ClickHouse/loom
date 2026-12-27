@@ -145,16 +145,17 @@ or made nullable. It needs two things:
   `contract N`.
 
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
-with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
-registry differs from it, and its update mode refuses to write a change that breaks a
-contract without raising it. `scripts/gates/stable_contract_changelog.py` compares a pull
-request with its merge base and checks its changelog entry and the released row. A read op
-with a contract answers the shared envelope: `coverage`, `applied`, `truncated`, `cut`,
-`ignored_args`, `namespaces_unread_count` and `set_changed`, with every `next` a call to send
-as is. `knowledge.get` is the one exception: its `coverage` holds the extraction report, the
-same as `extraction`, until its contract 2, announced below, makes it the shared block. An
-answer may leave out a field it leaves unset: read a missing one as its default (null, an
-empty list or false).
+with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the registry
+differs from it, and its update mode refuses to write a change that breaks a contract without
+raising it. `scripts/gates/stable_contract_changelog.py` compares a pull request with its merge
+base: any change to a pinned schema, an additive one included, needs a changelog entry that
+names each op or route it changes in backticks, under a category that takes an entry, and a
+break also needs the released row. A read op with a contract answers the shared envelope:
+`coverage`, `applied`, `truncated`, `cut`, `ignored_args`, `namespaces_unread_count` and
+`set_changed`, with every `next` a call to send as is. `knowledge.get` is the one exception:
+its `coverage` holds the extraction report, the same as `extraction`, until its contract 2,
+announced below, makes it the shared block. An answer may leave out a field it leaves unset:
+read a missing one as its default (null, an empty list or false).
 
 A route outside `/v1/{op}` can carry a contract number as well, under the same rules: the
 snapshot pins its request, response and error bodies and the events it streams, keyed by

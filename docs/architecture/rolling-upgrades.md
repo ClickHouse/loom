@@ -23018,8 +23018,10 @@ in ClickHouse as before.
      decisions in the `decision_owner_inactive` kind and the
      `loom.decision.owners_inactive` gauge, where N-1 also counts conflicted ones, so the
      two builds' counts can differ by the conflicted decisions until N-1 is gone. Both
-     single reads (`memory.get`, `memory.get_by_id`)
-     serve a decision's `review_kinds` and `proposed_revision`, which N-1 leaves out.
+     single reads (`memory.get`, `memory.get_by_id`) serve a decision's `review_kinds` and
+     `proposed_revision`, which N-1 leaves out, and on them and on the queue's rows N's
+     `use_guidance` can list the reason `people_unconfirmed`, which N-1 never serves: a
+     client that lists reasons reads one new value from N.
      **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
      current version and lists only the meeting, chat, email and issue decisions no
      person confirmed.
