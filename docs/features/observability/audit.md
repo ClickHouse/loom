@@ -331,9 +331,10 @@ from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
 source, a label change's namespaces, a repository group's members, a trunk access
-change's branches) answers `row_hash` as `''`. A row returned as stored, or without its
-labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
-an evidence pack answer no `row_hash`.
+change's branches, a document move's other end, a declassification's dropped namespaces)
+answers `row_hash` as `''`. A row returned as stored, or without its labels alone,
+answers the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence
+pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 
