@@ -51,7 +51,7 @@ RATE_PER = rf"(?:{DENOMINATOR}(?:{_COUNTED}|[\w-]+))"
 # One quantity with a named property and unit, optionally per item. A list,
 # comparison or change of units needs the ordinary review.
 _MEASURE = re.compile(
-    r"(?P<label>[a-z][\w -]{1,150}) (?:is|are|=) (?:now )?\d+(?:[.,]\d+)? "
+    r"(?P<label>[a-z][\w -]{1,150}) (?:is|are|=) (?:now )?\d+(?:[.,]\d+)? ?"
     rf"(?P<unit>[a-z]+){RATE_PER}{{0,3}}\.?",
     re.I,
 )

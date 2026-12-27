@@ -46,7 +46,7 @@ from server.memory.app.auto_resolution import (
 )
 from server.memory.app.conflicts import _writer_scope
 from server.memory.domain import fact_scope
-from server.memory.domain.conflicts import different_readings, plain_claim
+from server.memory.domain.conflicts import different_readings, plain_claim, reading_change
 from server.memory.domain.memory_types import judged_alone
 
 log = logging.getLogger(__name__)
@@ -85,6 +85,10 @@ def is_value_update(a: str, b: str, *, min_overlap: float = 0.5) -> bool:
     a, b = plain_claim(a), plain_claim(b)
     if not different_readings(a, b):
         return False
+    # A compact unit travels with the number in the word overlap calculation.
+    # Compare the measured attribute directly before counting words.
+    if (reading := reading_change(a, b)) is not None:
+        return reading == "update"
     ca, cb = content_tokens(a), content_tokens(b)
     if not ca or not cb:
         return False

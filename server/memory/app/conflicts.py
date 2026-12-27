@@ -72,6 +72,7 @@ from server.memory.domain.conflicts import (
     query_max_distance,
     restates_current,
     same_content_words,
+    same_written_values,
     separate_facts_reason,
     substitution_result,
     updates_value,
@@ -919,6 +920,9 @@ async def _verdict_on(
     peers = [p for p in all_peers if p.similarity >= threshold]
     new_canonical = canonical(new_value)
 
+    def same_wording(p: ConflictPeer) -> bool:
+        return p.canonical == new_canonical and same_written_values(new_value, p.value)
+
     def covers(p: ConflictPeer) -> bool:
         return fact_scope.covers_repositories(p.scope_tags, write_tags)
 
@@ -929,7 +933,7 @@ async def _verdict_on(
         p
         for p in all_peers
         if not p.undecided
-        and (p.canonical != new_canonical or covers(p))
+        and (not same_wording(p) or covers(p))
         and not compatible_bounds(new_value, p.value)
         and not separate_facts_reason(new_value, p.value)
         and not restates_current(new_value, p.value)
@@ -945,7 +949,7 @@ async def _verdict_on(
     # not served would be served in no session there.
     key_identified = memory_type in KEY_IDENTIFIED_TYPES
     for p in peers:
-        if not key_identified and p.canonical == new_canonical and covers(p):
+        if not key_identified and same_wording(p) and covers(p):
             return merge_or_run_duplicate(p, peers, new_run_id=new_run_id)
 
     # "Same fact" has to mean the same content words: "works in the field of
@@ -964,7 +968,7 @@ async def _verdict_on(
 
     def said_elsewhere(p: ConflictPeer) -> bool:
         """The same fact in another repository, which the write does not contradict."""
-        return not covers(p) and (p.canonical == new_canonical or same_fact(p))
+        return not covers(p) and (same_wording(p) or same_fact(p))
 
     disputed = [p for p in disputed if not said_elsewhere(p)]
     if key_identified:
@@ -976,11 +980,7 @@ async def _verdict_on(
     # value another user pinned.
     restates_ok = not request_narrowed()
     pinned_blocker = next((p for p in peers if p.pinned and not said_elsewhere(p)), None) or next(
-        (
-            p
-            for p in foreign_pins
-            if not (restates_ok and (p.canonical == new_canonical or said_elsewhere(p)))
-        ),
+        (p for p in foreign_pins if not (restates_ok and (same_wording(p) or said_elsewhere(p)))),
         None,
     )
     if pinned_blocker is not None:

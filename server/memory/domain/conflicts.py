@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from server.core.datetimes import to_naive_utc
 from server.memory.domain.conflict_resolution import (
@@ -351,7 +351,7 @@ _QUANTITY = re.compile(
 _PRESENT_VALUE = re.compile(
     rf"\b(?:is|are)\s+(?:(?:now|currently)\s+)?(?P<current>{_OLD_VALUE})$", re.I
 )
-_TIME = re.compile(r":|(?:am|pm)$", re.I)
+_TIME = re.compile(r":|(?<=\d)\s*(?:am|pm)$|^(?:[01]\d|2[0-3])[0-5]\dZ$", re.I)
 _MEASURE_VERB = (
     r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?"
 )
@@ -747,7 +747,7 @@ def restates_current(a: str, b: str) -> bool:
     if left == right:
         return False
     old, new = current_claims(left, right)
-    return old == new
+    return old == new or reading_change(old, new) == "same_current_value"
 
 
 def quotes_old_value(written: str, current: str, other: str) -> bool:
@@ -855,9 +855,16 @@ _BOUND_WORD = re.compile(r"\b(?:minimum|maximum)\b", re.I)
 _BOUND = re.compile(
     r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is (?:now )?"
     r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?)"
-    rf"(?P<unit>(?: [a-z]+| ?°[cf]| ?%)?{RATE_PER}{{0,3}})\.?",
+    rf"(?P<unit>(?: ?(?:[a-z]+(?:/[a-z]+)?|°[cf]|%))?{RATE_PER}{{0,3}})\.?",
     re.I,
 )
+
+
+def _comparable_claims(a: str, b: str) -> tuple[str, str]:
+    """An identical introduction can precede two readings of the same property."""
+    left, right = current_claims(plain_claim(a), plain_claim(b))
+    start = _shared_intro(left, right)
+    return _without_shared_target(left[start:], right[start:])
 
 
 def compatible_bounds(a: str, b: str) -> bool | None:
@@ -865,7 +872,7 @@ def compatible_bounds(a: str, b: str) -> bool | None:
     opposite bounds only when the property and unit match exactly."""
     if not (_BOUND_WORD.search(a) and _BOUND_WORD.search(b)):
         return None
-    a, b = _without_shared_target(*current_claims(plain_claim(a), plain_claim(b)))
+    a, b = _comparable_claims(a, b)
     left = _BOUND.fullmatch(a.strip())
     if not left:
         return None
@@ -874,7 +881,7 @@ def compatible_bounds(a: str, b: str) -> bool | None:
         not right
         or left["bound"].lower() == right["bound"].lower()
         or left["property"] != right["property"]
-        or _THOUSANDS.sub("", left["unit"]) != _THOUSANDS.sub("", right["unit"])
+        or _THOUSANDS.sub("", left["unit"].lstrip()) != _THOUSANDS.sub("", right["unit"].lstrip())
     ):
         return None
     low, high = (left, right) if left["bound"].lower() == "minimum" else (right, left)
@@ -1000,7 +1007,7 @@ def separate_facts_reason(a: str, b: str) -> str:
     Use the current statements even when one quotes a previous reading."""
     if not (_CONTEXT.search(a) or _CONTEXT.search(b)):
         return ""
-    left, right = _without_shared_target(*current_claims(plain_claim(a), plain_claim(b)))
+    left, right = _comparable_claims(a, b)
     if different_measures(left, right):
         return "different_measures"
     if _PLACE_NUMBER.search(left) and _PLACE_NUMBER.search(right):
@@ -1217,7 +1224,16 @@ def same_content_words(a: str, b: str) -> bool:
     ):
         return False
     a, b = left, right
-    if negations(a) != negations(b) or _value_replaced(a, b):
+    if negations(a) != negations(b):
+        return False
+    reading = reading_change(a, b)
+    if reading == "same_current_value":
+        return True
+    if reading == "different_values" or (
+        canonical(a) == canonical(b) and not same_written_values(a, b)
+    ):
+        return False
+    if _value_replaced(a, b):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
@@ -1500,24 +1516,76 @@ def different_qualified_readings(a: str, b: str, *, old_key: str, new_key: str) 
     return _different_amounts(a, b) and not _keys_name_their_values(a, b, old_key, new_key)
 
 
+_ATTACHED_UNIT = re.compile(r"\d°?[^\W\d_]")
+
+
+def _compact_values(text: str) -> set[str]:
+    return {
+        value[0]
+        for value in _VALUE_RE.finditer(text)
+        if _ATTACHED_UNIT.search(value[0]) and not _TIME.search(value[0])
+    }
+
+
+_Reading = Literal["update", "different_values", "different_targets", "same_current_value"]
+
+
+def reading_change(a: str, b: str) -> _Reading | None:
+    """Compare an amount with or without a space before its unit.
+
+    A suffix can identify a flight, a site or a date. Only a measurement
+    of the same property on the same scale can replace such a token.
+    Shared tokens such as the 5K in race times leave the overlap test intact.
+    """
+    if a == b or not re.search(r"\d", a) or not re.search(r"\d", b):
+        return None
+    compact = bool(_ATTACHED_UNIT.search(a) or _ATTACHED_UNIT.search(b)) and _compact_values(
+        a
+    ) != _compact_values(b)
+    if not compact and not (_MEASURE_START.search(a) and _MEASURE_START.search(b)):
+        return None
+    left, right = _comparable_claims(a, b)
+    reading = _compare_amounts(left, right, require_context=False)
+    if compact or reading in ("same_current_value", "different_values"):
+        return reading
+    return None
+
+
 def _different_amounts(a: str, b: str) -> bool:
     """Use the full rate for review, even if no service follows it."""
+    return _compare_amounts(a, b, require_context=True) == "update"
+
+
+def _compare_amounts(a: str, b: str, *, require_context: bool) -> _Reading:
     left, right = (
         _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
         _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
     )
     if not left or not right or not _QUANTITY.search(a[: left.start()]):
-        return False
-    if not left["context"] and not re.search(RATE_PER, left["value"], re.I):
-        return False
-    return (
-        a[: left.start("value")].casefold() == b[: right.start("value")].casefold()
-        and left["context"].casefold() == right["context"].casefold()
-        and _unit(left["value"]) == _unit(right["value"])
-        # A denominator can repeat the amount. Compare the first
-        # number on each side after checking the full unit.
-        and next(_values(left["value"])) != next(_values(right["value"]))
-    )
+        return "different_targets"
+    if not require_context and any(m.end("value") != m.start("context") for m in (left, right)):
+        # The change parser left a comparison intact. Its history can still matter.
+        return "different_targets"
+    if require_context and not left["context"] and not re.search(RATE_PER, left["value"], re.I):
+        return "different_targets"
+    if (
+        a[: left.start("value")].casefold() != b[: right.start("value")].casefold()
+        or left["context"].casefold() != right["context"].casefold()
+    ):
+        return "different_targets"
+    if _unit(left["value"]) != _unit(right["value"]):
+        return "different_values"
+    if _amount_number(left["value"]) == _amount_number(right["value"]):
+        return "same_current_value"
+    return "update"
+
+
+def _amount_number(value: str) -> Decimal | str:
+    """Compare the first amount only. A rate can repeat it in the denominator."""
+    number = _THOUSANDS.sub("", value).replace("−", "-")
+    if not _TIME.search(value) and (m := re.match(r"-?\d+(?:\.\d+)?(?![\d.,:])", number)):
+        return Decimal(m[0])
+    return next(_values(value))
 
 
 def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
@@ -1542,7 +1610,10 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
     left, right = current_claims(first, second)
     if left == right or separate_facts_reason(old, new) or compatible_bounds(old, new) is not None:
         return False
-    if different_targets(left, right):
+    if different_targets(left, right) or reading_change(left, right) not in (
+        None,
+        "update",
+    ):
         return False
     left, right = _without_shared_target(left, right)
     a, b = _value_context(left), _value_context(right)
@@ -1636,6 +1707,17 @@ def refused_refines(result: ConflictResult, refused: list[str]) -> ConflictResul
         return result
     kept = [p for p in result.refined_peers if p.memory_id in refused]
     return replace(result, verdict="conflict", peers=kept, refined_peers=[])
+
+
+def same_written_values(a: str, b: str) -> bool:
+    """A punctuation and case match can conflate 1.2 and 12, or MB and Mb."""
+    if a == b:
+        return True
+    return (
+        tuple(_values(a)) == tuple(_values(b))
+        and _compact_values(a) == _compact_values(b)
+        and reading_change(a, b) != "different_values"
+    )
 
 
 def canonical(text: str) -> str:

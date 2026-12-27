@@ -1473,6 +1473,44 @@ async def test_a_change_of_unit_needs_review_before_replacing_either_measurement
 
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize(
+    ("left", "right", "reason"),
+    [
+        ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", "same_current_value"),
+        ("The request timeout is 1 ms.", "The request timeout is 1.0 ms.", "same_current_value"),
+        ("The transfer limit is 12 MB.", "The transfer limit is 14 Mb.", "different_values"),
+        ("The pump rate is 12 rpm.", "The pump rate is 14 gpm.", "different_values"),
+        ("The request timeout is 12 ms.", "The request timeout is 12 s.", "different_values"),
+        ("The service fee is 12%.", "The service fee is 12.", "different_values"),
+        ("The power limit is 12 MW.", "The power limit is 14 mW.", "different_values"),
+        ("The timeout is 01ms.", "The timeout is 1ms.", "same_current_value"),
+        ("The pump rate is 12rpm.", "The pump rate is 14gpm.", "different_values"),
+        ("The transfer limit is 12MB.", "The transfer limit is 14Mb.", "different_values"),
+        ("The download speed is 12MB/s.", "The upload speed is 14MB/s.", "different_targets"),
+        ("Flight 12A departs from London.", "Flight 12B departs from London.", "different_targets"),
+        (
+            "The temperature at station 12A is 15°C.",
+            "The temperature at station 12B is 16°C.",
+            "different_targets",
+        ),
+    ],
+)
+async def test_an_update_verdict_needs_a_comparable_compact_measurement(
+    row_env: NS,
+    reverse: bool,
+    left: str,
+    right: str,
+    reason: str,
+) -> None:
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not row_env.acted
+    assert row_env.audits[0][0]["reason"] == reason
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
     "other",
     ["The limit is 40 seconds for shipping.", "The delay is 40 seconds for billing."],
 )
@@ -1491,6 +1529,7 @@ async def test_a_change_of_unit_leaves_other_properties_and_services_alone(
     ("left", "right", "different"),
     [
         ("The request count is 20 requests.", "The delay is 5 seconds.", True),
+        ("The request count is 20 requests.", "The delay is 5ms.", True),
         ("The timeout is 5 seconds.", "The number of workers is 12 workers.", True),
         ("The retry count is 12 attempts.", "The retry count is 3 attempts.", False),
         ("The retry delay is 12 seconds.", "The retry delay is 30 minutes.", False),
@@ -1613,6 +1652,26 @@ async def test_a_change_at_a_different_site_is_a_separate_reading(
     else:
         assert not row_env.acted
         assert row_env.audits[0][0]["reason"] == "different_locations"
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "compatible"),
+    [
+        ("12ms", "14ms", True),
+        ("12 ms", "14ms", True),
+        ("14ms", "12 ms", False),
+        ("12MB/s", "14MB/s", True),
+        ("12MB", "14Mb", None),
+        ("12rpm", "14gpm", None),
+    ],
+)
+def test_compact_bounds_use_the_same_scale(low: str, high: str, compatible: bool | None) -> None:
+    from server.memory.domain.conflicts import compatible_bounds
+
+    a = f"The minimum limit is {low}."
+    b = f"The maximum limit is {high}."
+    assert compatible_bounds(a, b) is compatible
+    assert compatible_bounds(b, a) is compatible
 
 
 @pytest.mark.parametrize("reverse", [True, False])

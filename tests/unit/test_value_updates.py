@@ -158,6 +158,92 @@ def test_matching_values_across_days_keeps_each_services_history(
     ]
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "update"),
+    [
+        (
+            "The minimum billing service request timeout is 12ms.",
+            "The maximum billing service request timeout is 14ms.",
+            False,
+        ),
+        (
+            "The maximum retry count for the billing service is 1 attempt.",
+            "The maximum retry delay for the billing service is 14ms.",
+            False,
+        ),
+        (
+            "The temperature at station 12A is 15 degrees.",
+            "The temperature at station 12B is 15 degrees.",
+            False,
+        ),
+        (
+            "The temperature at station 12A is 15°C.",
+            "The temperature at station 12B is 16°C.",
+            False,
+        ),
+        ("Flight 12A departs from London.", "Flight 12B departs from London.", False),
+        ("The flight number is 12A.", "The flight number is 14A.", False),
+        (
+            "User attended the onboarding workshop on July 1st.",
+            "User attended the onboarding workshop on July 2nd.",
+            False,
+        ),
+        (
+            "The billing service request timeout is 1 ms.",
+            "The billing service request timeout is 1ms.",
+            False,
+        ),
+        (
+            "The maximum billing service upload speed is 5MB/s.",
+            "The maximum billing service download speed is 5GB/s.",
+            False,
+        ),
+        (
+            "The maximum billing service upload speed is 5MB/s.",
+            "The maximum billing service download speed is 6MB/s.",
+            False,
+        ),
+        ("The pump rate is 12rpm.", "The pump rate is 14gpm.", False),
+        ("The transfer limit is 12MB.", "The transfer limit is 14Mb.", False),
+        ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", False),
+        ("The request timeout is 1 ms.", "The request timeout is 1.0 ms.", False),
+        ("The transfer limit is 12 MB.", "The transfer limit is 14 Mb.", False),
+        ("The pump rate is 12 rpm.", "The pump rate is 14 gpm.", False),
+        ("The request timeout is 12 ms.", "The request timeout is 12 s.", False),
+        ("The service fee is 12%.", "The service fee is 12.", False),
+        ("The power limit is 12 MW.", "The power limit is 14 mW.", False),
+        ("The timeout is 01ms.", "The timeout is 1ms.", False),
+        ("The pump rate is 12rpm.", "The pump rate is 14rpm.", True),
+        ("The billing cutover is 8am.", "The billing cutover is 8pm.", True),
+        ("The timeout is 12ms.", "The timeout is 14ms.", True),
+        (
+            "The billing service request timeout is 12 ms.",
+            "The billing service request timeout is 14ms.",
+            True,
+        ),
+        (
+            "The maximum billing service upload speed is 5MB/s.",
+            "The maximum billing service upload speed is 6MB/s.",
+            True,
+        ),
+        ("The storage temperature is -5°C.", "The storage temperature is 5°C.", True),
+    ],
+)
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_compact_reading_needs_the_same_subject_and_unit(
+    first: str, second: str, update: bool, stored: bool, reverse: bool
+) -> None:
+    before, after = (second, first) if reverse else (first, second)
+    if stored:
+        before, after = f'"{before}"', f'"{after}"'
+    peer = _peer("one", "before", before, "2023-05-23") | {"cos": 0.99}
+    links = vu.decide_links("two", "after", after, "2023-05-24", [peer])
+    assert [(link.older_id, link.newer_id) for link in links] == (
+        [("one", "two")] if update else []
+    )
+
+
 @pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("reverse", [True, False])
 def test_the_retry_count_and_delay_can_both_apply(stored: bool, reverse: bool) -> None:

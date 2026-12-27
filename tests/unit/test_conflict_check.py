@@ -1131,6 +1131,8 @@ def test_a_shared_rollback_or_denial_still_qualifies_the_change(after: str) -> N
         ("12MW", "40mW"),
         ("12MB", "12Mb"),
         ("12.5ms", "12.5s"),
+        ("12rpm", "40gpm"),
+        ("12ppm", "40rpm"),
         ("$12", "€40"),
     ],
 )
@@ -1231,6 +1233,93 @@ def test_a_date_alone_cannot_name_the_old_limit(value: str, previous: bool) -> N
     other = f"The retry limit is {value}."
     current, claim = current_claims(change, other)
     assert quotes_old_value(change, current, claim) is previous
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("The minimum request timeout is 12ms.", "The maximum request timeout is 14ms."),
+        ("The retry count is 1 attempt.", "The retry delay is 14ms."),
+        ("The request timeout is 1.0ms.", "The request timeout is 1 ms."),
+    ],
+)
+async def test_readings_can_be_compatible_after_the_same_intro(
+    env: NS, reverse: bool, a: str, b: str
+) -> None:
+    intro = "Check the settings. Confirm the service. "
+    old, new = (b, a) if reverse else (a, b)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(intro + old), 0.08)]
+    result = await _check(json.dumps(intro + new), resolved_policy="manual_review")
+    assert result.verdict == "clear"
+    assert not result.review and not result.peers
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("distance", [0.01, 0.08])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("The transfer limit is 12MB.", "The transfer limit is 12Mb."),
+        ("The transfer limit is 12MB/s.", "The transfer limit is 12Mb/s."),
+        ("The transfer limit is 12 MB.", "The transfer limit is 12 Mb."),
+        ("The power limit is 12MW.", "The power limit is 12mW."),
+        ("The request timeout is 1.2ms.", "The request timeout is 12ms."),
+        ("The request timeout is 1.2 ms.", "The request timeout is 12 ms."),
+        ("The alarm is at 5:30.", "The alarm is at 530."),
+        ("The service fee is 12%.", "The service fee is 12."),
+        ("The service fee is $12.", "The service fee is €12."),
+    ],
+)
+async def test_a_number_or_symbol_survives_word_matching(
+    env: NS, reverse: bool, distance: float, a: str, b: str
+) -> None:
+    old, new = (b, a) if reverse else (a, b)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(json.dumps(new), resolved_policy="manual_review")
+    assert result.verdict == "conflict"
+    assert result.review and [peer.memory_id for peer in result.peers] == [_P1]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "duplicate"),
+    [
+        ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", True),
+        ("The request timeout is 1 ms.", "The request timeout is 1.0 ms.", True),
+        ("The transfer limit is 12 MB.", "The transfer limit is 14 Mb.", False),
+        ("The pump rate is 12 rpm.", "The pump rate is 14 gpm.", False),
+        ("The request timeout is 12 ms.", "The request timeout is 12 s.", False),
+        ("The service fee is 12%.", "The service fee is 12.", False),
+        ("The power limit is 12 MW.", "The power limit is 14 mW.", False),
+        ("The request timeout is 01ms.", "The request timeout is 1ms.", True),
+        ("The request timeout is 1,000ms.", "The request timeout is 1000 ms.", True),
+        ("The temperature is −5.0°C.", "The temperature is -5°C.", True),
+        ("The pump rate is 12rpm.", "The pump rate is 14gpm.", False),
+        ("The transfer limit is 12MB.", "The transfer limit is 14Mb.", False),
+        ("The download speed is 12MB/s.", "The upload speed is 14MB/s.", False),
+        (
+            "The temperature at station 12A is 15°C.",
+            "The temperature at station 12B is 16°C.",
+            False,
+        ),
+    ],
+)
+def test_compact_notation_cannot_retire_a_record_on_its_own(
+    first: str, second: str, duplicate: bool
+) -> None:
+    from server.memory.domain.conflicts import (
+        intra_batch_supersessions,
+        restates_current,
+        same_content_words,
+    )
+
+    for before, after in ((first, second), (second, first)):
+        assert restates_current(before, after) is duplicate
+        assert same_content_words(before, after) is duplicate
+        assert not intra_batch_supersessions([before, after], ["first", "second"])
+        assert not intra_batch_supersessions(
+            [json.dumps(before), json.dumps(after)], ["first", "second"]
+        )
 
 
 def test_a_compact_measure_keeps_all_digits_and_the_attached_unit() -> None:

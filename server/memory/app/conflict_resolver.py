@@ -532,6 +532,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         multiple_targets,
         opposing_decisions,
         opposite_signs,
+        reading_change,
         separate_facts_reason,
         updates_value,
     )
@@ -553,7 +554,12 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         if action == cr.CLEAR and linked:
             return cr.CLEAR, ""
         return cr.NOTHING, reason
-    if compares_mixed_units(left, right):
+    reading = reading_change(a, b)
+    # A change such as “from 12 to 40ms” lends its last unit to both
+    # amounts. Check explicit changes against the original wording.
+    if ((a, b) == (left, right) and reading == "different_values") or compares_mixed_units(
+        left, right
+    ):
         # One amount can be a conversion or an error. Keep both records for review.
         if not linked and (action != cr.CLEAR or _can_flag_clear(row, head, confidence)):
             return cr.FLAG, "different_values"
@@ -567,8 +573,10 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
             return cr.FLAG, "inverted_bounds"
         return cr.NOTHING, "inverted_bounds"
     if action != cr.CLEAR:
-        if a == b and left != right:
+        if (a == b and left != right) or reading == "same_current_value":
             return cr.NOTHING, "same_current_value"
+        if action == cr.RETIRE and reading == "different_targets":
+            return cr.NOTHING, "different_targets"
         return action, ""
     changed = (a, b) != (left, right)
     if not linked and not changed:
