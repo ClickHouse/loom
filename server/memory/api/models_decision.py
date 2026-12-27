@@ -6,10 +6,11 @@ searchable memory row under the same key, and causal edges to what led to it.
 within a category. `decision.outcome` records what actually happened and credits
 the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
-`decision.review_queue` lists the decisions mined from a meeting, a chat, an email
-thread or an issue thread that wait for one, and the decisions marked wrong. Handlers:
-server/memory/app/decision.py, server/memory/app/decision_review.py for decision.review
-and server/memory/app/review_queue.py for decision.review_queue.
+`decision.review_queue` lists the decisions that wait for one, from every source the
+extractor mines and recorded ones whose owner no person confirmed, and the decisions marked
+wrong. Handlers: server/memory/app/decision.py,
+server/memory/app/decision_review.py for decision.review and
+server/memory/app/review_queue.py for decision.review_queue.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.memory.api.models_trust import (
     Confirmation,
     DecisionPeopleOut,
     DecisionTrustOut,
+    ProposedRevisionOut,
     QuoteOut,
 )
 from server.memory.api.models_upstream import NotLive, SettledNote
@@ -375,6 +377,14 @@ class CorrectFields(BaseModel):
     category: str | None = Field(default=None, max_length=120)
     # Must equal the current scenario, as `category` (refused: key_change).
     scenario: str | None = Field(default=None, max_length=2000)
+    # Who carries the decision out, a name stored as confirmed by you; '' clears it, unset
+    # keeps it.
+    owner: str | None = Field(default=None, max_length=200)
+    # The date the owner committed to, stored as confirmed by you; '' clears it, unset
+    # keeps it.
+    due: date | Literal[""] | None = None
+    # Who decided, as `owner`; '' clears it, unset keeps it.
+    decision_maker: str | None = Field(default=None, max_length=200)
 
 
 class DecisionReviewInput(BaseModel):
@@ -384,14 +394,16 @@ class DecisionReviewInput(BaseModel):
     # The decision row's memory_id (memory.get_by_id, decision.precedents).
     memory_id: str = Field(min_length=1, max_length=64)
     # confirm: you confirm the decision as written (for a decision mined from a meeting, a
-    # chat, an email thread or an issue thread: that the discussion decided it, not that
-    # you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject:
-    # mark it wrong (it leaves search and is not mined again from this quote); withdraw:
-    # undo your own confirmation or mark (a namespace admin also reopens a decision another
-    # person marked wrong).
-    action: Literal["confirm", "correct", "reject", "withdraw"]
-    # The content_sha256 you read (64 hex); required for confirm, correct and reject,
-    # ignored for withdraw.
+    # chat conversation, an email thread or an issue: that its discussion decided it, not
+    # that you agree), its owner and decision maker included; correct: edit the outcome,
+    # reasoning, alternatives, owner, due date or decision maker and confirm; reject: mark
+    # it wrong (it leaves search and is not mined again from this quote); withdraw: undo
+    # your own confirmation or mark (a namespace admin also reopens a decision another
+    # person marked wrong); accept: make its proposed revision the current version,
+    # confirmed as written; decline: leave the decision as it is and drop the revision.
+    action: Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]
+    # The content_sha256 you read (64 hex); required for confirm, correct, reject and
+    # accept, ignored for withdraw and decline.
     if_match_sha256: str = ""
     # correct only (refused with another action: fields): the fields you changed.
     fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
@@ -403,6 +415,9 @@ class DecisionReviewInput(BaseModel):
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.
     note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_NOTE_CHARS)
+    # accept and decline only, and required there (refused otherwise:
+    # proposed_revision_id): the `proposed_revision_id` of the decision's pending revision.
+    proposed_revision_id: str = Field(default="", max_length=64)
 
 
 class DecisionReviewOutput(BaseModel):
@@ -420,53 +435,71 @@ class DecisionReviewOutput(BaseModel):
     status: str
     # The decision's confirmation after the action.
     confirmation: Confirmation
-    # The review record written, or for a repeat the record that stands; '' when none.
+    # The review record written, or for a repeat the record that stands; '' when none (a
+    # decline, which writes none).
     review_id: str = ""
     # Who that record names: `human:<subject>` for a person, `process:<subject>` for a
     # service account, whose confirm is recorded as a process's check.
     actor: str = ""
     # How many open check flags this confirm or correction marked as checked.
     check_flags_reviewed: int = 0
-    # The content_sha256 the action was taken on (the hash you sent; for withdraw, the
-    # row's hash when it was read).
+    # The content_sha256 the action was taken on (the hash you sent; for withdraw and
+    # decline, the row's hash when it was read).
     sha256_before: str = ""
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people of the chat, email thread or issue thread.
+    # True when one of your verified emails or verified aliases is among the recorded
+    # emails of the people in the item the decision was mined from.
     participant: bool = False
     # True when this withdraw reopened a decision marked wrong.
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
+    # After confirm, correct and accept: the decision's people fields as stored, each with
+    # its basis, and which of them name no person (`unlinked`); null otherwise.
+    people: DecisionPeopleOut | None = None
+
+
+# What a reviewer settles on a decision (decision.review_queue's `kind`).
+ReviewKind = Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
 
 
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    # meeting, chat, email or issue; unset lists every one of them (with marked_wrong,
-    # every origin).
-    origin: Literal["meeting", "chat", "email", "issue"] | None = None
+    # Only decisions mined from that kind of source: meeting, chat, email, issue or
+    # document. Unset lists every one and also the recorded decisions whose owner or
+    # decision maker no person confirmed (with marked_wrong, every origin).
+    origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None
+    # Only decisions that wait for this: proposed_revision (a change a later statement made
+    # to a confirmed decision), unconfirmed (a mined decision no person confirmed),
+    # people_lead (an owner or decision maker no person confirmed) or owner_inactive (an
+    # open decision whose owner's account was deactivated or removed, at any date, listed
+    # to a writer of the namespace: below it 403 writer_required). Unset lists the first
+    # three; a decision that waits only for a new owner is listed only under its own kind.
+    kind: ReviewKind | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
     # true: only decisions with check flags not yet checked; false: only those with none.
     has_check_flags: bool | None = None
     # true: only decisions a steward asked evidence for; false: only those without.
     needs_evidence: bool | None = None
-    # Only decisions from meetings, chats, email threads and issue threads whose recorded
-    # emails of the people in them include one of your verified emails.
+    # Only decisions mined from an item whose recorded emails of the people in it include
+    # one of your verified emails or verified aliases, and those you confirmed or
+    # corrected and did not withdraw.
     participant_mine: bool = False
-    # Days back from now by the meeting's or conversation's time (0 lists every one;
-    # default 30).
+    # Days back from now by when each decision was said: an unconfirmed decision's item
+    # time, a proposed revision's statement, a people lead's version (0 lists every one;
+    # default 30). Decisions whose owner left are listed at every date.
     window_days: int = Field(default=30, ge=0, le=3650)
-    # Only decisions mined from the document at this address (a meeting's, a chat's, an
-    # email thread's or an issue thread's source_uri); '' lists every one.
+    # Only decisions mined from the document at this address (a meeting's, a
+    # conversation's, a thread's or a document's source_uri); '' lists every one.
     source_uri: str = Field(default="", max_length=2048)
     # Only the decision under this memory_key (its one row; send window_days 0 to find it
     # at any date); '' lists every one.
     memory_key: str = Field(default="", max_length=512)
     # true: the decisions marked wrong whose mark stands, newest mark first, from every
-    # origin (meetings, chats, email and issue threads, documents, recorded decisions),
-    # instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`,
-    # `limit` and `cursor` apply, and no date window.
+    # origin (every mined source and recorded decisions), instead of those waiting for
+    # review; only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply,
+    # and no date window.
     marked_wrong: bool = False
     # Also answer up to 5 other supporting quotes of each decision.
     include_quotes: bool = False
@@ -477,7 +510,8 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class QueueItem(BaseModel):
-    # The meeting's or conversation's title; '' when its document cannot be read.
+    # The title of the item the decision was mined from; '' when its document cannot be
+    # read, or for a recorded decision.
     title: str
     # The meeting's topic as its store names it; '' when unknown.
     topic: Annotated[str, CONTENT] = ""
@@ -531,7 +565,7 @@ class QueueRow(DecisionTrustOut):
     # The situation the decision applies to; '' when no record stands or for a decision
     # whose sensitivity is high.
     scenario: Annotated[str, CONTENT]
-    # The meeting or conversation the decision was mined from.
+    # The item the decision was mined from; empty for a recorded decision.
     item: QueueItem
     # The outcome quote with its turn, check-flag spans and the turns around it; null for
     # a recorded decision.
@@ -549,8 +583,8 @@ class QueueRow(DecisionTrustOut):
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] = Field(default_factory=dict)
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people of the chat, email thread or issue thread.
+    # True when one of your verified emails or verified aliases is among the recorded
+    # emails of the people in the item the decision was mined from.
     caller_participant: bool = False
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -558,16 +592,27 @@ class QueueRow(DecisionTrustOut):
     # How to use the decision: follow, validate as a lead or recheck its source, with the
     # reasons. Set on every row; absent from an earlier server.
     use_guidance: UseGuidance | None = None
+    # What the decision waits for, the first of `kinds`; '' with marked_wrong.
+    kind: str = ""
+    # Every kind the decision waits for, whatever `kind` listed it, in the order
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] with marked_wrong.
+    kinds: list[str] = Field(default_factory=list)
+    # The pending revision a later statement proposed, while `kinds` holds
+    # proposed_revision. A decision whose sensitivity is high names the changed fields with
+    # `current` and `proposed` '' and quotes with text '', and refuses accept with reason
+    # `sensitive`: its read by id serves the words.
+    proposed_revision: ProposedRevisionOut | None = None
 
 
 class DecisionReviewQueueOutput(AudienceEcho):
-    # Newest meeting or conversation first; with marked_wrong, newest mark first.
+    # Newest said first; with marked_wrong, newest mark first.
     rows: list[QueueRow]
     # About how many decisions the filters select, all pages: an upper bound, since a
     # page drops the rows it finds confirmed or changed since the count was read.
     total: int
-    # Of `total`, those from meetings, chats, email threads and issue threads you took part
-    # in (matched by your verified emails); 0 with marked_wrong.
+    # Of `total`, those mined from items you took part in (matched by your verified
+    # emails and verified aliases); 0 with marked_wrong.
     participant_items: int
     # When a window is set and the first page holds nothing: about how many decisions the
     # same filters select outside the window (window_days 0 lists them); 0 otherwise.

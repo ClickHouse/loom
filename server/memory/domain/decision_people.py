@@ -206,6 +206,17 @@ def sourced_fields(people: People) -> tuple[str, ...]:
     return tuple(f for f in PEOPLE_FIELDS if bases[f] in SOURCE_BASES)
 
 
+def unconfirmed(people: People) -> tuple[str, ...]:
+    """The people fields a person has yet to confirm: those read from a source's own field
+    or sent with no support. A `self` or `reviewed` field is never one."""
+    bases = {
+        "decision_maker": people.decision_maker_basis,
+        "owner": people.owner_basis,
+        "due": people.due_basis,
+    }
+    return tuple(f for f in PEOPLE_FIELDS if bases[f] in ("field", "asserted"))
+
+
 def _refs(people: People, fields: Collection[str]) -> list[PersonRef]:
     """The person refs `people` holds in the people fields `fields`."""
     named = (("decision_maker", people.decision_maker), ("owner", people.owner))

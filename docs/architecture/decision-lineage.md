@@ -380,11 +380,13 @@ bounded (`memory.departed_keys`, five orgs' whole directory reads by default): p
 bound, the least recently used are resolved again at their org's next refresh, and
 `process_cache_entries` raises it. An owner is matched by the keys its
 `decision:owner:<key>` tags hold, never by a name. A decision is open while its row is
-served as every read serves it (not deleted, superseded, rejected, expired or past its
-stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
+active and inside its time (not deleted, superseded, rejected, conflicted, expired or past
+its stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
 date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
-holds.
+holds. Every review kind reads active decisions alone, so the review queue's
+`owner_inactive` rows are the decisions counted here; a conflicted one counts once
+settling its conflict leaves it active.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -430,13 +432,15 @@ holds.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version
-names another owner, as when the writer that recorded it records it again, as the same
-agent, user and session, with its new owner, or once it is no longer open. A decision of
-the same key another writer records is a row of its own and leaves the row it restates
-counted. No `decision.review` action sets an owner. Only a linked owner counts: an owner
-stored as a name alone carries no people tag
+names another owner, as a correction of its `owner` writes, or as the writer that
+recorded it writes when it records it again, as the same agent, user and session, with
+its new owner, or once it is no longer open. A decision of the same key another writer
+records is a row of its own and leaves the row it restates counted. Only a linked owner
+counts: an owner stored as a name alone carries no people tag
 ([linked people](../features/tasks-and-decisions.md#who-decided-who-owns-it)), so no
-departure counts its decision.
+departure counts its decision. `participant_mine` matches a caller by the items they took
+part in and the decisions they confirmed, never by a `decision:owner:` or
+`decision:maker:` tag.
 
 ## The cascade
 
@@ -1358,6 +1362,27 @@ only some versions (a quote naming no version supports its edge's versions, or t
 active record on an edge that names none) and, on an edge left with no quote or supporting
 no other version, the speaker and its person keys; an edge the stamp would not change is not
 rewritten.
+
+A writer settles a key's pending proposal with `decision.review`
+(`server/memory/app/decision_review.py`), under the decision's review lease, and only
+while every live server runs the lineage migration. An `accept` names the proposal and the
+`content_sha256` of the head the caller read, and is refused `proposed_revision_stale`
+unless the proposal's `base_record_id` is still the active record. It names the base
+version on each of the key's edges that names none (`decision_sources.pin_edges`), writes
+the proposed record as the next version under the writer's identity through
+`rewrite_decision`, said at the proposal's `said_at`, with its `field` and `asserted`
+people fields `reviewed`, records a `correct` review naming the fields it changed, and
+turns the proposal `accepted`. A `decline` writes no version and no review record. Either
+stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
+mined text, and the reviewer's act lives in the review record and the audit row, which
+name the proposal and which an erasure of the reviewer reaches. A correction stores each
+people field it sends as `reviewed`, and turns those it leaves that are stored `field` or
+`asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
+`asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
+under the review lease (`RecordChange.read_version`), and names those fields in its review
+record's `fields`; a record another rewrite changed since the read is left as it stands.
+The same person's confirm sent again writes no record and restamps what the first left,
+as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 

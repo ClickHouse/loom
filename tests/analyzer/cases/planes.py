@@ -3588,16 +3588,20 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
-    keys with the default filters, then with every filter and a cursor, and its counts alone;
-    then S-Q2's marked keys, with and without a key and a cursor."""
+    keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
+    its counts alone, and the open decisions of departed owners; then S-Q2's marked keys,
+    with and without a key and a cursor."""
+    from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)
-    after = (_dt.datetime(2026, 2, 1), "decision:k1")
-    bare = store.QueueFilters(origins=("meeting", "chat"), since=since)
+    marked_after = (_dt.datetime(2026, 2, 1), "decision:k1")
+    after = (*marked_after, "m1")
+    bare = store.QueueFilters(origins=("meeting", "chat"), since=since, kinds=DEFAULT_KINDS)
     every = store.QueueFilters(
         origins=("meeting",),
         since=since,
+        kinds=("unconfirmed",),
         source="zoom",
         source_uri="zoom://weekly",
         memory_key="decision:k1",
@@ -3607,11 +3611,17 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     aliases = ("ana@example.com",)
     await store.queue_keys(ORG, NS, bare, aliases=aliases, after=None, limit=25, ch=ch)
-    await store.queue_keys(ORG, NS, every, aliases=aliases, after=after, limit=25, ch=ch)
+    await store.queue_keys(
+        ORG, NS, every, aliases=aliases, caller="human:ana", after=after, limit=25, ch=ch
+    )
     unflagged = replace(bare, since=None, has_check_flags=False)
     await store.queue_keys(ORG, NS, unflagged, aliases=(), after=None, limit=0, ch=ch)
+    owned = replace(bare, since=None, kinds=("owner_inactive",))
+    await store.queue_keys(
+        ORG, NS, owned, aliases=(), after=None, limit=25, owner_tags=("decision:owner:k1",), ch=ch
+    )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
-    await store.marked_keys(ORG, NS, memory_key="decision:k1", after=after, limit=25, ch=ch)
+    await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:

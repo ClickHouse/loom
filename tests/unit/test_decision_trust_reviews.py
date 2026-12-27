@@ -330,10 +330,10 @@ def ana(monkeypatch):
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
-    async def aliases_of(org, subject, **kw):
-        return [subject, "Ana@Acme.com"] if subject == "ana" else [subject]
+    async def verified_tie(org, subject, **kw):
+        return ([subject, "Ana@Acme.com"], True) if subject == "ana" else ([subject], False)
 
-    monkeypatch.setattr(decision_trust.auth_aliases, "aliases_of", aliases_of)
+    monkeypatch.setattr(decision_trust.auth_aliases, "verified_tie", verified_tie)
     set_current_auth(
         AuthInfo(
             subject="ana",
@@ -417,11 +417,14 @@ async def test_only_an_admin_reopens_another_persons_mark(reads, ana, monkeypatc
 
 @pytest.mark.asyncio
 async def test_an_attendee_refused_an_edit_is_told_to_send_the_link(reads, ana):
+    """The sentence names the item's kind and the source it came from."""
     reads.readable = False
     t = await _one(_meeting(reads, "ana@acme.com"), with_actions=True)
     assert t.review_refusal_text is not None
     for action in ("correct", "reject"):
-        assert t.review_refusal_text[action].startswith("You attended this meeting, but fixing")
+        assert t.review_refusal_text[action].startswith(
+            "You attended this meeting in zoom, but fixing"
+        )
 
 
 @pytest.mark.asyncio
@@ -489,15 +492,21 @@ async def test_her_part_is_judged_on_the_later_meeting_that_speaks(reads, ana, a
 
 
 @pytest.mark.asyncio
-async def test_a_meeting_decision_a_later_document_restated_is_a_document_decision(reads, ana):
+@pytest.mark.parametrize(("named", "actions"), [((), []), (("ana@acme.com",), ["confirm"])])
+async def test_a_meeting_decision_a_later_document_restated_is_a_document_decision(
+    reads, ana, named, actions
+):
     """Restated later in a document, a meeting decision reads as the document that speaks
-    for it: only a writer confirms it, though she attended the meeting."""
+    for it: the people the document names judge her part, though she attended the
+    meeting."""
     reads.readable = False
     row = _meeting(reads, "ana@acme.com")
-    _restated(reads, row, "document")
+    _restated(reads, row, "document", *named)
     t = await _one(row, with_actions=True)
     assert t.origin == "document"
-    assert t.review_actions == [] and t.review_refusals["confirm"] == "writer_required"
+    assert (t.review_actions, t.caller_participant) == (actions, bool(actions))
+    if not actions:
+        assert t.review_refusals["confirm"] == "no_participant_emails"
 
 
 @pytest.mark.asyncio
@@ -541,6 +550,22 @@ async def test_an_unread_speaking_document_offers_nothing_and_says_so(reads, ana
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_names_no_source_of_a_meeting_she_cannot_read(reads, ana):
+    """A meeting in a namespace the caller cannot read is named by its kind alone: its
+    source's name is withheld from every sentence, as its title and link are."""
+    reads.readable = False
+    attended = await _one(_meeting(reads, "ana@acme.com", doc_ns="board"), with_actions=True)
+    absent = await _one(_meeting(reads, "dan@acme.com", doc_ns="board"), with_actions=True)
+    assert attended.review_refusal_text is not None and absent.review_refusal_text is not None
+    assert attended.review_refusal_text["correct"].startswith("You attended this meeting, but")
+    assert absent.review_refusal_text["confirm"].startswith(
+        "You aren't on the attendee list of this meeting as ana@acme.com."
+    )
+    texts = [*attended.review_refusal_text.values(), *absent.review_refusal_text.values()]
+    assert texts and not [t for t in texts if "zoom" in t]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_offers_nothing_and_says_so(reads, ana, monkeypatch):
     reads.facts_error = RuntimeError("documents unreachable")
     with degradations.scoped() as noted:
@@ -567,10 +592,199 @@ async def test_spellings_that_could_not_be_read_offer_nothing(reads, ana, monkey
     async def unreadable(org, subject, **kw):
         raise RuntimeError("directory unreachable")
 
-    monkeypatch.setattr(decision_trust.auth_aliases, "aliases_of", unreadable)
+    monkeypatch.setattr(decision_trust.auth_aliases, "verified_tie", unreadable)
     reads.readable = False
     with degradations.scoped() as noted:
         t = await _one(_meeting(reads, "ana@acme.com"), with_actions=True)
     assert (t.review_actions, t.review_refusals, t.review_refusal_text) == ([], {}, {})
     assert t.caller_participant is False
     assert any("decision_trust: roles_unread" in n for n in noted)
+
+
+# ------------------------------------------------------------------ review kinds and revisions
+
+
+def _active(row: dict[str, Any], body: dict[str, Any], rid: str = "rec-1") -> Any:
+    import json
+
+    from server.memory.store.records import DecisionRecord
+
+    return DecisionRecord(
+        row["memory_key"],
+        json.dumps(body),
+        datetime(2026, 4, 1, tzinfo=UTC),
+        False,
+        rid,
+        (row["agent"], row["user_id"], row["session_id"]),
+    )
+
+
+def _proposal(row: dict[str, Any], base: str = "rec-1") -> Any:
+    import json
+
+    from server.memory.domain.lineage import Quote
+    from server.memory.store.decision_proposals import Proposal
+
+    said = datetime(2026, 4, 2, tzinfo=UTC)
+    return Proposal(
+        key=(row["namespace"], row["agent"], row["user_id"], row["session_id"], row["memory_key"]),
+        proposal_id="p1",
+        base_record_id=base,
+        record_json=json.dumps({"outcome": "Ship on Friday", "owner": "Ann"}),
+        said_at=said,
+        doc_namespace="team",
+        source_uri="zoom://m",
+        doc_user_id="u1",
+        quotes=(Quote("ship on friday", None, "", None, None, None, ""),),
+        state="pending",
+        decided_by="",
+        decided_at=None,
+        created_at=said,
+        version=3,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_read_names_the_kinds_a_decision_waits_for_and_its_revision(reads, ana):
+    """A mined decision no person confirmed, whose owner only a source's field names and
+    which holds a pending revision, waits for all three; a writer may accept or decline
+    the revision, whose changes and source the read serves."""
+    from tests.unit.test_decision_trust import _edge, _facts, _key, _row
+
+    row = {**_row(ns="team", cite="knowledge:team/zoom://m#Weekly"), **_HEAD_COLUMNS}
+    reads.edges[_key(row)] = [_edge(row, doc_ns="team")]
+    reads.facts[("team", "zoom://m")] = _facts()
+    reads.active = [
+        _active(row, {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"})
+    ]
+    reads.pending = {row["memory_key"]: [_proposal(row)]}
+    t = await _one(row, with_actions=True)
+    assert t.review_kinds == ["proposed_revision", "unconfirmed", "people_lead"]
+    rev = t.proposed_revision
+    assert rev is not None and (rev.proposed_revision_id, rev.stale) == ("p1", False)
+    assert [(c.field, c.current, c.proposed) for c in rev.changes] == [
+        ("outcome", "Ship on Monday", "Ship on Friday")
+    ]
+    assert (rev.source.title, rev.source.origin) == ("Weekly planning", "meeting")
+    assert rev.quotes[0].text == "ship on friday"
+    assert t.review_actions is not None and {"accept", "decline"} <= set(t.review_actions)
+    # A read that leaves the value out names the changes with no text.
+    masked = decision_trust.masked_revision(rev)
+    assert masked is not None and masked.changes[0].current == masked.quotes[0].text == ""
+    assert decision_trust.masked_revision(None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_revision_of_an_earlier_version_is_served_stale_and_only_declined(reads, ana):
+    row = _decision()
+    reads.active = [_active(row, {"outcome": "Ship on Monday"}, rid="rec-2")]
+    reads.pending = {row["memory_key"]: [_proposal(row)]}
+    t = await _one(row, with_actions=True)
+    assert t.proposed_revision is not None and t.proposed_revision.stale
+    assert "stale" in t.proposed_revision.model_dump(mode="json")
+    assert t.review_actions is not None and "accept" not in t.review_actions
+    assert t.review_refusals == {"accept": "proposed_revision_stale"}
+    assert t.review_kinds == ["proposed_revision"]
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_recorded_decision_waits_for_nothing(reads, ana):
+    row = _decision()
+    reads.active = [_active(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "reviewed"})]
+    t = await _one(row, with_actions=True)
+    assert (t.review_kinds, t.proposed_revision) == ([], None)
+    assert "stale" not in str(t.review_refusals)
+
+
+@pytest.mark.asyncio
+async def test_a_read_by_id_serves_the_people_and_the_lead_they_wait_for(reads, ana):
+    """memory.get_by_id serves a recorded decision's people fields, each with its basis,
+    and names the people lead an owner known from a source's field waits for."""
+    from server.memory.api.models_crud import MemoryGetByIdOutput
+    from server.memory.store.rows import MemoryRow
+
+    row = _decision()
+    reads.active = [_active(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})]
+    head = MemoryRow(
+        memory_id=row["memory_id"],
+        org=ORG,
+        namespace="team",
+        agent="claude",
+        user_id="-",
+        session_id="-",
+        memory_key=row["memory_key"],
+        memory_type="decision",
+        value="Ship",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=AT,
+        expires_at=None,
+        source_class="recorded",
+        status="active",
+    )
+    by_id = await decision_trust.row_trust(ORG, head)
+    out = MemoryGetByIdOutput(found=True)
+    decision_trust.apply_row_trust(out, by_id, upstream_state="")
+    served = out.model_dump(mode="json")
+    assert (served["owner"], served["owner_basis"]) == ("Ann", "field")
+    assert by_id.fields is not None and by_id.fields.review_kinds == ["people_lead"]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypatch):
+    """A reader below writer is not shown who left: the kind is left out of their
+    `review_kinds`, and the directory is not read for them."""
+    from server.memory.app import decision_owners
+
+    asked: list[str] = []
+
+    async def inactive_keys(org):
+        asked.append(org)
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    row = _decision(tags=["decision:owner:k1"])
+    assert (await _one(row, with_actions=True)).review_kinds == ["owner_inactive"]
+    assert asked == [ORG]
+    reads.readable = False  # no writer grant on the namespace
+    assert (await _one(row, with_actions=True)).review_kinds == []
+    assert asked == [ORG]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_whose_owner_left_is_named_and_a_failed_directory_read_names_none(
+    monkeypatch,
+):
+    """The directory is read only for rows with an owner tag; a row whose tag is a departed
+    person's is named, and a read that fails names none and says so in `degraded`."""
+    from server.memory.app import decision_owners
+
+    left, kept, untagged = (
+        _decision(tags=["decision:owner:k1"]),
+        _decision(tags=["decision:owner:k2"]),
+        _decision(tags=[]),
+    )
+    reads: list[str] = []
+
+    async def inactive_keys(org):
+        reads.append(org)
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    assert await decision_trust.owners_left(ORG, [untagged]) == set() and reads == []
+    named = await decision_trust.owners_left(ORG, [left, kept, untagged])
+    assert named == {left["memory_id"]}
+    # A decision whose outcome is known, or that expired, is no open one: the queue's
+    # owner_inactive kind never lists it, so no read names it.
+    known = _decision(tags=["decision:owner:k1", "decision:outcome-known"])
+    expired = _decision(tags=["decision:owner:k1"], expires_at=datetime(2020, 1, 1))
+    assert await decision_trust.owners_left(ORG, [known, expired]) == set()
+
+    async def unreadable(org):
+        raise RuntimeError("directory unreachable")
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", unreadable)
+    with degradations.scoped() as noted:
+        assert await decision_trust.owners_left(ORG, [left]) == set()
+    assert any("decision_trust: owners_unread" in n for n in noted)

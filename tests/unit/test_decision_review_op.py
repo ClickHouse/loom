@@ -343,7 +343,8 @@ async def test_a_confirm_checks_the_flags_of_the_meeting_that_stated_the_text(op
         ("meeting", ("dan@acme.com",), "not_participant"),
         ("chat", ("dan@acme.com",), "not_participant"),
         ("meeting", (), "no_participant_emails"),
-        ("document", ("ana@acme.com",), "writer_required"),
+        ("email", ("dan@acme.com",), "not_participant"),
+        ("document", (), "no_participant_emails"),
     ],
 )
 async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(
@@ -364,15 +365,16 @@ async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(
     [
         ("document", "meeting", "ana@acme.com", ""),
         ("meeting", "meeting", "dan@acme.com", "not_participant"),
-        ("meeting", "document", "ana@acme.com", "writer_required"),
+        ("meeting", "document", "ana@acme.com", ""),
+        ("meeting", "document", "dan@acme.com", "not_participant"),
     ],
 )
 async def test_a_later_source_that_speaks_judges_the_review(
     op: _Op, cited: str, later: str, attended: str, reason: str
 ) -> None:
     """A later source restated the decision and its edge speaks: the review is judged on
-    its origin and on its own attendee list, read after the cited document's, as the
-    review queue offers it, whatever the cited document's origin and attendees."""
+    its origin and on its own people, read after the cited document's, as the review
+    queue offers it, whatever the cited document's origin and people."""
     op.writers.clear()
     op.facts = _facts() if cited == "document" else _facts("ana@acme.com")
     op.later = _facts(attended, uri="zoom://later")

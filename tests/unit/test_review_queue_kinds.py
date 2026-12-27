@@ -1,0 +1,318 @@
+"""decision.review_queue's review kinds (`server.memory.app.review_queue`): each row names
+every kind its decision waits for, whatever `kind` listed it, a pending proposed revision
+with its changes and source, a mined decision no person confirmed, or an owner no person
+confirmed, and to a writer alone an owner who left; a recorded decision is listed under no
+item; a row whose reads no longer find a kind it was listed for is dropped; a `kind` asks
+the page for that kind alone; and `owner_inactive` is refused below writer."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.core.errors import AuthInsufficientError
+from server.core.hashing import served_content_sha256
+from server.memory.app import decision_trust
+from server.memory.app import review_queue as rq
+from server.memory.domain.lineage import Quote
+from server.memory.domain.review_state import DEFAULT_KINDS, REVIEW_KINDS
+from server.memory.store import review_queue as store
+from server.memory.store.decision_proposals import Proposal
+from server.memory.store.records import DecisionRecord
+from tests.unit.test_review_queue import (
+    _NAMES,
+    CY,
+    NOW,
+    NS,
+    _list,
+    _Queue,
+    _record,
+    _row,
+    queued,
+)
+
+
+@pytest.fixture
+def queue(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Queue]:
+    async def origins(org: str, cites: Any) -> dict[str, str]:
+        return dict.fromkeys(cites, "email")
+
+    monkeypatch.setattr(decision_trust, "fallback_origins", origins)
+    yield from queued(monkeypatch)
+
+
+def _decision(row: Any, body: dict[str, Any], rid: str = "rec-1") -> DecisionRecord:
+    return DecisionRecord(
+        row.memory_key,
+        json.dumps(body),
+        NOW - timedelta(days=3),
+        False,
+        rid,
+        (row.agent, row.user_id, row.session_id),
+    )
+
+
+def _proposal(row: Any, base: str = "rec-1") -> Proposal:
+    said = NOW - timedelta(days=1)
+    return Proposal(
+        key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
+        proposal_id="p1",
+        base_record_id=base,
+        record_json=json.dumps({"outcome": "Ship on Monday", "category": "release"}),
+        said_at=said,
+        doc_namespace=NS,
+        source_uri="mail://t1",
+        doc_user_id="u1",
+        quotes=(Quote("ship on monday", None, "", None, None, None, ""),),
+        state="pending",
+        decided_by="",
+        decided_at=None,
+        created_at=said,
+        version=2,
+    )
+
+
+def _recorded(queue: _Queue, n: int, kinds: tuple[str, ...], **over: Any) -> Any:
+    """A decision a person recorded, listed with `kinds` under no item."""
+    row = _row(n, agent="planner", source_resource_id="", **over)
+    queue.heads[str(row.memory_id)] = row
+    queue.keys.append(
+        store.QueueKey(
+            memory_key=row.memory_key,
+            memory_id=str(row.memory_id),
+            doc_namespace="",
+            source_uri="",
+            origin="recorded",
+            item_time=NOW - timedelta(days=n),
+            has_flags=False,
+            caller_item=False,
+            kinds=kinds,
+            agent="planner",
+        )
+    )
+    return row
+
+
+def _confirmed(queue: _Queue, n: int, kinds: tuple[str, ...], **over: Any) -> Any:
+    """A meeting decision a person confirmed, listed with `kinds`: only a mined decision
+    takes a proposed revision, and only a confirmed one keeps it from a new version."""
+    row = queue.add(n)
+    if over:
+        row = row.model_copy(update=over)
+        queue.heads[str(row.memory_id)] = row
+    queue.keys[-1] = queue.keys[-1]._replace(kinds=kinds)
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(str(row.memory_id), "confirm", f"human:{CY}", 1, sha))
+    return row
+
+
+async def test_a_mined_decisions_revision_is_listed_with_its_changes(queue: _Queue) -> None:
+    row = _confirmed(queue, 1, ("proposed_revision",))
+    queue.decisions.append(_decision(row, {"outcome": "Ship on Friday", "category": "release"}))
+    queue.proposals[row.memory_key] = [_proposal(row)]
+    queue.writer = True
+    out = await _list()
+    (served,) = out.rows
+    assert (served.kind, served.kinds, served.origin) == (
+        "proposed_revision",
+        ["proposed_revision"],
+        "meeting",
+    )
+    assert served.confirmation.state == "confirmed" and served.quote is not None
+    rev = served.proposed_revision
+    assert rev is not None and not rev.stale
+    assert [(c.field, c.current, c.proposed) for c in rev.changes] == [
+        ("outcome", "Ship on Friday", "Ship on Monday")
+    ]
+    assert rev.source.origin == "email" and rev.quotes[0].text == "ship on monday"
+    assert {"accept", "decline"} <= set(served.review_actions)
+
+
+async def test_a_sensitive_rows_revision_holds_no_words_and_takes_no_accept(
+    queue: _Queue,
+) -> None:
+    row = _confirmed(queue, 1, ("proposed_revision",), sensitivity="high")
+    queue.decisions.append(_decision(row, {"outcome": "Ship on Friday"}))
+    queue.proposals[row.memory_key] = [_proposal(row)]
+    queue.writer = True
+    (served,) = (await _list()).rows
+    rev = served.proposed_revision
+    assert rev is not None and rev.changes[0].field == "outcome"
+    assert rev.changes[0].current == rev.changes[0].proposed == rev.quotes[0].text == ""
+    assert served.review_refusals.get("accept") == "sensitive"
+    assert "decline" in served.review_actions
+
+
+async def test_a_people_lead_is_listed_until_a_person_confirms_the_owner(queue: _Queue) -> None:
+    row = _recorded(queue, 2, ("people_lead",))
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})
+    )
+    (served,) = (await _list()).rows
+    assert served.kinds == ["people_lead"] and served.owner == "Ann"
+    assert served.use_guidance is not None
+    assert "people_unconfirmed" in served.use_guidance.reasons
+    queue.decisions[0] = _decision(
+        row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "reviewed"}
+    )
+    assert (await _list()).rows == []
+
+
+async def test_a_revision_decided_since_the_page_drops_its_kind(queue: _Queue) -> None:
+    row = _confirmed(queue, 1, ("proposed_revision", "people_lead"))
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})
+    )
+    (served,) = (await _list()).rows
+    assert served.kinds == ["people_lead"] and served.proposed_revision is None
+
+
+async def test_a_kind_asks_the_page_for_that_kind_alone(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+
+    async def inactive_keys(org: str) -> Any:
+        asked.append(org)
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    await _list(kind="people_lead", origin="email")
+    f = queue.queue_calls[-1][0]
+    assert (f.kinds, f.origins) == (("people_lead",), ("email",)) and asked == []
+    queue.writer = True
+    await _list(kind="owner_inactive")
+    assert queue.queue_calls[-1][0].kinds == ("owner_inactive",) and asked == ["o"]
+
+
+@pytest.mark.parametrize("writer", [False, None])
+async def test_owners_who_left_are_listed_to_a_writer_alone(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, writer: bool | None
+) -> None:
+    """Fails when a reader below writer, or one whose grant could not be read, is listed
+    the decisions whose owner left, or when the directory is read for them."""
+    asked: list[str] = []
+
+    async def inactive_keys(org: str) -> Any:
+        asked.append(org)
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    queue.writer = writer
+    with pytest.raises(AuthInsufficientError) as e:
+        await _list(kind="owner_inactive")
+    assert e.value.to_detail()["reason"] == "writer_required"
+    assert asked == [] and queue.queue_calls == []
+
+
+async def test_a_row_names_every_kind_whatever_kind_listed_it(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row's kinds are only those its filter asked for: a decision listed for
+    its people that also holds a proposed revision serves the revision with the kind that
+    offers its accept, and one whose owner left names it to a writer, never to a
+    reader."""
+
+    async def inactive_keys(org: str) -> Any:
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    row = _confirmed(queue, 1, ("people_lead",), tags=["decision:owner:k1"])
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship on Friday", "owner": "Ann", "owner_basis": "field"})
+    )
+    queue.proposals[row.memory_key] = [_proposal(row)]
+    queue.writer = True
+    (served,) = (await _list(kind="people_lead")).rows
+    assert (served.kind, served.kinds) == (
+        "proposed_revision",
+        ["proposed_revision", "people_lead", "owner_inactive"],
+    )
+    assert served.proposed_revision is not None and "accept" in served.review_actions
+    queue.writer = False
+    (served,) = (await _list(kind="people_lead")).rows
+    assert served.kinds == ["proposed_revision", "people_lead"]
+
+
+async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:
+    """Fails when a filter by an item or a source lists recorded decisions, which no item
+    holds, beside that item's."""
+    for over in ({"source_uri": "zoom://m1"}, {"source": "zoom"}):
+        await _list(**over)
+        assert "recorded" not in queue.queue_calls[-1][0].origins
+    await _list()
+    assert queue.queue_calls[-1][0].origins[-1] == "recorded"
+    await _list(origin="email", source_uri="mail://t1")
+    assert queue.queue_calls[-1][0].origins == ("email",)
+
+
+def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
+    """Fails when `participant_mine` leaves out a decision the caller confirmed or
+    corrected and did not withdraw, or reads review records for no caller."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=DEFAULT_KINDS)
+    params = store.queue_keys_params(
+        "o", NS, f, aliases=(), caller="human:ana@acme.com", after=None, limit=20
+    )
+    assert params["caller"] == "human:ana@acme.com"
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params=params)
+    g = sql[sql.index("g AS (") :]
+    assert "max(caller_item) OR mid IN (" in g and "actor = {caller:String}" in g
+    assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
+    nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
+    assert "caller" not in nobody
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params=nobody)
+    assert "decision_reviews" not in sql
+
+
+def test_each_kind_holds_only_the_keys_of_its_window() -> None:
+    """Fails when an arm of `x` carries keys of every date into the joins, when an owner
+    who left is windowed, or when the decision rows are read by a key that is no prefix of
+    the table's sort key."""
+    f = store.QueueFilters(origins=("meeting",), since=NOW, kinds=REVIEW_KINDS)
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    revision, lead, owner = x.split("UNION ALL")
+    assert "said_at >= {since:DateTime64(3, 'UTC')}" in revision
+    assert "ifNull(valid_at, created_at), 3, 'UTC') >= {since:DateTime64(3, 'UTC')}" in lead
+    assert "{since:" not in owner
+    xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
+    assert "{since:" not in xk
+    xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
+    assert "(agent, user_id, session_id, memory_key)" in xm
+
+
+def test_an_owner_who_left_is_listed_by_the_status_its_count_reads() -> None:
+    """Fails when the `owner_inactive` arm, the predicate the worklist count shares, keeps
+    a decision status the decision rows of `xm` leave out: a conflicted decision whose
+    owner left would be counted and never listed."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=("owner_inactive",))
+    params: dict[str, Any] = {}
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params=params, owner_tags=["t"])
+    owner = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
+    assert "status = 'active'" in owner and "status = 'active'" in xm
+    assert "conflicted" not in owner
+
+
+def test_the_other_kinds_are_read_once_into_an_array() -> None:
+    """Fails when `x`, which three CTEs name, is a WITH subquery ClickHouse would run at
+    each of them, rather than a scalar it computes once."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    assert "arrayJoin((" in x and "SELECT groupArray((agent, user_id" in x
+    assert sql.count("FROM loom.decision_proposals FINAL") == 1
+
+
+def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:
+    f = store.QueueFilters(
+        origins=("meeting",), since=None, kinds=REVIEW_KINDS, memory_key="decision:1"
+    )
+    sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
+    assert "/*" not in sql
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    assert x.count("memory_key = {memory_key:String}") == 3
