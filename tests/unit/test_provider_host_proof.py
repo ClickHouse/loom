@@ -219,9 +219,10 @@ def fresh_boot_read() -> Iterator[None]:
 async def test_rows_of_another_namespace_are_skipped_with_no_system_call_per_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A server in a container shares its ClickHouse with many short commands on its host,
-    whose processes it cannot judge: it skips each such row from the text of its proof,
-    having read its own boot and PID namespace once, and holds the loop briefly."""
+    """A server in a container shares its ClickHouse with many short commands on its host
+    and with other containers, whose processes it cannot judge: it skips each such row from
+    the text of its proof, having read its own boot and PID namespace once, and holds the
+    loop briefly."""
     import time
 
     _deployment(monkeypatch)
@@ -232,15 +233,15 @@ async def test_rows_of_another_namespace_are_skipped_with_no_system_call_per_row
         return "boot-1", "4026532266"  # a container's PID namespace
 
     def probed(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError(f"a host process was probed from a container: {args}")
+        raise AssertionError(f"a process outside this container was probed: {args}")
 
     monkeypatch.setattr(pp, "_read_boot_and_pidns", read)
     monkeypatch.setattr(pp.socket, "gethostname", probed)
     monkeypatch.setattr(pp, "_pid_stopped", probed)
     monkeypatch.setattr(pp, "namespace_census", probed)
-    rows = [
-        _row(uuid4(), f"host|boot-1||{pp._INITIAL_PIDNS}|{1000 + n}|{n}||") for n in range(20_000)
-    ]
+    on_host = [f"host|boot-1||{pp._INITIAL_PIDNS}|{1000 + n}|{n}||" for n in range(10_000)]
+    other_container = [f"c|boot-1|{'c' * 64}|4026532300|{n}|{n}||" for n in range(10_000)]
+    rows = [_row(uuid4(), proof) for proof in on_host + other_container]
     participants = AsyncMock(return_value=rows)
     monkeypatch.setattr(barrier, "participants", participants)
     started = time.thread_time()

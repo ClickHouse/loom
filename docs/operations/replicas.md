@@ -184,10 +184,10 @@ for this one-off container only; the running `loom` service is not changed. Pass
 
 A data-plane `loom` command run on the host, outside the containers, is a participant too,
 and a server in a container cannot prove it stopped. When one is killed before its shutdown
-finishes, the next such command on that host whose work finished retires its row: it spends
-up to 7 s retiring the rows it proves gone and leaves the rest to the commands after it. Run
-as root, it also retires the rows of killed Compose containers, with the same check as the
-override above. `loom participant retire` on that host retires one at once.
+finishes, a later such command on that host retires its row once its own work has returned:
+it spends up to 7 s retiring the rows it proves gone and leaves the rest to the commands
+after it. Run as root, it also retires the rows of killed Compose containers, with the same
+check as the override above. `loom participant retire` on that host retires one at once.
 
 After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see

@@ -122,7 +122,7 @@ async def _finish_participant() -> None:
         raise first
 
 
-async def _retire_dead_on_host() -> None:
+async def _retire_stopped_participants() -> None:
     """Retire the participants of the processes on this host that stopped without
     retiring themselves, such as a killed command. Only a later process on the same
     host and kernel boot can prove one gone, and a server that runs in a container
@@ -144,7 +144,7 @@ async def participant_command() -> AsyncIterator[None]:
     try:
         async with retirement.get_gate().admit():
             yield
-            await _retire_dead_on_host()
+            await _retire_stopped_participants()
     except BaseException:  # Keep the body failure while attempting required retirement cleanup.
         with contextlib.suppress(BaseException):
             await _finish_participant()
