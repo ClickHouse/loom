@@ -64,8 +64,9 @@ record time runs its own statement (`past_time_search.vector_leg`) and plans non
 The chunk leg's stage 1 (`chunks._stage_one`) is planned apart (`chunk_candidates`): a
 namespace whose memory method is `hnsw` and whose chunk graph
 (`loom.memory_chunk_vectors`) is ready and vouched for, or `ivf` with its chunk clusters
-serving (`loom.memory_chunk_ivf`), proposes the chunk row keys nearest to the query, and stage 1 ranks the rows of `loom.memory_chunks` with those keys
-under every term of its scan, each by the distance the graph measured on its own text.
+serving (`loom.memory_chunk_ivf`), proposes the chunk row keys nearest to the query, and
+stage 1 ranks the rows of `loom.memory_chunks` with those keys under every term of its
+scan, each by the distance the graph measured on its own text.
 Stage 2 is unchanged. The scan serves stage 1 when the request reads a readable shadow or
 names a run, a required tag, a pack's repositories or a private note, its label removals
 hide rows of the namespace, the graph is not built, vouched for or readable, its limit
@@ -542,13 +543,13 @@ async def _kept_shares(
     """The shares of the scope's value rows that propose its candidates (`base`: those of
     its graph's partition, `vector_index.scope_rows`, or of its coded copy,
     `vector_copy.scope_rows`, counted under `base_scope` in this process's cache, apart
-    for each) that the label removals of `narrowing`, then all of its
-    terms, keep, with the values of `params` they name; None when a count failed or the
-    base holds no row. The base is one count of the rows' `leg` column, shared by every
-    set of terms searched in the scope. The heads the removals keep are a count of the scope's heads through
-    FINAL, shared by every set of filters searched under them and sent beside the base;
-    the heads every term keeps are another, which the primary key narrows to the
-    request's agent, user or session, and which is not read without filters or under
+    for each) that the label removals of `narrowing`, then all of its terms, keep, with
+    the values of `params` they name; None when a count failed or the base holds no row.
+    The base is one count of the rows' `leg` column, shared by every set of terms
+    searched in the scope. The heads the removals keep are a count of the scope's heads
+    through FINAL, shared by every set of filters searched under them and sent beside
+    the base; the heads every term keeps are another, which the primary key narrows to
+    the request's agent, user or session, and which is not read without filters or under
     removals that already keep less than the cut (`vector_index.kept_count`). A share
     whose count passed its time limit is None. The graph proposes from the index rows,
     dead versions among them until the audit, so the share is that of its candidates the

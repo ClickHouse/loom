@@ -282,7 +282,7 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
     index turned off for the deployment the copies' targets alone are read."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies, targets = await asyncio.gather(copy_writes.ivf_namespaces(orgs), _index_targets(orgs))
+    copies, targets = await asyncio.gather(copy_writes.ivf_namespaces(rows), _index_targets(orgs))
     return Targets(targets, copies)
 
 

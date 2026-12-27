@@ -23,14 +23,15 @@ synchronous, so the next read of the build no longer finds the rows it named.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 import numpy as np
 
 from server.core import ch_stream
 from server.core.ch import CHClient, get_client, statement_timeout
+from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index.domain import FILL_SECONDS, SOURCE_SETTINGS
@@ -87,8 +88,7 @@ class Copy(NamedTuple):
     # The dead rows' keys in key order after `{after}`, and their delete.
     dead_keys: str
     delete_dead: str
-    # The namespace's rows of every model, and their delete.
-    held: str
+    # The delete of the namespace's rows of every model.
     delete_namespace: str
 
 
@@ -225,10 +225,6 @@ FACTS: Final = Copy(
         f"DELETE FROM {COPY_TABLE} WHERE {_OF_COPY} AND scope = {{scope:String}} "
         f"AND ({_FACT_DEAD_KEY}) IN {{dead:Array(Tuple(String, String, String, String, UInt64))}}"
     ),
-    held=(
-        f"SELECT count() AS n FROM {COPY_TABLE} "
-        "WHERE org = {org:String} AND namespace = {ns:String}"
-    ),
     delete_namespace=(
         f"DELETE FROM {COPY_TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     ),
@@ -353,10 +349,6 @@ CHUNKS: Final = Copy(
         f"DELETE FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} "
         f"AND ({_CHUNK_KEY}) IN {{dead:Array({_CHUNK_KEY_TYPE})}}"
     ),
-    held=(
-        f"SELECT count() AS n FROM {CHUNK_COPY_TABLE} "
-        "WHERE org = {org:String} AND namespace = {ns:String}"
-    ),
     delete_namespace=(
         f"DELETE FROM {CHUNK_COPY_TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     ),
@@ -450,16 +442,9 @@ def _ns(org: str, namespace: str, model: str) -> dict[str, Any]:
 
 
 def _cursor(copy: Copy, raw: str) -> tuple[Any, ...]:
-    """A back-fill's cursor as the statements bind it; the start for ''."""
-    if copy is FACTS:
-        if not raw:
-            return ("", "", "", "", "")
-        scope, agent, user_id, session_id, memory_key = json.loads(raw)
-        return str(scope), str(agent), str(user_id), str(session_id), str(memory_key)
-    if not raw:
-        return ("", 0, "")
-    session_id, chunk_index, sha = json.loads(raw)
-    return str(session_id), int(chunk_index), str(sha)
+    """A back-fill's cursor as the statements bind it, as its index's build binds it;
+    the start for ''."""
+    return fact_index._cursor(raw) if copy is FACTS else chunk_vector_index._cursor(raw)
 
 
 async def batch_end(
@@ -573,7 +558,10 @@ def key_of(copy: Copy, row: Mapping[str, Any]) -> tuple[Any, ...]:
         )
     sha = row.get("sha", row.get("content_sha256"))
     created = row.get("version", row.get("created_at"))
-    version = int(created.timestamp()) if hasattr(created, "timestamp") else int(created)
+    # A `created_at` read back is naive UTC, whatever the process's zone.
+    version = (
+        int(as_aware_utc(created).timestamp()) if isinstance(created, datetime) else int(created)
+    )
     return (str(row["session_id"]), int(row["chunk_index"]), str(sha), version)
 
 
@@ -768,12 +756,6 @@ async def delete_dead(
     sql = copy.delete_dead if wait else f"{copy.delete_dead} {_settings(_UNSYNCED)}"
     with statement_timeout(FILL_SECONDS):
         await _default_client().execute(sql, params=params)
-
-
-async def holds(copy: Copy, org: str, namespace: str) -> bool:
-    """Whether the copy holds a row of the namespace, of any model."""
-    row = await _default_client().query_one(copy.held, {"org": org, "ns": namespace})
-    return int((row or {}).get("n") or 0) > 0
 
 
 async def delete_namespace(copy: Copy, org: str, namespace: str) -> None:

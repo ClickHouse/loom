@@ -34,8 +34,9 @@ time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier. The search documents' window reaches their vector copies
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
 warm tier either. It reaches the index build's staging table the same way: the parts a
-build moves into `loom.memory_vectors` keep the TTL they were written under, and the
-coded copy of the vectors of `ivf` memory scopes in `loom.memory_ivf`. The
+build moves into `loom.memory_vectors` keep the TTL they were written under. It reaches
+`loom.memory_ivf`, the coded copy of the vectors of `ivf` memory scopes, the same way;
+`loom.memory_chunk_ivf` keeps no window, as `loom.memory_chunks` keeps none. The
 chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
 way, with no warm tier, and their copies in `loom.chunk_vectors` and its staging table
 (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive their expiry

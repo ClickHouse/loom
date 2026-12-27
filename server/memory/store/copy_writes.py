@@ -7,7 +7,7 @@ build's statements on the copies are `vector_copy`'s.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from server.core.ch_writes import committed_insert_settings
@@ -17,23 +17,23 @@ from server.core.vectors.index.domain import IVF, METHOD
 from server.memory.domain.vector_index import MEMORY_INDEX
 
 
-async def ivf_namespaces(orgs: Sequence[str]) -> frozenset[tuple[str, str]]:
-    """The (org, namespace) pairs of `orgs` whose memory `method` row says `ivf`, from
-    each org's cached state, the orgs read concurrently: the namespaces whose memory and
-    chunk rows the copies hold, which the `ivf` build begins for. A scope whose `ivf` is
-    the class default has no build and takes no copy row. An org whose state cannot be
-    read takes none: the build's audit copies what a write left out. The copies take no
-    room in the vector index cache, so they are written with every index turned off for
-    the deployment too, which no read of them serves meanwhile."""
-    if not orgs:
-        return frozenset()
+async def ivf_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str, str]]:
+    """The (org, namespace) pairs of a batch's `rows` whose memory `method` row says
+    `ivf`, each looked up in its org's cached state, the orgs read concurrently: the
+    namespaces whose memory and chunk rows the copies hold, which the `ivf` build begins
+    for. A scope whose `ivf` is the class default has no build and takes no copy row. An
+    org whose state cannot be read takes none: the build's audit copies what a write
+    left out. The copies take no room in the vector index cache, so they are written
+    with every index turned off for the deployment too, which no read of them serves
+    meanwhile."""
+    pairs = {(str(r["org"]), str(r["namespace"])) for r in rows}
+    orgs = sorted({org for org, _namespace in pairs})
     found = await asyncio.gather(*(index_state.slot_values(MEMORY_INDEX, org) for org in orgs))
+    values = dict(zip(orgs, found, strict=True))
     return frozenset(
         (org, namespace)
-        for org, values in zip(orgs, found, strict=True)
-        if values
-        for (namespace, slot), value in values.items()
-        if slot == METHOD and value == IVF
+        for org, namespace in pairs
+        if (of_org := values[org]) is not None and of_org.get((namespace, METHOD)) == IVF
     )
 
 

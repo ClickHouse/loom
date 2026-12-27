@@ -93,12 +93,6 @@ async def _cached_load(
     return found
 
 
-def generation_scope(cls: VectorClass, scope: str) -> str:
-    """The scope whose `generation` row, and whose centroids, a scope reads: the one whose
-    `build` row its clusters follow (`methods.build_scope`)."""
-    return methods.build_scope(cls, scope)
-
-
 async def serving_value(
     spec: IndexSpec, org: str, namespace: str, cls: VectorClass, scope: str
 ) -> str:
@@ -110,7 +104,7 @@ async def serving_value(
     held = methods.method_from(values, namespace, cls, scope)
     if held.serving != "ivf":
         return ""
-    slot = methods.slot("generation", cls, generation_scope(cls, scope))
+    slot = methods.slot("generation", cls, methods.build_scope(cls, scope))
     return values.get((namespace, slot), "")
 
 
@@ -124,7 +118,7 @@ async def centroids(
     value = await serving_value(spec, org, namespace, cls, scope)
     if not methods.generation_of(value):
         return None
-    of = generation_scope(cls, scope)
+    of = methods.build_scope(cls, scope)
     return await routed(
         (cls, org, namespace, of, model, value),
         lambda: load_generation(spec, org, namespace, cls, of, model=model, value=value),

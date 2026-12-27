@@ -96,6 +96,7 @@ from server.core.vectors.index import state
 from server.core.vectors.index.classes import (
     CLASS_TABLES,
     VECTOR_CLASSES,
+    WHOLE_COPY_CLASSES,
     Method,
     VectorClass,
     scanned_columns,
@@ -145,9 +146,6 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
         "memory": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
     }
 )
-# The classes whose copy holds every namespace's rows, so `ivf` serves there in every
-# phase, as one cluster before a generation serves.
-_WHOLE_COPY: Final = frozenset({"documents"})
 # The memory scopes whose rows one graph table holds, a partition each: one build of the
 # namespace fills both, under the namespace-wide `build` row.
 _MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
@@ -429,7 +427,9 @@ def method_from(
                 serving = scan
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
-        if cls not in _WHOLE_COPY and (build != vi.READY or build_slot not in values.clustered):
+        if cls not in WHOLE_COPY_CLASSES and (
+            build != vi.READY or build_slot not in values.clustered
+        ):
             # The scope's copy holds its rows only once its build filled it; a `ready`
             # row of no `ivf` build is a graph's.
             serving = scan

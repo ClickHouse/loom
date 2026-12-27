@@ -2764,9 +2764,16 @@ within an index worker's pass, and a command writes none.
 `key` where the key vector has the value vector's width) under its scope, identity, key
 and version; `memory_chunk_ivf` a row for each `memory_chunks` row under its identity,
 key and `created_at`. Their layout is the document copy's: `cid` 0 is the fresh tier,
-`band` and `part_key` place a row (no memory copy takes a band, so a namespace shares
-one of 64 partitions), the sort key leads with `(org, namespace, embedding_model)` and
-then the cluster, and the vector column takes the Quantized codec. What differs is below.
+`band` and `part_key` place a row, the sort key leads with `(org, namespace,
+embedding_model)` and then the cluster, and the vector column takes the Quantized codec.
+What differs is below.
+
+**No band.** Every memory copy row has `band` 0, so a namespace's rows share one of the
+64 partitions. A band places a namespace's rows in partitions of its own by cluster, so
+taking or freeing one moves every row the namespace holds, and the memory build's
+rewrite moves rows between clusters inside their partition only. The candidate read
+names the sort key's prefix, so a read of a large namespace touches the granules of its
+probed clusters alone either way.
 
 **Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
 rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.

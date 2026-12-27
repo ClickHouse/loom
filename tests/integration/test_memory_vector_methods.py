@@ -11,7 +11,10 @@ page through its chunk graph once that is ready too, and a long memory set again
 other text is ranked by its new chunks, not by the old text's rows the graph keeps. A
 namespace whose scope takes `ivf` serves the scan's page through its coded copy, read as
 one cluster, and a revised memory is never served at its old version: not while the copy
-holds the old version's rows, and not once its build deletes them by key.
+holds the old version's rows, and not once its build deletes them by key. With the
+build's scan threshold at each copy's rows, a namespace of short and long memories has
+its memory copy and its chunk copy each trained into clusters and checked on every leg,
+and a search reads each copy's clusters with the scan's page.
 
 A defect these fail on: a search that does not read a ready graph, a page through the
 graph that differs from the scan's, or one cut by the candidate count, a recall check
@@ -24,8 +27,10 @@ read, whose page differs from the chunk scan's, or that ranks a revised chunk by
 it replaced; a copy whose build leaves a head out, a copy read whose page differs from the
 scan's, a revised memory served at the old version a copy row of it proposed, a dead
 row the copy counts wrong or keeps after its delete by key, a candidate read of the copy
-that does not select by the org and namespace of its primary key, and a statement
-ClickHouse refuses.
+that does not select by the org and namespace of its primary key, a clustered copy that
+leaves a row in its fresh tier, whose check scores a leg below the floor or leaves one
+unscored, or whose read serves another page than the scan's, and a statement ClickHouse
+refuses.
 
 At 3,000 memories the scope's rows lie in a few dozen granules of
 `loom.memory_embeddings`, and a graph's thousand candidate keys fall in nearly every one
@@ -34,8 +39,8 @@ them here.
 
 The memories are written through the wire under no `method` row; the row is then
 written through the state module and the build's turns run in the test's process, so
-the build copies every head, the `ivf` build into its copy. The server reads the row once its state of the org, kept
-`STATE_CACHE_SECONDS`, expires.
+the build copies every head, the `ivf` build into its copy. The server reads the row
+once its state of the org, kept `STATE_CACHE_SECONDS`, expires.
 """
 
 from __future__ import annotations
@@ -50,9 +55,13 @@ import httpx
 import pytest
 
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
+from server.core.vectors.index import state as index_state
+from server.memory.app import vector_ivf_build as memory_ivf_build
 from server.memory.app.vector_index_build import MEMORY, MEMORY_CHUNKS
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import vector_copy as memory_copy
+from server.settings import settings
 from tests.integration import _in_process, _op_timing, _vector_index
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, past_rate_limit, unique_org
@@ -81,6 +90,11 @@ _HELD = (
 # The namespace's rows in its coded copy and the clusters that hold them.
 _COPIED = (
     "SELECT count() AS n, arraySort(groupUniqArray(cid)) AS cids FROM loom.memory_ivf "
+    f"WHERE {_OF_NS}"
+)
+# The namespace's rows in its chunk copy and the clusters that hold them.
+_CHUNKS_COPIED = (
+    "SELECT count() AS n, arraySort(groupUniqArray(cid)) AS cids FROM loom.memory_chunk_ivf "
     f"WHERE {_OF_NS}"
 )
 # One copy row's scope and vector: a candidate read's parameters.
@@ -353,10 +367,9 @@ async def test_an_ivf_scope_serves_the_scans_page_and_no_replaced_version(
         assert _page(through) == _page(exact), i
         assert _similarities(through) == pytest.approx(_similarities(exact), abs=1e-5)
 
-    async def counted(want: dict[str, int], *, audit: bool) -> dict[str, int] | None:
+    async def audited(want: dict[str, int]) -> dict[str, int] | None:
         async with _in_process.stores():
-            if audit:
-                await _vector_index.memory_ivf_audited(ns.org, ns.ns)
+            await _vector_index.memory_ivf_audited(ns.org, ns.ns)
             held = await memory_copy.counts(memory_copy.FACTS, ns.org, ns.ns, model=model)
         return held if held == want else None
 
@@ -364,21 +377,15 @@ async def test_an_ivf_scope_serves_the_scans_page_and_no_replaced_version(
         # The audit copies a revised head a write left out; the old versions' value and
         # key rows stay, dead, below their share of the copy.
         dead = {"n": 2 * (KEYS + len(REVISED)), "dead": 2 * len(REVISED)}
-        await eventually(
-            lambda: counted(dead, audit=True), max_wait=30, interval=1.0, description="audited"
-        )
+        await eventually(lambda: audited(dead), max_wait=30, interval=1.0, description="audited")
 
     await _revised_serve_their_live_version(ns, vi.IVF, kept=kept)
 
     async with _in_process.stores():
         assert await _vector_index.memory_dead_deleted(ns.org, ns.ns) == len(REVISED)
-    # The delete is applied after it answers.
-    await eventually(
-        lambda: counted({"n": 2 * KEYS, "dead": 0}, audit=False),
-        max_wait=30,
-        interval=0.5,
-        description="the dead rows deleted",
-    )
+        # Each delete is applied before it returns.
+        held = await memory_copy.counts(memory_copy.FACTS, ns.org, ns.ns, model=model)
+    assert held == {"n": 2 * KEYS, "dead": 0}, held
     for i in REVISED:
         live = await ns.op("memory.get", memory_key=_key(i))
         await _old_text_serves_the_live_version(ns, i, vi.IVF, int(live["version"]))
@@ -571,9 +578,12 @@ async def _chunks(ns: _Memories) -> int:
     return int(row["n"])
 
 
-async def _through_chunk_graph(ns: _Memories, ch_client: Any, query: str) -> dict[str, Any] | None:
-    """The search's answer once it read the namespace's chunk graph; None before. The
-    server reads the method and the chunk build once its cached state expires."""
+async def _through_chunk_graph(
+    ns: _Memories, ch_client: Any, query: str, table: str = MEMORY_CHUNK_INDEX.index_table
+) -> dict[str, Any] | None:
+    """The search's answer once it read the namespace's chunk graph, or the chunk copy
+    `table` names; None before. The server reads the method and the chunk build once its
+    cached state expires."""
     body = {
         "org": ns.org,
         "namespace": ns.ns,
@@ -589,7 +599,7 @@ async def _through_chunk_graph(ns: _Memories, ch_client: Any, query: str) -> dic
     assert r.status_code == 200, r.text[:300]
     rid = r.headers["X-Request-Id"]
     ran = _op_timing.statements_by_call(ch_client, "memory.search", [rid])[rid]
-    read = _op_timing.count(ran, "Select", MEMORY_CHUNK_INDEX.index_table)
+    read = _op_timing.count(ran, "Select", table)
     return dict(r.json()) if read else None
 
 
@@ -638,3 +648,87 @@ async def test_a_long_memory_set_again_is_ranked_by_its_new_chunks(
             {"org": ns.org, "ns": ns.ns, "sid": f"memory.set:{_long_key(i)}"},
         )
     assert int(dead["n"]) > 0, "the graph holds no row of the old text"
+
+
+async def _chunks_settled(ns: _Memories) -> int:
+    """The namespace's live chunks, once two reads a second apart count the same."""
+    seen: list[int] = []
+
+    async def settled() -> int:
+        seen.append(await _chunks(ns))
+        return seen[-1] if len(seen) > 1 and seen[-1] == seen[-2] else 0
+
+    return await eventually(settled, max_wait=30, interval=1.0, description="the chunks written")
+
+
+async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
+    client: httpx.AsyncClient,
+    me: dict[str, str],
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sixty short memories and six long ones, whose values are also cut into chunks, in
+    a scope set to `ivf`, with the build's scan threshold at each copy's rows: each copy
+    is trained into three clusters, its rows moved into them and its recall checked on
+    each leg, every cluster probed, before its `generation` row serves. A search of a
+    memory's text then reads the memory copy's clusters, and a search of a passage the
+    chunk copy's, each with the scan's page."""
+    ns = _Memories(client, me)
+    memories = KEYS + LONG
+    await ns.write({_key(i): _text(i) for i in range(KEYS)})
+    await ns.write({_long_key(i): _long_text(i) for i in range(LONG)})
+    await eventually(
+        lambda: ns.held(memories), max_wait=30, interval=0.5, description="every memory held"
+    )
+    chunks = await _chunks_settled(ns)
+    scanned = {i: await ns.search(_text(i)) for i in QUERIED}
+    passages = {i: await ns.search(_passage(i)) for i in QUERIED_LONG}
+    for i, answer in scanned.items():
+        assert _methods(answer) in (["exact"], ["codes_first"]), answer["coverage"]
+        assert _page(answer)[0][0] == _key(i), answer["results"]
+    for i, answer in passages.items():
+        assert _page(answer)[0][0] == _long_key(i), answer["results"]
+
+    params = {"org": ns.org, "ns": ns.ns}
+    copies = (
+        (memory_ivf_build.FACTS, 2 * memories, _COPIED),
+        (memory_ivf_build.CHUNKS, chunks, _CHUNKS_COPIED),
+    )
+    async with _in_process.stores() as ch:
+        await _vector_index.set_method(ns.org, ns.ns, vi.IVF, spec=MEMORY_INDEX)
+        for kind, rows, copied_sql in copies:
+            # Past the threshold, in three clusters whose rows a read probes whole.
+            monkeypatch.setattr(settings, "vector_method_threshold_memory", rows)
+            monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", max(1, rows // 3))
+            await _vector_index.memory_ivf_until_ready(ns.org, ns.ns, kind=kind)
+            state = await index_state.build_state(kind.spec, ns.org, ns.ns)
+            copied = await ch.query_one(copied_sql, params)
+            generation = await index_state.read_slots(
+                kind.spec, [kind.generation_slot], org=ns.org, namespace=ns.ns
+            )
+            assert int(copied["n"]) == rows, (kind.table_name, copied)
+            assert 0 not in copied["cids"] and len(copied["cids"]) > 1, copied
+            assert set(state.detail["recall"]) == set(kind.legs), state.detail
+            assert min(state.detail["recall"].values()) >= vi.RECALL_FLOOR_METHOD, state.detail
+            assert methods.generation_of(str(generation[0]["value"])) == state.detail["generation"]
+
+    async def served() -> bool:
+        return _methods(await ns.search(_text(QUERIED[0]))) == [vi.IVF]
+
+    await eventually(served, max_wait=3 * vi.STATE_CACHE_SECONDS, interval=2.0)
+    for i, exact in scanned.items():
+        through = await ns.search(_text(i))
+        assert _methods(through) == [vi.IVF], through["coverage"]
+        assert _page(through) == _page(exact), i
+        assert _similarities(through) == pytest.approx(_similarities(exact), abs=1e-5)
+    for i, exact in passages.items():
+        answer = await eventually(
+            lambda i=i: _through_chunk_graph(
+                ns, ch_client, _passage(i), memory_copy.CHUNK_COPY_TABLE
+            ),
+            max_wait=3 * vi.STATE_CACHE_SECONDS,
+            interval=2.0,
+            description=f"note {i} through the chunk copy",
+        )
+        assert _page(answer) == _page(exact), (i, _page(answer), _page(exact))
+        assert "index_fallback" not in str(answer.get("degraded")), answer["degraded"]

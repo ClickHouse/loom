@@ -40,8 +40,10 @@ of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_with
 `purge_due` slot.
 
 With the vector index memory budget at 0 every index is turned off for the deployment:
-every org reads as having no indexed namespace (`budget.switched_off`), and no state
-statement is sent for a write or a search.
+every org reads as having no indexed namespace (`budget.switched_off`), no build runs,
+and a write's index targets (`indexed_namespaces`, `index_targets`) send no statement.
+A memory write still reads the org's cached state (`slot_values`) to find its `ivf`
+scopes, whose coded copies keep taking rows.
 
 Under the Postgres authority the state of a spec that says `state_in_postgres` (the
 document index's) is Postgres's alone: each function here sends `pg_state`'s statement

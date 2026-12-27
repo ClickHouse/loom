@@ -425,11 +425,10 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     the key leg's gate (`key_leg`). An org whose state cannot be read takes none: the
     build's walk, and the `ivf` build's audit, copy its rows. With the index turned off
     for the deployment the copies' targets alone are read. A caller that holds locks to
-    write the batch
-    reads these once before it takes them, to warm both caches, and again inside them
-    right before the index insert, which reads no state of its own."""
+    write the batch reads these once before it takes them, to warm both caches, and
+    again inside them right before the index insert, which reads no state of its own."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies = await copy_writes.ivf_namespaces(orgs)
+    copies = await copy_writes.ivf_namespaces(rows)
     targets: dict[str, dict[str, tuple[str, int]]] = {}
     if not switched_off():
         found = await asyncio.gather(

@@ -406,3 +406,58 @@ async def test_an_ivf_scope_is_scanned_while_an_older_process_is_live(
 def test_memory_serves_ivf() -> None:
     assert "ivf" in methods.SERVED["memory"]
     assert MEMORY_INDEX.state_table == "loom.memory_vector_state"
+
+
+_CHUNKS_BUILT = {**_built(), "slot": f"{vi.BUILD}/memory/chunks"}
+
+
+async def test_an_ivf_chunk_scope_proposes_its_copys_chunks_or_falls_to_the_scan(
+    clustered: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage 1 of a namespace whose chunk build is the `ivf` build's `ready` row reads the
+    chunk copy: every cluster of a copy read as one, the fresh tier and the probes of a
+    clustered one. A failed read is answered by the scan, which the namespace keeps for
+    a while, and so is every read while a process below the copies' migration is live."""
+    reads: list[dict[str, Any]] = []
+
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return _state(_METHOD, _CHUNKS_BUILT)
+
+    async def candidates(copy: Any, org: str, namespace: str, **kw: Any) -> list[dict]:
+        reads.append({"copy": copy, **kw})
+        if kw["cids"] == "fails":
+            raise RuntimeError("refused")
+        return [
+            {"session_id": "s-1", "chunk_index": i, "sha": "a" * 64, "distance": i / 10, "n": 1}
+            for i in range(2)
+        ]
+
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+    monkeypatch.setattr(leg.copy_repo, "candidates", candidates)
+    q = _q()
+
+    plan = await leg.chunk_candidates(q, 10, ch=_CH())  # type: ignore[arg-type]
+    assert plan.chunks == (("s-1", 0, "a" * 64, 0.0), ("s-1", 1, "a" * 64, 0.1))
+    assert not plan.full
+    (read,) = reads
+    assert read["copy"] is store.CHUNKS and read["cids"] is None
+
+    clustered["cents"] = _centroids(clusters=4, rows=10)
+    monkeypatch.setattr(settings, "vector_ivf_probes", 1)
+    await leg.chunk_candidates(q, 10, ch=_CH())  # type: ignore[arg-type]
+    # The fresh tier and the probes the generation's check settled on.
+    assert reads[-1]["cids"][0] == 0 and len(reads[-1]["cids"]) == 1 + 2
+
+    async def failing(*args: Any) -> tuple[str, int, None]:
+        return "fails", 1, None
+
+    monkeypatch.setattr(leg, "_probes", failing)
+    assert await leg.chunk_candidates(q, 10, ch=_CH()) == leg._CHUNK_SCAN  # type: ignore[arg-type]
+    read_count = len(reads)
+    assert await leg.chunk_candidates(q, 10, ch=_CH()) == leg._CHUNK_SCAN  # type: ignore[arg-type]
+    assert len(reads) == read_count  # skipped, not read again
+
+    leg.reset_caches()
+    clustered["fleet"] = False
+    assert await leg.chunk_candidates(q, 10, ch=_CH()) == leg._CHUNK_SCAN  # type: ignore[arg-type]
+    assert len(reads) == read_count

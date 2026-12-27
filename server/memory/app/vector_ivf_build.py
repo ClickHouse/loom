@@ -58,8 +58,10 @@ none writes back a row it deleted.
 
 An hourly sweep deletes the copy rows, centroids and `generation` rows of every
 namespace whose `method` row no longer says `ivf`, once no write and no read still takes
-the row it replaced. Nothing runs while a process below the copies' migration is live
-(`vector_copy.MEMORY_COPY_MIGRATION`), or with every index turned off for the deployment.
+the row it replaced, inside the pass's budget: the next pass goes on with a sweep the
+budget cut, and a namespace whose delete failed waits for the next sweep. Nothing runs
+while a process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`),
+or with every index turned off for the deployment.
 """
 
 from __future__ import annotations
@@ -127,8 +129,10 @@ _CURSOR: Final = "cursor"
 # The highest generation number the namespace's builds used, carried from build to build.
 _NUMBERED: Final = "numbered"
 _TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT, vi.FILL_STARTED_AT, vi.AUDITED_AT)
-# The keys of a `generation` row's detail a read routes by (`vector_centroids.centroids_of`).
+# The key of a `generation` row's detail a read routes by (`vector_centroids.centroids_of`).
 FRESH_ROWS: Final = "fresh_rows"
+# What a pass's outcomes are named under within its plane's (`ivf.<outcome>`).
+_OUTCOME: Final = "ivf."
 
 
 @dataclass(frozen=True)
@@ -141,8 +145,6 @@ class Kind:
     scope: str
     # The legs its recall check scores apart.
     legs: tuple[str, ...]
-    # Its outcomes' prefix within the plane's.
-    prefix: str = "ivf."
 
     @property
     def generation_slot(self) -> str:
@@ -754,8 +756,8 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
 
 
 async def _fail(t: _Turn, reason: str) -> str:
-    """Write the build failed for `reason`, counted under the copy: a scope that serves
-    a generation keeps it until the build begins again."""
+    """Write the build failed for `reason`, counted under the copy: the scope's reads
+    scan the base table until a later build is `ready` (`methods.method_from`)."""
     d = t.detail
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
@@ -863,35 +865,60 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
     return (3, 0)
 
 
-async def sweep(kind: Kind, states: Sequence[IndexState]) -> int:
+async def sweep(
+    kind: Kind, states: Sequence[IndexState], *, deadline: float
+) -> tuple[Counter[str], bool]:
     """Delete the copy rows, the centroids and the `generation` row of every namespace
     holding copy rows whose `method` row no longer says `ivf`, once every write and
-    every read that took the row it replaced has ended. How many it cleared."""
+    every read that took the row it replaced has ended, until `deadline`
+    (`time.monotonic()`), the pass's budget. The namespaces cleared (`swept`) and those
+    whose delete failed (`errors`), each left for the next sweep, and whether it went
+    through every namespace before the deadline."""
     hold_ms = max(build.whole_after_ms(), build.unread_after_ms())
     by_ns = {(s.org, s.namespace): s for s in states}
-    swept = 0
+    outcome: Counter[str] = Counter()
     for org, namespace in await copy_repo.namespaces(kind.copy):
         state = by_ns.get((org, namespace))
         if state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms):
             continue
         pass_context.check_stop()
-        with governance_journal.not_journalled("vector_index.ivf_build"):
-            await copy_repo.delete_namespace(kind.copy, org, namespace)
-            await vector_centroids.delete_other_generations(
-                org, namespace, _CLASS, kind.scope, generation=0
+        if time.monotonic() > deadline:
+            return outcome, False
+        try:
+            await _clear(kind, org, namespace, stated=state is not None)
+        except Exception as e:  # noqa: BLE001 — one namespace's sweep must not stop the pass
+            pass_context.note_failure(e, "memory ivf sweep")
+            log.warning(
+                "memory ivf sweep: %s/%s keeps its %s rows: %s",
+                log_value(org),
+                log_value(namespace),
+                kind.table_name,
+                error_summary(e),
             )
-        if state is not None:
-            await index_state.write_slot(
-                kind.spec,
-                org,
-                namespace,
-                kind.generation_slot,
-                "",
-                detail="{}",
-                actor=kind.spec.actor,
-            )
-        swept += 1
-    return swept
+            outcome["errors"] += 1
+        else:
+            outcome["swept"] += 1
+    return outcome, True
+
+
+async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
+    """Delete the namespace's copy rows and centroids, and empty its `generation` row
+    when it has state rows (`stated`)."""
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await copy_repo.delete_namespace(kind.copy, org, namespace)
+        await vector_centroids.delete_other_generations(
+            org, namespace, _CLASS, kind.scope, generation=0
+        )
+    if stated:
+        await index_state.write_slot(
+            kind.spec,
+            org,
+            namespace,
+            kind.generation_slot,
+            "",
+            detail="{}",
+            actor=kind.spec.actor,
+        )
 
 
 async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
@@ -912,10 +939,14 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
     set_query_tag(QUERY_TAG)
     _age_ms, below_live = await instances.read_below(get_client(), MEMORY_COPY_MIGRATION)
     if below_live:
-        return {f"{kind.prefix}waiting": len(asked)} if asked else {}
+        return {f"{_OUTCOME}waiting": len(asked)} if asked else {}
     if due:
-        _swept[kind.copy.table] = time.monotonic()
-        outcome[f"{kind.prefix}swept"] += await sweep(kind, after.states)
+        swept, walked = await sweep(
+            kind, after.states, deadline=after.started + build.PASS_BUDGET_SECONDS
+        )
+        outcome.update({f"{_OUTCOME}{k}": n for k, n in swept.items()})
+        if walked:  # else the next pass goes on with it
+            _swept[kind.copy.table] = time.monotonic()
     scopes = [s for s in asked if org_registry.takes_work(s.org, after.refused)]
     if not scopes:
         return dict(outcome)
@@ -929,7 +960,7 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
     )
     for state in sorted(scopes, key=_turn_order):
         try:
-            outcome[f"{kind.prefix}{await turn(state, env)}"] += 1
+            outcome[f"{_OUTCOME}{await turn(state, env)}"] += 1
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their turn
             pass_context.note_failure(e, "memory ivf build")
             log.warning(
@@ -938,7 +969,7 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
                 log_value(state.namespace),
                 error_summary(e),
             )
-            outcome[f"{kind.prefix}errors"] += 1
+            outcome[f"{_OUTCOME}errors"] += 1
     return dict(outcome)
 
 
