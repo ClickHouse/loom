@@ -37,6 +37,7 @@ def test_reader_lists_two_reads_even_with_code_tools(monkeypatch, profile):
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"]
         assert ("outputSchema" in tool) == (profile == "full")
+        assert "loom_op" not in json.dumps(tool)
     search = by_name["loom_search"]["inputSchema"]
     assert search["required"] == ["query"]
     assert search["properties"]["top_k"]["default"] == 3

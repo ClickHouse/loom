@@ -36343,7 +36343,7 @@ class SuccessorRef(TypedDict, total=False):
 
 
 class KeepCall(TypedDict, total=False):
-    "A ready memory.link call that keeps the served row resting on its upstream."
+    "The memory.link operation and arguments a writer can use to reaffirm an upstream edge."
 
     op: NotRequired[Literal["memory.link"]]
     arguments: Required["KeepCallArguments"]
