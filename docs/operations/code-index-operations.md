@@ -661,7 +661,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A `--limit` sample never clears it, also
   with `--no-edges-second-pass`: its pass resolved the sample's files only, or none, so
-  the next full run runs the whole pass. A file
+  the next full run runs the whole pass. A sample that declines its pass and starts the
+  cursor records the pass owed, so a full run that resumes a cursor the sample was
+  stopped before clearing still runs it. A file
   whose parse ran and failed in the pass, including one that ran past its limit, is
   skipped and keeps its edges, as the index phase kept it. Any other file that fails in
   the pass, or in that second resolution, is named on stderr and counted in `errors`,
@@ -682,17 +684,14 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the tip. When git cannot tell whether the branch contains the pinned commit, the run
   prints `backfill refused: …`, indexes nothing and exits 1. A run with `--commit` starts
   the first index over at that commit when its cursor counted another pinned commit.
-  Every full run pins its commit the same way, beside a watermark too, so the worker
-  resumes a first index's cursor there and a rerun resumes a cursor only at its pinned
-  commit. Once the watermark is written the worker does not run an owed pass;
-  `loom code backfill` does. A run beside a watermark drops a cursor pinned at another
-  commit, or at none, and indexes every file of its own commit. A run stopped after
-  its watermark but before it cleared its pin and cursor leaves both: a rerun at the
-  pinned commit resumes at the end and publishes again. A rerun at a pin the commit walk
-  has since passed drops that end cursor and indexes every file instead; if it stops
-  part way, the next rerun resumes its cursor while the watermark is the one it started
-  behind. Once the walk has moved the watermark, files before the cursor can hold the
-  newer commit's content, so the rerun indexes every file again. The worker tries a file that fails in
+  Every full run pins its commit the same way, with the entry's path prefixes, so the
+  worker resumes a first index's cursor there and a rerun resumes a cursor only at its
+  pinned commit; a cursor pinned under other prefixes counted other files, and the first
+  index starts over. Once the watermark is written the worker does not run an owed pass;
+  `loom code backfill` does. Beside a watermark a run never resumes a cursor: a run
+  stopped part way, or after its watermark, starts over at its commit on the next run and
+  indexes every file, since the commit walk can re-ingest files before the cursor at a
+  newer commit in the meantime. The worker tries a file that fails in
   the pass once more, then reports it in the errors of the `code_ingest` pass.
   `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their
   directory agrees on.

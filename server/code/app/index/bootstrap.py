@@ -60,7 +60,7 @@ logger = logging.getLogger("loom.code_index.bootstrap")
 
 CURSOR_KEY = "backfill_cursor:index"
 # The commit the worker's first index reads in every pass; the commit walk takes what the
-# branch gained since.
+# branch gained since. Its detail holds the path prefixes listed there (`pin_selection`).
 HEAD_KEY = "backfill_head:index"
 # Stages during which the entry is still being built (the recovery worker
 # takes its larger batch, status reads shorten their count cache).
@@ -702,22 +702,31 @@ async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
     return True
 
 
+def pin_selection(cfg: Any) -> str:
+    """The pin's detail: the path prefixes that select the files a cursor counts at the
+    pinned commit. A pin with other prefixes counted another list of files."""
+    return "\n".join(cfg.path_prefixes)
+
+
 async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     """The commit a first index is built at: the tip of its first pass, kept while the
     branch contains it. The cursor and the edge pass count files of one tree, and a tree
     that grew with the branch could restart the edge pass for ever. After a force-push
     dropped the commit, `tip` takes its place and the index starts over: the files the
-    cursor passed are those of another tree. A cursor with no pin beside it, left by an
-    N-1 build, counted the files of a tree no row names, so it starts over too. A pin
-    with no cursor beside it counts no file and is replaced by the tip."""
+    cursor passed are those of another tree. A pin of other path prefixes counted
+    another list of files, and a cursor with no pin beside it, left by an N-1 build,
+    counted the files of a tree no row names, so either starts over too. A pin with no
+    cursor beside it counts no file and is replaced by the tip."""
     from server.code.app.index import gitrepo
 
     org, ns = cfg.org, cfg.namespace
+    selection = pin_selection(cfg)
     # Every read of the pin, the cursor and the owed pass is sequential: a replica that
     # has not seen a reset would hand back the cursor of the tree it replaced.
     with sequential_reads():
-        pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+        pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    pinned = str(pin.get("value") or "") if pin.get("detail") == selection else ""
     if not cursor:
         pinned = ""  # it counts no file: a sample run or a stopped one left it
     contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False
@@ -729,7 +738,7 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     await owe_edge_pass(repo, org, ns)
     if cursor:
         await repo.set_state(org, ns, CURSOR_KEY, "")
-    await repo.set_state(org, ns, HEAD_KEY, tip)
+    await repo.set_state(org, ns, HEAD_KEY, tip, detail=selection)
     return tip
 
 

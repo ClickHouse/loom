@@ -934,11 +934,13 @@ so no other builder re-pins the commit while a slice pairs its cursor with that 
 tree: in Postgres mode the pass holds it for the entry, and under ClickHouse alone the
 poller takes it for the slice. Each slice first reads the
 watermark sequentially and runs nothing once it is written, so a plan read from a replica
-behind the last slice does not start the index again. Every full `loom code backfill`
-pins its commit there too, beside a watermark as well, and resumes a cursor only at its
-pin; beside a watermark, only while the watermark is the one the pin's row names in its
-`detail`, since the walk re-ingests files at a newer commit. A commit a force-push dropped is replaced by the new tip, and the first index starts
-over from its first file, as it does from a cursor no pinned commit names. Rows of files
+behind the last slice does not start the index again. The pin's `detail` holds the path
+prefixes listed at that commit, so the cursor names the files it counted. Every full
+`loom code backfill` pins its commit there too and, before the watermark, resumes a cursor
+only at its pin. Beside a watermark it never resumes: a stopped run starts over at its
+commit, since the commit walk can re-ingest files before the cursor at a newer commit. A
+commit a force-push dropped is replaced by the new tip, and the first index starts over
+from its first file, as it does from a cursor no pin of the entry's prefixes names. Rows of files
 only the dropped tree had stay live through that index's edge pass, which can bind to their
 symbols, until content reconciliation retires them and resolves their dependents again. The
 Python files below a class whose bases the pass rewrote are found again in every slice; a

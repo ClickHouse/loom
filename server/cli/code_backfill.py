@@ -545,11 +545,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
-    head, listed = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
+    head = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
     if not head:
         return 1
     prefixes = cfg.path_prefixes
-    paths, tree = listed or await _backfill_paths(cfg, args, head)
+    paths, tree = await _backfill_paths(cfg, args, head)
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
         f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
@@ -588,9 +588,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if not repair and _records_owed(args, owed, on_record):
+    if not repair and (record := _owed_record(args, owed, on_record, done_upto)) is not None:
         # Before the first batch: files indexed next can define what a resolved one uses.
-        await repo.set_state(org, ns, owed_key, owed)
+        await repo.set_state(org, ns, owed_key, record)
     started = time.monotonic()
     counters = index_counters()
     second: dict[str, int] | None = None
@@ -672,10 +672,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await history_bound.publish(cfg, repo)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not repair:
-        # Cleared once the phase has published: an interrupted run resumes at the end.
+        # Cleared once the phase has published.
         await repo.set_state(org, ns, cursor_key, "")
     if publish:
-        # Last, as in `_finish`: a cursor beside the watermark with no pin would resume on any tree.
         await repo.set_state(org, ns, HEAD_KEY, "")
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
@@ -881,10 +880,9 @@ def _is_repair(args: argparse.Namespace) -> bool:
     )
 
 
-_Listing = tuple[list[str], list[str] | None]  # the run's paths, and the commit's whole tree
-
-
-async def _backfill_paths(cfg: Any, args: argparse.Namespace, head: str) -> _Listing:
+async def _backfill_paths(
+    cfg: Any, args: argparse.Namespace, head: str
+) -> tuple[list[str], list[str] | None]:
     """The paths the run indexes, headers first, and the commit's whole listing when
     the run walks all of it: None for a `--paths-file`, `--languages` or
     `--contract-facets` repair and a `--limit` sample, which say nothing about the files
@@ -942,12 +940,16 @@ def _edge_pass(
     )
 
 
-def _records_owed(args: argparse.Namespace, owed: str, on_record: str) -> bool:
-    """Whether the run writes why it owes the edge pass over the reason `on_record`. A
-    sample (`--limit`) that declines its own pass leaves the whole tree's pass owed: the
+def _owed_record(args: argparse.Namespace, owed: str, on_record: str, done_upto: str) -> str | None:
+    """What the run records as the reason it owes the edge pass over `on_record`, None to
+    leave the record. A sample (`--limit`) never clears the whole tree's pass: the
     worker's cursor can stand at the end of the tree, so a full run after it indexes
-    nothing and only the owed pass resolves the files the sample left out."""
-    return owed != on_record and bool(owed or not args.limit)
+    nothing and only the owed pass resolves the files the sample left out. A sample that
+    declines its own pass and starts the cursor records the whole tree's pass, which a
+    full run resuming that cursor owes."""
+    if args.limit and not owed:
+        return None if on_record or done_upto else "first-backfill"
+    return None if owed == on_record else owed
 
 
 def edge_pass_owed(
@@ -1325,84 +1327,53 @@ async def _backfill_batch_rounds(
 
 async def _first_index_commit(
     repo: Any, cfg: Any, org: str, ns: str, head: str, args: argparse.Namespace
-) -> tuple[str, _Listing | None]:
-    """The commit a live run indexes, pinned so that its cursor names the tree it
-    counted: a worker, or a rerun at that commit, resumes it there. Before the
-    watermark, a cursor beside another pin resumes at that commit while the branch
-    contains it, and the index starts over at the tip after a force-push
-    (`bootstrap.first_index_head`). A cursor that counted another tree (one an N-1 build
-    left with no pin, another pin's on a commit the run was given, or any pin's but
-    `head` beside a watermark) is dropped and the run starts over at `head`. A pin with
-    no cursor beside it counts no file. A finished index stopped before it cleared its
-    pin and cursor leaves both: a rerun at that commit resumes at the end and publishes
-    again, unless the commit walk has since moved the watermark past the pin. A cursor
-    at or past the run's file total then belongs to a finished run, and resuming it would
-    index nothing and retire the files added since, so it is dropped and the run indexes
-    every file of `head`; a cursor short of it is the re-index that run started, and is
-    resumed while the watermark is the one that run started behind, which the pin's
-    detail names: the walk re-ingests files at the newer commit, those before the cursor
-    too, so the run starts over once the watermark moved. The watermark is read with the
-    pin and the cursor. A run git cannot answer for, about
-    the pin's place on the branch or behind the watermark or its files, prints why and returns
-    "": it indexes nothing. The files listed to size the cursor are returned with `head`, so
-    the run indexes that listing."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
+) -> str:
+    """The commit a live run indexes, pinned with the path prefixes it lists there
+    (`bootstrap.pin_selection`) so that its cursor names the files it counted. Beside a
+    watermark a run never resumes: it drops the cursor, and a stopped run starts over at
+    its commit. Before the watermark, a cursor beside another pin resumes at that commit
+    while the branch contains it, and the index starts over at the tip after a force-push
+    (`bootstrap.first_index_head`). A cursor beside a pin of other prefixes, beside no pin
+    (an N-1 build's), or beside another pin on a commit the run was given counted other
+    files, so it is dropped and the run starts over at `head`. A pin with no cursor beside
+    it counts no file. A run git cannot answer for about the pin's place on the branch
+    prints why and returns "": it indexes nothing."""
+    from server.code.app.index.bootstrap import (
+        CURSOR_KEY,
+        HEAD_KEY,
+        first_index_head,
+        pin_selection,
+    )
 
+    selection = pin_selection(cfg)
     with sequential_reads():
-        indexed = str(await repo.get_state(org, ns, "git_head") or "")
+        indexed = await repo.get_state(org, ns, "git_head")
         pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
-    # the pin's detail: the watermark the run that pinned it started behind
-    pinned, behind = str(pin.get("value") or ""), str(pin.get("detail") or "")
-    listed = None
-    if pinned == head and cursor and indexed and indexed != head:
-        try:
-            passed = await gitrepo.is_ancestor(cfg.git_dir, head, indexed)
-            held = passed is None and await gitrepo.has_commit(cfg.git_dir, indexed)
-            # the walk passed the pin, or a force-push dropped the watermark
-            if passed is not False and not held and cursor.isdigit():
-                listed = await _backfill_paths(cfg, args, head)
-        except gitrepo.GitError as e:  # a timeout or an unreadable mirror answers nothing
-            print(f"backfill refused: {e}", file=sys.stderr)
-            return "", None
-        if held:
-            print(
-                f"backfill refused: cannot tell whether {indexed[:12]} contains {head[:12]}",
-                file=sys.stderr,
-            )
-            return "", None
-        # a finished run leaves the cursor at the file total; one behind another
-        # watermark left files before it that the walk has re-ingested since
-        short = listed and int(cursor) < len(listed[0]) and behind == indexed
-        if passed is not False and not short:
-            await repo.set_state(org, ns, CURSOR_KEY, "")
-            cursor = ""
-    if pinned != head and cursor:
-        if pinned and not getattr(args, "commit", "") and not indexed:
+    pinned = str(pin.get("value") or "") if pin.get("detail") == selection else ""
+    if cursor and (indexed or pinned != head):
+        if pinned and not indexed and not getattr(args, "commit", ""):
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
             try:
-                return await first_index_head(addressed, repo, head), None
+                return await first_index_head(addressed, repo, head)
             except RuntimeError as e:  # git could not answer; the worker's pass asks again
                 print(f"backfill refused: {e}", file=sys.stderr)
-                return "", None
+                return ""
         await repo.set_state(org, ns, CURSOR_KEY, "")
-        cursor = ""
-    if pinned != head or (not cursor and behind != indexed):
-        await repo.set_state(org, ns, HEAD_KEY, head, detail=indexed)
-    return head, listed
+    if pinned != head:
+        await repo.set_state(org, ns, HEAD_KEY, head, detail=selection)
+    return head
 
 
 async def _run_head(
     repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, live: bool
-) -> tuple[str, _Listing | None]:
-    """The commit the run indexes, with its files when they were listed on the way; a run
-    that builds the `live` index, not a repair or a twin label, pins it and resumes only
-    the cursor of that pin; "" refuses the run."""
+) -> str:
+    """The commit the run indexes; a run that builds the `live` index, not a repair or a
+    twin label, pins it and resumes only the cursor of that pin; "" refuses the run."""
     head = await _backfill_head(cfg.git_dir, cfg, args)
     if not live:
-        return head, None
+        return head
     return await _first_index_commit(repo, cfg, org, ns, head, args)
 
 

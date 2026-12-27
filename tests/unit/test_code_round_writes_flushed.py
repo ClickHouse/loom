@@ -242,7 +242,7 @@ async def test_a_failed_write_stops_either_pass_with_its_rows_counted(
     repo = _TimesOutOnce()
     run = code_backfill._Run(
         repo=repo,
-        cfg=types.SimpleNamespace(git_dir="repo.git", embed_reuse_from=""),
+        cfg=types.SimpleNamespace(git_dir="repo.git", embed_reuse_from="", label="acme/code-x"),
         args=argparse.Namespace(),
         org="o",
         ns="n",

@@ -115,6 +115,8 @@ def test_breaker_closes_by_itself_after_the_hold() -> None:
 class _Repo:
     def __init__(self, embeddable: int = 0, embedded: int = 0) -> None:
         self.state: dict[str, str] = {}
+        # a pin a test writes is this build's, of the entry's prefixes
+        self.details = {bs.HEAD_KEY: bs.pin_selection(_cfg())}
         self.cov = (embeddable, embedded)
         self.stages: list[tuple[str, dict[str, Any]]] = []
 
@@ -124,8 +126,15 @@ class _Repo:
     async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
         return {key: self.state.get(key, "") for key in keys}
 
+    async def state_entries(
+        self, pairs: list[tuple[str, str]], key: str
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        if key not in self.state:
+            return {}
+        return dict.fromkeys(pairs, {"value": self.state[key], "detail": self.details[key]})
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        self.state[key] = value
+        self.state[key], self.details[key] = value, detail
         if key == bs.STAGE_KEY:
             self.stages.append((value, json.loads(detail) if detail else {}))
 
@@ -730,6 +739,30 @@ def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
     # Another tree: the cursor and the position counted files of the one that is gone.
     assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if contained else "first-index")
     assert repo.state[bs.CURSOR_KEY] == ("9" if contained else "")
+
+
+def test_a_pin_of_other_path_prefixes_starts_the_first_index_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cursor and the edge pass's position counted the files the old prefixes listed
+    at the pinned commit: the entry's prefixes list others, so the index starts over."""
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    repo = _Repo()
+    repo.state |= {
+        bs.HEAD_KEY: "a" * 40,
+        bs.CURSOR_KEY: "9",
+        edge_pass.EDGES_OWED_KEY: "first-index:7:5:0:0:",
+    }
+    repo.details[bs.HEAD_KEY] = "lib/"
+    assert asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40)) == "b" * 40
+    assert repo.state[bs.CURSOR_KEY] == ""
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == "first-index"
+    assert repo.details[bs.HEAD_KEY] == bs.pin_selection(_cfg())
 
 
 def test_a_cursor_an_older_build_left_starts_the_first_index_over(

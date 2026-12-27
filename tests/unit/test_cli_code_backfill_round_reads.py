@@ -104,7 +104,7 @@ def test_each_pass_names_the_chunk_rows_its_rounds_read(monkeypatch: pytest.Monk
     def run(embedder: object) -> code_backfill._Run:
         return code_backfill._Run(
             repo=object(),
-            cfg=SimpleNamespace(git_dir="repo.git", embed_reuse_from="trunk"),
+            cfg=SimpleNamespace(git_dir="repo.git", embed_reuse_from="trunk", label="acme/code-x"),
             args=SimpleNamespace(),
             org="o",
             ns="ns",

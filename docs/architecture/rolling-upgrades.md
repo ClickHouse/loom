@@ -23171,11 +23171,12 @@ in ClickHouse as before.
      on the tip's files, so files before the cursor that changed or were added since the
      pin keep their pinned content or stay out until content reconciliation re-ingests
      them. A cursor N-1 left with no pin counted a tree no row names: N's worker and N's
-     `loom code backfill` start that first index over at the tip rather than resume it. N's
-     full `loom code backfill` also pins its commit beside a watermark; N-1 reads no pin
-     there and resumes such a cursor on whatever tree it runs at, as N-1 resumes any later
+     `loom code backfill` start that first index over at the tip rather than resume it.
+     Beside a watermark N's full `loom code backfill` never resumes a cursor; N-1 resumes
+     the cursor a stopped N run left on whatever tree it runs at, as it resumes any later
      backfill's cursor, so a stopped N run is best rerun from N. The pin row's `detail`
-     names the watermark N's run pinned behind, which N-1 never reads. While both builds
+     holds the path prefixes N listed at the pinned commit, which N-1 never reads; N starts
+     the first index over when they differ from the entry's. While both builds
      serve, an N-1 slice, which under ClickHouse alone takes no refresh lease, beside N's
      pin still advances the cursor on the tip's files; files it leaves out of the pinned
      tree are re-ingested by content reconciliation after the watermark. An N-1 slice
