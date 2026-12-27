@@ -37,13 +37,13 @@ checks before its own insert and reads every stored row; a write never retires t
 retired its own since its check (`conflicts.apply_refines`), nor marks itself a duplicate of
 a row marked a duplicate of it (`_land_duplicate`).
 
-A step that fails or is cancelled before its document is in leaves the row to the embedding
-worker (`_leave_to_worker`). A process that stops first leaves it to the worker's orphan
-scan, or to the worker once its stub's hold ends. The row then gets its vector with no
+A step that fails or is cancelled before its document is in queues the row for the embedding
+worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
+worker's orphan scan. A key's next value leaves its held stub, which the queue writes
+nothing over: the worker fills it once its hold ends. The row then gets its vector with no
 verdict, and a key's next value with no restate probe of the value it replaced; a later
 write close to it is judged against it. A step whose every insert dropped the document,
-since the row kept changing, leaves the row to the worker too, and still reaches its
-verdict.
+since the row kept changing, queues the row too, and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core import audit_label, pg
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetOutput
@@ -91,7 +91,6 @@ from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
-from server.memory.store.embeddings import reemit_rows
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
 from server.observability import audit, cost_accumulator, degradations
@@ -233,10 +232,11 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
     row's version, which is above every copy of the head's document (`version_over`, the
     write fence's lift); the step's document takes it too and, inserted later, is the one
     kept. The stub waits `orphan_vector_reconcile_grace_seconds` for the embedding worker,
-    which leaves it to the step and fills it when the step is lost. `model`: the embedder's,
-    which the step's document takes. None over a deleted head, one with no document, or for
-    a write that only reinforces the head, whose document holds the same text and
-    columns."""
+    which leaves it to the step and fills it once the hold ends, when the step failed or was
+    lost. `model`: the embedder's, which the step's document takes. None over a deleted
+    head, one with no document, or for a write that only reinforces the head, whose document
+    serves the same text and columns, with its earlier reinforcement count, until the step's
+    document is in."""
     head = w.head
     if (
         head is None
@@ -260,43 +260,6 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
     grace = timedelta(seconds=settings.orphan_vector_reconcile_grace_seconds)
     stub["embed_retry_at"] = utc_now() + grace
     return stub
-
-
-async def _leave_to_worker(w: _SetWrite, ch: Any) -> None:
-    """Hand the row to the embedding worker when the step stored no document for it. A held
-    stub of the row's content, the write's own or a copy another op made of it, is written
-    again one version up with no hold; with none, the row is queued, which writes nothing
-    over a document of its content. Never raises."""
-    row = w.memory_row
-    try:
-        with sequential_reads():  # the newest copy of the stub, whichever op wrote it
-            stored = await memory_repo.live_embedding_rows_for_key(
-                ch,
-                org=row["org"],
-                namespace=row["namespace"],
-                agent=row["agent"],
-                user_id=row["user_id"],
-                session_id=row["session_id"],
-                memory_key=row["memory_key"],
-            )
-        if held := [r for r in stored if _held_stub_of(r, row)]:
-            await reemit_rows(held, {"embed_retry_at": None}, ch=ch)
-            return
-    except Exception as e:  # noqa: BLE001 — the queue below still runs
-        log.warning("memory.set %s: its stub was not freed: %s", w.memory_id, error_summary(e))
-    await embed_queue.queue_written([row], ch=ch)
-
-
-def _held_stub_of(document: dict[str, Any], row: dict[str, Any]) -> bool:
-    """Whether `document` is a stub of `row`'s content the embedding worker still leaves."""
-    held_until = as_aware_utc(document.get("embed_retry_at"))
-    return (
-        document.get("scope") == "private"
-        and document.get("content_sha256") == row["content_sha256"]
-        and not document.get("embedding_dim")
-        and held_until is not None
-        and held_until > utc_now()
-    )
 
 
 async def judge_after_answer(
@@ -353,7 +316,7 @@ async def judge_after_answer(
             run_id=input.run_id,
         )
         if owed:
-            await _leave_to_worker(w, ch)
+            await embed_queue.queue_written([w.memory_row], ch=ch)
         if not counted:
             count_write(outcome)
 

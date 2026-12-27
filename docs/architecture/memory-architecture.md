@@ -383,14 +383,14 @@ Writers that store a memory without its vector (`memory.promote` on an embed fai
 writes its stub in the same call, held from `embedding_worker` for
 `orphan_vector_reconcile_grace_seconds` (`embed_retry_at`) so the worker leaves it to the
 step after the answer. A step that fails or is cancelled before its search document is
-stored frees that stub, or queues the row when no held stub of its content is stored, as for
-a new key (`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch
-its request did not publish is queued by the delivery worker when it publishes the batch.
-The orphan scan of `embedding_worker` queues a memory whose key holds no live embedding row,
-such as a write that stopped before its stub, once the memory is older than
-`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
-insert and its embedding insert, and a stub over that writer's vector would be filled
-without the write's conflict mark. Among the memories created in the last
+stored queues the row, as for a new key, which writes nothing over the held stub: the worker
+fills the stub once its hold ends (`memory/app/set_after_answer.py`). Under the Postgres
+authority a restore batch its request did not publish is queued by the delivery worker when
+it publishes the batch. The orphan scan of `embedding_worker` queues a memory whose key
+holds no live embedding row, such as a write that stopped before its stub, once the memory
+is older than `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between
+its memory insert and its embedding insert, and a stub over that writer's vector would be
+filled without the write's conflict mark. Among the memories created in the last
 `embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
 embedding rows, none of them the memory's text under the served model (a copy over a key
 that held a vector, whose stub write failed): the statement compares the head's content hash

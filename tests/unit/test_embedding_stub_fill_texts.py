@@ -238,9 +238,9 @@ async def test_the_stub_a_revision_answered_before_its_step_fills_as_the_step_wo
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A key's next value stores a held stub of its document at the row's version
-    (`set_after_answer._document_stub`), which the release of a step that ends before its
-    document writes again with no hold, one version above (`_leave_to_worker`). The fill
-    stores the texts and vectors the step would, one version above that."""
+    (`set_after_answer._document_stub`), which a step that ends before its document leaves
+    held. Once the hold ends the embedding read takes it (`test_embedding_stubs_local_ch`),
+    and the fill stores the texts and vectors the step would, one version above the stub."""
     embedder = _Embedder()
     run = _Pass(monkeypatch, embedder)
     value = "the staging cluster drains before a deploy"
@@ -254,22 +254,8 @@ async def test_the_stub_a_revision_answered_before_its_step_fills_as_the_step_wo
         memory_row=memory_row,
         memory_id=memory_row["memory_id"],
     )
-    held = set_after_answer._document_stub(write, embedder.model_name)  # type: ignore[arg-type]
-    assert held is not None
-    freed: list[dict[str, Any]] = []
-
-    async def stored(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return [held]
-
-    async def insert(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
-        freed.extend(rows)
-        return rows
-
-    monkeypatch.setattr(M, "live_embedding_rows_for_key", stored)
-    monkeypatch.setattr("server.memory.store.embeddings.insert_embedding_rows", insert)
-    await set_after_answer._leave_to_worker(write, object())  # type: ignore[arg-type]
-    [stub] = freed
-    assert stub["embed_retry_at"] is None and stub["version"] == memory_row["version"] + 1
+    stub = set_after_answer._document_stub(write, embedder.model_name)  # type: ignore[arg-type]
+    assert stub is not None and stub["version"] == memory_row["version"]
     run.stubs.append(stub)
     run.heads.append(_head(memory_row))
 

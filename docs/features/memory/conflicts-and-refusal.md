@@ -254,12 +254,13 @@ chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verd
 `pending`, `peers` and `next` are empty, and the row has no search document yet.
 `memory.get` by key reads it at once. A write over a key's live value also stores a stub of
 its document with no vector, so until its document is stored a search serves neither value
-of the key rather than the replaced one; a restatement that changes nothing a search reads
-leaves the replaced document serving. When the stub cannot be stored the write still
-answers, names `memory.set: replaced_value_served` in `degraded`, and the replaced value
-serves until the document is stored (after a hard stop, see below). The blacklist, the
-erased-content, review-rule, protection and required-suite refusals and a pinned key still
-answer on the request.
+of the key rather than the replaced one; a restatement of the same text whose other columns
+are unchanged leaves the replaced document serving, with its earlier reinforcement count,
+until the step's document is in. When the stub cannot be stored the write still answers,
+names `memory.set: replaced_value_served` in `degraded`, and the replaced value serves until
+the document is stored (after a hard stop, see below). The blacklist, the erased-content,
+review-rule, protection and required-suite refusals and a pinned key still answer on the
+request.
 
 Who waits:
 
@@ -327,12 +328,13 @@ After a hard stop, or while ClickHouse is down, nothing queues the row, so the w
 it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default);
 until then `memory.get` reads it and `memory.search` does not find it. A write over a key's
 live value holds its stub from the worker for as long, so the worker does not embed the row
-beside its step, and a step that fails or is cancelled ends the hold. One whose stub was not
-stored is the exception: the worker takes it only when it was written less than
-`LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` minus that grace (300 s by default) after its
-key's first write; otherwise its replaced value serves until the key is written again or
-`memory.reindex` runs with `force`. A failed step records a `set.verdict` drop
-(`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
+beside its step; after a step that fails or is cancelled the worker fills the stub once the
+hold ends, and until then `memory.search` serves neither of the key's values. After a hard
+stop, one whose stub was not stored is the exception: the worker takes it only when it was
+written less than `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` minus that grace (300 s by
+default) after its key's first write; otherwise its replaced value serves until the key is
+written again or `memory.reindex` runs with `force`. A failed step records a `set.verdict`
+drop (`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
 drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
