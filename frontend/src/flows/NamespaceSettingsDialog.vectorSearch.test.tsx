@@ -179,10 +179,10 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path === "/v1/extraction_policy.get")
     return respond({ detail: { code: "AUTH_INSUFFICIENT", message: "refused" } }, 403);
   if (path === "/v1/knowledge.vector_search_status")
-    return status ? respond(status) : respond({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+    return status ? respond(status) : respond({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   // The dialog's SQL read access line, from a server without the operation: no line.
   if (path === "/v1/insights.sql_access")
-    return respond({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+    return respond({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (path !== "/v1/knowledge.vector_search_set") throw new Error(`unexpected call: ${path}`);
   const { method, dry_run } = JSON.parse(init.body) as { method: VectorSearchMethod; dry_run: boolean };
   const held = status as VectorSearchStatus;

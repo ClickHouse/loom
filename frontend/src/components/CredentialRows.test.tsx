@@ -225,7 +225,7 @@ describe("a section's credential rows", () => {
 
   // Fails when a server without the op shows an error instead of nothing.
   it("shows nothing on a server without the op", async () => {
-    list.mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND", message: "not found" }));
+    list.mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" }));
     const { container } = render(
       <CredentialRows org="acme" holders={[{ kind: "repository", namespace: "repo-a", name: "acme/a" }]} />,
     );

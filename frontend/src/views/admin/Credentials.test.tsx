@@ -207,7 +207,7 @@ describe("Users → Credentials", () => {
 
   // Fails when a server without the op shows an error banner.
   it("says the server does not list credentials yet", async () => {
-    list.mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    list.mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     render(<Credentials org="acme" whoami={who(["org_admin"])} />);
     expect(await screen.findByText(NOT_SERVED)).toBeInTheDocument();
   });
