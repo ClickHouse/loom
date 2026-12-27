@@ -949,7 +949,7 @@ def _pg_read_sql() -> str:
         f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
         f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
     )
-    # `aliased` probes those indexes by each alias; its `OFFSET 0` is the rule
+    # `aliased` probes the two address indexes once per alias; its `OFFSET 0` is the rule
     # `pg_registry.each_spelling` states. MATERIALIZED runs the probes once: the statement
     # inlines `tied`, which copies `t.held`, and with it `aliased`, into each use.
     return f"""WITH released AS MATERIALIZED (
