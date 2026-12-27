@@ -305,7 +305,10 @@ def test_the_loom_search_text_names_them_apart_from_the_unread_ones() -> None:
         "reason": "fanout_limit",
         "namespaces": ["c"],
     }
-    ended = "The vector search of the question ended before: b; name one to search it."
+    ended = (
+        "The vector search of the question ended before: b; "
+        "name one to search it if this answer falls short."
+    )
     assert ended in _text(stopped)
     assert not [line for line in _text(stopped) if line.startswith("Not read")]
     both = _text(stopped, limited)
@@ -327,7 +330,10 @@ async def test_the_loom_search_text_splits_a_leg_that_names_both_groups(
     assert (leg["reason"], leg["namespaces"]) == ("fanout_limit", ["team", "shared"])
     full = _text(leg, **listed)
     assert "Not read: team; name one to search it." in full
-    ended = "The vector search of the question ended before: {}; name one to search it."
+    ended = (
+        "The vector search of the question ended before: {}; "
+        "name one to search it if this answer falls short."
+    )
     assert ended.format("shared") in full
     # The summary view keeps a leg's first name and counts the rest: two of the limit's
     # names, then two the vector search ended before.

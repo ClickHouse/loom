@@ -1665,7 +1665,8 @@ def _not_read(payload: dict[str, Any]) -> list[str]:
         lines.append(f"Not read: {named}; name one to search it.")
     if named := _named(ended):
         lines.append(
-            f"The vector search of the question ended before: {named}; name one to search it."
+            f"The vector search of the question ended before: {named}; "
+            "name one to search it if this answer falls short."
         )
     return lines
 

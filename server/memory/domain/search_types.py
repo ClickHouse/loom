@@ -579,7 +579,7 @@ class Looked:
     # order, so `unreached` are the ones a tier ended it before. False for a fan-out read
     # private first, which ends before the public ones, and for a named set, which reads
     # every name.
-    tiered: bool = False
+    token_tiers: bool = False
 
     @property
     def tier_stopped(self) -> tuple[str, ...]:
@@ -587,7 +587,7 @@ class Looked:
         scoped token's order, which the search's memory leg names (`fanout_leg`). The legs
         that read every namespace in scope, the session summaries among them, still read
         those, so a hit of one of them may be served."""
-        return self.unreached if self.tiered else ()
+        return self.unreached if self.token_tiers else ()
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""

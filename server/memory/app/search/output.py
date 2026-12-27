@@ -443,7 +443,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # The namespaces the first call's vector search ended before, which this page's memory
     # leg names again: names of `namespaces_searched`, so `readable` judged each.
     stopped = tuple(ns for ns in payload.get("tier_stopped") or () if ns in readable)
-    out._looked = Looked(unreached=stopped, tiered=True)
+    out._looked = Looked(unreached=stopped, token_tiers=True)
     return out
 
 

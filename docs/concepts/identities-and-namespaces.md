@@ -302,10 +302,11 @@ Memory search then reads in tiers. For a scoped token the other namespaces follo
 order, and the vector search of the question stops at the first namespace, the addressed
 one included, whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40):
 it does not read a namespace later in the order, so a better match there is returned only
-by a leg that reads every namespace. For anyone else that vector search reads the
-addressed namespace and the private ones first, and the public ones only when that first
-pass comes up short. A `search.query` request that names its namespaces is no tiered
-read: its memory section reads every name the caller may read, up to the cap
+by a leg that reads every namespace (the session summaries, for one). For anyone else
+that vector search reads the addressed namespace and the private ones first, and the
+public ones only when that first pass comes up short. A `search.query` request that
+names its namespaces is no tiered read: its memory section reads every name the caller
+may read, up to the cap
 ([named namespaces](../features/unified-search.md#named-namespaces)).
 
 When a scoped token's vector search of the question stops at a tier, the memory coverage

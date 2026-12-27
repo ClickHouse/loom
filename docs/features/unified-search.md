@@ -538,8 +538,9 @@ sections with hits, then a clause for anything held back. The count line counts 
 search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
 time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
 namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
-`at least N more`. A `The vector search of the question ended before: <names>; name one to search it.` line names, the
-same way, the namespaces that vector search ended before at a tier of a scoped token's order
+`at least N more`. A
+`The vector search of the question ended before: <names>; name one to search it if this answer falls short.` line names,
+the same way, the namespaces that vector search ended before at a tier of a scoped token's order
 ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is
 `tier_stop`, and, of a memory leg that holds both groups under a limit's reason, the names the memory section lists in
 `namespaces_searched`. The other names of that leg are on the `Not read` line.
