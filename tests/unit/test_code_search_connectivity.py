@@ -411,6 +411,19 @@ async def test_page_does_not_break_ties_or_fill_a_sampled_route():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("line,confidence", [(2, 0.6), (7, 1.0)])
+async def test_a_rejected_site_does_not_hide_a_verified_call_pair(first, line, confidence):
+    repo = _route_repo()
+    duplicate = dict(_site("handler", "validate"), line=line, confidence=confidence)
+    repo.sites.insert(0 if first else len(repo.sites), duplicate)
+    page = await _page(repo)
+    assert [u.symbol for u in page.units] == _ROUTE
+    assert page.retrieval_work["connectivity_edges"] == 4
+    assert len(repo.calls) == 4
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ineligible", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_filtering_an_alternative_cannot_make_the_route_unique(ineligible, reverse):

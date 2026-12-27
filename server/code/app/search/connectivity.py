@@ -505,6 +505,7 @@ def _helpers(
     if any(
         u == source or (source, u) in calls or v == target or (v, target) in calls
         for u, v in evidence.skipped
+        if (u, v) not in calls
     ):
         return ()
     path = unique_interior(graph, calls, source, target)
