@@ -703,13 +703,19 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # source of, and its export, which serves no row a mirror stores, the vector copy that
 # leaves a mirror's chunks the vectors its per-item read ranks, the evidence check that
 # reads a mirrored copy's turns as private work, the read notes and run records that keep
-# a mirrored document as a served item and a mirror read with its run, and the helpers
-# themselves. Any other module that reads a name's form reads both forms.
+# a mirrored document as a served item and a mirror read with its run, the content
+# directory's check that a name was created, which looks a name up in the mirror registry
+# only when it has a mirror's form, and the helpers themselves. Any other module that
+# reads a name's form reads both forms.
 _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
     "server/auth/audience_label.py",
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
+    # the mirror registry has no index by mirror name, so a creation check looks a name up
+    # there only when it has a mirror's form; every name is looked up in the namespace
+    # registry, a code store's included
+    "server/core/content_directory.py",
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     # an export serves no derived row or decision stored in a mirror, whose access lists it

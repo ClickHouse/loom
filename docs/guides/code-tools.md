@@ -315,6 +315,10 @@ The tier identifies the source of the line span. An empty list means the index h
 no declaration of those kinds for that file. Each span belongs to the file's
 `indexed_commit`, which can predate the repository head for an unchanged file.
 
+After an edit, the parser can confirm that the same names and spans still
+describe the file. That check covers the complete set of parser declarations.
+Calls and inheritance still need separate evidence at the file revision.
+
 Loom omits `declarations` from every file if the listing is truncated, an index
 error affects any listed file, or freshness or line spans cannot be confirmed.
 The listing must fit the reply budget, a 2 MiB serialized size limit and a total

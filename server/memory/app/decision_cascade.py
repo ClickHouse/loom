@@ -61,6 +61,8 @@ from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
     act_deletes,
+    act_versions,
+    by_version,
     retire_for_privacy,
     verdict_of,
 )
@@ -119,6 +121,8 @@ PUBLIC: Final = frozenset(
         "backfilled",
         "namespaces",
         "review_records_backfilled",
+        "versions_purged",
+        "versions_retired",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -162,9 +166,8 @@ class SweepResult:
         now = time.time()
         for row in rows:
             self.left += 1
-            gone = [_gone_epoch(e, now) for e in row.edges if not e.live]
-            if gone:
-                self.oldest_left_at = min(self.oldest_left_at or now, *gone)
+            if (gone := _gone_since(row, now)) is not None:
+                self.oldest_left_at = min(self.oldest_left_at or now, gone)
 
     def wait_purge(self, rows: Sequence[Candidate], heads: Mapping[str, MemoryRow]) -> None:
         """`leave(rows)`, and lower `purge_waiting_since` to their heads' tombstones (now
@@ -174,13 +177,30 @@ class SweepResult:
         for row in rows:
             head = heads.get(row.memory_key)
             at = head.tombstoned_at if head is not None else None
-            since = as_aware_utc(at).timestamp() if at is not None else now
-            self.purge_waiting_since = min(self.purge_waiting_since or since, since)
+            self._purge_since(as_aware_utc(at).timestamp() if at is not None else now)
+
+    def wait_version_purge(self, row: Candidate) -> None:
+        """`leave([row])` for a served decision whose versions' purge waits for the
+        mutation tables, and lower `purge_waiting_since` to when the oldest gone document
+        behind it left (now with none): its head is not tombstoned, so the removal of
+        that document starts the wait."""
+        self.leave([row])
+        now = time.time()
+        gone = _gone_since(row, now)
+        self._purge_since(now if gone is None else gone)
+
+    def _purge_since(self, since: float) -> None:
+        self.purge_waiting_since = min(self.purge_waiting_since or since, since)
 
 
 def _gone_epoch(edge: Any, now: float) -> float:
     """When a candidate edge's document left: its tombstone, now with no row."""
     return as_aware_utc(edge.superseded_at).timestamp() if edge.superseded_at is not None else now
+
+
+def _gone_since(row: Candidate, now: float) -> float | None:
+    """When the oldest gone document behind `row` left (`_gone_epoch`); None with none."""
+    return min((_gone_epoch(e, now) for e in row.edges if not e.live), default=None)
 
 
 _SEEN: OrderedDict[tuple[str, str], _Seen] = OrderedDict()  # LRU, at most SEEN_MAX
@@ -682,17 +702,44 @@ async def _decide_batch(
     res: SweepResult,
 ) -> None:
     """Decide each key and act; the deletes run their phase 1 together, then their purge
-    unless the mutation tables are behind. The keys whose act changed what their lineage
-    keeps send their lineage link sets together once every act is done (`_relink`)."""
+    unless the mutation tables are behind. Once every live server keeps one record per
+    mined decision, a served decision some of whose documents a removal took is judged
+    version by version first (`act_versions`): its row moves off what goes at once, as a
+    delete's phase 1 takes the row out of every read, and its purge waits too while the
+    mutation tables are behind. The whole decision's verdict runs only when no version
+    stays. The keys whose act changed what their lineage keeps send their lineage link
+    sets together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []
+    versions_ready: bool | None = None
+    behind = False
     for row in rows:
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
-        verdict = verdict_of(batch, row.memory_key, authors, others, now)
-        if verdict is None:
-            res.leave([row])  # a served row whose author was not read
+        verdict, frozen = verdict_of(batch, row.memory_key, authors, others, now)
+        if verdict is not None and by_version(batch, row.memory_key):
+            if versions_ready is None:
+                versions_ready = await decision_gates.versions_ready()
+                behind = versions_ready and await decision_purge.mutations_behind()
+            if versions_ready:
+                # The plan keeps what a person stands behind unless a provider's terms
+                # took its source, so no protection rule judges its writes, as none
+                # judges the delete's.
+                with protection.exempt("source_purge"):
+                    verdict = await act_versions(
+                        batch,
+                        row.memory_key,
+                        verdict,
+                        frozen,
+                        now,
+                        behind=behind,
+                        removed=_privately_removed(batch, row.memory_key, verdict),
+                    )
+        if verdict is None and row.memory_key in batch.purge_waits:
+            res.wait_version_purge(row)
+        elif verdict is None:
+            res.leave([row])  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))
         elif verdict.action not in RELINKED:
@@ -737,14 +784,20 @@ async def _act_privately(
     settles only once no link row names a removed item; once the erase landed, a set
     after the act that is not sent waits for the key's next lineage event. Before the
     gates open no link row is written, and the act runs alone. The sets are the
-    cascade's (`CASCADE_ACTOR`); the act writes as it does alone."""
+    cascade's (`CASCADE_ACTOR`); the act writes as it does alone, and a step of it that
+    takes the decision's review lease runs under the one held (`batch.leased`)."""
     if not await decision_lineage_links.ready():
         return await act(batch, memory_key, verdict)
     try:
         async with decision_lineage_links.holding(batch.org, batch.namespace, memory_key) as held:
             with pipeline_actor(CASCADE_ACTOR):
                 await held.send(without=removed, erase=True)
-            if not await act(batch, memory_key, verdict):
+            batch.leased.add(memory_key)
+            try:
+                acted = await act(batch, memory_key, verdict)
+            finally:
+                batch.leased.discard(memory_key)
+            if not acted:
                 return False
             try:
                 with pipeline_actor(CASCADE_ACTOR):

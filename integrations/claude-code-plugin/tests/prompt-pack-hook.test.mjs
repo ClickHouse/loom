@@ -216,6 +216,17 @@ for (const client of ["claude-code", "codex"]) {
     assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   });
 
+  test(`auto: standalone Git and pull request instructions skip even a cold repository lookup (${client})`, async (t) => {
+    const { seen, ask } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Please commit and push."), SILENT);
+    assert.deepEqual(await ask(env, "Open a draft pull request."), SILENT);
+    assert.deepEqual(seen, []);
+    const mixed = "Commit and push. Fix the parser code first.";
+    assert.match(sent(await ask(env, mixed)), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+
   test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
     const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
     const env = { LOOM_CLIENT: client };

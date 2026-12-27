@@ -489,7 +489,8 @@ async def _write_file_rows(reads: Any, run: _Run, live: list[PathSnapshot]) -> N
     for record in live:
         if record.file is None:  # `record_problem` names a live record without its file row
             raise ValidationError(f"{record.path}: a path snapshot carries its file row")
-        columns = record.file.model_dump()
+        # A local parse's declaration evidence cannot transfer to an imported snapshot.
+        columns = {**record.file.model_dump(), "declaration_digest": ""}
         held = await reads.live_files_for_path(org, ns, record.path)
         if not (held and _file_as_shipped(held[0], columns)):
             rows.append(build_row("code_files", org=org, namespace=ns, path=record.path, **columns))

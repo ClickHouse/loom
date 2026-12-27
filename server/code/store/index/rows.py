@@ -38,6 +38,7 @@ CODE_FILE_COLS: dict[str, Any] = {
     # `ls-tree` of head instead of one diff per distinct indexed commit.
     # '' on older rows — those fall back to the diff walk.
     "blob_sha": "",
+    "declaration_digest": "",
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,

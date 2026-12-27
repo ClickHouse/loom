@@ -205,9 +205,10 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
+        calls.setdefault("removals", []).append(list(removals))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
@@ -227,6 +228,8 @@ def env(monkeypatch):
             ch.proposed.discard(inp.memory_key)
         mid = f"mem-{inp.memory_key}"
         row = {"memory_id": mid, "source_class": inp.source_class or "asserted"}
+        if inp._label is not None:
+            row["reach_removed"] = list(inp._label.reach_removed)
         return SimpleNamespace(version=1, memory_id=mid, _row=row)
 
     async def fake_link(inp):
@@ -374,6 +377,28 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     assert again.superseded_prior is True and len(calls["schema"]) == 1
 
 
+def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
+    """Fails when a decision derived for no request is written without the label its
+    sources pass on, which the row write stores with its removal entries, with a record
+    that lacks the row's removals, or under a label that names a namespace, whose readers
+    its record would reach."""
+    from server.memory.domain.labels import LabelSet
+
+    _ch, calls, h = env
+    label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    asyncio.run(h.handle_decision_record(record_input(), label=label))
+    assert calls["set"][0]._label == label
+    # The record is read as its row is.
+    assert calls["removals"] == [["k#3:default_label"]]
+    with pytest.raises(ValueError, match="names a namespace"):
+        asyncio.run(
+            h.handle_decision_record(
+                record_input(), label=LabelSet(("r#2",), (), "bot", "workload")
+            )
+        )
+    assert len(calls["set"]) == 1
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
@@ -451,6 +476,23 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert calls["resting"] == []  # read only for an answer
 
 
+def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
+    env, monkeypatch
+) -> None:
+    """Fails when the record of a row whose publication is pending is written without the
+    removals Postgres holds on the row: a fold over another writer's record would quote
+    both in conflict rows, which every viewer of the namespace reads."""
+    from server.core import pg_lease
+
+    ch, calls, h = env
+    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
+    _publication_pending(monkeypatch, h, {key: held})
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["removals"] == [["k#3:default_label"]]
+
+
 def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
     """Fails when a pending row deleted before its head is read skips its record (which the
     record write retires), links and supersedes behind no row, or answers anything but a
@@ -475,8 +517,8 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     """Fails when a decision whose row was deleted before its record write, which retires
     the record it wrote, links, supersedes or answers anything but the 409 of a pending row
     found gone: a 200 would let question.answer close its question on a deleted decision.
-    The pending row's head, were it read, is the key's row written again since; the
-    retirement refuses before that read."""
+    The pending row's head, read before the record for its removals, is the key's row
+    written again since, and the retirement refuses all the same."""
     from fastapi import HTTPException
 
     from server.memory.app.decision_supersede import SupersedeResult
@@ -507,7 +549,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
-    assert asked == []
+    assert asked == ([("o", "n", "claude", "-", "-", key)] if pending else [])
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(
@@ -2009,7 +2051,19 @@ def test_a_mined_decision_whose_writer_row_is_gone_reads_its_edges_origin(env, m
         return row.origin
 
     assert node_origin() == "document"
-    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    served_edges.append(
+        SimpleNamespace(
+            origin="meeting",
+            state="refused",
+            memory_id="id-old",
+            stance="states",
+            quotes=(),
+            said_at=None,
+            item_time=None,
+            changed_at=None,
+            record_ids=(),
+        )
+    )
     assert node_origin() == "meeting"
 
 

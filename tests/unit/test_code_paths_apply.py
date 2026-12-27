@@ -507,6 +507,20 @@ async def test_a_rounds_file_rows_are_its_first_insert_and_its_file_tombstones_i
     assert await _apply(env, _id(2)) == "applied" and len(env.store.inserts) == written
 
 
+async def test_shipped_metadata_clears_a_receivers_local_declaration_digest(env: Any) -> None:
+    records = [_file("src/a.py", "f", "g")]
+    assert await _apply(env, _ship(env, 1, records)) == "applied"
+    (file,) = env.store.live("code_files", ORG, NS)
+    await env.store.insert_rows("code_files", [{**file, "declaration_digest": "e" * 64}])
+    before = len(env.store.inserts)
+    assert await _apply(env, _ship(env, 2, records)) == "applied"
+    assert [table for table, _ in env.store.inserts[before:]] == ["code_files"]
+    (imported,) = env.store.live("code_files", ORG, NS)
+    assert imported["declaration_digest"] == ""
+    assert await _apply(env, _ship(env, 3, records)) == "applied"
+    assert len(env.store.inserts) == before + 1
+
+
 async def test_replaying_a_batch_writes_no_row(env: Any) -> None:
     records = [kit.store_record(), _file("src/a.py", "f", "g")]
     assert await _apply(env, _ship(env, 1, records)) == "applied"

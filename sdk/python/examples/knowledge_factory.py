@@ -55,7 +55,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from loom import Agent, LoomError
+from loom import Agent, LoomError, NotAppliedError
 
 MODE = "deterministic"
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
@@ -550,29 +550,35 @@ class Stop(Exception):
 @dataclass(frozen=True)
 class Answer:
     """One call as it ended: the body of a 200, or the status and code of an error.
-    `status` is 0 when no response arrived or the client could not read the one that
-    did, and `code` then says which."""
+    `status` is 0 when no response arrived, the client could not read the one that
+    did, or the SDK refused a 2xx answer that did not apply a sent field
+    (`not_applied` names them), and `code` then says which."""
 
     data: dict[str, Any]
     status: int
     code: str = ""
     request_id: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
+    # The fields a `NotAppliedError` names: sent fields the 2xx answer did not apply.
+    not_applied: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, error: LoomError) -> Answer:
         """An SDK error, as `run` and `cleanup` both hold and print it. An error below
-        400 is an answer the SDK could not read, such as a proxy's page under a 200: the
-        server may have acted, as when no response arrives. The code is the server's
-        own: the SDK names a class for a status that carries none."""
+        400 is an answer the SDK could not read, such as a proxy's page under a 200, or
+        a 2xx it refused for a sent field the server did not apply: the server may have
+        acted, as when no response arrives. The code is the server's own: the SDK names
+        a class for a status that carries none."""
         status = error.status if error.status >= 400 else 0
         code = str(error.detail.get("code") or ("" if status else error.code))
-        return cls({}, status, code, error.request_id, dict(error.detail))
+        fields = error.fields if isinstance(error, NotAppliedError) else ()
+        return cls({}, status, code, error.request_id, dict(error.detail), fields)
 
     @property
     def refused(self) -> bool:
         """Whether the call ended in a refusal, a 4xx: the server did nothing for it.
-        After a 5xx, no response, or an answer the client could not read, it may have acted."""
+        After a 5xx, no response, or an answer the client could not read or refused, it
+        may have acted."""
         return 400 <= self.status < 500
 
     @property
