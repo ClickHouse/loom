@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
+  isOrgScope,
   listStarters,
   type OntologyApplied,
   type OntologyEntry,
@@ -10,6 +11,7 @@ import {
   type PlanRequest,
   type PlanRow,
   planOntology,
+  scopeWords,
   starterOf,
 } from "../../api/structure";
 import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
@@ -24,6 +26,7 @@ import { refusedField } from "../../lib/notApplied";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { wait } from "../../lib/wait";
+import { confirmApplyReach } from "./ReachConfirm";
 import {
   ReviewTable,
   addsType,
@@ -114,8 +117,9 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
- * terms' sources, with no call.
- * A viewer previews: Add is unavailable with the apply op's role reason.
+ * terms' sources, with no call. At the org scope Add first confirms with where the plan
+ * reaches. While an apply runs, Cancel and Escape wait for its answer, so the page always
+ * says it. A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -132,7 +136,8 @@ export function StarterDialog({
   onApplied: (said: string) => void;
   onClose: () => void;
 }) {
-  const namespace = scope.namespace;
+  // How a sentence names the scope: "org acme" at the org scope.
+  const namespace = scopeWords(scope);
   const [starters, setStarters] = useState<OntologyStarter[] | null>(null);
   const [listError, setListError] = useState<unknown>(null);
   const [picked, setPicked] = useState<OntologyStarter | null>(null);
@@ -216,6 +221,10 @@ export function StarterDialog({
       .rows.filter((r) => r.action === "add")
       .map(({ kind, name }) => ({ kind, name }));
     const planned = latestPlan.current;
+    // An org apply writes in every namespace that follows the org: nothing is sent before the
+    // admin saw where the plan reaches. Cancel returns the focus to Add.
+    if (isOrgScope(scope) && !(await confirmApplyReach("starter", sending, plan.reach))) return;
+    if (!mounted.current) return;
     setBusy(true);
     setApplyError(null);
     try {
@@ -269,7 +278,7 @@ export function StarterDialog({
   return (
     <Modal
       open
-      onOpenChange={(v) => !v && onClose()}
+      onOpenChange={(v) => !v && !busy && onClose()}
       title={docsText("ui.structure.starter.title")}
       className="w-full max-w-[960px]"
     >
@@ -391,7 +400,14 @@ export function StarterDialog({
             {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
-        <Button type="secondary" htmlType="button" onClick={onClose}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          aria-disabled={busy || undefined}
+          onClick={() => {
+            if (!busy) onClose();
+          }}
+        >
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (

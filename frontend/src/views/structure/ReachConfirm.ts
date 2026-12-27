@@ -6,6 +6,10 @@ import { docsCount, docsText } from "../../lib/docsText";
 const reachMessage = (reach: Reach | null | undefined) =>
   reach?.lines.length ? reach.lines.join("\n") : docsText("ui.structure.reach_none");
 
+/** "14 namespaces": how many namespaces the reach counts. */
+const reachedWords = (reach: Reach | null | undefined) =>
+  docsCount("ui.structure.reach_namespaces", reach?.namespaces ?? 0);
+
 /**
  * The confirm an org-scope save opens once its dry run answered: how many namespaces the
  * change reaches, and the reach in the server's words (who keeps a copy, who hides it, which
@@ -22,10 +26,28 @@ export function confirmReach(name: string, reach: Reach | null | undefined): Pro
 /** The confirm of an org-scope Accept of `n` pending terms from `starter`, from the reach of
  *  the org plan of that apply. Answers whether to apply. */
 export function confirmBulkReach(starter: string, n: number, reach: Reach | null | undefined): Promise<boolean> {
-  const reached = docsCount("ui.structure.reach_namespaces", reach?.namespaces ?? 0);
   return confirmAction({
-    title: docsCount("ui.structure.bulk.reach_title", n, { starter, reached }),
+    title: docsCount("ui.structure.bulk.reach_title", n, { starter, reached: reachedWords(reach) }),
     message: reachMessage(reach),
     confirmLabel: docsCount("ui.structure.bulk.accept", n, { starter }),
+  });
+}
+
+/** The confirm the primary of an org-scope Apply file or Add starter vocabulary opens, from
+ *  the reach of the org plan the review shows: "Apply 6 changes for 14 namespaces?", its
+ *  confirm named as that primary. Answers whether to apply the `n` changes. */
+export function confirmApplyReach(
+  what: "file" | "starter",
+  n: number,
+  reach: Reach | null | undefined,
+): Promise<boolean> {
+  const [title, label] =
+    what === "file"
+      ? (["ui.structure.review.reach_title", "ui.structure.review.apply"] as const)
+      : (["ui.structure.starter.reach_title", "ui.structure.starter.apply"] as const);
+  return confirmAction({
+    title: docsCount(title, n, { reached: reachedWords(reach) }),
+    message: reachMessage(reach),
+    confirmLabel: docsCount(label, n),
   });
 }

@@ -10,12 +10,23 @@
  * changed after the preview applied with Loom's digest of it now, an earlier version in
  * another format refused or dropped when the file changes format, a term refused only when
  * applied shown to be skipped, the sentence for a file that changes nothing, a viewer's
- * preview, and the status line's sentence.
+ * preview, and the status line's sentence. Prune asked again when a re-plan retires more,
+ * an earlier version removed, Cancel and Escape waiting for a running apply, and at the
+ * org scope the reach above the table, its confirm before the apply and the scope named
+ * as "org acme".
  */
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyOntology, type OntologyPlan, type PlanRow, planOntology } from "../../api/structure";
+import {
+  applyOntology,
+  ORG_LAYER,
+  type OntologyApplied,
+  type OntologyPlan,
+  type PlanRow,
+  planOntology,
+} from "../../api/structure";
+import * as ConfirmDialog from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { ApplyFileDialog } from "./ApplyFileDialog";
@@ -29,6 +40,7 @@ vi.mock("../../api/structure", async (importOriginal) => ({
 vi.mock("../../lib/wait", () => ({ wait: vi.fn(() => Promise.resolve()) }));
 
 const scope = { org: "acme", namespace: "billing" };
+const ORG = { org: "acme", namespace: ORG_LAYER };
 const DOCUMENT = "format: loom-ontology/1\nterms:\n  - kind: entity_type\n    name: invoice\n";
 const SHA = "a".repeat(64);
 
@@ -70,10 +82,15 @@ function plan(rows: PlanRow[], extra: Partial<OntologyPlan> = {}): OntologyPlan 
   };
 }
 
-function show(applyReason: string | null = null) {
+function show(applyReason: string | null = null, at = scope) {
   const onApplied = vi.fn();
   const onClose = vi.fn();
-  render(<ApplyFileDialog scope={scope} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />);
+  render(
+    <>
+      <ApplyFileDialog scope={at} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />
+      <ConfirmDialog.ConfirmViewport />
+    </>,
+  );
   return { onApplied, onClose };
 }
 
@@ -85,6 +102,7 @@ async function upload(name = "ontology.yaml", text = DOCUMENT) {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("ApplyFileDialog", () => {
@@ -552,6 +570,210 @@ describe("ApplyFileDialog", () => {
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
     expect(vi.mocked(planOntology).mock.calls[1][1].prune).toBe(true);
     expect(vi.mocked(planOntology).mock.calls[2][1].prune).toBe(false);
+  });
+
+  // Fails when a file or an earlier version picked after the prune confirm retires more
+  // terms than the person agreed to without asking, or when a no there leaves Prune ticked.
+  it("asks the count again when a re-plan with Prune ticked retires more, and unticks Prune on a no", async () => {
+    const retire = (name: string) => row(name, "retire");
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, retire("deal")]))
+      .mockResolvedValueOnce(plan([ADD, retire("deal")]))
+      .mockResolvedValueOnce(plan([ADD, retire("deal"), retire("old")]))
+      .mockResolvedValueOnce(plan([ADD]));
+    const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    show();
+    await upload();
+    await screen.findByRole("table");
+    const prune = screen.getByRole("checkbox", { name: "Also retire terms not in the file" });
+    await userEvent.click(prune);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    // an earlier version that retires as many asks nothing
+    const base = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    await userEvent.upload(base, new File([DOCUMENT], "base.yaml"));
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(prune).toBeChecked();
+    // another file that retires one more asks again, and a no unticks Prune
+    await upload("next.yaml");
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(5));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[1][0].title).toBe("Retire 2 terms not in the file?");
+    expect(confirm.mock.calls[1][0].message).toContain("Only terms the earlier version held are retired");
+    expect(vi.mocked(planOntology).mock.calls[3][1]).toMatchObject({ prune: true, base: DOCUMENT });
+    expect(vi.mocked(planOntology).mock.calls[4][1]).toMatchObject({ prune: false, base: DOCUMENT });
+    expect(prune).not.toBeChecked();
+    expect(screen.queryByRole("cell", { name: "old" })).toBeNull();
+  });
+
+  // Fails when a picked earlier version cannot be dropped, or when Remove leaves it in the
+  // next plan, or a prune without it retires more terms unasked.
+  it("removes a picked earlier version and plans without it, asking again when a prune then retires more", async () => {
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire")]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire"), row("old", "retire")]));
+    const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+    show();
+    await upload();
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    await userEvent.upload(input, new File([DOCUMENT], "base.yaml"));
+    const remove = await screen.findByRole("button", { name: "Remove the earlier version base.yaml" });
+    expect(remove).toHaveTextContent(/^Remove$/);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Also retire terms not in the file" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    await userEvent.click(remove);
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(planOntology).mock.calls[3][1]).toMatchObject({
+      document: DOCUMENT,
+      base: undefined,
+      prune: true,
+    });
+    expect(screen.getByRole("button", { name: "Compare with an earlier version of the file" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    expect(confirm.mock.calls[1][0].title).toBe("Retire 2 terms not in the file?");
+    expect(confirm.mock.calls[1][0].message).toContain("With no earlier version to compare with");
+  });
+
+  // Fails when Cancel or Escape closes the dialog while the apply runs, so its answer never
+  // reaches the page's status line and list.
+  it.each([
+    ["billing", scope],
+    ["the org", ORG],
+  ])("keeps %s's dialog open through a running apply and says its answer", async (_name, at) => {
+    const p = plan([ADD], {
+      reach: { namespaces: 2, copied: { total: 0, names: [] }, hidden: { total: 0, names: [] }, lines: [] },
+    });
+    vi.mocked(planOntology).mockResolvedValue(p);
+    let answer: (a: OntologyApplied) => void = () => {};
+    vi.mocked(applyOntology).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+    const { onApplied, onClose } = show(null, at);
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "Apply 1 change" }));
+    await waitFor(() => expect(applyOntology).toHaveBeenCalled());
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(cancel);
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Apply file" })).toBeInTheDocument();
+    await act(async () => answer({ ...p, applied: { written: 1, skipped: [] } }));
+    expect(onApplied).toHaveBeenCalledWith("Applied 1 change. Extraction uses the new terms within a minute.");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a namespace's apply asks for a reach, which only an org change has.
+  it("applies a namespace's file with no reach confirm", async () => {
+    vi.mocked(planOntology).mockResolvedValue(plan([ADD]));
+    vi.mocked(applyOntology).mockResolvedValue({ ...plan([ADD]), applied: { written: 1, skipped: [] } });
+    const confirm = vi.spyOn(ConfirmDialog, "confirmAction");
+    const { onClose } = show();
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "Apply 1 change" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByText(/^Reaches /)).toBeNull();
+  });
+
+  describe("at the org scope", () => {
+    const REACH = {
+      namespaces: 14,
+      copied: { total: 1, names: [{ namespace: "payments", can_open: true }] },
+      hidden: { total: 0, names: [] },
+      lines: ["Copied in payments.", "Extraction offers it in 13 namespaces."],
+    };
+    const orgPlan = () =>
+      plan(
+        [
+          { ...ADD, reach_lines: ["Extraction offers it in 13 namespaces."] },
+          { ...CHANGE, reach_lines: ["Copied in payments."] },
+        ],
+        {
+          reach: REACH,
+        },
+      );
+
+    // Fails when an org apply writes before the admin saw where it reaches, when Cancel there
+    // writes or leaves the focus off the primary, or when the confirm names another count.
+    it("shows the reach above the table and confirms with it before the apply", async () => {
+      const p = orgPlan();
+      vi.mocked(planOntology).mockResolvedValue(p);
+      vi.mocked(applyOntology).mockResolvedValue({ ...p, applied: { written: 2, skipped: [] } });
+      const { onApplied } = show(null, ORG);
+      await upload();
+      expect(await screen.findByText("Reaches 14 namespaces.")).toBeInTheDocument();
+      expect(vi.mocked(planOntology).mock.calls[0][0]).toEqual(ORG);
+      const apply = screen.getByRole("button", { name: "Apply 2 changes" });
+      await userEvent.click(apply);
+      const confirm = await screen.findByRole("dialog", { name: "Apply 2 changes for 14 namespaces?" });
+      expect(confirm).toHaveAccessibleDescription(/Copied in payments\.\s+Extraction offers it in 13 namespaces\./);
+      await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(apply).toHaveFocus());
+      expect(applyOntology).not.toHaveBeenCalled();
+      expect(onApplied).not.toHaveBeenCalled();
+      await userEvent.click(apply);
+      const again = await screen.findByRole("dialog", { name: "Apply 2 changes for 14 namespaces?" });
+      await userEvent.click(within(again).getByRole("button", { name: "Apply 2 changes" }));
+      await waitFor(() =>
+        expect(onApplied).toHaveBeenCalledWith("Applied 2 changes. Extraction uses the new terms within a minute."),
+      );
+      const [at, , expected] = vi.mocked(applyOntology).mock.calls[0];
+      expect(at).toEqual(ORG);
+      expect(expected).toEqual(p.expect);
+    });
+
+    // Fails when Skip refused writes before the reach is confirmed, or counts the refused row.
+    it("confirms Skip refused with the reach too, counting the changes it writes", async () => {
+      const p = plan([ADD, REFUSED], { reach: REACH });
+      vi.mocked(planOntology).mockResolvedValue(p);
+      vi.mocked(applyOntology).mockResolvedValue({ ...p, applied: { written: 1, skipped: [] } });
+      const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(false);
+      show(null, ORG);
+      await upload();
+      await userEvent.click(await screen.findByRole("button", { name: "Skip refused and apply" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(confirm.mock.calls[0][0]).toEqual({
+        title: "Apply 1 change for 14 namespaces?",
+        message: "Copied in payments.\nExtraction offers it in 13 namespaces.",
+        confirmLabel: "Apply 1 change",
+      });
+      expect(applyOntology).not.toHaveBeenCalled();
+    });
+
+    // Fails when a sentence names the org scope by its reserved namespace.
+    it("names the scope as org acme, never by its reserved namespace", async () => {
+      vi.mocked(planOntology).mockResolvedValueOnce(plan([SAME]));
+      show(null, ORG);
+      await upload();
+      expect(
+        await screen.findByText("Nothing to change: every term in the file matches org acme."),
+      ).toBeInTheDocument();
+      cleanup();
+      const types = Array.from({ length: 18 }, (_, i) => row(`t${i}`, "add", { type_delta: 1 }));
+      vi.mocked(planOntology).mockResolvedValue(plan(types, { reach: REACH }));
+      vi.mocked(applyOntology).mockRejectedValue(new ApiError({ status: 503, code: "OVERLOADED", detail: {} }));
+      vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+      show(null, ORG);
+      await upload();
+      expect(
+        await screen.findByText(
+          "After this, org acme accepts 21 types; extraction offers 20 per input, those the input names first.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Apply 18 changes" }));
+      expect(
+        await screen.findByText(
+          "Another change to org acme's vocabulary is being saved; try again shortly. Nothing was changed.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Apply file" }).textContent).not.toContain(ORG_LAYER);
+    });
   });
 });
 

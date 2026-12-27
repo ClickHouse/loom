@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Table } from "@clickhouse/click-ui/Table";
 import type { OntologyPlan, PlanAction, PlanField, PlanRow, TermRef } from "../../api/structure";
-import { Chip, ChoiceGroup, type ChoiceOption } from "../../components/ui";
+import { Alert, Chip, ChoiceGroup, type ChoiceOption } from "../../components/ui";
 import { kindLabel, termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 import { andList, fmtInt, relativeTime } from "../../lib/format";
@@ -186,7 +186,9 @@ function causeLine(r: PlanRow): string {
  * changed in Loom, with no base to tell the edits apart, can keep Loom's. The table draws
  * 100 rows at a time, and under 769 px each row as a card, Action and Name first. The
  * dialog owns the choices and sends them with Apply. With `ticks` (a starter), each add
- * row has a checkbox "Add {name}", and a refused row's starts unticked and locked.
+ * row has a checkbox "Add {name}", and a refused row's starts unticked and locked. An org
+ * plan's reach stands above the table, and each row's Consequence cell ends with where the
+ * row's change reaches.
  */
 export function ReviewTable({
   plan,
@@ -229,6 +231,20 @@ export function ReviewTable({
   ];
   return (
     <div className="space-y-2">
+      {plan.reach && (
+        <Alert
+          state="info"
+          text={
+            <div className="space-y-0.5">
+              {[docsCount("ui.structure.review.reach", plan.reach.namespaces), ...plan.reach.lines].map((line) => (
+                <p key={line} className="m-0 break-words">
+                  {line}
+                </p>
+              ))}
+            </div>
+          }
+        />
+      )}
       <fieldset className="m-0 flex flex-wrap gap-1.5 border-0 p-0">
         <legend className="sr-only">{docsText("ui.structure.review.filter")}</legend>
         {ACTIONS.filter((a) => counts.has(a)).map((a) => (
@@ -321,6 +337,11 @@ export function ReviewTable({
                         />
                       </div>
                     )}
+                    {r.reach_lines?.map((line) => (
+                      <p key={line} className="m-0 break-words text-text-muted">
+                        {line}
+                      </p>
+                    ))}
                   </div>
                 ),
               },

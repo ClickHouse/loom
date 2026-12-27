@@ -2,11 +2,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
+  isOrgScope,
   type OntologyFileFormat,
   type OntologyPlan,
   type PlanAction,
   type PlanRequest,
   planOntology,
+  scopeWords,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
@@ -36,6 +38,7 @@ import {
   writes,
 } from "./ReviewTable";
 import { mibUp, PLAN_LIMIT_MIB, PLAN_MAX_BYTES } from "./planLimit";
+import { confirmApplyReach } from "./ReachConfirm";
 import { SourceView } from "./SourceView";
 
 type Mode = NonNullable<PlanRequest["mode"]>;
@@ -77,8 +80,11 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * preview, or refused now, shows those terms as the server planned them now, to be chosen
  * again or skipped, and the next apply expects them as Loom holds them now. A plan with no
  * row to review says the file changes nothing. The earlier version is read in the
- * file's format: a file picked in the other format drops it. A document fault shows the
- * faulty line in the document that holds it.
+ * file's format: a file picked in the other format drops it, and Remove plans without it.
+ * A document fault shows the faulty line in the document that holds it. With Prune ticked,
+ * every plan that retires more terms than the one before asks with the count, and a no
+ * unticks Prune. At the org scope Apply first confirms with where the plan reaches. While
+ * an apply runs, Cancel and Escape wait for its answer, so the page always says it.
  */
 export function ApplyFileDialog({
   scope,
@@ -92,7 +98,8 @@ export function ApplyFileDialog({
   onApplied: (said: string) => void;
   onClose: () => void;
 }) {
-  const namespace = scope.namespace;
+  // How a sentence names the scope: "org acme" at the org scope.
+  const namespace = scopeWords(scope);
   const [file, setFile] = useState<Picked | null>(null);
   const [base, setBase] = useState<Picked | null>(null);
   const [mode, setMode] = useState<Mode>("create_update");
@@ -106,8 +113,11 @@ export function ApplyFileDialog({
   const [applyError, setApplyError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [changedSince, setChangedSince] = useState(0);
+  // The retire count of the plan shown with Prune ticked, which the person agreed to.
+  const agreed = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const baseInput = useRef<HTMLInputElement>(null);
+  const baseButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLParagraphElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const mounted = useMounted();
@@ -142,7 +152,11 @@ export function ApplyFileDialog({
       setChoices((c) => new Map([...c].filter(([key]) => answer.rows.some((row) => termKey(row) === key))));
       setPlan(answer);
       setStatus(reviewable(answer) ? planSummary(answer) : docsText("ui.structure.review.nothing", { namespace }));
-      return answer;
+      if (await pruneAgreed(r, answer)) return answer;
+      if (!mounted.current) return null;
+      // A no to the terms Prune retires unticks it.
+      setPrune(false);
+      return replan({ ...r, prune: false }, name);
     } catch (err) {
       if (!mounted.current) return null;
       const s = fileBusySeconds(err);
@@ -193,26 +207,43 @@ export function ApplyFileDialog({
     await replan({ document: text, format: next.format, base: kept?.text, mode, prune, retarget }, next.name);
   };
 
-  const togglePrune = async (on: boolean) => {
-    setPrune(on);
-    const answer = await replan(request({ prune: on }));
-    const retiring = answer?.rows.filter((r) => r.action === "retire").length ?? 0;
-    if (!on || !answer || retiring === 0) return;
+  // Whether the person agrees to the terms `answer`, planned from `r`, retires. With Prune
+  // ticked, a plan that retires more than the plan before asks with the count, so a file or
+  // an earlier version picked after the confirm never retires terms unasked.
+  const pruneAgreed = async (r: PlanRequest, answer: OntologyPlan): Promise<boolean> => {
+    const retiring = r.prune ? answer.rows.filter((row) => row.action === "retire").length : 0;
+    const before = agreed.current;
+    agreed.current = retiring;
+    if (retiring <= before) return true;
     const ok = await confirmAction({
       title: docsCount("ui.structure.review.prune_title", retiring),
-      message: docsText(base === null ? "ui.structure.review.prune_no_base" : "ui.structure.review.prune_base"),
+      message: docsText(r.base === undefined ? "ui.structure.review.prune_no_base" : "ui.structure.review.prune_base"),
       confirmLabel: docsText("ui.structure.review.prune_confirm"),
       danger: true,
     });
-    if (!ok && mounted.current) {
-      setPrune(false);
-      await replan(request({ prune: false }));
-    }
+    if (!ok) agreed.current = 0;
+    return ok;
+  };
+
+  const togglePrune = (on: boolean) => {
+    setPrune(on);
+    void replan(request({ prune: on }));
+  };
+
+  const removeBase = () => {
+    setBase(null);
+    // The Remove button leaves with the earlier version: the picker in its place takes the focus.
+    baseButton.current?.focus();
+    void replan(request({ base: undefined }));
   };
 
   const apply = async (skipRefused: boolean) => {
     const r = request({ ...chosenFields(), onRefusal: skipRefused ? "skip" : "stop" });
     if (!r || !plan) return;
+    // An org apply writes in every namespace that follows the org: nothing is sent before the
+    // admin saw where the plan reaches. Cancel returns the focus to the button that asked.
+    if (isOrgScope(scope) && !(await confirmApplyReach("file", sending, plan.reach))) return;
+    if (!mounted.current) return;
     setBusy(true);
     setApplyError(null);
     setChangedSince(0);
@@ -255,7 +286,7 @@ export function ApplyFileDialog({
   return (
     <Modal
       open
-      onOpenChange={(v) => !v && onClose()}
+      onOpenChange={(v) => !v && !busy && onClose()}
       title={docsText("ui.structure.review.title")}
       className="w-full max-w-[960px]"
     >
@@ -288,12 +319,22 @@ export function ApplyFileDialog({
         </div>
         {file && (
           <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-            <div>
-              <Button type="secondary" htmlType="button" onClick={() => baseInput.current?.click()}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button ref={baseButton} type="secondary" htmlType="button" onClick={() => baseInput.current?.click()}>
                 {base
                   ? docsText("ui.structure.review.base_picked", { file: base.name })
                   : docsText("ui.structure.review.base_label")}
               </Button>
+              {base && (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={docsText("ui.structure.review.base_remove_named", { file: base.name })}
+                  onClick={removeBase}
+                >
+                  {docsText("ui.structure.review.base_remove")}
+                </Button>
+              )}
               <input
                 ref={baseInput}
                 type="file"
@@ -323,7 +364,7 @@ export function ApplyFileDialog({
               label={docsText("ui.structure.review.prune")}
               checked={prune}
               disabled={mode === "create_only"}
-              onCheckedChange={(c) => void togglePrune(c === true)}
+              onCheckedChange={(c) => togglePrune(c === true)}
             />
           </div>
         )}
@@ -437,7 +478,14 @@ export function ApplyFileDialog({
             {docsText("ui.structure.review.skip_refused")}
           </Button>
         )}
-        <Button type="secondary" htmlType="button" onClick={onClose}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          aria-disabled={busy || undefined}
+          onClick={() => {
+            if (!busy) onClose();
+          }}
+        >
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (

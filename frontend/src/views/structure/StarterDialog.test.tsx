@@ -12,7 +12,9 @@
  * version that adds terms and counting a seed relation the namespace stores no row of but
  * not an org term it inherits, the list's loading, failure and absent states, a plan or an
  * apply a server without starters refused, a viewer's preview, and the status line's
- * sentence, which under Pending counts a seed relation as accepted.
+ * sentence, which under Pending counts a seed relation as accepted. Cancel and Escape wait
+ * for a running Add, and at the org scope the reach stands above the table, Add confirms
+ * with it first, and every sentence names the scope as "org acme".
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -20,12 +22,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyOntology,
   listStarters,
+  ORG_LAYER,
+  type OntologyApplied,
   type OntologyEntry,
   type OntologyPlan,
   type OntologyStarter,
   type PlanRow,
   planOntology,
 } from "../../api/structure";
+import * as ConfirmDialog from "../../components/ConfirmDialog";
 import { keepFocusThroughLoading } from "../../lib/clickUiFixes";
 import { ApiError } from "../../lib/errors";
 import { wait } from "../../lib/wait";
@@ -41,6 +46,7 @@ vi.mock("../../api/structure", async (importOriginal) => ({
 vi.mock("../../lib/wait", () => ({ wait: vi.fn(() => Promise.resolve()) }));
 
 const scope = { org: "acme", namespace: "billing" };
+const ORG = { org: "acme", namespace: ORG_LAYER };
 const SHA = "a".repeat(64);
 
 const starterTerm = (name: string) => ({
@@ -107,15 +113,24 @@ const OLDER = new ApiError({
 const UNSUPPORTED = "This server does not support starter vocabularies yet; try again after its upgrade.";
 const BUSY = new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } });
 const PENDING = "Pending (extraction uses them once accepted)";
+const REACH = {
+  namespaces: 14,
+  copied: { total: 1, names: [{ namespace: "payments", can_open: true }] },
+  hidden: { total: 0, names: [] },
+  lines: ["Copied in payments.", "Extraction offers it in 13 namespaces."],
+};
 
 const entry = (name: string, source = ""): OntologyEntry =>
   ({ kind: "entity_type", name, status: "accepted", source }) as OntologyEntry;
 
-function show(applyReason: string | null = null, entries: OntologyEntry[] = []) {
+function show(applyReason: string | null = null, entries: OntologyEntry[] = [], at = scope) {
   const onApplied = vi.fn();
   const onClose = vi.fn();
   render(
-    <StarterDialog scope={scope} entries={entries} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />,
+    <>
+      <StarterDialog scope={at} entries={entries} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />
+      <ConfirmDialog.ConfirmViewport />
+    </>,
   );
   return { onApplied, onClose };
 }
@@ -130,6 +145,7 @@ beforeEach(() => keepFocusThroughLoading());
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("StarterDialog", () => {
@@ -578,5 +594,105 @@ describe("StarterDialog", () => {
     await userEvent.click(add);
     expect(applyOntology).not.toHaveBeenCalled();
     expect(within(screen.getByRole("dialog")).getByText(/Needs admin on billing/)).toBeInTheDocument();
+  });
+
+  // Fails when Cancel or Escape closes the dialog while Add runs, so its answer never
+  // reaches the page's status line and list, or when a namespace's Add asks for a reach.
+  it.each([
+    ["billing", scope],
+    ["the org", ORG],
+  ])("keeps %s's dialog open through a running Add and says its answer", async (_name, at) => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    const planned = plan([row("service", "add")], { reach: REACH });
+    vi.mocked(planOntology).mockResolvedValue(planned);
+    let answer: (a: OntologyApplied) => void = () => {};
+    vi.mocked(applyOntology).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+    const { onApplied, onClose } = show(null, [], at);
+    await pick(/^Engineering/);
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+    await waitFor(() => expect(applyOntology).toHaveBeenCalled());
+    expect(confirm).toHaveBeenCalledTimes(at === ORG ? 1 : 0);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(cancel);
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Add starter vocabulary" })).toBeInTheDocument();
+    await act(async () => answer({ ...planned, applied: { written: 1, skipped: [] } }));
+    expect(onApplied).toHaveBeenCalledWith(
+      "Added 1 term from engineering@1. Extraction uses it within a minute; agents are told nothing new until a term has usage notes.",
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe("at the org scope", () => {
+    // Fails when an org Add writes before the admin saw where it reaches, when Cancel there
+    // writes or leaves the focus off Add, or when the confirm counts the unticked terms.
+    it("shows the reach above the table and confirms the ticked terms with it before the apply", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      const planned = plan(
+        [
+          row("service", "add", { reach_lines: ["Extraction offers it in 13 namespaces."] }),
+          row("team", "add", { reach_lines: ["Name team shadowed in payments."] }),
+        ],
+        { reach: REACH },
+      );
+      vi.mocked(planOntology).mockResolvedValue(planned);
+      vi.mocked(applyOntology).mockResolvedValue({ ...planned, applied: { written: 1, skipped: [] } });
+      const { onApplied } = show(null, [], ORG);
+      await pick(/^Engineering/);
+      expect(vi.mocked(planOntology).mock.calls[0][0]).toEqual(ORG);
+      expect(screen.getByText("Reaches 14 namespaces.")).toBeInTheDocument();
+      expect(screen.getByText("Name team shadowed in payments.")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Add team" }));
+      const add = screen.getByRole("button", { name: "Add 1 term" });
+      await userEvent.click(add);
+      const confirm = await screen.findByRole("dialog", { name: "Add 1 term for 14 namespaces?" });
+      expect(confirm).toHaveAccessibleDescription(/Copied in payments\.\s+Extraction offers it in 13 namespaces\./);
+      await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(add).toHaveFocus());
+      expect(applyOntology).not.toHaveBeenCalled();
+      await userEvent.click(add);
+      const again = await screen.findByRole("dialog", { name: "Add 1 term for 14 namespaces?" });
+      await userEvent.click(within(again).getByRole("button", { name: "Add 1 term" }));
+      await waitFor(() => expect(onApplied).toHaveBeenCalled());
+      const [at, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
+      expect(at).toEqual(ORG);
+      expect(sent.only).toEqual([{ kind: "entity_type", name: "service" }]);
+      expect(expected).toEqual(planned.expect);
+    });
+
+    // Fails when a sentence names the org scope by its reserved namespace.
+    it("names the scope as org acme, never by its reserved namespace", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology).mockResolvedValueOnce(plan([row("service", "same")]));
+      show(null, [], ORG);
+      await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+      expect(
+        await screen.findByText("Nothing to add: org acme holds every term of engineering@1."),
+      ).toBeInTheDocument();
+      cleanup();
+      vi.mocked(planOntology).mockResolvedValue(
+        plan([row("service", "add", { type_delta: 1 }), row("team", "add", { type_delta: 1 })], {
+          types_accepted: 19,
+          reach: REACH,
+        }),
+      );
+      vi.mocked(applyOntology).mockRejectedValue(BUSY);
+      vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(true);
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      expect(
+        screen.getByText(
+          "After this, org acme accepts 21 types; extraction offers 20 per input, those the input names first.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Add 2 terms" }));
+      expect(
+        await screen.findByText("Too many vocabulary checks in org acme right now; try again in 3 s"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Add starter vocabulary" }).textContent).not.toContain(ORG_LAYER);
+    });
   });
 });
