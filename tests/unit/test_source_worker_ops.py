@@ -50,7 +50,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -3375,23 +3375,14 @@ def test_a_needed_sign_in_keeps_the_copies(world: _World, library: _Library) -> 
     assert world.detail()["status"] != "revoked"
 
 
-def test_a_worker_document_is_never_mined(
-    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the sync's mining leg reads an assigned source's documents, or an
-    upload writes anything but the document and its chunks."""
+def test_a_worker_document_is_never_mined(world: _World, library: _Library) -> None:
+    """Fails when the decision mining worker counts an assigned source that does not mine
+    as one that does, or an upload writes anything but the document and its chunks."""
+    from server.knowledge.domain import mining
+
     src = world.assign()
     assert domain.is_assigned(src) and not domain.served(src)
-
-    async def read(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("an assigned source's documents were read for mining")
-
-    monkeypatch.setattr(source_sync, "store", world)
-    world.source_revisions = read  # type: ignore[attr-defined]
-    run = source_sync.Pass(source_sync._budget(), 40)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._extract_pending([src], run, result))
-    assert (result.failed, result.errors) == (0, [])
+    assert not mining.mines(src)
     claim = _claim().claim
     assert _put(claim).status == "stored"
     assert library.writes == 2  # the chunks and the document row

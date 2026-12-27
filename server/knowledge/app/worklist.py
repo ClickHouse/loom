@@ -22,12 +22,12 @@ from server.knowledge.domain import slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
 from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
+from server.knowledge.domain.mining import mines
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import (
     follow_item,
-    mines,
     propose_item,
     served,
     slack_mirrored,

@@ -125,6 +125,7 @@ from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+from server.knowledge.domain.mining import mines
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
@@ -152,7 +153,6 @@ from server.knowledge.domain.sources import (
     follow_item,
     home,
     json_object,
-    mines,
     mirror_uri_suffix,
     private_slack,
     propose_item,

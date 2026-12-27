@@ -7,7 +7,7 @@ its transcript copy is live: as a machine-authored derived document (`author_kin
 class `derived`) whose `derived_from` names the transcript at the revision read after the
 transcript's write. Its metadata keeps that revision (`source_transcript_revision`), so a
 summary is sent again once its transcript moves to another revision. It is never mined
-(`source_sync.UNMINED_FORMATS`), and it retires with its transcript: a privacy removal of
+(`mining.machine_authored`), and it retires with its transcript: a privacy removal of
 the transcript takes it (`document_removals.privacy_remove`), and a recording turn ends by
 retiring the summaries whose transcript holds no live copy, a turn that did not read every
 copy at most once every SWEEP_EVERY_S (`sweep`). A new summary takes

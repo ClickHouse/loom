@@ -4848,6 +4848,13 @@
           "type": "integer",
           "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
+        "knowledge_mining_quiet_period_seconds": {
+          "default": 21600,
+          "maximum": 604800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds a chat, issue or email thread waits after its last message before its decisions are mined, so a conversation still going is mined once it settles; a source's own mining option overrides it. 0 mines a thread at once."
+        },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
@@ -5307,7 +5314,7 @@
           "exclusiveMinimum": 0.0,
           "maximum": 1.0,
           "type": "number",
-          "description": "The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests."
+          "description": "The share of a namespace's daily LLM cost cap the decision mining worker may spend mining sources' documents, counted over its own calls; the rest stays for requests."
         },
         "knowledge_source_sync_concurrency": {
           "default": 4,

@@ -70,6 +70,7 @@ from server.core import (
     environment_tier,
     governance_journal,
     ifc,
+    instances,
     leases,
     pg,
     request_work,
@@ -209,6 +210,7 @@ from server.knowledge.domain import (
     contract_choice,
     failures,
     kinds,
+    mining,
     modes,
     rate_budget,
     recording_scope,
@@ -263,6 +265,7 @@ from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue, source_boards
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import documents as documents_repo
@@ -2073,7 +2076,7 @@ async def handle_knowledge_source_list(
                     items_shown=details or bool(assigned),
                     assignment=assignment,
                 ),
-                mine_decisions=domain.mines(s),
+                mine_decisions=_mines(s, views.get(s.name)),
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
@@ -2118,6 +2121,7 @@ async def handle_knowledge_source_list(
         mirror_figures_shown=mirror_figures_shown(),
         sync_block_shown=synced,
     )
+    await _fill_mining(input.org, found, entries, synced)
     applied = await _fill_unresolved(input, found, entries)
     # The sources whose sync counts the caller is shown.
     counted = {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)}
@@ -2677,7 +2681,7 @@ async def handle_knowledge_source_inspect(
                 items_shown=details or bool(assigned),
                 assignment=assignment,
             ),
-            mine_decisions=domain.mines(src),
+            mine_decisions=_mines(src, views.get(src.name)),
             discover_org_wide=src.discover_org_wide,
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
@@ -2713,6 +2717,8 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect",
         )
         await _fill_mailboxes([src], [output], states, viewer, op="knowledge.source.inspect")
+        if _sync_block_shown(src, details):
+            await _fill_mining(src.org, [src], [output], {src.name})
         await _fill_access_counts(
             src.org,
             src.namespace,
@@ -4338,6 +4344,9 @@ async def _update(
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
         # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
+    # Before the worker check: an assigned source's switch is its own change.
+    if domain.is_assigned(src) and domain.changed_fields(input) == {"mine_decisions"}:
+        return await _set_mining(src, input, bool(input.mine_decisions))
     _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
     if input.repo is not None and not domain.served(src):
@@ -5399,20 +5408,13 @@ def _registered(
         raise
 
 
-# Why a rolling source is not mined: a decision outlives the copy it was mined from.
-_ROLLING_MINED = (
-    "mine_decisions: a rolling Drive source's copies are derived again within its "
-    "rolling_days window and a decision would outlive them, so its documents are not mined"
-)
-
-
 def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any]) -> bool:
     """Whether a source added with `options` is mined, as the add stores it and its audit
     row records it: as sent, and off for a rolling source, which refuses it sent on."""
     if rolling.window_of(kind, options) is None:
         return input.mine_decisions
     if input.mine_decisions and "mine_decisions" in input.model_fields_set:
-        raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
+        raise BadConfigError(mining.ROLLING_NOT_MINED, reason="mine_decisions")
     return False
 
 
@@ -5421,20 +5423,77 @@ def _require_mined(
     mine_decisions: bool | None,
     kind_options: KnowledgeSourceKindOptions | None,
 ) -> None:
-    """Refuse turning mining on for a source this build never mines (`domain.mines`),
-    a rolling source among them, judged with the `kind_options` the call sends."""
+    """Refuse turning mining on for a source whose documents are never mined
+    (`mining.refusal`), a native source judged with the `kind_options` the call sends."""
     if not mine_decisions:
         return
     if domain.served(src):
         merged = {**src.kind_options, **sent_options(kind_options)}
-        if rolling.rolling_of(dataclasses.replace(src, kind_options=merged)) is not None:
-            raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
+        src = dataclasses.replace(src, kind_options=merged)
+    if why := mining.refusal(src):
+        raise BadConfigError(why, reason="mine_decisions")
+
+
+async def _set_mining(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, on: bool
+) -> KnowledgeSourceUpdateOutput:
+    """Turn mining on or off for a source assigned to a worker subject, sent with no other
+    change, for a namespace administrator. Its switch lives in the source's controls row
+    (`mining_json`), since every assignment rewrites its registration row's options: written
+    under the sources lease with its other controls and mining options carried, once every
+    live process runs DECISION_MINING_MIGRATION (503 `rollout_incomplete` before: an older
+    build's controls write would drop it); a value the source holds writes nothing. Turning
+    it on is refused for a source whose documents are never mined (`mining.refusal`)."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    _require_mined(src, on, None)
+    await require_source_admin(input.org, input.namespace)
+    await source_controls.require_controls_fleet(assigned=True)
+    await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        stored = await source_controls.stored_controls(fresh)
+        options = controls_domain.mining_options(stored.controls.mining_json)
+        if controls_domain.mining_switch(stored.controls.mining_json) != on:
+            value = json.dumps({**options, "mine_decisions": on}, sort_keys=True)
+            await source_controls.write_controls(
+                fresh,
+                dataclasses.replace(stored.controls, mining_json=value),
+                actor=writer_actor(),
+                raw_scope=stored.raw_scope,
+            )
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _mines(src: KnowledgeSource, view: GovernanceView | None) -> bool:
+    """Whether `src` mines, an assigned source's switch read from its controls as the
+    page's governance view carries them (`mining.mines`)."""
+    return mining.mines(src, view.mining_json if view is not None else "")
+
+
+async def _fill_mining(
+    org: str, found: Sequence[KnowledgeSource], entries: Sequence[Any], shown: Collection[str]
+) -> None:
+    """The mining counts of each entry that mines and whose sync block the caller is shown
+    (`shown`, by name): from the mining worker's rows, one statement for the page, once
+    every live process runs DECISION_MINING_MIGRATION. Before then an older process mines
+    in its sync pass, and the counts its sync state holds stand."""
+    mined = [
+        (s, e)
+        for s, e in zip(found, entries, strict=True)
+        if e.mine_decisions and e.sync is not None and s.name in shown
+    ]
+    if not mined or not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return
-    if domain.is_assigned(src):
-        raise BadConfigError("A source filled by a document worker is never mined.")
-    raise BadConfigError(
-        "Decisions are mined only from a source shown to every reader of its namespace."
-    )
+    counts = await mining_store.counts(org, [s.source_id for s, _ in mined])
+    for s, e in mined:
+        c = counts.get(s.source_id) or mining_store.Counts()
+        e.sync.pending_extract = c.pending
+        e.sync.extract_error = c.reason
+        e.sync.extracted = c.mined
+        e.sync.unextracted = c.failed
+        e.sync.last_extracted_at = _iso(c.last_mined_at)
+        e.sync.flagged_pinned = 0
 
 
 # How an update removes a held project or team the tracker no longer resolves.

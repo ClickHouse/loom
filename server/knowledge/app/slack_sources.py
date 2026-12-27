@@ -20,8 +20,8 @@ that confirmation once a person adds the app to it.
 Each read channel records whether the notice its members were last told named decision
 mining (`mining_notice`). Turning a source's mining on leaves every read channel whose
 notice did not name it read and unmined until an admin confirms, the same way, a notice
-that names it (`mining_pending_notice`); its documents wait in the mining leg
-(`slack.mining_hold`).
+that names it (`mining_pending_notice`); its documents wait in the decision mining
+worker (`slack.mining_hold`).
 
 A source of private channels (`private_channels`, behind
 `knowledge_slack_private_channels_enabled`) goes only to a restricted namespace, never
@@ -86,6 +86,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import kinds, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.mining import mines
 from server.knowledge.domain.source_controls import (
     RETENTION_UNREADABLE,
     SOURCE_CONTROLS_MIGRATION,
@@ -535,7 +536,7 @@ async def follow_notice(src: KnowledgeSource, controls: Controls | None, backfil
         await source_notices.namespace_title(src.org, src.namespace),
         controls,
         backfill_days=backfill_days,
-        mining=domain.mines(src),
+        mining=mines(src),
         audience=audience_of(src.kind_options),
     )
 
@@ -615,7 +616,7 @@ async def add_answer(
     notice = _notice(
         title,
         backfill_days=backfill_days,
-        mining=domain.mines(src),
+        mining=mines(src),
         retention_days=retention_days,
         audience=audience_of(src.kind_options),
     )
@@ -824,7 +825,7 @@ def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Mi
     (the same `read_from`), and a followed or offered channel's while the source holds its
     item. A confirmation no sync turn has taken yet (`slack_domain.MINING_CONFIRMED`)
     settles a channel at once."""
-    if not domain.mines(src):
+    if not mines(src):
         return {}
     items = {i["id"]: str(i.get("read_from") or "") for i in channel_items(src.items)}
     rules = slack_follow.rules_by_origin(src.items)
@@ -860,7 +861,7 @@ async def copy_mining_hold(
     if src is None or src.kind != "slack":
         return "no_entry"
     detail = (await follow_states(org, namespace, [src])).get(src.source_id, {})
-    return slack_domain.mining_hold_of(detail, source_mines=domain.mines(src))(channel)
+    return slack_domain.mining_hold_of(detail, source_mines=mines(src))(channel)
 
 
 def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
@@ -1025,7 +1026,7 @@ async def listed(
             titles[src.namespace],
             await _controls(src),
             backfill_days=backfill,
-            mining=domain.mines(src),
+            mining=mines(src),
             audience=audience_of(src.kind_options),
         )
     elif view is not None and not view.controls_unreadable:
@@ -1033,7 +1034,7 @@ async def listed(
         notice = _notice(
             titles[src.namespace],
             backfill_days=backfill,
-            mining=domain.mines(src),
+            mining=mines(src),
             retention_days=retention,
             optout_reaction=view.optout_reaction,
             audience=audience_of(src.kind_options),
@@ -1382,7 +1383,7 @@ async def _require_attested_update(
     removals or switches sent with it."""
     if not (change.adds or change.widens) or input.members_notified is True:
         return
-    mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
+    mining = mines(src) if input.mine_decisions is None else input.mine_decisions
     notice = _source_notice(
         await source_notices.namespace_title(src.org, src.namespace),
         change.controls,
@@ -1540,7 +1541,7 @@ async def _write(
             keys[slack_domain.MINING_ON_AT] = slack_domain.iso_second(utc_now())
         if change.found is not None:
             # The call's notice named mining as the source now does.
-            mining = domain.mines(updated)
+            mining = mines(updated)
             again = [i for i in channel_items(items) if i["id"] in change.again]
             keys["slack_channels"] = {
                 **prior,
@@ -1624,7 +1625,7 @@ async def _confirm(
             )
         # The notice and its hash were built on `src`'s mining: one turned on meanwhile
         # would store a notice without mining as the one that names it.
-        if domain.mines(fresh) != domain.mines(src):
+        if mines(fresh) != mines(src):
             raise OverloadedError(
                 "the source changed during the confirmation; retry", retry_after_s=1
             )
@@ -1664,7 +1665,7 @@ async def _confirm(
         }
         if for_mining or slack_domain.MINING_CONFIRMED in detail:
             keys[slack_domain.MINING_CONFIRMED] = _mining_confirmed(
-                detail, for_mining, now, digest, source_mines=domain.mines(fresh)
+                detail, for_mining, now, digest, source_mines=mines(fresh)
             )
         request = await write_own(fresh, state, keys, ask=True)
         await source_ops.start_soon(fresh, state)
@@ -1852,7 +1853,7 @@ async def update(
         title,
         in_force,
         backfill_days=backfill,
-        mining=domain.mines(updated),
+        mining=mines(updated),
         audience=audience_of(updated.kind_options),
     )
     retention = in_force.retention_days if in_force is not None else 0

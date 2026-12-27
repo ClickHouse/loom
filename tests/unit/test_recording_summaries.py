@@ -26,7 +26,7 @@ from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
 from server.knowledge.app import link_targets, recording_summaries, source_sync, writes
-from server.knowledge.domain import access_list, media, recording_copies, speaker_text
+from server.knowledge.domain import access_list, media, mining, recording_copies, speaker_text
 from server.knowledge.domain.recording_copies import summary_address, transcript_address
 from server.knowledge.domain.recording_scope import walk_order
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -208,10 +208,19 @@ def test_the_summary_is_never_mined_and_the_transcript_is(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
 ) -> None:
+    """The decision mining worker skips a machine-authored document: the summary is one by
+    its format alone, whatever its author kind."""
     world.sources = [_summarised(stores)]
     _one_meeting(stores, _ago(5))
     asyncio.run(source_sync.run_sync())
-    assert [uri for uri, *_ in world.mined] == [TRANSCRIPT]
+    heads = {
+        uri: {**d["metadata"], "author_kind": d["author_kind"]} for uri, d in world.docs.items()
+    }
+    assert {uri: mining.machine_authored(h) for uri, h in heads.items()} == {
+        TRANSCRIPT: False,
+        SUMMARY: True,
+    }
+    assert mining.machine_authored({**heads[SUMMARY], "author_kind": ""})
 
 
 def test_without_summaries_no_summary_is_asked_for(

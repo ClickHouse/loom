@@ -1,0 +1,225 @@
+"""`loom.decision_mining`'s statements (`server.knowledge.store.decision_mining`): the shape
+each one sends, and what it answers on clickhouse-local against the table as
+schemas/schema.sql defines it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from server.knowledge.store import decision_mining as store
+from server.knowledge.store import discussion_turns, documents
+from server.knowledge.store.decision_mining import MiningRow
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+
+ORG = "acme"
+A = "00000000-0000-4000-8000-00000000000a"
+B = "00000000-0000-4000-8000-00000000000b"
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+def _row(source_id: str, uri: str, said: int, **kw: object) -> MiningRow:
+    """A pending row of `source_id` said `said` hours after T0, ripe then."""
+    at = T0 + timedelta(hours=said)
+    fields: dict[str, object] = {
+        "namespace": "docs",
+        "source_id": source_id,
+        "doc_namespace": "docs",
+        "source_uri": uri,
+        "revision": "r1",
+        "origin": "document",
+        "said_at": at,
+        "ripe_at": at,
+        "state": "pending",
+        "version": 1,
+        **kw,
+    }
+    return MiningRow(**fields)  # type: ignore[arg-type]
+
+
+def test_the_table_keeps_no_ttl_and_no_text() -> None:
+    """A row leaves with its document or its namespace, never by age; it holds the
+    document's address, never its words."""
+    table = ddl("decision_mining")
+    assert not re.search(r"\bTTL\b", table) and "content" not in table
+
+
+def test_a_read_of_no_key_or_source_sends_nothing() -> None:
+    ch = RecordingCH()
+    assert asyncio.run(store.rows_of(ORG, [], ch=ch)) == {}
+    assert asyncio.run(store.ripe_batch(ORG, [], T0, 20, ch=ch)) == []
+    assert asyncio.run(store.counts(ORG, [], ch=ch)) == {}
+    asyncio.run(store.write(ORG, [], ch=ch))
+    asyncio.run(store.forget(ORG, "docs", [], ch=ch))
+    assert ch.calls == []
+
+
+def test_the_ripe_rows_of_every_source_are_one_statement() -> None:
+    ch = RecordingCH().on("FROM loom.decision_mining FINAL", [])
+    asyncio.run(store.ripe_batch(ORG, [A, B, A], T0, 20, ch=ch))
+    [sent] = ch.statements()
+    assert "LIMIT {per:UInt32} BY source_id" in sent.sql
+    assert "ORDER BY source_id, said_at DESC" in sent.sql
+    assert (sent.params["ids"], sent.params["per"], sent.params["all"]) == ([A, B], 20, 40)
+
+
+def test_a_forget_is_a_lightweight_delete_by_address() -> None:
+    ch = RecordingCH()
+    asyncio.run(store.forget(ORG, "docs", ["u2", "u1", "u2"], ch=ch))
+    [sent] = ch.statements(kind="execute")
+    assert sent.sql.startswith("DELETE FROM loom.decision_mining WHERE")
+    assert sent.params == {"org": ORG, "ns": "docs", "uris": ["u1", "u2"]}
+
+
+def test_a_write_sends_the_whole_row() -> None:
+    ch = RecordingCH()
+    asyncio.run(store.write(ORG, [_row(A, "u1", 0)], ch=ch))
+    [row] = ch.inserted("decision_mining")
+    assert row["org"] == ORG and row["source_uri"] == "u1" and row["state"] == "pending"
+    assert set(row) >= {"said_at", "ripe_at", "tries", "waits", "mined_revision", "version"}
+
+
+@pytest.fixture
+def kept(tmp_path: Path) -> KeptCH:
+    return KeptCH(tmp_path, ddl("decision_mining"))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_ripe_rows_come_newest_said_first_per_source(kept: KeptCH) -> None:
+    rows = [_row(A, f"a{i}", i) for i in range(4)] + [_row(B, f"b{i}", i) for i in range(2)]
+    # Not ripe yet, settled, or another org's: none is chosen.
+    rows += [
+        _row(A, "later", 9, ripe_at=T0 + timedelta(days=1)),
+        _row(A, "done", 8, state="mined"),
+        _row(B, "given-up", 8, state="failed"),
+    ]
+    asyncio.run(store.write(ORG, rows, ch=kept))
+    asyncio.run(store.write("other", [_row(A, "theirs", 7)], ch=kept))
+    now = T0 + timedelta(hours=12)
+    chosen = asyncio.run(store.ripe_batch(ORG, [A, B], now, 3, ch=kept))
+    assert [(r.source_id, r.source_uri) for r in chosen] == [
+        (A, "a3"),
+        (A, "a2"),
+        (A, "a1"),
+        (B, "b1"),
+        (B, "b0"),
+    ]
+    # A newer version of a row replaces it.
+    asyncio.run(store.write(ORG, [_row(A, "a3", 3, state="mined", version=2)], ch=kept))
+    chosen = asyncio.run(store.ripe_batch(ORG, [A], now, 3, ch=kept))
+    assert [r.source_uri for r in chosen] == ["a2", "a1", "a0"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_rows_are_read_by_key_counted_and_forgotten(kept: KeptCH) -> None:
+    mined_at = T0 + timedelta(hours=2)
+    rows = [
+        _row(A, "u1", 0),
+        _row(A, "u2", 1, state="mined", mined_revision="r1", mined_at=mined_at),
+        _row(A, "u3", 2, state="waiting", reason="pending_notice", version=2),
+        _row(A, "u4", 3, state="waiting", reason="no_entry"),
+        _row(A, "u5", 1, state="waiting", reason="not_searchable"),
+        _row(B, "u1", 0, state="failed", reason="not_run", tries=3),
+    ]
+    asyncio.run(store.write(ORG, rows, ch=kept))
+    found = asyncio.run(store.rows_of(ORG, [(A, "docs", "u2"), (B, "docs", "u1")], ch=kept))
+    assert found[(A, "docs", "u2")].mined_at == mined_at
+    assert found[(B, "docs", "u1")].tries == 3 and len(found) == 2
+    counts = asyncio.run(store.counts(ORG, [A, B], ch=kept))
+    # A held chat document is counted as held, never as pending.
+    assert counts[A] == store.Counts(
+        pending=2,
+        mined=1,
+        failed=0,
+        last_mined_at=mined_at,
+        reason="pending_notice",
+        held_notice=1,
+        held_no_entry=1,
+    )
+    assert (counts[B].failed, counts[B].reason, counts[B].pending) == (1, "not_run", 0)
+    # A forget takes the address in the namespace, whichever source holds it.
+    asyncio.run(store.forget(ORG, "docs", ["u1"], ch=kept))
+    left = asyncio.run(store.rows_of(ORG, [r.key for r in rows], ch=kept))
+    assert sorted(left) == [(A, "docs", u) for u in ("u2", "u3", "u4", "u5")]
+
+
+_CHUNK_TABLES = ("SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"))
+
+
+def _doc(ns: str, uri: str, version: int, *, author: str = "", gone: bool = False) -> str:
+    meta = json.dumps({"source_revision": f"r{version}", "text_sha256": "ab"})
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
+        f" version, revision, actor, author_kind, superseded_at) VALUES ('{ORG}', '{ns}',"
+        f" '{uri}', 'x', ['source:drive'], '{meta}', {version}, {version}, 'worker:a',"
+        f" '{author}', {'now()' if gone else 'NULL'})"
+    )
+
+
+def _chunk(uri: str, version: int) -> str:
+    return (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, doc_version,"
+        f" embedding_model, embedding_dim, embedding, tags) VALUES ('{ORG}', 'docs', '{uri}', 0,"
+        f" 'x', {version}, 'm', 3072, arrayWithConstant(3072, toBFloat16(0)), ['source:drive'])"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_scan_and_the_heads_read_what_mining_needs() -> None:
+    """The scan reads the mining homes' rows past a version, oldest first; a head says
+    whether the document is removed and whether its chunks are live."""
+    ch = LocalCH(
+        ddl("documents"),
+        *_CHUNK_TABLES,
+        _doc("docs", "u1", 1, author="bot"),
+        _doc("docs", "u2", 2),
+        _doc("docs", "u3", 3, gone=True),
+        _doc("elsewhere", "u4", 4),
+        _chunk("u1", 1),
+    )
+    found = asyncio.run(documents.written_since(ORG, 1, limit=10, namespaces=["docs"], ch=ch))
+    assert found == [("docs", "u2", 2), ("docs", "u3", 3)]
+    assert len(asyncio.run(documents.written_since(ORG, 0, limit=10, ch=ch))) == 4
+    heads = asyncio.run(
+        documents.mining_heads(ORG, "docs", ["u1", "u2", "u3"], searchable=True, ch=ch)
+    )
+    by_uri = {h["source_uri"]: h for h in heads}
+    assert {u: (h["gone"], h["searchable"]) for u, h in by_uri.items()} == {
+        "u1": (False, True),
+        "u2": (False, False),
+        "u3": (True, False),
+    }
+    one = by_uri["u1"]
+    assert (one["author_kind"], one["source_revision"], one["text_sha256"]) == ("bot", "r1", "ab")
+    assert (one["revision"], one["tags"], one["actor"]) == (1, ["source:drive"], "worker:a")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_thread_was_last_said_at_its_last_timed_turn(tmp_path: Path) -> None:
+    def turns(uri: str, said: str) -> str:
+        return (
+            "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id,"
+            f" kind, item_type, time_precision, turn_said_at) VALUES ('{ORG}', 'docs', '{uri}',"
+            f" 1, generateUUIDv4(), 'chat', 'slack_thread', 'second', {said})"
+        )
+
+    ch = KeptCH(
+        tmp_path,
+        ddl("discussion_turns"),
+        turns(
+            "t1",
+            "[toDateTime64('2026-12-01 09:00:00', 3, 'UTC'), NULL,"
+            " toDateTime64('2026-12-01 11:00:00', 3, 'UTC')]",
+        ),
+        turns("t2", "[NULL]"),
+    )
+    keys = [("docs", "t1", 1), ("docs", "t2", 1), ("docs", "t3", 1)]
+    assert asyncio.run(discussion_turns.last_said(ORG, keys, ch=ch)) == {
+        ("docs", "t1", 1): T0 + timedelta(hours=2)
+    }

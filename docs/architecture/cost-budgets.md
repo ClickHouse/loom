@@ -11,8 +11,8 @@ logical user recorded in the ledger. Namespace-wide workers keep their namespace
 a token subject is never substituted for an unattributed user. A registered source's sync
 turn writes one worker row in the source's namespace with what the turn spent, its
 embedding calls included, so that namespace's cap counts its sources' syncs. The row's
-operation, `worker.<name>.turn`, is its own, so the mining leg's share of the cap reads
-the leg's model calls alone. A mirror's turn files its spend under the mirror instead
+operation, `worker.<name>.turn`, is its own, so the decision mining worker's share of the
+cap (`worker.decision_mining`) reads its model calls alone. A mirror's turn files its spend under the mirror instead
 (`server.knowledge.app.private_sync`). The extraction queue
 is the exception: a replay's row carries the user the deferred request named, so its
 spend counts toward that user's cap and can refuse that user's paid synthesis. These

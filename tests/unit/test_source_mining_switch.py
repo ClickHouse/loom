@@ -1,45 +1,38 @@
-"""A shared source's `mine_decisions` switch: what add and update store, what list and
-inspect answer, and which documents the sync pass's extraction leg mines, over the
-in-memory registries of the source ops' and the sync pass's tests. A plain Drive source
-is rolling and never mined, so the Drive sources whose mining a case asserts hold a terms
-attestation (`rolling.rolling_of`): their switch alone decides it."""
+"""A shared source's `mine_decisions` switch: what add and update store and what list and
+inspect answer, over the in-memory registries of the source ops' tests. A plain Drive
+source is rolling and never mined, so the Drive sources whose mining a case asserts hold
+a terms attestation (`rolling.rolling_of`): their switch alone decides it. Which documents
+the decision mining worker mines: test_decision_mining_pass.py."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, OverloadedError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import source_sync
 from server.knowledge.app import sources as app
+from server.knowledge.domain import mining
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
-from server.memory.app.decision_extract import ExtractReport
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.test_knowledge_source_sync import DOCS, _detail, _file, _source, _World
-from tests.unit.test_knowledge_source_sync import mined as mined  # the fixture
-from tests.unit.test_knowledge_source_sync import world as world  # the fixture
-from tests.unit.test_knowledge_sources import ATTESTED, FOLDER, NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import ATTESTED, FOLDER, NS, ORG, _add, _Governed, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_knowledge_sources import governed as governed  # the fixture
 from tests.unit.test_source_uri_prefix import _assigned
 
 OTHER_FOLDER = "2QrStUvWxYzAbCdEf"
-REVISIONS = ("2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z", "2026-01-03T00:00:00.000Z")
-
-
-def _uri(file_id: str) -> str:
-    return f"https://docs.example.com/document/d/{file_id}/edit"
 
 
 def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
@@ -57,65 +50,10 @@ def _listed(org: str = ORG, namespace: str = NS) -> dict[str, Any]:
     return {entry.name: entry for entry in out.sources}
 
 
-def _mined(world: _World) -> list[str]:
-    return [uri for uri, _actor, _attribution in world.mined]
-
-
 def _attest(fake: _Store) -> None:
     """The stored source given a terms attestation, which no op stores: it is not rolling,
     so its switch decides whether it is mined."""
     fake.rows[(ORG, NS, "design-decks")] = dataclasses.replace(_stored(fake), kind_options=ATTESTED)
-
-
-def _switch(world: _World, name: str, mine: bool) -> None:
-    world.sources = [
-        dataclasses.replace(s, mine_decisions=mine) if s.name == name else s for s in world.sources
-    ]
-
-
-@pytest.mark.usefixtures("mined")
-def test_off_stops_the_extraction_leg_for_that_source_only(world: _World) -> None:
-    """A switch that stopped the whole leg, or none of it, fails here: the source that
-    is off has its documents written and none mined, and its neighbour's are mined."""
-    _switch(world, "decks", False)
-    world.sources.append(_source("notes", source_id="id-notes", kind_options=ATTESTED))
-    world.docs[_uri("doc2")] = {
-        "actor": SYNC_WORKER_ACTOR,
-        "tags": ["source:notes"],
-        "metadata": {"ingested_from": "doc2", "source_revision": REVISIONS[1]},
-    }
-    # Each source lists both files and writes only its own.
-    world.files = [_file("doc1", DOCS, REVISIONS[0]), _file("doc2", DOCS, REVISIONS[1])]
-    result = asyncio.run(source_sync.run_sync())
-    assert "source:decks" in world.docs[_uri("doc1")]["tags"]
-    assert _mined(world) == [_uri("doc2")]
-    assert (result.extracted, result.extract_deferred, result.failed) == (1, 0, 0)
-    # The leg records nothing for the source it leaves out.
-    assert "pending_extract" not in _detail(world, "decks")
-
-
-@pytest.mark.usefixtures("mined")
-def test_off_leaves_mined_decisions_in_place(world: _World) -> None:
-    """Turning mining off must write nothing about what was mined: a switch that ran
-    the extraction once more (which rewrites or retires the document's decisions), or
-    that cleared the mined map, fails here."""
-    world.files = [_file("doc1", DOCS, REVISIONS[0])]
-    asyncio.run(source_sync.run_sync())
-    before = _detail(world)
-    assert _mined(world) == [_uri("doc1")] and before["mined"]
-    _switch(world, "decks", False)
-    # The document changes at its store: the copy is written again and not mined.
-    world.files = [_file("doc1", DOCS, REVISIONS[1])]
-    result = asyncio.run(source_sync.run_sync())
-    assert world.docs[_uri("doc1")]["metadata"]["source_revision"] == REVISIONS[1]
-    assert _mined(world) == [_uri("doc1")] and result.extracted == 0
-    after = _detail(world)
-    kept = ("mined", "last_extracted_at", "extracted", "flagged_pinned")
-    assert {k: after.get(k) for k in kept} == {k: before.get(k) for k in kept}
-    # On again, the changed document is mined at its new revision.
-    _switch(world, "decks", True)
-    asyncio.run(source_sync.run_sync())
-    assert _mined(world) == [_uri("doc1"), _uri("doc1")]
 
 
 @pytest.mark.parametrize("kind", domain.KINDS)
@@ -134,10 +72,10 @@ def test_the_default_is_on_for_the_four_kinds(kind: str, monkeypatch: pytest.Mon
     src = KnowledgeSource(
         org=ORG, namespace=NS, name="d", kind=kind, source_id="id-d", config=config
     )
-    assert src.mine_decisions and domain.mines(src) is not drive
+    assert src.mine_decisions and mining.mines(src) is not drive
     if drive:
         src = dataclasses.replace(src, kind_options=ATTESTED)
-    assert domain.mines(src)
+    assert mining.mines(src)
     ch = RecordingCH()
     ch.install(monkeypatch)
     asyncio.run(store.insert_source(src))
@@ -148,15 +86,15 @@ def test_the_default_is_on_for_the_four_kinds(kind: str, monkeypatch: pytest.Mon
         assert json.loads(row["options_json"]) == kept
     else:
         assert row["options_json"] == "{}"
-    assert domain.mines(store._source(row))
+    assert mining.mines(store._source(row))
     # An empty column reads as on; a Drive row with it holds no attestation, so it rolls.
     blank = store._source({**row, "options_json": ""})
-    assert blank.mine_decisions and domain.mines(blank) is not drive
+    assert blank.mine_decisions and mining.mines(blank) is not drive
     # Off is the one stored value, and it reads back off.
     asyncio.run(store.insert_source(dataclasses.replace(src, mine_decisions=False)))
     off = ch.inserted("knowledge_sources")[-1]
     assert json.loads(off["options_json"]) == {**kept, "mine_decisions": False}
-    assert not domain.mines(store._source(off))
+    assert not mining.mines(store._source(off))
 
 
 def test_update_without_the_field_keeps_the_stored_value(fake: _Store) -> None:
@@ -201,29 +139,46 @@ def test_the_switch_is_set_on_a_source_with_no_items(fake: _Store) -> None:
     assert _stored(fake).mine_decisions is False and _stored(fake).config == config
 
 
-def test_an_assigned_source_reports_off_and_refuses_on(fake: _Store) -> None:
-    """A source a document worker fills is never mined: an answer of true, or an update
-    that accepted true, would promise mining that no pass does."""
+def test_an_assigned_source_s_switch_lives_in_its_controls(
+    fake: _Store, governed: _Governed
+) -> None:
+    """Fails when an assigned source reads on with no mining option, when its switch is
+    written anywhere but its controls row's mining options (every assignment rewrites its
+    registration row's options), when it is written before every process runs the table's
+    migration, or when a mirrored source may turn mining on."""
     src = _assigned()
     fake.rows[(src.org, src.namespace, src.name)] = src
-    assert not domain.mines(src)
+    assert not mining.mines(src)
     assert _listed(src.org, src.namespace)[src.name].mine_decisions is False
-    turn_on = KnowledgeSourceUpdateInput(
-        org=src.org, namespace=src.namespace, name=src.name, mine_decisions=True
-    )
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(app.handle_knowledge_source_update(turn_on))
-    assert refused.value.status_code == 422
-    assert str(refused.value) == "A source filled by a document worker is never mined."
+
+    def turn(on: bool) -> Any:
+        body = KnowledgeSourceUpdateInput(
+            org=src.org, namespace=src.namespace, name=src.name, mine_decisions=on
+        )
+        return asyncio.run(app.handle_knowledge_source_update(body))
+
+    turn(True)
     assert fake.rows[(src.org, src.namespace, src.name)] is src
-    # A mirrored source is not mined either, and says so the same way.
+    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": True}
+    assert _listed(src.org, src.namespace)[src.name].mine_decisions is True
+    written = governed.count_of("insert controls")
+    turn(True)  # a value the source holds writes nothing
+    assert governed.count_of("insert controls") == written
+    turn(False)
+    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": False}
+    governed.fleet = False
+    with pytest.raises(OverloadedError):
+        turn(True)
+    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": False}
+    # A mirrored source is not mined, and says why.
     mirrored = dataclasses.replace(
         _stored_native(), access=domain.MIRRORED_ACCESS, mine_decisions=True
     )
     fake.rows[(ORG, NS, mirrored.name)] = mirrored
     assert _listed()[mirrored.name].mine_decisions is False
-    with pytest.raises(BadConfigError):
+    with pytest.raises(BadConfigError) as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert str(refused.value) == mining.NOT_SHOWN_TO_ALL
 
 
 def _stored_native() -> KnowledgeSource:
@@ -259,35 +214,32 @@ def test_pending_extract_is_zero_when_off(fake: _Store) -> None:
     assert _listed()["design-decks"].sync.pending_extract == 3
 
 
-@pytest.mark.parametrize(
-    ("flipped_during", "mined_docs"),
-    [("doc1", ["doc1"]), ("doc2", ["doc1", "doc2"])],
-    ids=["before-the-next-read", "after-the-next-read"],
-)
-@pytest.mark.usefixtures("mined")
-def test_a_switch_flipped_between_two_batches_mines_no_later_document(
-    world: _World, flipped_during: str, mined_docs: list[str]
+def test_once_every_process_mines_apart_the_counts_come_from_the_mining_rows(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The leg reads the registration again before each document. The switch goes off
-    while one document is mined, in two orders against that read: before the next
-    document's read, which then is not mined, and after it (the next document is already
-    being mined and finishes), which stops the one after. A leg that read the switch
-    once a pass mines all three in both orders."""
+    """Fails when a list served after every live process runs the mining table's migration
+    shows the counts an older build's sync pass left, or reads the rows once per source.
+    Before then an older build mines in its sync pass, and its counts stand
+    (`test_pending_extract_is_zero_when_off`)."""
+    from server.knowledge.store.decision_mining import Counts
 
-    def _flip(uri: str) -> ExtractReport:
-        if uri == _uri(flipped_during):
-            _switch(world, "decks", False)
-        return ExtractReport(uri, False)
+    detail = {"status": "ok", "pending_extract": 3, "extracted": 2, "flagged_pinned": 4}
+    fake.rows[(ORG, NS, "design-decks")] = _stored_native()
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps(detail)}
+    at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    reads: list[list[str]] = []
 
-    world.mine_answer = _flip
-    world.files = [_file(f"doc{i + 1}", DOCS, REVISIONS[i]) for i in range(3)]
-    result = asyncio.run(source_sync.run_sync())
-    assert _mined(world) == [_uri(d) for d in mined_docs]
-    assert (result.extracted, result.failed) == (len(mined_docs), 0)
-    # What was mined before the switch is settled, so turning it on mines only the rest.
-    assert sorted(_detail(world)["mined"]) == sorted(_uri(d) for d in mined_docs)
-    asyncio.run(source_sync.run_sync())
-    assert len(world.mined) == len(mined_docs)
-    _switch(world, "decks", True)
-    asyncio.run(source_sync.run_sync())
-    assert sorted(_mined(world)) == sorted(_uri(f"doc{i + 1}") for i in range(3))
+    async def fleet(migration: int) -> bool:
+        return migration == mining.DECISION_MINING_MIGRATION
+
+    async def counts(org: str, ids: Any, **_: Any) -> dict[str, Counts]:
+        reads.append(list(ids))
+        return {"id-design-decks": Counts(1, 5, 2, at, "not_searchable")}
+
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
+    monkeypatch.setattr(app.mining_store, "counts", counts)
+    sync = _listed()["design-decks"].sync
+    assert sync is not None and reads == [["id-design-decks"]]
+    assert (sync.pending_extract, sync.extracted, sync.unextracted) == (1, 5, 2)
+    assert (sync.extract_error, sync.last_extracted_at) == ("not_searchable", at.isoformat())
+    assert sync.flagged_pinned == 0

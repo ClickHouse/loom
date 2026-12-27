@@ -1107,8 +1107,23 @@ async def _ch_connected() -> Any:
     await ch.disconnect()
 
 
+async def _mine(org: str, ns: str, name: str) -> Any:
+    """One decision mining pass over the one source: its discovery and its ripe rows."""
+    from server.knowledge.app import decision_mining
+    from server.knowledge.store import sources as source_store
+
+    src = await source_store.get_source(org, ns, name)
+    assert src is not None
+    result = decision_mining.MiningPassResult()
+    sources = await decision_mining.mining_sources(org, [src])
+    ready = await decision_mining.discover(org, sources, result)
+    clock = decision_mining.PassClock.starting(600.0)
+    await decision_mining.mine_batch(org, ready, clock, result)
+    return result
+
+
 @pytest.mark.asyncio
-async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
+async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worker(
     control_plane_url: str,
     repository: Any,
     ch_client: Any,
@@ -1136,7 +1151,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
-        assert (result.changed, result.extracted, result.failed) == (1, 1, 0), result.errors
+        assert (result.changed, result.failed) == (1, 0), result.errors
+        mined = await _mine(org, ns, name)
+        assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
             "SELECT memory_key, memory_type, agent, user_id, session_id, actor, source_class, "
@@ -1182,7 +1199,8 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
         assert sync["last_extracted_at"]
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
-        assert (again.changed, again.extracted) == (0, 0)
+        assert again.changed == 0
+        assert (await _mine(org, ns, name)).mined == 0
     finally:
         await client.aclose()
 
@@ -1274,7 +1292,7 @@ async def test_five_pages_under_a_document_bound_of_two(
         third = await run_sync(org=org, namespace=ns, only=name)
         sync, documents = shown()
         assert third.changed == 1, third.errors
-        # The pass may itself be cut by its mining leg; the source's turn ran to its end.
+        # The source's turn ran to its end.
         assert (sync["status"], sync["cut_reason"], len(documents)) == ("ok", "", 5)
         for file_id, word in words.items():
             found = _post(

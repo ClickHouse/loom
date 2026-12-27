@@ -75,6 +75,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    MINING_NS_EQ,
     MIRROR_NS_EQ,
     MISS_ASKER,
     NS_EQ,
@@ -753,6 +754,19 @@ _CENSUS: tuple[Substrate, ...] = (
         "decision_strata.delete",
         "decision_strata.delete",
         ns_pred=STRATA_NS_EQ,
+        sequential=True,
+    ),
+    # A document's mining state: its address, the revision to mine and where its mining
+    # stands, never its text or its writer. The namespace scope counts the rows of the
+    # namespace's sources and of documents stored there (MINING_NS_EQ); no user scope: a
+    # user's documents go, and the mining worker deletes the row of each one it reads as
+    # removed.
+    Substrate(
+        "loom.decision_mining",
+        None,
+        "decision_mining.delete",
+        None,
+        ns_pred=MINING_NS_EQ,
         sequential=True,
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a

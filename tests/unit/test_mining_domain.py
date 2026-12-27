@@ -1,0 +1,171 @@
+"""Which sources mine decisions and when a document is mined (`server.knowledge.domain.
+mining`), with the mining options a source's controls row stores
+(`source_controls.mining_switch`, `quiet_period_s`)."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from server.knowledge.domain import mining
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
+from server.knowledge.domain.source_controls import mining_switch, quiet_period_s
+from server.knowledge.domain.sources import KnowledgeSource
+from tests.unit.test_knowledge_sources import ATTESTED, FOLDER
+from tests.unit.test_source_uri_prefix import _assigned
+
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+ON = '{"mine_decisions": true}'
+
+
+def _native(**kw: object) -> KnowledgeSource:
+    """A Drive source holding a terms attestation: not rolling."""
+    config = {"folder_ids": [FOLDER]}
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="decks",
+        kind="gdrive",
+        source_id="id-decks",
+        config=config,
+        items=domain.items_from_config("gdrive", config),
+        kind_options=kw.pop("kind_options", ATTESTED),
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def test_a_native_source_mines_by_its_row_switch() -> None:
+    assert mining.eligible(_native()) and mining.mines(_native())
+    assert not mining.mines(_native(mine_decisions=False))
+    # Its controls' mining options are not read.
+    assert not mining.mines(_native(mine_decisions=False), ON)
+    assert not mining.mines(_native(active=False))
+
+
+def test_a_rolling_source_is_refused_with_why() -> None:
+    rolling = _native(kind_options={})
+    assert mining.refusal(rolling) == mining.ROLLING_NOT_MINED
+    assert not mining.eligible(rolling) and not mining.mines(rolling, ON)
+
+
+def test_an_assigned_source_mines_by_its_controls_switch_alone() -> None:
+    """Fails when an assigned source mines with no mining option, or reads its switch from
+    its registration row, whose options every assignment rewrites."""
+    src = _assigned()
+    assert domain.is_assigned(src) and src.mine_decisions
+    assert mining.eligible(src) and mining.refusal(src) == ""
+    assert not mining.mines(src)
+    assert mining.mines(src, ON)
+    assert not mining.mines(src, '{"mine_decisions": false}')
+    assert not mining.mines(dataclasses.replace(src, active=False), ON)
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        dataclasses.replace(_assigned(), access=domain.MIRRORED_ACCESS),
+        _native(access=domain.MIRRORED_ACCESS),
+    ],
+    ids=["assigned", "native"],
+)
+def test_a_mirrored_source_never_mines(src: KnowledgeSource) -> None:
+    assert mining.refusal(src) == mining.NOT_SHOWN_TO_ALL
+    assert not mining.mines(src, ON)
+
+
+@pytest.mark.parametrize(
+    ("raw", "on"),
+    [
+        ("", False),
+        ("not json", False),
+        ("[true]", False),
+        ('{"mine_decisions": 1}', False),
+        ('{"mine_decisions": false}', False),
+        (ON, True),
+    ],
+)
+def test_an_absent_or_unreadable_switch_reads_off(raw: str, on: bool) -> None:
+    assert mining_switch(raw) is on
+
+
+@pytest.mark.parametrize(
+    ("raw", "quiet"),
+    [
+        ("", 21_600),
+        ('{"quiet_period_s": 600}', 600),
+        ('{"quiet_period_s": 0}', 0),
+        ('{"quiet_period_s": -1}', 21_600),
+        ('{"quiet_period_s": true}', 21_600),
+        ('{"quiet_period_s": "600"}', 21_600),
+    ],
+)
+def test_a_source_s_quiet_period_is_its_own_else_the_deployment_s(raw: str, quiet: int) -> None:
+    assert quiet_period_s(raw, 21_600) == quiet
+
+
+@pytest.mark.parametrize("origin", sorted(mining.THREAD_ORIGINS))
+def test_a_thread_is_ripe_its_quiet_period_after_its_last_message(origin: str) -> None:
+    assert mining.ripe_at(T0, origin, 3600) == T0 + timedelta(hours=1)
+    assert mining.ripe_at(T0, origin, 0) == T0
+
+
+@pytest.mark.parametrize("origin", ["document", "meeting"])
+def test_anything_else_is_ripe_at_once(origin: str) -> None:
+    assert mining.ripe_at(T0, origin, 3600) == T0
+
+
+@pytest.mark.parametrize(
+    ("meta", "origin"),
+    [
+        ({"source_kind": "slack", "source_item_type": "slack_thread"}, "chat"),
+        ({"source_item_type": "email_thread"}, "email"),
+        ({"source_item_type": "issue_thread"}, "issue"),
+        ({"ingested_format": "transcript"}, "meeting"),
+        ({"source_item_type": "other_document"}, "document"),
+    ],
+)
+def test_a_document_s_origin_tells_threads_apart(meta: dict[str, str], origin: str) -> None:
+    assert mining.origin_of_doc(meta) == origin
+
+
+@pytest.mark.parametrize(
+    ("meta", "machine"),
+    [
+        ({"author_kind": "bot"}, True),
+        ({"author_kind": "agent"}, True),
+        ({"author_kind": "human"}, False),
+        ({"author_kind": ""}, False),
+        # A meeting's summary reads as an ordinary document by its item type: its format
+        # alone marks it.
+        ({"ingested_format": SUMMARY_FORMAT, "source_item_type": "other_document"}, True),
+        ({"ingested_format": "pdf"}, False),
+    ],
+)
+def test_a_machine_authored_document_is_told_by_its_author_or_its_format(
+    meta: dict[str, str], machine: bool
+) -> None:
+    assert mining.machine_authored(meta) is machine
+
+
+def test_a_document_is_mined_at_its_revision_and_text() -> None:
+    assert mining.mined_revision({"source_revision": "r1"}) == "r1"
+    assert mining.mined_revision({"source_revision": "r1", "text_sha256": "ab"}) == "r1@ab"
+    assert mining.mined_revision({}) == ""
+
+
+def test_a_document_is_said_at_its_last_message_else_its_own_times() -> None:
+    written = T0 + timedelta(days=3)
+    modified = {"source_modified_at": "2026-12-02T09:00:00Z"}
+    created = {"source_created_at": "2026-11-30T09:00:00Z"}
+    assert mining.said_at_of({**modified, **created}, T0, written) == T0
+    assert mining.said_at_of({**modified, **created}, None, written) == T0 + timedelta(days=1)
+    assert mining.said_at_of(created, None, written) == T0 - timedelta(days=1)
+    assert mining.said_at_of({}, None, written) == written
+
+
+def test_a_wait_doubles_to_its_cap() -> None:
+    assert [mining.wait_s(n) for n in range(7)] == [60, 120, 240, 480, 960, 1800, 1800]
+    assert mining.wait_s(65_535) == 1800

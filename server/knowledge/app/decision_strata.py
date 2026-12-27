@@ -93,6 +93,7 @@ from server.knowledge.domain.decision_strata import (
     sampled_id,
 )
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.mining import mines
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
@@ -199,11 +200,11 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
 
 def drawn_from(src: KnowledgeSource) -> bool:
     """A source whose items a stratum draws, as `rule_text` states it: one that is not
-    rolling (`rolling.rolling_of`), and either the miner mines it (`sources.mines`) or it
+    rolling (`rolling.rolling_of`), and either the miner mines it (`mining.mines`) or it
     is mirrored, so the per-item documents a mirror holds are measured too. A rolling
     copy's expiry would take its labels with it."""
     return rolling.rolling_of(src) is None and (
-        source_rules.mines(src) or src.access == source_rules.MIRRORED_ACCESS
+        mines(src) or src.access == source_rules.MIRRORED_ACCESS
     )
 
 

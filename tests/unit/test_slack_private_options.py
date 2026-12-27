@@ -24,7 +24,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import mirrors, slack_sources, source_sync
 from server.knowledge.app import sources as app
-from server.knowledge.domain import kinds
+from server.knowledge.domain import kinds, mining
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.sources import KnowledgeSource
@@ -187,7 +187,7 @@ def test_member_access_keeps_the_source_and_its_channels_in_the_mirror(
     out = _added(world, MEMBERS)
     src = _stored(world)
     assert (src.access, src.kind_options) == (domain.MIRRORED_ACCESS, MEMBERS)
-    assert domain.slack_mirrored(src) and not domain.mines(src)
+    assert domain.slack_mirrored(src) and not mining.mines(src)
     assert out.access_rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
     # The namespace row names no private channel: its entries are under the mirror.
     assert SECRET not in world.store.states["eng-slack"]["detail"]
@@ -205,7 +205,7 @@ def test_member_access_needs_sign_in_and_is_never_mined(
     assert refused["reason"] == "members_need_auth"
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     out = _added(world, MEMBERS, mine_decisions=True)
-    assert not domain.mines(_stored(world))
+    assert not mining.mines(_stored(world))
     assert "A language model reads them" not in out.notice
 
 

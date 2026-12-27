@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import conformance, source_sync
+from server.knowledge.app import conformance, decision_mining, source_sync
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.document_gate import HeldDocument
@@ -54,8 +54,9 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "detail read under the lease",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 0): "a mirrored native "
     "source's mirror row, recorded on the row read",
-    ("knowledge/app/source_sync.py", "_write_mined", 0): "the extraction state, set on the "
-    "detail read under the lease",
+    ("knowledge/app/decision_mining.py", "_import_mined", 0): "a native source's first "
+    "decision mining backfill, dropping the mined map it took from the detail read again "
+    "under the lease",
     ("knowledge/app/rolling_sweep.py", "_write_state", 0): "a rolling sweep's keys, merged "
     "into the detail read under the lease",
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
@@ -230,18 +231,34 @@ def _detail_of(rows: dict[tuple[str, str], dict[str, str]], namespace: str, key:
     return json.loads(rows[namespace, key]["detail"])
 
 
-def test_a_native_turn_and_its_extraction_keep_unknown_keys(
-    rows: dict[tuple[str, str], dict[str, str]],
+def test_a_native_turn_and_its_first_mining_backfill_keep_unknown_keys(
+    rows: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a native turn's state write (`_write_state`) or its extraction leg's
-    (`_write_mined`) drops a key it does not know."""
+    """Fails when a native turn's state write (`_write_state`) or the source's first
+    decision mining backfill (`_import_mined`, which drops the mined map it takes) drops a
+    key it does not know."""
     _kept(rows, "docs", "drive")
     asyncio.run(source_sync._write_state(_NATIVE, {}, source_sync.TurnResult()))
     _keeps(_detail_of(rows, "docs", "drive"))
-    asyncio.run(source_sync._write_mined(_NATIVE, None, [], pending=2))
+    taken = {"mined": {"https://docs.example.com/a": "r1"}, "extract_waits": {}}
+    rows["docs", "drive"]["detail"] = json.dumps(_detail_of(rows, "docs", "drive") | taken)
+    written: list[Any] = []
+
+    async def no_rows(org: str, keys: Any) -> dict[Any, Any]:
+        return {}
+
+    async def write(org: str, found: Any) -> None:
+        written.extend(found)
+
+    monkeypatch.setattr(decision_mining.store, "rows_of", no_rows)
+    monkeypatch.setattr(decision_mining.store, "write", write)
+    asyncio.run(decision_mining._import_mined(decision_mining.Mining(_NATIVE, 0)))
     after = _detail_of(rows, "docs", "drive")
     _keeps(after)
-    assert after["pending_extract"] == 2
+    assert "mined" not in after and "extract_waits" not in after
+    assert [(r.source_uri, r.state, r.mined_revision) for r in written] == [
+        ("https://docs.example.com/a", "mined", "r1")
+    ]
 
 
 def test_a_mirrored_turn_keeps_unknown_keys_in_its_mirror_row(

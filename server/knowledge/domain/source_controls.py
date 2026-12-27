@@ -239,6 +239,9 @@ class Controls:
     def discloses(self) -> bool:
         """Whether a row drawn from the source's items may be disclosed."""
         return self.disclosure != "off"
+    # The source's mining options as stored (`mining_options`), '' for none: carried as it
+    # is, so a write of another control keeps them.
+    mining_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -377,8 +380,36 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         backfill,
         str(row.get("unfurl_json") or ""),
         disclosure,
+        str(row.get("mining_json") or ""),
     )
     return StoredControls(controls, raw, version)
+
+
+def mining_options(raw: str) -> dict[str, Any]:
+    """A source's stored mining options (`Controls.mining_json`): {} for none, and for a
+    value this build cannot read, which mines nothing."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def mining_switch(raw: str) -> bool:
+    """Whether the stored mining options `raw` turn mining on: off when absent or
+    unreadable."""
+    return mining_options(raw).get("mine_decisions") is True
+
+
+def quiet_period_s(raw: str, default: int) -> int:
+    """The seconds a thread of the source waits after its last message before it is
+    mined: the stored option, else `default` (the deployment's)."""
+    value = mining_options(raw).get("quiet_period_s")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return default
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

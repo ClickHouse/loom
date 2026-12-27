@@ -1601,18 +1601,6 @@ def retention_governed(src: KnowledgeSource) -> bool:
     return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
-def mines(src: KnowledgeSource) -> bool:
-    """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
-    shown only to the readers its list admits and a decision row to every reader of the
-    namespace, a source assigned to a worker subject is written by that subject's
-    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
-    the row holds."""
-    from server.knowledge.domain import rolling  # rolling imports this module
-
-    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
-
-
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
@@ -2570,8 +2558,8 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         FIRST_FULL_KEY,
     }
 )
-# What the extraction leg records about documents that wait. With mining off none
-# waits and the leg leaves the source out, so the stored values describe nothing.
+# What a source's sync state records about documents waiting to be mined. With mining off
+# none waits, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
@@ -2610,7 +2598,9 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     days = settings.knowledge_source_revoked_purge_days
     if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not mines(src):
+    from server.knowledge.domain import mining  # mining imports this module
+
+    if not mining.mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -2789,7 +2779,6 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
-    "mines",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

@@ -1631,14 +1631,13 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 
 
 def _init_mining_held_instruments(meter: Any) -> None:
-    """Unmined chat documents the source sync's extraction leg holds back, by why."""
+    """Unmined chat documents the decision mining worker holds back, by why."""
     global _mining_held
-    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
-    # stops running the sync.
+    # A level, set by each mining pass; 0 on a process that stops running the worker.
     _mining_held = meter.create_gauge(
         name="loom.knowledge.source.mining_held",
-        description="Unmined chat documents the last sync pass's extraction leg held back, "
-        "by reason (notice, no_entry)",
+        description="Unmined chat documents waiting for their channel's notice after the "
+        "last decision mining pass, by reason (notice, no_entry)",
         unit="1",
     )
 
@@ -5220,10 +5219,10 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
 
 
 def set_mining_held(*, notice: int, no_entry: int) -> None:
-    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
-    chat sources it mined that its extraction leg held back, by reason: `notice` (their
-    channel's members were not told that a model reads it) or `no_entry` (the source
-    records no entry for their channel). Never raises."""
+    """`loom.knowledge.source.mining_held` from a decision mining pass: the unmined
+    documents of the chat sources it mined that wait for their channel, by reason:
+    `notice` (their channel's members were not told that a model reads it) or `no_entry`
+    (the source records no entry for their channel). Never raises."""
     if _mining_held is None:
         return
     try:
@@ -5245,7 +5244,7 @@ def set_tier_held(n: int) -> None:
 
 
 def clear_mining_held() -> None:
-    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more mining passes, and
     a gauge keeps exporting its last value. Never raises."""
     set_mining_held(notice=0, no_entry=0)
 
