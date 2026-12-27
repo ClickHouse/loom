@@ -139,6 +139,29 @@ def test_overloads_require_adjacent_declarations_in_the_same_scope_and_role() ->
     ]
 
 
+def test_overloads_match_literal_property_keys_but_keep_computed_identifiers_separate() -> None:
+    for key in (b"'read'", b'"read"', b"['read']"):
+        pf = _parse(
+            "items.ts",
+            b"class Items {\n " + key + b"(): string;\n"
+            b" read(): string { return 'real'; }\n run() { return this.read(); }\n}",
+        )
+        _, body, _ = pf.symbols
+        assert body.has_body and body.name == "read" and body.start_line == 3
+        edges, _ = extract_edges_and_misses(pf, {}, None)
+        assert [e.to_symbol_id for e in edges if e.edge_kind == "calls"] == [body.id]
+
+    mixed = _parse(
+        "items.ts",
+        b"class Items { 'read'(n:number): string; "
+        b'"read"(n:any): string {return "real";} run(){return this.read(3);} }',
+    )
+    assert _calls(mixed) == ({("run", "read", 1.0)}, set())
+
+    computed = _parse("items.ts", b"class C { [key](): number; key(): number { return 0; } }")
+    assert [s.has_body for s in computed.symbols if s.kind == "function"] == [False, True]
+
+
 def test_numbering_uses_stored_identity_and_leaves_literal_suffixes_available() -> None:
     pf = _parse(
         "items.d.ts",

@@ -828,7 +828,13 @@ def _overload_key(node: Any, source: bytes) -> tuple[str, str, bool, bool, bool]
         return None
     export = node.parent.type == "export_statement"
     default = export and any(c.type == "default" for c in node.parent.children)
-    return kind, node_text(name, source), "static" in modifiers, export, default
+    # A string key and a plain property can name the same method. A computed
+    # identifier names a variable whose value the parser does not know.
+    if name.type == "computed_property_name":
+        keys = name.named_children
+        if len(keys) != 1 or keys[0].type not in {"string", "number"}:
+            kind = "computed"
+    return kind, _key_text(name, source), "static" in modifiers, export, default
 
 
 def _number_duplicates(symbols: list[Symbol]) -> None:
@@ -836,19 +842,21 @@ def _number_duplicates(symbols: list[Symbol]) -> None:
     names = {s.qualified_name for s in symbols}
     if len(names) == len(symbols):
         return
-    counts: dict[str, int] = {}
+    seen: set[str] = set()
+    next_suffix: dict[str, int] = {}
     for i, symbol in enumerate(symbols):
         identity = symbol.id
-        number = counts.get(identity, 0) + 1
-        if number > 1:
-            while f"{symbol.qualified_name}#{number}" in names:
-                number += 1
-            symbols[i] = replace(
-                symbol,
-                name=f"{symbol.name}#{number}",
-                qualified_name=f"{symbol.qualified_name}#{number}",
-            )
-        counts[identity] = number
+        if identity not in seen:
+            seen.add(identity)
+            continue
+        qname = symbol.qualified_name
+        number = next_suffix.get(qname, 2)
+        while f"{qname}#{number}" in names:
+            number += 1
+        next_suffix[qname] = number + 1
+        symbols[i] = replace(
+            symbol, name=f"{symbol.name}#{number}", qualified_name=f"{qname}#{number}"
+        )
 
 
 def parse_typescript_text(path: str, source: bytes, lang: str, grammar: str) -> ParsedFile:
