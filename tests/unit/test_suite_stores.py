@@ -686,8 +686,22 @@ def test_the_suites_with_pending_drafts_are_read_without_a_drafts_text() -> None
         "suite, case_id, drafted_at, true AS pending",
         "suite, case_id, NULL, false",
         'suite, unnest(case_ids) COLLATE "C", NULL, false',
+        "DISTINCT suite",
     ]
     assert not [picked for picked in lists if "content" in picked]
+
+
+def test_only_suites_with_drafts_contribute_revision_history_to_the_worklist() -> None:
+    conn = _Recorded()
+    asyncio.run(pg_suites.pending_suites("o", "ns", 10, conn=conn))
+    asyncio.run(pg_suites.pending_counts("o", "ns", "", conn=conn))
+    for sql, args in conn.sql:
+        assert args == ("o", "ns")
+        assert (
+            "FROM loom.suite_revisions WHERE org = $1 AND namespace = $2 AND suite = ANY(ARRAY("
+            " SELECT DISTINCT suite FROM loom.suite_drafts"
+            " WHERE org = $1 AND namespace = $2 AND content <> '' ))"
+        ) in " ".join(sql.split())
 
 
 def test_a_head_at_a_revision_binds_the_suite_and_the_revision() -> None:
