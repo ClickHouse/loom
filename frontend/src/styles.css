@@ -487,6 +487,23 @@ body {
     border-color: transparent;
     color: inherit;
   }
+  /* An unavailable tab (a Tabs.Trigger inside components/ui/Unavailable) keeps the tab's
+     own look, its bottom stroke included, with the disabled text of an empty button. */
+  [role="tab"][data-unavailable]:not(:disabled) {
+    background: var(--click-tabs-basic-color-background-default);
+    border-color: var(--click-tabs-basic-color-stroke-default);
+    color: var(--click-button-basic-color-empty-text-disabled);
+  }
+  [role="tab"][data-unavailable][data-state="active"]:not(:disabled) {
+    border-color: var(--click-tabs-basic-color-stroke-active);
+  }
+  /* An unavailable ButtonGroup option (`data-unavailable="group"`): Click UI's button group
+     disabled look, hover included. */
+  [data-unavailable="group"]:not(:disabled) {
+    background: var(--click-button-group-color-background-disabled);
+    color: var(--click-button-group-color-text-disabled);
+    font: var(--click-button-group-typography-label-disabled);
+  }
   /* An unavailable ChoiceGroup option (components/ui/ChoiceGroup): Click UI's radio and
      label disabled look, which Click UI keys on Radix's `data-disabled`. */
   [role="radio"][aria-disabled="true"]:not([data-disabled]) {
@@ -1934,6 +1951,12 @@ textarea[aria-invalid="true"]:focus-visible {
   }
   [data-testid="select-trigger"] .collection-depth {
     padding-inline-start: 0;
+  }
+  /* A team vocabulary row (views/structure/TermRows.tsx), a Loom list row rather than a
+     Click UI component: a subtype is indented one step for each parent type above it among
+     the rows. The row's name says its parent type, so the indent is for the eye only. */
+  .term-depth {
+    padding-inline-start: calc(var(--depth, 0) * var(--spaces-5));
   }
   /* The Library beside its places (views/LibraryTree.tsx), where <main> has room
      (lib/useTreeHeight.ts): 16.5rem fits "Shared with you" and three levels of a 20-char title. */

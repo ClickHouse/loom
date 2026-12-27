@@ -153,19 +153,8 @@ async def entries_erased_whole_at(
 ) -> list[dict[str, Any]]:
     """The namespace's active entries that erased the document at `address_sha256` whole
     (`added_sha256`), in creation order, at most `limit`: what one write's content test
-    reads when it applies no suppressor. The inner read finds their ids from the narrow
-    columns alone, and the outer reads every column of those ids by the sort key, so a
-    namespace's other entries cost no hash column but `added_sha256`."""
-    with sequential_reads():
-        return await (ch or _default_client()).query_all(
-            f"SELECT {_ACTIVE} FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND namespace = {ns:String} AND state = 'active' AND entry_id IN ("
-            f" SELECT entry_id FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND namespace = {ns:String} AND state = 'active'"
-            " AND has(added_sha256, {at:String}))"
-            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
-            {"org": org, "ns": namespace, "at": address_sha256, "cap": limit},
-        )
+    reads when it applies no suppressor (`entries_erased_whole_among`)."""
+    return await entries_erased_whole_among(org, namespace, [address_sha256], limit=limit, ch=ch)
 
 
 async def entries_erased_whole_among(
@@ -176,9 +165,11 @@ async def entries_erased_whole_among(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """`entries_erased_whole_at` for several documents in one statement: the active
-    entries that erased any of the documents at `address_sha256s` whole, in creation
-    order, at most `limit`. A batch of writes reads the entries once."""
+    """The active entries that erased any of the documents at `address_sha256s` whole
+    (`added_sha256`), in creation order, at most `limit`, from one statement: a batch of
+    writes reads the entries once. The inner read finds their ids from the narrow columns
+    alone, and the outer reads every column of those ids by the sort key, so a
+    namespace's other entries cost no hash column but `added_sha256`."""
     with sequential_reads():
         return await (ch or _default_client()).query_all(
             f"SELECT {_ACTIVE} FROM {TABLE} FINAL WHERE org = {{org:String}}"

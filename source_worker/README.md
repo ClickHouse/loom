@@ -653,9 +653,9 @@ lease is how long the worker goes on watching for the source after the call, not
 the grant's life. A read, listing or capabilities grant is `denied` on this
 route, and this grant on every other.
 
-**The body.** This is the one route whose body carries data: a JSON array of 1
-to 240 distinct ids as `application/json`, each 1 to 2,048 UTF-8 bytes with no
-control character, in 2 to 524,288 bytes, read within 5 seconds. `ids_sha256` is
+**The body.** A JSON array of 1 to 240 distinct ids as `application/json`, each 1
+to 2,048 UTF-8 bytes with no control character, in 2 to 524,288 bytes, read within
+5 seconds. `ids_sha256` is
 the SHA-256 of the body's bytes as sent; the worker normalizes nothing. A body
 past a bound, of another shape or with another digest answers `400 invalid` and
 changes nothing: no id of it is watched and nothing remembered is forgotten. An
@@ -830,8 +830,8 @@ no secret:
 - `origin`: `https://host[:port]`, the one origin every request goes to, at a public
   address, through no proxy and following no redirect.
 - `transport`: `http`, or `mcp` with `mcp_path`, the server's path at the origin.
-- `bearer_audience`: the audience of the `bearer` service records the profile's
-  `service` operations send; omit it for `anonymous` ones.
+- `bearer_audience`: the `https` URL that is the audience of the `bearer` service
+  records the profile's `service` operations send; omit it for `anonymous` ones.
 - `account_profile`: the digest of a profile in `config.json` whose endpoint is at
   the same origin; `connected` and `obo` operations read with the person's own
   account on it, which the grant names.
@@ -867,16 +867,17 @@ profile's digest, with its generation equal to the secret's version:
 ```
 
 A profile's digest is the SHA-256 of its canonical JSON without `service_records`.
-Compute it offline with the installed worker version and the intended files, and put
-it in the routes file for each organization, as a profile entry with
-`"modes": ["live"]` and `"live_ops": true`:
+Compute it offline with the installed worker version, in a directory that holds the
+intended `config.json` and `live/` directory, and put each digest it prints in the
+routes file for each organization, as a profile entry with `"modes": ["live"]` and
+`"live_ops": true`:
 
 ```sh
 python - <<'PYTHON'
 from pathlib import Path
 from loom_source_worker.main import live_profile_digests
 
-print(live_profile_digests(Path("config.json").read_bytes(), Path("/etc/loom-source-worker/live")))
+print(*live_profile_digests(Path("config.json").read_bytes(), Path("live")), sep="\n")
 PYTHON
 ```
 
@@ -885,6 +886,14 @@ in canonical JSON with no default filled in, so an edited operation answers
 `refused: mapping_changed` until Loom approves it again. When an organization stops
 using a profile, delete its `service_records` entry and revoke its record at the
 credential backend: neither changes the digest the other organizations approved.
+
+**Upgrade order.** Upgrade every worker replica that serves live profiles before
+their digests go into the routes file: a worker build that knows no `live_ops`
+refuses to start on a configuration that holds it, and a worker whose configuration
+does not turn it on answers the route `404`, which Loom reads as `denied`. Add
+`live_ops` to Loom's routes file only once every Loom server runs a build that reads
+it: an earlier build refuses to load a routes file that holds the key. Before
+rolling a Loom server back to such a build, remove the key.
 
 **The grant.** It is signed by the issuer key of a read grant, for the same audience
 and at most 30 seconds. Its `grant` holds `version` (1), `request_id`, `operation`
@@ -920,10 +929,11 @@ A body with another digest or of another shape answers `400 invalid` and reads n
 
 - `ok`: the rows, `truncated` when some past `max_rows` or `max_result_bytes` were
   left out. A cell is null where the element holds no value of the column's type. A
-  `json` cell holds its value's compact JSON text, whatever its type, and a `string`
-  cell an object or a list as its compact JSON text; such text past 4,096 characters
-  leaves the cell null and the reply `truncated`. With no `columns`, the one `json`
-  column `value` holds each element's compact JSON text.
+  `json` cell holds its value's compact JSON text, whatever its type, and a JSON null
+  leaves it null. A `string` cell holds an object or a list as its compact JSON text.
+  Such text past 4,096 characters leaves the cell null and the reply `truncated`. With
+  no `columns`, the one `json` column `value` holds each element's compact JSON text,
+  null for a null element.
 - `cut_off` with `bytes`: the upstream's answer passed `max_result_bytes`, or a tool
   call's answers, its tool listing included, passed its read slot's share of the
   16 MiB wire budget (16 MiB divided by `concurrent`).
@@ -1374,10 +1384,12 @@ batch of fetches more. A batch is sent too when the turn's uploads, the queued
 ones included, reach `documents_per_turn`, so a mirrored list read again counts
 against none of them, as by put. A turn that sends batches stops listing and
 fetching 180 seconds before a turn of puts would, or halfway through its reading
-time in a turn too short for that, so the batch its deadline cuts lands before
-the 30 seconds kept for the last commit when it is answered at its first try;
-the absence check after a completed listing gets that time back, and a turn that
-binds a revision of the spec, which lists nothing, keeps it. A reader failure
+time in a turn too short for that, the time the batch its deadline cuts has to
+answer before the 30 seconds kept for the last commit: in a turn of 390 seconds
+or more an answer at its first try lands before them, and in a shorter one an
+answer slower than half the reading time can outlast them; the absence check
+after a completed listing gets that time back, and a turn that binds a revision
+of the spec, which lists nothing, keeps it. A reader failure
 that ends the turn sends the batch before the last commit, except when the
 reader must be connected again or the upstream revoked its access, whose last
 commit retires every copy. What a batch held when a turn ended without sending

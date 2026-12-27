@@ -32,6 +32,7 @@ from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import label_sets
 from tests.integration import _mirrored_copy
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads  # noqa: F401 — fixture reuse
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     _read,
     served,
@@ -125,7 +126,7 @@ class PerItemWorld:
         await self.store.insert("loom.documents", [self.p.row])
 
 
-async def _people(store: Any, org: str) -> None:
+async def add_people(store: Any, org: str) -> None:
     """x, l and r: each with a verified email and a viewer grant on `eng` and `r1`."""
     now = naive_utc_now()
     account = {"org": org, "password_hash": "", "description": "", "tags": [], "active": True}
@@ -155,7 +156,7 @@ async def per_item(
 ) -> PerItemWorld:
     store, http = served
     org = unique_org("per-item")
-    await _people(store, org)
+    await add_people(store, org)
     p = await _mirrored_copy.install(
         org, ENG, "# Pricing\n\nThe price list.\n", AccessList(emails=(email("x"), email("l")))
     )

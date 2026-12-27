@@ -1156,8 +1156,9 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Builds, verifies and drops the memory vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # Builds, verifies and drops the memory vector index and the memory chunk index of
+    # each namespace whose method is `hnsw`; two reads of the state table, one for each
+    # index, when there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
@@ -1373,6 +1374,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
         60,
     ),
+    _Worker("live_promotion", "server.live.workers.promotion", "live_promotion_enabled", 3600),
 )
 
 
@@ -1920,6 +1922,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
         ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
     ),
+    "live_promotion": _picks("server.live.workers.promotion.run_pass"),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim

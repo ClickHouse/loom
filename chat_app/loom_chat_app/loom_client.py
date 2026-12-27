@@ -39,6 +39,7 @@ from loom.errors import LoomError
 from loom.machine import MachineLogin
 
 from loom_chat_app import inventory, logs
+from loom_chat_app.admission import Refused
 from loom_chat_app.config import RENEW_AHEAD_S, ChatAppConfig, ConfigError
 
 AGENT_NAME = "chat-app"
@@ -49,6 +50,9 @@ UNMAPPED_HEADER = "X-Loom-Unmapped-Person"
 OVERLOADED_WAIT_S = 5.0
 # The codes of a request Loom refused for want of room.
 _NO_ROOM = frozenset({"OVERLOADED", "RATE_LIMITED"})
+# What a person Loom refuses to act for reads, revoked or deprovisioned: the app's own
+# sentence, as for a person the platform deactivated.
+SUBJECT_REFUSED = Refused("revoked", "refused", "subject_refused")
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,16 @@ class Asker:
     kind: Literal["app", "person", "automation", "unmapped"]
     subject: str = ""  # person: the verified email, case-folded
     platform_user: str = ""  # unmapped: the platform user id
+
+    @property
+    def on_behalf_of(self) -> str | None:
+        """Whom a request acts for: a person's subject; None when the app asks as itself."""
+        return self.subject if self.kind == "person" else None
+
+    @property
+    def unmapped_person(self) -> str:
+        """The platform user a request names for an unmapped person; "" for any other."""
+        return self.platform_user if self.kind == "unmapped" else ""
 
 
 @dataclass(frozen=True)
@@ -161,6 +175,11 @@ class LoomFailure(Exception):
         self.retry_after_s = retry_after_s  # the wait Loom asked for, when it named one
         self.detail: Mapping[str, Any] = detail or {}
 
+    @property
+    def subject_refused(self) -> bool:
+        """Whether Loom refused to act for the person (`SUBJECT_REFUSED`)."""
+        return self.code == "AUTH_INSUFFICIENT" and self.reason == "subject_refused"
+
     @classmethod
     def of(cls, e: LoomError, request_id: str) -> LoomFailure:
         detail = e.detail
@@ -257,11 +276,9 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
         # Loom ran nothing: asking again within the turn's wait costs nothing.
         wait = max(OVERLOADED_WAIT_S if f.retry_after_s is None else f.retry_after_s, 1.0)
         return Requeue(wait, bounded(f.reason) or "overloaded")
-    if f.code == "AUTH_INSUFFICIENT" and f.reason == "subject_refused":
-        # Loom refused to act for the person: the app's own sentence, as for a person
-        # the platform deactivated.
-        vars = {"help": inventory.help_text(help_pointer)}
-        return PostNote("revoked", vars, "refused", "subject_refused")
+    if f.subject_refused:
+        refused, vars = SUBJECT_REFUSED, {"help": inventory.help_text(help_pointer)}
+        return PostNote(refused.entry, vars, refused.outcome, refused.reason)
     if f.next_step:
         vars = {
             "next_step": f.next_step,
@@ -378,11 +395,12 @@ class LoomClient:
         """The events of the answer to `req`: a `Step` at each progress event, a
         `TextRetry` when the answer writes its text again, then `Final` once the stream
         ended. Text pieces never surface: nothing is posted before the answer is whole
-        and its citations are checked. A cancelled caller closes the stream, and Loom
-        then releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
+        and its citations are checked, so the answer asks for the correction turn, whose
+        voided text is never shown. A cancelled caller closes the stream, and Loom then
+        releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
         login's agent is built, and refused, when the client is."""
         asker = req.asker
-        unmapped = {UNMAPPED_HEADER: asker.platform_user} if asker.kind == "unmapped" else {}
+        unmapped = {UNMAPPED_HEADER: asker.unmapped_person} if asker.unmapped_person else {}
         try:
             async with self._agent_now(req.request_id) as agent:
                 async for event in agent.assistant.stream(
@@ -391,9 +409,10 @@ class LoomClient:
                     namespace=self._cfg.namespace,
                     turn_key=req.turn_key,
                     request_id=req.request_id,
-                    on_behalf_of=asker.subject if asker.kind == "person" else None,
+                    on_behalf_of=asker.on_behalf_of,
                     extra_headers=unmapped,
                     progress=True,
+                    citation_retry=True,
                     **req.options,
                 ):
                     if isinstance(event, AssistantProgress):

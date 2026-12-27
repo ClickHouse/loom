@@ -476,6 +476,17 @@ _LIVE_WRITER = (
     "$2::text AS namespace, $3::text AS memory_key, $4::text AS identity_agent, "
     "$5::text AS user_id, $6::text AS session_id) r"
 )
+# The label fields of the memory head of head `r`'s writer at its key, as a record write
+# reads the head it replaces: a head holds no label column, so its record is read by that
+# row (`_served`).
+_WRITER_LABEL = (
+    "LEFT JOIN LATERAL (SELECT m.row->'input_namespaces' AS input_namespaces, "
+    "m.row->'reach_removed' AS reach_removed, "
+    "(m.row->>'label_set_id')::numeric AS label_set_id FROM loom.memory_current m "
+    "WHERE m.org = r.org AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
+    "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id) w ON true"
+)
 # Whether the memory head of head `r`'s writer at its key is one the condition `{admits}`
 # leaves out.
 _WRITER_HIDDEN = (
@@ -515,10 +526,13 @@ def _of_writer(schema_name: str, writer: Sequence[str]) -> tuple[str, list[str]]
 
 class Prior(NamedTuple):
     """The head a record write replaces, as it reads it under the key's lock: its row as
-    `memory_records` holds an active record, and its field rows."""
+    `memory_records` holds an active record, its field rows, and the label fields of its
+    writer's memory head at the key (`input_namespaces`, `label_set_id`, `reach_removed`),
+    which the head is read by (`_WRITER_LABEL`); None where the read takes none."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
+    label: dict[str, Any] | None = None
 
 
 class Written(NamedTuple):
@@ -539,6 +553,16 @@ def _record(row: Mapping[str, Any]) -> dict[str, Any]:
         out[c] = to_naive_utc(out[c])
     out["version"] = int(out["version"])
     return out | {"status": "active", "tombstoned_at": None}
+
+
+def _writer_label(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The label fields a head read with `_WRITER_LABEL` carries, the defaults for a writer
+    with no memory head at the key."""
+    return {
+        "input_namespaces": tuple(row["input_namespaces"] or ()),
+        "label_set_id": int(row["label_set_id"] or 0),
+        "reach_removed": tuple(row["reach_removed"] or ()),
+    }
 
 
 def _field(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -810,12 +834,12 @@ async def write(
 ) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
-    with its field rows, call `build(prior, version)`, and replace the head. The rows owed
-    to ClickHouse go in a `record.publish` job the writer holds and sends. With
-    `retire_unless_live`, a writer with no live row of the kind at the key gets no head and
-    the job carries the record retired too. Returns the job, what `build` made and whether
-    the record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a retryable
-    503."""
+    with its field rows and its writer's label, call `build(prior, version)`, and replace
+    the head. The rows owed to ClickHouse go in a `record.publish` job the writer holds and
+    sends. With `retire_unless_live`, a writer with no live row of the kind at the key gets
+    no head and the job carries the record retired too. Returns the job, what `build` made
+    and whether the record was retired; a lock wait past `pg_commit_lock_timeout_ms`
+    answers a retryable 503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -823,7 +847,8 @@ async def write(
             await lock_keys(conn, org, namespace, [(schema_name, memory_key)])
             version = next_version()
             head = await conn.fetchrow(
-                f"SELECT {_SELECT_HEAD} FROM loom.records WHERE {_KEY_HEADS}{mine}",
+                f"SELECT {_SELECT_HEAD}, w.* FROM loom.records r {_WRITER_LABEL} "
+                f"WHERE {_KEY_HEADS}{mine}",
                 org,
                 namespace,
                 schema_name,
@@ -833,7 +858,7 @@ async def write(
             prior = None
             if head is not None:
                 fields = await conn.fetch(_FIELDS_OF, org, namespace, head["record_id"])
-                prior = Prior(_record(head), [_field(f) for f in fields])
+                prior = Prior(_record(head), [_field(f) for f in fields], _writer_label(head))
             written = build(prior, version)
             records = []
             if prior is not None:
@@ -990,8 +1015,8 @@ async def live_writer_head(
 async def kind_heads(
     org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
 ) -> list[dict[str, Any]]:
-    """The heads of `keys` the request may read (`_served`), each with whether its
-    writer's live row of the schema's kind carries `tag` (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`), each with its version and
+    whether its writer's live row of the schema's kind carries `tag` (`proposed`)."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
@@ -1000,7 +1025,8 @@ async def kind_heads(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
-        f"r.created_at, r.identity_agent, r.user_id, r.session_id, {tagged} AS proposed "
+        "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, r.version, "
+        f"{tagged} AS proposed "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,
@@ -1051,7 +1077,8 @@ async def heads_of_pairs(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.memory_key, r.record_json, r.valid_at, "
-        "r.created_at, r.identity_agent, r.user_id, r.session_id FROM loom.records r "
+        "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class "
+        "FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,

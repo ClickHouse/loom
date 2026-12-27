@@ -35,6 +35,7 @@ from server.core.errors import (
 )
 from server.core.hashing import hash_text, sha256_value
 from server.core.naming import named
+from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
@@ -537,9 +538,10 @@ async def candidates(
     or those of `ids`, read by `keys`, the keys those ids are stored under. Beside them,
     how many more it leaves because only a person may change them (`_left_out`).
     `age_cutoff` is naive UTC. A preview serves the members' text and a merge writes it into
-    its summary, so only the rows the request's label scope admits are read; the active
-    records that keep a decision out of a merge are read by the namespace's names, every
-    one of them."""
+    its summary, so only the rows the request's label scope admits are read, and no row
+    whose label carries items, nor counted as left: a summary's label does not carry them,
+    so their text would reach readers an item's list refuses. The active records that keep
+    a decision out of a merge are read by the namespace's names, every one of them."""
     asked_keys = sorted(set(keys))
     params: dict[str, Any] = {
         "org": identity.org,
@@ -557,13 +559,14 @@ async def candidates(
         "guarded": int(bool(await protection_gate.of(identity.org, identity.namespace, ch=ch))),
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
-    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params)
+    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params, per_item=Rows.NONE)
     rows = await ch.query_all(sql, params=params)
     left = 0
     if params["guarded"]:
-        left = await _left_out(
-            ch, label_scope.fill(_CONSOLIDATION_PROTECTED_SQL, label, params), params
+        protected = label_scope.fill(
+            _CONSOLIDATION_PROTECTED_SQL, label, params, per_item=Rows.NONE
         )
+        left = await _left_out(ch, protected, params)
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
     # or `low` from its writer), never goes into the merge prompt, which is sent to the LLM.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]

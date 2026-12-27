@@ -155,6 +155,14 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
   keeps an answer (0 to 600 seconds, default 600).
+  `agent.automaticRead(name, body, scope)` is `call` for a read no model or person chose,
+  such as a recall before each turn: the body carries `include_per_item` set to the
+  client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
+  retrievers and the Google ADK memory service read through it, and so do the LangGraph.js
+  store, the OpenAI Agents session, the Mastra storage, the Strands store,
+  `Session.resume` and `Session.history` when they read back their own rows
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
   ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
   `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
@@ -187,10 +195,27 @@ argument; a content answer that does not echo it rejects with
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
-`X-Loom-Audience`, over the client's) and `runId`, which labels the
+`X-Loom-Audience`, over the client's), `automaticRead` (sends `X-Loom-Read: automatic`,
+the mark of a read the client makes on its own) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`automaticPerItem` is what a read the client makes on its own sends as `include_per_item`
+(`agent.automaticRead`), `"own"` by default. At `"own"` and `false` a document search
+serves no document read through its own access list; at `true` it serves every one the
+caller's per-item check admits, within each collection's `recall_per_item` limit. Any
+other value throws a `LoomError` of category `input` when
+the client is built. A knowledge reader whose answer left out per-item documents the
+caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
+per reader class, or logs a warning where there is no `process`. A store or session whose
+save the answer kept in another namespace, or under another user, than it reads emits a
+process warning of type `LoomKeptWriteWarning` (`KEPT_WRITE_WARNING`) at each such save,
+or logs one
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
+the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
+it with `keptMessage(writer, kept)`.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
@@ -319,7 +344,8 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, namespaces, audience, live, signal, readTimeoutMs })` asks the
+historyBudgetChars, effort, namespaces, audience, live, citationRetry, requireQuotes,
+clarify, signal, readTimeoutMs })` asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one
 `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -331,7 +357,9 @@ a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a chann
 its store names one, both empty otherwise; and for a `live` citation the call it
 verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
 `rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server), and `decision`, a `CitationDecision` for a citation of a decision
+server), the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
+for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
 other citation and from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
@@ -385,19 +413,33 @@ the charts it declared over the rows of its own queries (`AssistantChart`: `titl
 spec whose inline values are the rows it plots), read from its `loom.chart` events, and
 `chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
-says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
-withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
-with no text, citation or chart; `''` when it did not, and from an older server. The live
-`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
-server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
-its typed error before any text; an `error` event after the answer began throws the same
-way. An answer that began is never resent, nor one refused with a 429; a 401 with a
-token provider, which comes before the answer starts, is sent once more with a fresh
-token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
-silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
-`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
-answer.
+`charts: false`, sent in the `loom` object, offers the answer no chart. With
+`clarify: true`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification`
+(`AssistantClarification`: `question`, `choices`, each a `label` and a `value`, and
+`recommended`, the index of one) holds them, its `text` the question with the numbered
+choices ([asking which one](../architecture/assistant.md#asking-which-one)); `null` for an
+answer, one that is malformed, and from an older server, which answers as usual.
+`screenWithheld` says why the
+[outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen) withheld an
+answer written for an audience wider than its asker, `block` or `unavailable`, with no
+text, citation, chart or clarification; `''` when it did not, and from an older server.
+`citationRetry: true` gives a citation or name that fails its check one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
+server runs only when asked, and its `loom.text_retry` event yields
+`{ type: "textRetry" }`, as one does when a clarification replaces the text: the text
+yielded so far is void, and the answer's `text` holds only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
+memory or live citation carries no verified quote; an answer from a server that did not
+apply it, one with such a citation without a quote, throws `NotAppliedError`. Both are
+sent in the body's `loom` object when true. The live `loom.step` events, `loom.text_done`
+and any other `loom.*` event, such as one a newer server sends, are skipped, and
+`loom.done` is read into `completion`. A refusal throws its typed error before any text;
+an `error` event after the answer began throws the same way. An answer that began is
+never resent, nor one refused with a 429; a 401 with a token provider, which comes before
+the answer starts, is sent once more with a fresh token. `readTimeoutMs` (300,000) bounds
+the request and then each read, as an answer is silent while a tool call runs: past it
+the stream throws `TimeoutError`. An abort through `signal` closes the answer on the
+server too. `loom.assistant.ask` is the op: one whole answer.
 
 `loom.assistant.feedback(runId, label, { note, org })` labels one answer's run through
 `assistant.feedback.submit`, in `org` or else the token's org: `label` (`AnswerLabel`) is
@@ -811,12 +853,17 @@ own class answers (`detail` stays what the server sent):
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`retryAfterS` above 0) is `dependency` and retryable: run the session again after it.
+  With no wait, `EMPTY_LISTING` (the session named no document) and `PUSH_TURN_EXPIRED`
+  (the session has to be split) are `input`, `PUSH_NOT_DUE` (the source waits for a
+  person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are `dependency` and
+  retryable: a session run again finds the answered documents stored. An entry the server
+  failed with `CLAIM_LOST` reads the same, whatever class it carries. Any other code is
+  not retryable, and has the category the item above gives it, or `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable

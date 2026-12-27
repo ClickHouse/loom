@@ -25,7 +25,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass, copied_class
 from server.core.naming import SENTINEL, present
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
@@ -45,14 +45,23 @@ from server.memory.api.models_common import (
     without_past_time_fields,
     without_unscoped_fields,
 )
+from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
-    DecisionPeopleOptional,
+    DecisionAddressesOptional,
     DecisionTrustOptional,
+    ProposedRevisionOut,
     QuoteOut,
     ReviewEntry,
     without_unset_trust,
@@ -258,7 +267,7 @@ class MemoryGetOutput(
     CodeStateOptional,
     DependenciesOptional,
     DecisionTrustOptional,
-    DecisionPeopleOptional,
+    DecisionAddressesOptional,
     KindStateOptional,
     PrivateNoteOptional,
     AudienceEcho,
@@ -301,6 +310,10 @@ class MemoryGetOutput(
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
         without_names_replaced(data)
+        # A decision with no source folded past the lineage limit, and every other row,
+        # pays nothing for the count.
+        if not self.lineage_folded:
+            data.pop("lineage_folded", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         # The verdict and its item fields only on an answer for another time; the
@@ -452,21 +465,38 @@ class MemoryGetOutput(
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # How many of a mined decision's sources were folded past the lineage limit
+    # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first
+    # and the latest never among them. Left out at 0 and for a row that is no decision.
+    lineage_folded: int | None = None
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
     # The review actions you may take on a decision now (decision.review): confirm,
-    # withdraw (your own confirmation). Left out for a row that is no decision.
+    # correct, reject, withdraw (your own confirmation), and accept or decline while it
+    # holds a proposed revision. Left out for a row that is no decision.
     review_actions: list[str] | None = None
-    # Each review action shown closed to you -> why: writer_required, not_participant,
-    # no_participant_emails or person_required. Left out for a row that is no decision.
+    # What the decision waits in the review queue for, the first the one its row names:
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] when nothing. Left out for a row that is no decision.
+    review_kinds: list[str] | None = None
+    # The decision's pending proposed revision, with its changes and quotes, which accept
+    # takes beside this answer's content_sha256. Its words are served where the decision's
+    # value is: an answer that leaves the value out names the changed fields with no text.
+    # Left out when the decision holds none.
+    proposed_revision: ProposedRevisionOut | None = None
+    # Each review action shown closed to you -> why: writer_required, admin_required,
+    # not_participant, no_participant_emails, person_required, or proposed_revision_stale
+    # (an accept of a revision proposed before the decision changed again). Left out for a
+    # row that is no decision.
     review_refusals: dict[str, str] | None = None
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people in the Slack conversation the decision was mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -648,7 +678,7 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
+class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -703,7 +733,10 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # none keeps a fact only while it repeats the old words. A 'high' row's facts, and a
     # proposal's, are not graphed. Not in the MCP listing.
     relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
-        default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
+        default_factory=list,
+        max_length=MAX_TRIPLES_PER_ROW,
+        examples=[[["alice", "owns", "billing"]]],
+        json_schema_extra=MCP_HIDDEN,
     )
     # The type of each entity this memory names in `entities` or as an end of
     # `relations`, by the name or an alias of an accepted entity type: stored as the
@@ -720,8 +753,8 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
-    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`
-    # and `memory.set_aside:` are refused. Not in the MCP listing.
+    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
+    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -900,7 +933,7 @@ def ontology_notes_field() -> Any:
     return Field(default_factory=list, exclude_if=lambda notes: not notes)
 
 
-class MemorySetOutput(LabelReply, AudienceEcho):
+class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
     # of a pinned row.
@@ -1360,7 +1393,7 @@ class MemoryTouchOutput(_MemoryVersionOutput):
     skipped_protected: list[str] = Field(default_factory=list)
 
 
-class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
+class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, DecisionFilterFields):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1371,6 +1404,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
 
     With `known_as_of` or `as_of` the list is read from the version history: the keys
     held at that time, in key order, paged by `cursor`, with a `coverage` block.
+
+    A decision filter (`owner`, `decision_maker`, `origin`, `since`, `until`) lists
+    decisions only: sent with no `memory_type`, it narrows the list to `decision` and says
+    so in `applied`.
     """
 
     # Only keys that start with this string; None or '' = every key.
@@ -1661,6 +1698,8 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
             data.pop("coverage", None)
         if self.coverage is None or self.coverage.clock is None:
             data.pop("next_cursor", None)
+        if not self.applied:
+            data.pop("applied", None)
         return data
 
     # The matching rows in the requested order; empty on an `unchanged` poll.
@@ -1722,6 +1761,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # The caller's own namespace, which holds them. Past 50, list it with `private_to` set
     # to this namespace.
     private_namespace: str = Field(default="", exclude_if=operator.not_)
+    # Request options served differently from how they were asked: a decision filter sent
+    # with no `memory_type` lists decisions only (`memory_type`, reason
+    # `decision_filters`). Left out when every option was served as sent.
+    applied: list[Applied] = Field(default_factory=list)
 
 
 # ============================================================
@@ -1780,7 +1823,7 @@ class MemoryGetByIdOutput(
     PastTimeItem,
     CodeStateOptional,
     DecisionTrustOptional,
-    DecisionPeopleOptional,
+    DecisionAddressesOptional,
     KindStateOptional,
     AudienceEcho,
     _MemoryVersionOutput,
@@ -1897,17 +1940,30 @@ class MemoryGetByIdOutput(
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
     # The review actions you may take on a decision now (decision.review): confirm,
-    # withdraw (your own confirmation). Left out for a row that is no decision.
+    # correct, reject, withdraw (your own confirmation), and accept or decline while it
+    # holds a proposed revision. Left out for a row that is no decision.
     review_actions: list[str] | None = None
-    # Each review action shown closed to you -> why: writer_required, not_participant,
-    # no_participant_emails or person_required. Left out for a row that is no decision.
+    # What the decision waits in the review queue for, the first the one its row names:
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] when nothing. Left out for a row that is no decision.
+    review_kinds: list[str] | None = None
+    # The decision's pending proposed revision, with its changes and quotes, which accept
+    # takes beside this answer's content_sha256. Its words are served where the decision's
+    # value is: an answer that leaves the value out names the changed fields with no text.
+    # Left out when the decision holds none.
+    proposed_revision: ProposedRevisionOut | None = None
+    # Each review action shown closed to you -> why: writer_required, admin_required,
+    # not_participant, no_participant_emails, person_required, or proposed_revision_stale
+    # (an accept of a revision proposed before the decision changed again). Left out for a
+    # row that is no decision.
     review_refusals: dict[str, str] | None = None
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people in the Slack conversation the decision was mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -2267,8 +2323,9 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    # Short justification; the audit row keeps its length alone. "person erasure" is
-    # refused: a person erasure's own scrub stores it.
+    # Short justification; the audit row keeps its length alone. "person erasure" and
+    # "source removal" are refused: the scrubs of a person erasure and of a decision
+    # source's removal store them.
     reason: str = ""
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 

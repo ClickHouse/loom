@@ -385,8 +385,8 @@ def test_an_origin_the_caller_cannot_read_is_left_out(
     stored: _Suites, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Gate:
-        def __init__(self, auth: Any, org: str) -> None:
-            assert (auth, org) == (ADMIN, "o")
+        def __init__(self, auth: Any, org: str, *, hides_answer: bool = True) -> None:
+            assert (auth, org, hides_answer) == (ADMIN, "o", False)
 
         async def admits(self, namespace: str, role: Any) -> bool:
             assert role.name == "VIEWER"
@@ -474,7 +474,7 @@ def reports(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> _Reports:
     held = _Reports()
 
     class _Gate:
-        def __init__(self, auth: Any, org: str) -> None:
+        def __init__(self, auth: Any, org: str, **_: Any) -> None:
             pass
 
         async def admits(self, namespace: str, role: Any) -> bool:

@@ -94,7 +94,7 @@ from server.memory.app.code_state import (
     wants_dependencies,
     wants_states,
 )
-from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.decision_trust import apply_row_trust, masked_revision, row_trust
 from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -138,7 +138,7 @@ from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.lookups import with_parent_classes
-from server.memory.store.pg_memory import AdmissionContendedError, unchanged
+from server.memory.store.pg_memory import AdmissionContendedError, SourceDeletedError, unchanged
 from server.memory.store.rows import (
     Identity,
     MemoryRow,
@@ -2592,7 +2592,11 @@ async def handle_memory_touch(
         return await protection_gate.rejudged_apart(
             lambda held: _touch(input, failed=failed, held=held), "expire"
         )
-    return await _touch(input, expected_version=expected_version, failed=failed)
+    try:
+        return await _touch(input, expected_version=expected_version, failed=failed)
+    except SourceDeletedError as e:
+        e.extra["retryable"] = True  # nothing was written, though a touch is not idempotent
+        raise
 
 
 async def _touch(
@@ -3009,6 +3013,9 @@ async def handle_memory_get_by_id(
         out.entity_types, out._entity_types_read = {}, True
     elif input.with_entity_types:
         await _read_entity_types(out, input.org, row, op="memory.get_by_id")
+    if omit_value:
+        # A proposed revision's changes and quotes hold the decision's words.
+        out.proposed_revision = masked_revision(out.proposed_revision)
     return out
 
 

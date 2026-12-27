@@ -99,6 +99,7 @@ READS: dict[str, frozenset[str]] = {
             "list_rows_at",
             "list_with_chunk_counts",
             "live_addresses",
+            "live_uris_by_link",
             "live_versions",
             "ordinary_live_source_uris",
             "own_document_counts",
@@ -220,6 +221,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "follow_newest",  # a head moved onto ClickHouse's row: a write
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
+            "holds_hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
             "list_filters_sql",
@@ -257,6 +259,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "follow_clickhouse",
             "hold_for_republish",
             "hold_heads",
+            "heads_answer",  # whether Postgres answers for the org: no document
             "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",
@@ -300,16 +303,18 @@ APPLIES = frozenset(
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.citations.first_unshared",
+        "knowledge.app.citations.served_revision_heads",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
         "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets._approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
-        "knowledge.app.decision_labels._texts",
         "knowledge.app.decision_strata._drawn_rows",
-        "knowledge.app.decision_strata._live_heads",
         "knowledge.app.decision_strata.admitted",
+        "knowledge.app.decision_strata.heads_and_hidden",
+        "knowledge.app.decision_strata.item_texts",
+        "knowledge.app.decision_strata.live_heads",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.discussion_reads.item_facts",
@@ -326,6 +331,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
+        "knowledge.app.draft_citations._documents",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.drafts.get_reads",
@@ -635,8 +641,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # The head a worker's original is written over: the worker's own copy.
     "knowledge.app.worker_originals._refresh": "worker",
     "knowledge.app.media_sources._write_original": "worker",
-    # A batch's heads, which its one write stores over: the worker's own copies.
-    "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_judged": "writer",

@@ -627,6 +627,12 @@ may read none of the names, nothing is read, every section is skipped with reaso
 alone. The MCP tool's schema does not name the field; a time field beside it is
 refused.
 
+The memory section's vector search of the question reads its names one at a time and
+stops at the first whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`: it
+does not read a later name, so a better match there is returned only by a leg that reads
+every name
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)).
+
 With `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES=1`, a caller who reads `team-a`,
 `runbooks` and `oncall` but not `restricted` sends:
 
@@ -1352,10 +1358,14 @@ working memory, profile, pins or a guide change.
   sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search` does, in the
   summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
-  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads the advice when a pack finds no fresh
-  answer and caches it for the packs that share it (the health per namespace, the mentor's profile per agent, window,
-  token and host). A pack that runs other sections waits for it only while those run; on a cold cache the read goes on
-  for later packs. `namespace_guide` renders only when the namespace has a
+  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). The advice is stored for the whole deployment in
+  `loom.stored_advice` (the health per namespace, the mentor's read per agent and window under a plain label scope, the
+  one every reader of the namespace reads the same rows under): once it is older than the TTL, one process at a time
+  computes it again while the others serve the stored one, up to twice the TTL, and a process that finds none it may
+  serve computes its own. A mentor read with a step that failed, or under another scope, is not stored and serves only
+  the process that made it. Every process caches what it read for the packs that share it, and builds the mentor's
+  profile for each token and host from that read. A pack that runs other sections waits for it only while those run; on
+  a cold cache the read goes on for later packs. `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for a
   request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls in the

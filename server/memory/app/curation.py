@@ -12,7 +12,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,6 +41,7 @@ from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.core.read_envelope import NextCall
 from server.core.repo_base import query_all_sliced
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
@@ -79,7 +80,7 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
-from server.memory.app import entity_communities, webhooks
+from server.memory.app import decision_history, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
@@ -506,12 +507,8 @@ def _served_sha256(r: HistoryVersion) -> str:
     Under ClickHouse an object is served as its JSON column renders it (`SERVED_VALUE`),
     without a null member or an empty object, with a whole float as an integer and a
     dotted key nested, so the hash of the stored text can differ. Under Postgres a head
-    serves its stored text, and the history's JSON column is ClickHouse's copy, which is
-    not what it serves."""
-    from server.core import pg
-
-    column = "" if pg.enabled() else r.value_json
-    return served_hash({"value": r.value, "value_json": column})
+    serves its stored text (`served_row_value`)."""
+    return served_hash({"value": r.value, "value_json": r.value_json})
 
 
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
@@ -573,11 +570,15 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
 
 
 async def _audit_high_history(
-    input: MemoryHistoryInput, rows: list[HistoryVersion], guard: HistoryGuard
+    input: MemoryHistoryInput,
+    rows: list[HistoryVersion],
+    guard: HistoryGuard,
+    decided: decision_history.DecisionHistory,
 ) -> None:
     """Every served version of a row with any 'high' version is audited, as memory.get
     audits the head: the version before a sweep labelled the row holds the same value
-    unlabelled."""
+    unlabelled. So is every decision version of such a row whose statement is served,
+    on the page's rows or not (`decision_history.audit_subjects`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -585,17 +586,30 @@ async def _audit_high_history(
     high_ids |= await memory_repo.high_memory_ids(
         input.org, input.namespace, input.memory_key, sorted(plain_ids)
     )
-    audited = [
+    served = [
+        r
+        for r in rows
+        # a redacted or withheld version served no value
+        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
+    ]
+    audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
             **audit_label.subject_field(r),
         }
-        for r in rows
-        # a redacted or withheld version served no value
-        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
+        for r in served
     ]
+    if decided.memory_id in high_ids:
+        named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
+        # a version's subject carries the label of the row its versions are served under
+        head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
+        labels = audit_label.subject_field(head)
+        audited += [
+            {**subject, **labels}
+            for subject in decision_history.audit_subjects(input.memory_key, decided, named)
+        ]
     if audited:
         note_budget_shape("audited")
     await _audit.emit_many(
@@ -640,7 +654,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     continues below the last revision the page before covered. Every page passes the
     guards (`history_guard`). A page whose revisions the guards all hide reads on, and
     `next_cursor` is set only by a page that lists a revision, so a key the guards hide
-    answers every page as a key that was never written.
+    answers every page as a key that was never written. The first page of a decision key
+    also lists the decision's versions (`decision_history.versions`).
     """
     from contextlib import nullcontext
 
@@ -703,7 +718,16 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
-    await _audit_high_history(input, listed, guard)
+    # A decision's versions come with the first page of the whole history alone, under the
+    # checks its rows passed, read as its rows were: they are ordered by said time, which a
+    # period of record time does not bound.
+    decided = decision_history.NO_HISTORY
+    if input.cursor is None and input.since is None and input.until is None:
+        with sequential_reads() if sequential else nullcontext():
+            decided = await decision_history.versions(
+                input.org, input.namespace, input.memory_key, listed, guard
+            )
+    await _audit_high_history(input, listed, guard, decided)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -713,11 +737,28 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         [str(p) for r in listed for p in r.conflict_with],
         request_scope(),
     )
-    return MemoryHistoryOutput(
+    output = MemoryHistoryOutput(
         rows=[history_row(r, guard, readable) for r in listed],
         next_cursor=next_cursor,
         coverage=present_read_coverage(len(listed)),
+        decision_versions=list(decided.versions),
     )
+    output._cursor_below = lambda version: encode_bound_cursor(
+        cursor_scope, bound_time(version), str(version)
+    )
+    return output
+
+
+def history_resume(args: Mapping[str, Any], out: MemoryHistoryOutput, kept: int) -> NextCall | None:
+    """The `memory.history` call that reads the rows below the last one a reply cut to its
+    budget kept of `out`, whose first `kept` items in serve order are the decision's
+    versions and then the rows. A cut that kept no row reads them from the newest, with no
+    versions, as every page with a cursor does; None when `out` lists no row."""
+    if out._cursor_below is None or not out.rows:
+        return None
+    rows = kept - len(out.decision_versions)
+    below = out.rows[rows - 1].version if rows > 0 else out.rows[0].version + 1
+    return NextCall(op="memory.history", arguments={**args, "cursor": out._cursor_below(below)})
 
 
 # When a timeline row happened: its stated start, else its write, except that a fact

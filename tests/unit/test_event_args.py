@@ -4,7 +4,6 @@ never raises."""
 
 from __future__ import annotations
 
-import contextvars
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -647,13 +646,45 @@ def test_a_citation_check_records_its_verdict_and_reason_counts() -> None:
         verdict_counts={"found": 1, "not_in_cited_revision": 0, "unchecked": 3},
         reason_counts={"superseded": 2, "missing": 1},
         note="n",
+        state_counts={"resolved": 1, "unresolved": 1, "stale": 2, "quote_not_found": 0},
     )
     assert project_result(out, op_name="knowledge.citations.check") == {
         "out_verdict_counts": "unchecked=3,found=1,not_in_cited_revision=0",
         "out_reason_counts": "superseded=2,missing=1",
+        "out_state_counts": "stale=2,resolved=1,unresolved=1,quote_not_found=0",
     }
     all_found = out.model_copy(update={"reason_counts": {}})
     assert "out_reason_counts" not in project_result(all_found)
+    # The counts are kept on a row no check placed in a namespace too.
+    assert "out_state_counts" in project_result(out, names=False)
+
+
+def test_a_draft_check_keeps_its_counts_and_no_address() -> None:
+    """A draft is digested, and the citations found in it are not on the row: only the
+    counts of their states and reasons are."""
+    from server.knowledge.api.models_citations import (
+        KnowledgeCitationsCheckInput,
+        KnowledgeCitationsCheckOutput,
+        TextCitation,
+    )
+    from server.observability.event_args import project_result
+
+    raw = {"org": "acme", "namespace": "kb", "text": "See https://example.com/secret-page"}
+    row = project_args(raw, KnowledgeCitationsCheckInput)
+    assert row["text"].startswith("sha256:") and "secret" not in json.dumps(row)
+    cited = TextCitation(
+        kind="link", start=4, end=35, ref="https://example.com/secret-page", state="resolved"
+    )
+    out = KnowledgeCitationsCheckOutput(
+        citations=[],
+        verdict_counts={"found": 0, "not_in_cited_revision": 0, "unchecked": 0},
+        note="n",
+        state_counts={"resolved": 1, "unresolved": 0, "stale": 0, "quote_not_found": 0},
+        text_citations=[cited],
+    )
+    projected = project_result(out, op_name="knowledge.citations.check")
+    assert projected["out_state_counts"] == "resolved=1,quote_not_found=0,stale=0,unresolved=0"
+    assert "secret" not in json.dumps(projected)
 
 
 def test_instructions_plan_offer_args_kept() -> None:
@@ -1055,21 +1086,3 @@ def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
     }
     out = project_result(answer, op_name="knowledge.search")
     assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)
-
-
-def test_an_answer_trail_reaches_the_row_bounded_where_it_is_noted() -> None:
-    bag = rw.RequestWork()
-    with rw.bind(bag):
-        rw.note_answer_trail({"out_support": "supported", "out_words": "12"})
-        assert request_work_columns(bag) == {"out_support": "supported", "out_words": "12"}
-        # A later note replaces the earlier one: the final check's trail is the row's.
-        rw.note_answer_trail({"out_support": "unsupported"})
-        assert request_work_columns(bag) == {"out_support": "unsupported"}
-        noted = {f"out_k{i:02d}": "v" * 40 for i in range(20)}
-        rw.note_answer_trail({"question": "free text", **noted})
-    out = request_work_columns(bag)
-    assert list(out) == [f"out_k{i:02d}" for i in range(8)]
-    assert set(out.values()) == {"v" * 32}
-    # Outside a request there is no bag to note on, and a bag with no trail adds no column.
-    contextvars.Context().run(rw.note_answer_trail, {"out_support": "supported"})
-    assert request_work_columns(rw.RequestWork()) == {}

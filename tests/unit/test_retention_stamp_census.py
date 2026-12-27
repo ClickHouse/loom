@@ -60,6 +60,7 @@ COMPUTED_TARGETS = {
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
     ("server/core/namespace_write_marks.py", "<module>"): "the write-mark keys",
+    ("server/core/schema/pg_migrate.py", "_begin"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_record_online"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_apply"): "the Postgres migration ledger",
     ("server/core/schema/table_rebuild.py", "copy_sql"): (
@@ -76,6 +77,11 @@ COMPUTED_TARGETS = {
     ("server/erasure/store/steps_ledgers.py", "<module>"): (
         "the entity pairs, outside namespace retention: a user erasure writes each pair "
         "row that names the user again in its own (org, namespace)"
+    ),
+    ("server/memory/store/vector_copy.py", "<module>"): (
+        "the memory coded copies' back-fill from their base tables: a `memory_ivf` row takes "
+        "its `memory_embeddings` row's own stamps, and `memory_chunk_ivf` is under no "
+        "namespace retention"
     ),
     ("server/erasure/store/steps_memory.py", "<module>"): (
         "the alias map, outside namespace retention: a user erasure maps a mention as "
@@ -148,6 +154,10 @@ COMPUTED_TARGETS = {
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
+    ),
+    ("server/memory/store/chunk_vector_index.py", "_fill"): (
+        "the memory chunk index's fill into its index table or its staging table, neither "
+        "under namespace retention"
     ),
     ("server/memory/store/graph_relink.py", "_key_links_sql"): (
         "a row-link table, outside namespace retention: each link written again with "

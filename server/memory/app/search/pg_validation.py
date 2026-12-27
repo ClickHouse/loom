@@ -67,6 +67,27 @@ async def admit(
     return await admit_seen(org, namespaces, seen, listing, cap_s, owed, parked=parked)
 
 
+async def admit_review_rows(
+    org: str, namespaces: Sequence[str], *, check_markers: bool = False
+) -> bool:
+    """Wait for committed memory rows and return whether the queue needs sequential reads.
+    A missing proposal or duplicate could otherwise look like an empty queue.
+    """
+    listing = await unconfirmed.listing()
+    owed = pg_memory.MEMORY_ROW
+    # A release makes a parked row due again. Check both states in the same snapshot.
+    seen = await pg_memory.barrier(
+        org, namespaces, owed, parked="history", marked=check_markers or listing is not None
+    )
+    if seen.parked:
+        raise ProjectionBehindError(
+            "A memory delivery is parked. Ask an operator to restore publication before retrying."
+        )
+    return await admit_seen(
+        org, namespaces, seen, listing, None, owed, require_published_history=True
+    )
+
+
 async def admit_seen(
     org: str,
     namespaces: Sequence[str] | None,
@@ -83,7 +104,7 @@ async def admit_seen(
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
     `namespaces`, those it does not overlay, up to `seen.marked`.
-    The proposal queue requires every delivery through that generation, including
+    Review queues require every delivery through that generation, including
     any that parked while the wait ran."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
@@ -102,7 +123,7 @@ async def admit_seen(
             ):
                 failure = "unpublished"
                 raise ProjectionBehindError(
-                    "A memory delivery has not reached the proposal queue yet."
+                    "A memory delivery has not reached the review queue yet. Try again shortly."
                 )
         if confirming is not None:
             await wait_confirmed(
@@ -131,8 +152,11 @@ def _ms_since(started: float) -> float:
 
 # The wait's name in a report's `skipped` lines and, for audit and validate, coverage.
 PROJECTION = "projection"
-# True inside a report's `published_reads`: a report nested in it waits no second time.
-_published: ContextVar[bool] = ContextVar("pg_published_reads", default=False)
+# A nested report may also read a shadow the enclosing report did not wait for.
+# A covered org with no set of names means its caller found Postgres down.
+_published: ContextVar[tuple[str, frozenset[str] | None] | None] = ContextVar(
+    "pg_published_reads", default=None
+)
 
 
 _UNPUBLISHED = {
@@ -158,12 +182,20 @@ async def published_reads(
     waited for) and read sequentially when the barrier says so (a delivery owed or an
     unconfirmed marker). Past the wait, with Postgres down or with this process's
     pool full, the call fails with that 503, or, given `skip`, reads what ClickHouse holds
-    and reports why through `skip`. A report run inside another's reads (tune's audit)
-    waits no second time, and neither does one whose caller already found Postgres down
-    (`down`, said by that caller). On ClickHouse, the reads as they are."""
-    if _published.get():
-        yield
-        return
+    and reports why through `skip`. A nested read waits only for additional
+    namespaces. A caller that found Postgres down can suppress the wait with
+    `down`. On ClickHouse, the reads as they are."""
+    covered = _published.get()
+    prior: frozenset[str] = frozenset()
+    if covered is not None and covered[0] == org:
+        if covered[1] is None:
+            yield
+            return
+        prior = covered[1]
+        namespaces = [name for name in namespaces if name not in prior]
+        if not namespaces:
+            yield
+            return
     sequential = True
     if not down:
         try:
@@ -172,7 +204,7 @@ async def published_reads(
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")
-    token = _published.set(True)
+    token = _published.set((org, None if down else prior.union(namespaces)))
     try:
         with sequential_reads() if sequential else nullcontext():
             yield

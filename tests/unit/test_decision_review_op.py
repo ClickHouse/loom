@@ -5,6 +5,7 @@ with read access; a refusal or an error never names an email."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -25,6 +26,7 @@ from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.app.decision_trust import CallerIds
 from server.memory.domain import event_refs, trust
 from server.memory.domain.lineage import CheckFlag, LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, REFUSAL_COPY
@@ -44,7 +46,7 @@ BOT = "process:ci-bot"
 OTHER = _sha("Decided Keep the Redis session cache.")
 
 
-def _edge(origin: str = "meeting", flags: int = 0) -> LineageEdge:
+def _edge(origin: str = "meeting", flags: int = 0, uri: str = "zoom://m") -> LineageEdge:
     flag = CheckFlag(
         category="number",
         text="12",
@@ -61,7 +63,7 @@ def _edge(origin: str = "meeting", flags: int = 0) -> LineageEdge:
         org="o",
         key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
         doc_namespace="ns",
-        source_uri="zoom://m",
+        source_uri=uri,
         memory_id=MID,
         section="Weekly",
         doc_revision=2,
@@ -78,9 +80,9 @@ def _edge(origin: str = "meeting", flags: int = 0) -> LineageEdge:
     )
 
 
-def _facts(*emails: str) -> ItemFacts:
+def _facts(*emails: str, uri: str = "zoom://m") -> ItemFacts:
     return ItemFacts(
-        source_uri="zoom://m",
+        source_uri=uri,
         revision=2,
         title="Weekly planning",
         topic="Weekly",
@@ -96,14 +98,18 @@ def _facts(*emails: str) -> ItemFacts:
 class _Op:
     """decision.review's reads beyond the records and the lease (`_World`): the namespace
     holding the id, the decision's edge, its meeting's facts, the callers' spellings and
-    who writes the namespace; the attestation writes land on the head."""
+    person keys and who writes the namespace; the attestation writes land on the head."""
 
     def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         self.world = world
         self.held: dict[str, str] = {MID: "ns"}
         self.edge: LineageEdge | None = _edge()
+        self.restating: list[LineageEdge] = []  # later sources of the decision, after `edge`
         self.facts: ItemFacts | None = _facts("ana@acme.com")
+        self.later: ItemFacts | None = None  # a later document's, which the edge may quote
+        self.facts_reads: list[list[str]] = []
         self.writers: set[str] = {BEN, CARL, BOT}
+        self.person_keys: dict[str, tuple[str, ...]] = {}  # subject -> their person keys
         self.grant_unread = False  # the write grant read fails
         self.writes: list[dict[str, Any]] = []
         self.fail_writes: list[Exception] = []
@@ -117,14 +123,18 @@ class _Op:
             return op.held.get(mid)
 
         async def edges(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
-            return {keys[0]: [op.edge]} if op.edge is not None else {}
+            return {keys[0]: [op.edge, *op.restating]} if op.edge is not None else {}
 
         async def item_facts(org: str, ns: str, uris: Any) -> dict[str, ItemFacts]:
+            op.facts_reads.append(sorted(uris))
+            if op.later is not None and op.later.source_uri in uris:
+                return {op.later.source_uri: op.later}
             return {op.facts.source_uri: op.facts} if op.facts is not None else {}
 
-        async def caller_aliases(org: str, actor: str) -> list[str]:
+        async def caller_ids(org: str, actor: str) -> CallerIds:
             subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
-            return [subject, subject.split("@")[0]] if subject else []
+            spellings = (subject, subject.split("@")[0]) if subject else ()
+            return CallerIds(spellings, frozenset(op.person_keys.get(subject, ())))
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             if op.grant_unread:
@@ -162,7 +172,7 @@ class _Op:
         monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
         monkeypatch.setattr(dr.discussion_reads, "item_facts", item_facts)
-        monkeypatch.setattr(dr, "caller_aliases", caller_aliases)
+        monkeypatch.setattr(dr, "caller_ids", caller_ids)
         monkeypatch.setattr(dr, "row_reach", row_reach)
         monkeypatch.setattr(dr, "fallback_origins", fallback_origins)
         monkeypatch.setattr(mv, "write_attestation", write)
@@ -320,13 +330,42 @@ async def test_a_meetings_participant_confirms_with_read_access(op: _Op) -> None
     assert (await _review(ANA)).check_flags_reviewed == 0
 
 
+@pytest.mark.parametrize("by", ["participant", "speaker"])
+async def test_a_participant_known_by_a_person_key_alone_confirms(op: _Op, by: str) -> None:
+    """Fails when a reader whose email the chat recorded nowhere is refused while a person
+    key of theirs is one of its participants' or its outcome quote's speaker's, or when a
+    reader with no such key is not refused as one who took no part."""
+    op.writers.clear()
+    op.person_keys["ana@acme.com"] = ("k-ana",)
+    keys = frozenset({"k-ana"} if by == "participant" else ())
+    op.facts = replace(_facts(), participant_keys=keys)
+    op.edge = replace(_edge("chat"), speaker_keys=("k-ana",) if by == "speaker" else ())
+    out = await _review(ANA)
+    (record,) = op.world.records
+    assert record.participant and out.participant
+    with pytest.raises(AuthInsufficientError) as e:
+        await _review(CARL)
+    assert e.value.to_detail()["reason"] == "not_participant"
+
+
+async def test_a_confirm_checks_the_flags_of_the_meeting_that_stated_the_text(op: _Op) -> None:
+    """A chat restated a meeting decision and speaks for it: the flags the meeting set on
+    the text are served, so a confirm checks them."""
+    op.edge = replace(_edge(flags=2), stance="states", said_at=T0)
+    op.restating = [
+        replace(_edge("chat", uri="slack://c"), stance="restates", said_at=T0 + timedelta(hours=1))
+    ]
+    assert (await _review(BEN)).check_flags_reviewed == 2
+
+
 @pytest.mark.parametrize(
     ("origin", "emails", "reason"),
     [
         ("meeting", ("dan@acme.com",), "not_participant"),
         ("chat", ("dan@acme.com",), "not_participant"),
         ("meeting", (), "no_participant_emails"),
-        ("document", ("ana@acme.com",), "writer_required"),
+        ("email", ("dan@acme.com",), "not_participant"),
+        ("document", (), "no_participant_emails"),
     ],
 )
 async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(
@@ -340,6 +379,34 @@ async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(
     assert e.value.to_detail()["reason"] == reason
     assert "@" not in str(e.value)
     assert op.world.records == [] and op.writes == []
+
+
+@pytest.mark.parametrize(
+    ("cited", "later", "attended", "reason"),
+    [
+        ("document", "meeting", "ana@acme.com", ""),
+        ("meeting", "meeting", "dan@acme.com", "not_participant"),
+        ("meeting", "document", "ana@acme.com", ""),
+        ("meeting", "document", "dan@acme.com", "not_participant"),
+    ],
+)
+async def test_a_later_source_that_speaks_judges_the_review(
+    op: _Op, cited: str, later: str, attended: str, reason: str
+) -> None:
+    """A later source restated the decision and its edge speaks: the review is judged on
+    its origin and on its own people, read after the cited document's, as the review
+    queue offers it, whatever the cited document's origin and people."""
+    op.writers.clear()
+    op.facts = _facts() if cited == "document" else _facts("ana@acme.com")
+    op.later = _facts(attended, uri="zoom://later")
+    op.edge = _edge(later, uri="zoom://later")
+    if reason:
+        with pytest.raises(AuthInsufficientError) as e:
+            await _review(ANA)
+        assert e.value.to_detail()["reason"] == reason
+    else:
+        assert (await _review(ANA)).participant
+    assert op.facts_reads == [["zoom://m"], ["zoom://later"]], "the cited one, then the later"
 
 
 async def test_a_recorded_decision_takes_a_writers_confirm_only(op: _Op) -> None:

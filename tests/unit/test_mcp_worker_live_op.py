@@ -9,7 +9,6 @@ import json
 import ssl
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -18,6 +17,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from server.core.paths import REPO_ROOT
 from server.knowledge.app.mcp_worker_read import (
     _CLOCK_SKEW_S,
     LiveOpScope,
@@ -31,7 +31,7 @@ from tests.fixtures.live.companion import companion as companion  # the fixture
 
 _ORG = "acme"
 # The digest vector the source worker's own tests read.
-_VECTOR = Path(__file__).parents[2] / "source_worker/tests/fixtures/live_op_digest.json"
+_VECTOR = REPO_ROOT / "source_worker/tests/fixtures/live_op_digest.json"
 _PARAMETERS = {
     "type": "object",
     "properties": {

@@ -308,7 +308,8 @@ def _coverage(
     leg reads partly searched for the audience when part of that went uncounted; any other
     leg does when the request lost a namespace to its audience. How the fact statement
     ranked each namespace it read (`memory_vector_leg.record`, `vectors`) is its leg's
-    `vector`."""
+    `vector`: the namespaces the search serves, since the count of a namespace the
+    audience cut records nothing (`audience_count`)."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))

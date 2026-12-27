@@ -1469,7 +1469,7 @@ def test_the_clickhouse_queue_leaves_out_a_job_past_the_table_s_ttl() -> None:
 
     ch = RecordingCH(strict=False)
     asyncio.run(ingestions.due(8, stale_after_s=1, refused=[], ch=ch))
-    asyncio.run(ingestions.open_for_source("o", "ns", "repo://a.sql", limit=1, ch=ch))
+    asyncio.run(ingestions.open_at("o", "ns", ["repo://a.sql"], limit=1, ch=ch))
     assert len(ch.calls) == 2
     for call in ch.calls:
         assert ingestions.UNEXPIRED in call.sql
@@ -2204,8 +2204,11 @@ _LEASE_LOST = "knowledge_ingest: lost the lease of job {}"
 
 
 def _run_logged(w: World, caplog: pytest.LogCaptureFixture, job_id: str) -> list[tuple[str, str]]:
-    """Run the job to an answer of None: the (level, text) of each record its run logged."""
+    """Run the job to an answer of None: the (level, text) of each record its run logged.
+    A run before it logs too once the root logger is at INFO, where `server.main` sets it
+    when the session imports it while it collects the tests."""
     with caplog.at_level("INFO", logger=ingest_run.log.name):
+        caplog.clear()
         assert _run(w, job_id) is None
     return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == ingest_run.log.name]
 
@@ -3436,10 +3439,13 @@ def test_under_postgres_the_queue_status_cancel_and_take_read_no_clickhouse_job_
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
+    async def none_open(*_: Any, **__: Any) -> list[dict[str, str]]:
+        return []
+
     monkeypatch.setattr(pg_jobs, "get", get)
     monkeypatch.setattr(pg_jobs, "due", due)
     monkeypatch.setattr(pg_jobs, "earlier_open", no)
-    monkeypatch.setattr(pg_jobs, "open_for_source", no)
+    monkeypatch.setattr(pg_jobs, "open_at", none_open)
     monkeypatch.setattr(pg_jobs, "cancel_requested", no)
     monkeypatch.setattr(pg_jobs, "request_cancel", nothing)
     monkeypatch.setattr(pg_jobs, "take", nothing)  # another run holds it

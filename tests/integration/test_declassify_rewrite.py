@@ -38,6 +38,7 @@ from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture
     World,
     X,
     _read,
+    labelled_reads,
     served,
     world,
 )

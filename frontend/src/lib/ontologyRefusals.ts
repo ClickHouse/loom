@@ -31,6 +31,13 @@ export class TermsRefused extends Error {
 
 const blocking = (rows: readonly PlanRow[]) => rows.find((r) => r.action === "refused" || r.action === "conflict");
 
+/** The rows a 422 `plan_refused` names, as the apply planned them; null for any other failure. */
+export function refusedRows(err: unknown): PlanRow[] | null {
+  return err instanceof ApiError && err.detail.reason === "plan_refused" && Array.isArray(err.detail.rows)
+    ? (err.detail.rows as PlanRow[])
+    : null;
+}
+
 /** A busy parse or an empty `ontology.file` bucket: the wait it names, in seconds; null for
  *  any other failure. */
 export function fileBusySeconds(err: unknown): number | null {
@@ -64,13 +71,16 @@ export async function applyRetried(
  * `only` naming them, the plan's `expect`, and each term's recorded source kept
  * (`keep_source`): the Structure page's multi-term actions (Accept service too, a retire
  * with its subtypes). A plan holding a refused or conflicting row throws `TermsRefused`
- * and writes nothing; a lease-busy apply goes once more after 1 s.
+ * and writes nothing; a lease-busy apply goes once more after 1 s. `confirm`, when given,
+ * is asked with the plan (an org plan carries its reach) before the apply, which a no
+ * answers with null.
  */
 export async function applyTerms(
   id: { org: string; namespace: string },
   keys: readonly TermRef[],
   edit: (term: DocTerm) => DocTerm,
-): Promise<OntologyApplied> {
+  confirm?: (plan: OntologyPlan) => Promise<boolean>,
+): Promise<OntologyApplied | null> {
   const exported = await exportOntology(id, { format: "json", withMeta: false });
   const doc = JSON.parse(exported.document) as { terms?: DocTerm[] };
   const listed = new Set(keys.map((k) => `${k.kind}/${k.name}`));
@@ -84,6 +94,7 @@ export async function applyTerms(
   const plan = await planOntology(id, request);
   const refused = blocking(plan.rows);
   if (refused) throw new TermsRefused(refused);
+  if (confirm && !(await confirm(plan))) return null;
   return applyRetried(id, request, plan.expect);
 }
 
@@ -99,12 +110,7 @@ export function entriesMax(err: unknown, namespace: string): string | null {
  *  a refused row's text, a term changed after the list was read, a busy bucket or parse,
  *  or another save that kept the vocabulary's claim. */
 export function termsFailure(err: unknown, namespace: string): string | null {
-  const row =
-    err instanceof TermsRefused
-      ? err.row
-      : err instanceof ApiError && err.detail.reason === "plan_refused" && Array.isArray(err.detail.rows)
-        ? blocking(err.detail.rows as PlanRow[])
-        : undefined;
+  const row = err instanceof TermsRefused ? err.row : blocking(refusedRows(err) ?? []);
   if (row) {
     if (row.cause === "changed_since_preview") return docsText("ui.structure.review.changed_row", { name: row.name });
     return row.refusal?.text ?? docsText("ui.structure.review.changed_row", { name: row.name });

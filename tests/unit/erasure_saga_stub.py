@@ -15,7 +15,7 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import saga
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
-from server.erasure.store import steps_memory
+from server.erasure.store import steps_index_vectors, steps_memory
 from server.knowledge.domain import item_links, link_checks, marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
@@ -165,6 +165,10 @@ class _TraceCH:
                     "resolved_at": datetime(2026, 1, 1),
                 }
             ]
+        # The erased user wrote no shared proven-query record: the step's own tests
+        # (test_erasure_proven_queries) purge them.
+        if "memory_type = 'proven_query'" in sql:
+            return []
         # The erased user holds no entity record, so a person erasure's plan is empty and
         # its step deletes by the user id alone (test_erasure_entity_steps plans more).
         if "FROM loom.entity_records" in sql:
@@ -174,6 +178,10 @@ class _TraceCH:
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
         if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
             return [{"h": datetime(2026, 12, 1), "n": 1}]
+        # The namespaces of the user's memory copies: both copies' in one union, which
+        # none of the scope read prefixes below names.
+        if sql == steps_index_vectors.MEMORY_COPY_USER_NAMESPACES:
+            return [_AnyRow()]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

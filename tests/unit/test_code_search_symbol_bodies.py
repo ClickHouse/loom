@@ -72,7 +72,10 @@ async def lookup(repo: SourceRepo, **kwargs: Any) -> Any:
     )
 
 
-@pytest.mark.parametrize("name", ["make_url", "Blueprint.register"])
+@pytest.mark.parametrize(
+    "name",
+    ["make_url", "Blueprint.register", "/.stream::Reader::Read", "io-core.reader::Reader.run"],
+)
 async def test_exact_search_returns_complete_source_at_the_selected_model(name: str) -> None:
     text = "def make_url():\n    return '" + "x" * 12000 + "'\n"
     repo = SourceRepo(name, text)

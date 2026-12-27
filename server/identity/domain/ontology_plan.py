@@ -26,7 +26,14 @@ from hashlib import sha256
 from typing import Any, Final, Literal
 
 from server.identity.domain import ontology_hash
-from server.identity.domain.ontology_doc import Key, Layer, TermEntry
+from server.identity.domain.ontology_doc import (
+    ORG_SHARED_KEYS,
+    Key,
+    Layer,
+    LayerOf,
+    TermEntry,
+    org_copies,
+)
 
 Action = Literal[
     "same",
@@ -52,6 +59,12 @@ _STATE: Final = ("layer", "status", "memory_facts")
 _RELATION_KEYS: Final = frozenset(
     {"inverse", "direction", "authority_class", "from_types", "to_types", "attributes", "aliases"}
 )
+# The fields a follow drops, by the layer it follows: it takes them from that layer.
+_FOLLOW_DROPS: Final[Mapping[LayerOf, frozenset[str]]] = {
+    "seed": _RELATION_KEYS,
+    "org": ORG_SHARED_KEYS,
+    "": frozenset(),
+}
 _LAYER_MOVES: Final[Mapping[str, Action]] = {"follow": "follow", "hide": "hide"}
 # A term's state as an own accepted term holds it.
 _STATE_DEFAULTS: Final[Mapping[str, Any]] = {
@@ -155,6 +168,11 @@ def _planned(
         if loom is None or not opts.prune or (base is not None and b is None):
             # a term the file never listed, or one Loom added since the base: never pruned
             return Planned(key, "untouched", base=b, loom=loom, file=file)
+        if b is not None and loom.layer != b.layer:
+            # Loom holds the row at another layer than the base's, moved by an earlier
+            # apply of this prune or in Loom since the base: that move wins over the
+            # prune with no conflict, so a prune sent again writes nothing.
+            return Planned(key, "untouched", base=b, loom=loom, file=file)
         reset = _reset(key, b, loom, opts)
         if key in opts.keep_loom and reset.action != "untouched":
             return Planned(key, "kept", base=b, loom=loom)
@@ -247,15 +265,14 @@ def _conflict(
 
 
 def _entry(loom: TermEntry, values: Mapping[str, Any]) -> TermEntry:
-    """The entry `values` set over Loom's: a follow of a seed relation holds no relation
-    field of its own."""
+    """The entry `values` set over Loom's: a follow holds none of the fields it takes from
+    the layer it follows."""
     layer: Layer = values.get("layer") or loom.layer
+    dropped = _FOLLOW_DROPS[loom.layer_of] if layer == "follow" else frozenset()
     fields = {
         k: v
         for k, v in values.items()
-        if k not in _STATE
-        and v not in (None, "", False, [])
-        and not (layer == "follow" and k in _RELATION_KEYS)
+        if k not in _STATE and v not in (None, "", False, []) and k not in dropped
     }
     return TermEntry(
         loom.kind,
@@ -278,8 +295,8 @@ def _kept_hidden(file: TermEntry, loom: TermEntry | None) -> TermEntry:
 
 
 def _reset(key: Key, b: TermEntry | None, loom: TermEntry, opts: Options) -> Planned:
-    """A prune of a term the file no longer lists: an own term is retired, a copy of a seed
-    relation follows the seed again, a hide shows, and a follow drops its own fields and
+    """A prune of a term the file no longer lists: an own term is retired, a copy follows
+    the seed or the org term again, a hide shows, and a follow drops its own fields and
     its memory-facts use; refused when the file names another scope and `retarget` is not
     sent."""
     values = _values(loom)
@@ -308,6 +325,9 @@ def _reset(key: Key, b: TermEntry | None, loom: TermEntry, opts: Options) -> Pla
 
 
 def _copies(entry: TermEntry) -> bool:
+    """Whether a hidden entry is a copy: it sets a field a follow takes from its layer."""
+    if entry.layer_of == "org":
+        return org_copies(entry.fields)
     return any(k in _RELATION_KEYS for k in entry.fields)
 
 
@@ -324,7 +344,7 @@ def _row(
     fields with it), and an own term's move to retired alone a retire."""
     if action == "change" and loom is not None:
         moved = set(_differing(loom, result))
-        dropped = _RELATION_KEYS if result.layer == "follow" else frozenset()
+        dropped = _FOLLOW_DROPS[result.layer_of] if result.layer == "follow" else frozenset()
         if "layer" in moved and moved - {"layer"} <= dropped:
             action = "show" if loom.layer == "hide" else _LAYER_MOVES.get(result.layer, action)
         elif moved == {"status"} and result.layer == "own" and result.status == "retired":
@@ -404,14 +424,18 @@ def _removes_alias(row: Planned) -> bool:
 
 
 def _frees_names(row: Planned) -> bool:
-    """Whether the row lets go of names: it leaves the term retired or hidden, whatever
-    else it changes, or an edit drops an alias."""
+    """Whether the row lets go of names a term holds: it hides a seed relation, or leaves a
+    stored term retired, whatever else it changes, or an edit drops an alias. A hide of a
+    seed relation the namespace stores no row of is planned as an add, yet the seed holds
+    its name and aliases until it; an add of an own term holds none, retired or not."""
     result = row.result
     if result is None:
         return False
-    if result.status == "retired" or result.layer == "hide":
+    if result.layer == "hide":
         return True
-    return row.action == "change" and _removes_alias(row)
+    if row.loom is None:
+        return False
+    return result.status == "retired" or (row.action == "change" and _removes_alias(row))
 
 
 def write_order(rows: Iterable[Planned]) -> list[Planned]:
@@ -420,7 +444,8 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
     a name a row frees is free for the rows after it. Each check reads the rows before it,
     so an entity type goes after the parent type the same plan makes live, and a type that
     leaves the live types or goes pending goes after the rows that move or retire its
-    subtypes."""
+    subtypes. A retired type waits for no parent type: its check takes one the plan adds
+    before the add is written, so its retire frees names before any add takes them."""
 
     def group(r: Planned) -> int:
         if _frees_names(r):

@@ -141,7 +141,8 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
-    "its key unconfirmed for a later pass",
+    "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
+    "read, and a head written since answers a contention",
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",
@@ -165,9 +166,6 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
-    "server/memory/app/proposals_ops.py": "the barrier only holds memory.proposals until "
-    "ClickHouse has the queue's rows and refuses it while a delivery is parked; a list to "
-    "the caller, sends nothing",
     "server/memory/app/records.py": "the heads `memory.record.query` serves (sends nothing); "
     "a record rewrite's Postgres step only leaves records out of its ClickHouse insert, whose "
     "rows were read from ClickHouse, and commits the head it rewrites first",
@@ -184,7 +182,9 @@ _CALLERS = {
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
-    "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
+    "server/memory/app/search/pg_validation.py": "filters what a search serves; "
+    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
+    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",

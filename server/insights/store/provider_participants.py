@@ -122,16 +122,18 @@ _PRUNE_SQL = f"ALTER TABLE {TABLE} DELETE WHERE participant_id IN {{ids:Array(UU
 
 
 async def participants(
-    *, ch: _CHClient | None = None, host_proof: str | None = None
+    *, ch: _CHClient | None = None, host_proof: str | None = None, boot: str | None = None
 ) -> list[dict[str, Any]]:
+    """The participants without a certified retirement; with `host_proof`, the one that
+    proof names; with `boot`, those whose proof names that kernel boot (its 2nd field)."""
+    sql, params = PARTICIPANTS_SQL, None
+    if host_proof is not None:
+        sql, params = sql + " AND host_proof = {proof:String} LIMIT 2", {"proof": host_proof}
+    elif boot is not None:
+        sql += " AND arrayElement(splitByChar('|', host_proof), 2) = {boot:String}"
+        params = {"boot": boot}
     with sequential_reads():
-        if host_proof is None:
-            rows = await (ch or _default_client()).query_all(PARTICIPANTS_SQL)
-        else:
-            rows = await (ch or _default_client()).query_all(
-                PARTICIPANTS_SQL + " AND host_proof = {proof:String} LIMIT 2",
-                {"proof": host_proof},
-            )
+        rows = await (ch or _default_client()).query_all(sql, params)
     return [
         r
         for r in rows

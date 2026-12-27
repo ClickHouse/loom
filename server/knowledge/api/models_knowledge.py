@@ -171,7 +171,13 @@ from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_entity import RecordState
-from server.memory.api.models_labels import LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
@@ -394,7 +400,7 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
+class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     """The fields of knowledge.add, and what the write declares it came from beside what its
     run recorded. Behavior: replaces existing chunks for the same (org, namespace,
     source_uri); old chunks are superseded by listing their ingestion in
@@ -406,7 +412,7 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
+class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -832,9 +838,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # search.
     page: str = Field(default="", max_length=120)
     # all: keep only chunks whose text or context holds every word of the query (a run
-    # of letters or digits of three bytes or more), in every mode; a query of more than
-    # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
-    # lexical leg.
+    # of letters or digits, or a word ICU's dictionaries find in Chinese, Japanese,
+    # Thai, Lao, Khmer or Myanmar text, of three bytes or more), in every mode; a query
+    # of more than 32 words is refused (TOO_MANY_TOKENS). Default any: one word is
+    # enough for the lexical leg.
     match: Literal["any", "all"] = "any"
     # Keep only chunks whose text holds this exact string, in any case (1-200
     # characters): an error code, a UUID, a hyphenated name, a quoted line, which words
@@ -1067,8 +1074,10 @@ class VectorIndexSkip(BaseModel):
     # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
     # minutes), `cold` (a ClickHouse replica has not loaded the index since it started
     # or dropped it from its cache, or a read of the index passed
-    # vector_index_read_timeout_ms) or `failed` (a read of the index, the clusters or the
-    # copy failed or came back short, or a read of the clusters or the copy timed out).
+    # vector_index_read_timeout_ms), `failed` (a read of the index, the clusters or the
+    # copy failed or came back short, or a read of the clusters or the copy timed out) or
+    # `below_min_size` (the namespace follows the class default, `hnsw`, and holds fewer
+    # chunks than knowledge_vector_index_min_chunks, so no index is built for it).
     reason: str
 
 
@@ -1130,8 +1139,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified`, `cold` or `failed`. A namespace scanned in place of its
-    # copy read is named too, `failed` when that read failed. Empty when there is none.
+    # `requested`, `unverified`, `cold`, `failed` or `below_min_size`. A namespace
+    # scanned in place of its copy read is named too, `failed` when that read failed.
+    # Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -1325,7 +1335,7 @@ class _KnowledgeBulkEntry(LabelFields):
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
+class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1359,7 +1369,7 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
     replace: bool = False
 
 
-class _KnowledgeBulkEntryResult(BaseModel):
+class _KnowledgeBulkEntryResult(PerItemRow):
     source_uri: str
     doc_id: str
     chunks_created: int
@@ -1386,7 +1396,9 @@ class _KnowledgeEntryRefusal(BaseModel):
     message: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(LabelReply):
+class _KnowledgeBulkEntryOutcome(LabelReply, PerItemRow):
+    # Its `withheld` and `withheld_from_readers` are set only for an entry held as a draft,
+    # which has no `written` row; a written entry answers them on its `written` row.
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
     # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
@@ -1443,9 +1455,9 @@ class DocumentChecksHeld(BaseModel):
     content_sha256: str = ""
 
 
-class KnowledgeBulkAddOutput(AudienceEcho):
-    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
-    # chunk count.
+class KnowledgeBulkAddOutput(AudienceEcho, PerItemApplied):
+    # One result per entry written, in input order: its `source_uri`, new `doc_id`, chunk
+    # count and, for an entry drawn from per-item reads, how it was stored.
     written: list[_KnowledgeBulkEntryResult]
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.

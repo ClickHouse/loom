@@ -2389,15 +2389,17 @@ async def _labelled(
 ) -> _Labelled:
     """`input` ready to store under `label` over the address's documents `pair`
     (`source_claims.document_pair`): a label that holds a person's entry makes the
-    document that person's (`labels.person_user`); each document under the other name
-    than the one the write is stored under that the caller is served is judged as this
-    write over it (`_judge_removed`), so a write stored apart from a protected or mirrored
-    document is refused as a write over it is; a label that names a namespace addresses
-    the body to the target's derived shadow (`_apart`, which refuses `replaces`), and the
-    label's columns go on the body (`_label_columns`)."""
+    document that person's (`labels.person_user`), which its answer's `kept_in` names
+    (`labels.stored_under`); each document under the other name than the one the write is
+    stored under that the caller is served is judged as this write over it
+    (`_judge_removed`), so a write stored apart from a protected or mirrored document is
+    refused as a write over it is; a label that names a namespace addresses the body to
+    the target's derived shadow (`_apart`, which refuses `replaces`), and the label's
+    columns go on the body (`_label_columns`)."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
+        label = write_labels.stored_under(label, person)
     store_in = write_labels.store_namespace(input.namespace, label)
     elsewhere = tuple(d for d in pair.live if d.namespace != store_in)
     await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
@@ -2467,21 +2469,29 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
-    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
+    ctx = write_labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        KNOWLEDGE_UPSERT,
+        user_id=authorship(input)["user_id"],
+        requested=input.per_item_outcome,
+    )
     # The document the caller is served at the address, under the namespace or its derived
-    # shadow: a revision keeps every namespace its text came from.
+    # shadow: a revision keeps every namespace its text came from, and every item it was
+    # drawn from (`labels.with_revised_items`).
     pair = await source_claims.document_pair(input.org, input.namespace, input.source_uri)
     label = await write_labels.label_for_write(
         ctx,
         write_labels.Declared.of(input, _refs(input.namespace, input.derived_from)),
         replaced=_row_label(pair.served),
     )
+    label = await write_labels.with_revised_items(input.org, label, pair.served, ctx=ctx)
     w = await _labelled(ctx, input, label, pair)
     # A write stored apart answers no hint about the shadow's other documents.
     out = await _write_labelled(KNOWLEDGE_UPSERT, w, duplicate_hints=w.stored_in == input.namespace)
     # A write stored in a shadow answers under its target's name.
     shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [w.stored_in])
-    return shown.model_copy(update=write_labels.reply_fields(label, stored=bool(out.written)))
+    return shown.model_copy(update=write_labels.answer_fields(w.label, stored=bool(out.written)))
 
 
 async def _judge_removed(org: str, docs: Sequence[DocumentRow], route: str) -> None:
@@ -3959,7 +3969,7 @@ class _Bulk:
     # Each source's newest row read before the claims.
     priors: dict[str, DocumentRow]
     # Each source's head version read before `priors` (`documents.head_versions`); none
-    # for a source worker's batch, which brings its own read.
+    # for a source worker's batch, whose commit decides.
     committed: dict[str, int]
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
@@ -3983,7 +3993,8 @@ class _Bulk:
     def now(self) -> datetime:
         """The time that stamps the call's versions: when its entries were embedded, as a
         single write stamps its version once embedded."""
-        assert self.embedded_at is not None, "a bulk write's time is read before its embedding"
+        if self.embedded_at is None:
+            raise RuntimeError("a bulk write's time is read before its embedding")
         return self.embedded_at
 
     @property
@@ -4022,9 +4033,6 @@ class SourceBatch:
     review_route: str
     # The turn's proof, held around the inserts, as `handle_knowledge_upsert`'s.
     commit_guard: Callable[[], AbstractAsyncContextManager[None]]
-    # Each entry's newest row, superseded included, which the write judges, and reads
-    # none of its own.
-    priors: Mapping[str, DocumentRow]
     # What the screen made of each entry, whose text, title and description the entry
     # sends: the write screens none again.
     screens: Mapping[str, screening.Screened]
@@ -4848,21 +4856,21 @@ async def _bulk_write(
     """knowledge.bulk_add's write: the call as `_store_bulk_under_claim` left it, with the
     entries stored.
 
-    With a `source`, `input` is a source worker's batch, and only then: the rows are
-    written as the worker's (`SYNC_WORKER_ACTOR`, the subject in each entry's metadata,
-    as `handle_knowledge_upsert`'s `author` writes them); `source.priors` and
-    `source.screens` stand for the write's own read and screen; the review judges the
-    entries as `source.review_route`; each check that concerns one entry is made in entry
-    order and cuts the batch at the first entry it refuses (`_source_checks`), which keeps
-    a `refused` outcome with its error's code while those after it get none; the
-    embedding call's length answer is raised as EmbedderInputTooLarge, and the model
-    gateway's refusal of it, a wait apart, writes nothing and answers each entry to write
-    `refused` with MODEL_CALL_REFUSED, and a call not sent for its endpoint is raised
-    (ModelEndpointInsecure); each row stores its access list and its extraction's marks;
-    the inserts run inside `source.commit_guard()`; and the entries of a commit whose rows
-    are in answer `published`. A failure of the whole call (the turn's guard, a store, the
-    provider, the org's documents limit) raises with nothing written. Without a `source`,
-    each of those checks refuses the whole call."""
+    With a `source`, `input` is a source worker's batch, and only then: the rows are written
+    as the worker's (`SYNC_WORKER_ACTOR`, the subject in each entry's metadata, as
+    `handle_knowledge_upsert`'s `author` writes them); their prior rows are read with
+    sequential consistency, and `source.screens` stands for the write's own screen; the
+    review judges the entries as `source.review_route`; each check that concerns one entry
+    is made in entry order and cuts the batch at the first entry it refuses
+    (`_source_checks`), which keeps a `refused` outcome with its error's code while those
+    after it get none; the embedding call's length answer is raised as
+    EmbedderInputTooLarge, and the model gateway's refusal of it, a wait apart, writes
+    nothing and answers each entry to write `refused` with MODEL_CALL_REFUSED, and a call
+    not sent for its endpoint is raised (ModelEndpointInsecure); each row stores its access
+    list and its extraction's marks; the inserts run inside `source.commit_guard()`; and the
+    entries of a commit whose rows are in answer `published`. A failure of the whole call
+    (the turn's guard, a store, the provider, the org's documents limit) raises with nothing
+    written. Without a `source`, each of those checks refuses the whole call."""
     _refuse_access_lists(input.entries)
     stamp = authorship(input)
     if source is not None:
@@ -4893,7 +4901,7 @@ async def _bulk_write(
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     # The heads' versions first, as a single write reads them (`prepare_text`). A source
-    # worker's batch read its rows before this call: its commit decides.
+    # worker's batch reads none: its commit decides.
     committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}
     priors = await _bulk_priors(input, uris, source)
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
@@ -4948,12 +4956,11 @@ async def _bulk_write(
 async def _bulk_priors(
     input: KnowledgeBulkAddInput, uris: list[str], source: SourceBatch | None
 ) -> dict[str, DocumentRow]:
-    """Each entry's newest row, superseded included, by source_uri: a source worker's
-    batch's own read (`source.priors`), else one read under the entries' guards."""
+    """Each entry's newest row, superseded included, by source_uri, from one read: a
+    source worker's batch's with sequential consistency, so a replica behind the turn's
+    own writes answers no older row, else under the entries' guards (`_guarded_reads`)."""
     # not served: a write's prior rows; the write serves no text
-    if source is not None:
-        return {u: source.priors[u] for u in uris if u in source.priors}
-    with _guarded_reads(input.entries):
+    with own_write_reads() if source is not None else _guarded_reads(input.entries):
         return {
             d.source_uri: d
             for d in await documents_repo.get_many_by_uris(
@@ -5143,13 +5150,20 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         bulk=True,
     )
     served = await source_claims.served_documents(input.org, input.namespace, uris)
-    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_BULK_ADD)
+    ctx = write_labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        KNOWLEDGE_BULK_ADD,
+        user_id=authorship(input)["user_id"],
+        requested=input.per_item_outcome,
+    )
     with write_labels.one_call():
         found = [
             await write_labels.entry_label(
                 ctx,
                 write_labels.Declared.of(e, _refs(input.namespace, e.derived_from)),
                 replaced=_row_label(served.get(e.source_uri)),
+                served=served.get(e.source_uri),
             )
             for e in input.entries
         ]
@@ -5178,6 +5192,8 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
             embedding_model=embedder.model_name,
             embedding_dim=embedder.dim,
         )
+    # A label that carries items is stored apart, so a batch entry's `written` row answers
+    # no per-item outcome.
     batch_labels = {e.source_uri: f for e, f in plain}
     for o in out.outcomes or ():
         if o.written or o.outcome == "draft":
@@ -5210,6 +5226,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
     )
+    out.applied = write_labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     return out
 
 
@@ -5278,10 +5295,11 @@ async def _bulk_entry_alone(
 ) -> tuple[_KnowledgeBulkEntryOutcome, list[DocumentChecksHeld]]:
     """`e` written alone under `label` as knowledge.upsert stores a labelled write
     (`_labelled` over the address's documents under both names, `_write_labelled`), its
-    result added to `written` when it stored the document: its outcome, and a required
-    suite's hold, which the caller lists where the batch lists it. A 4xx refusal of it (a
-    required suite, a protected document, the review, an invalid field) answers as the
-    batch answers one. A 5xx fails the call."""
+    result added to `written`, with how its per-item reads stored it
+    (`write_labels.per_item_fields`), when it stored the document: its outcome, which says
+    it for an entry held as a draft, and a required suite's hold, which the caller lists
+    where the batch lists it. A 4xx refusal of it (a required suite, a protected document,
+    the review, an invalid field) answers as the batch answers one. A 5xx fails the call."""
     from fastapi import HTTPException
     from pydantic import ValidationError as InvalidBody
 
@@ -5316,7 +5334,10 @@ async def _bulk_entry_alone(
         ), held
     if r.written:
         written[e.source_uri] = _KnowledgeBulkEntryResult(
-            source_uri=e.source_uri, doc_id=r.doc_id, chunks_created=r.chunks_created
+            source_uri=e.source_uri,
+            doc_id=r.doc_id,
+            chunks_created=r.chunks_created,
+            **write_labels.per_item_fields(w.label),
         )
     return _KnowledgeBulkEntryOutcome(
         source_uri=e.source_uri,
@@ -5332,7 +5353,9 @@ async def _bulk_entry_alone(
         link_warnings=r.link_warnings,
         marks_cleared=r.marks_cleared,
         marks_open=r.marks_open,
-        **write_labels.reply_fields(label, stored=bool(r.written)),
+        **write_labels.reply_fields(w.label, stored=bool(r.written)),
+        # A draft has no `written` row, so its outcome says how it is kept.
+        **(write_labels.per_item_fields(w.label) if r.outcome == "draft" else {}),
     ), []
 
 

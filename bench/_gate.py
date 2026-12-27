@@ -121,17 +121,17 @@ except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.pat
 
 # The trust rules are imported where a judged gate reads them: importing the
 # server.observability package loads the server's settings and ClickHouse client,
-# which a gate over fixed labels never needs.
+# which a gate over fixed labels never needs. The identifier names are those
+# `__getattr__` serves, bound here so `__all__` can list them.
 if TYPE_CHECKING:
-    from server.observability.judge_trust import TrustSnapshot, TrustThresholds
-
-if TYPE_CHECKING:  # binds the names `__getattr__` serves, so `__all__` can list them
     from loom.parity.identifiers import (
         IdentifierCase,
         IdentifierVerdict,
         identifier_case,
         identifier_verdict,
     )
+
+    from server.observability.judge_trust import TrustSnapshot, TrustThresholds
 
 JUDGED = ("CORRECT", "WRONG")
 # A judge that abstains below its confidence threshold labels the answer UNDECIDED: a
@@ -414,7 +414,6 @@ class JudgeContext:
     """The judge behind the labels a gate reads, and what its verdict may claim."""
 
     fingerprint: str
-    judge_models: tuple[str, ...]
     snapshot: TrustSnapshot | None
     gold: GoldProvenance | None  # None: no person wrote or verified the gold
     thresholds: TrustThresholds | None = None  # None: the defaults
@@ -591,7 +590,6 @@ def judge_context(
         )
     return JudgeContext(
         fingerprint=fingerprint,
-        judge_models=tuple(judge_models),
         snapshot=snapshot,
         gold=gold,
         thresholds=load_thresholds(str(getattr(args, "trust_thresholds", "") or "")),

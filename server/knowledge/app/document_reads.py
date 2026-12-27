@@ -1290,7 +1290,7 @@ async def _current_answer(
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
-                _discussion(input, row, start, persons=persons),
+                _discussion(input, row, start, persons=persons, cuts=output._hidden_cuts),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
                 _facets(input, row, output),
@@ -1307,7 +1307,7 @@ async def _current_answer(
             _drop(rules_task)
             replacers, (output.discussion, turn_map), _ = await asyncio.gather(
                 links_read.replacers(input.org, [key]),
-                _discussion(input, row, start, persons=persons),
+                _discussion(input, row, start, persons=persons, cuts=output._hidden_cuts),
                 _verify_own(input, row, output, mirrored),
             )
             _without_machine_text(input, output, row, turn_map)
@@ -1342,8 +1342,12 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     await item_labels.label_answer(input.org, output, input.namespace)
     # Only the namespace's own document is read at a past time; masked before it is paged.
     await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
-    now_only = (("links", input.links), ("explain", input.explain))
-    if ignored := [name for name, sent in now_only if sent is not None]:
+    ignored: list[str] = []
+    if input.links is not None:
+        ignored.append("links")
+    if input.explain is not None:
+        ignored.append("explain")
+    if ignored:
         output.ignored_args = ignored
     output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
@@ -1642,16 +1646,23 @@ async def _drafts(
 
 
 async def _discussion(
-    input: KnowledgeGetInput, row: DocumentRow | None, start: int, *, persons: bool
+    input: KnowledgeGetInput,
+    row: DocumentRow | None,
+    start: int,
+    *,
+    persons: bool,
+    cuts: Sequence[tuple[int, int]],
 ) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
-    with `include_turns`, and the turn map they come from, read with its turns for
-    `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
-    without a row or for a document that is no meeting or chat. Its participants' person
-    addresses are looked up only with `persons`, when `fields` keep the discussion, through
-    the holders memo of the call of several documents the read is an item of. A failed map
-    read fails a read that asked for turns, which an answer without them would misstate;
-    any other read answers with neither, and `degraded` names `discussion_unread`."""
+    with `include_turns`, each range in the text the answer serves, which leaves `cuts`
+    of the stored text out (its hidden passages), and the turn map they come from, read
+    with its turns for `machine_authored: exclude` too (`_without_machine_text` cuts by
+    them); (None, None) without a row or for a document that is no meeting or chat. Its
+    participants' person addresses are looked up only with `persons`, when `fields` keep
+    the discussion, through the holders memo of the call of several documents the read is
+    an item of. A failed map read fails a read that asked for turns, which an answer
+    without them would misstate; any other read answers with neither, and `degraded`
+    names `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
@@ -1665,6 +1676,7 @@ async def _discussion(
             start=start,
             persons=persons,
             holders=input._person_holders,
+            cuts=cuts,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
@@ -2053,12 +2065,18 @@ async def document_copy(
         return None
     if publish:
         source_publication.retain_document(plan, checked)
-    mirror, uri = checked.row.namespace, checked.row.source_uri
-    return checked.row, f"{mirror}/{uri.rpartition('#')[2]}"
+    return checked.row, copy_name(checked.row.namespace, checked.row.source_uri)
+
+
+def copy_name(mirror: str, stored_uri: str) -> str:
+    """The name `document_copy` gives the mirrored copy stored at `stored_uri` in
+    `mirror`, and `known_documents` takes: `<mirror>/<source id>`, the source id being the
+    text after the stored address's last `#`."""
+    return f"{mirror}/{stored_uri.rpartition('#')[2]}"
 
 
 def _copy_pair(source_uri: str, copy: str) -> tuple[str, str]:
-    """A mirrored copy's (mirror, source URI) pair from the name `document_copy` gives it."""
+    """A mirrored copy's (mirror, source URI) pair from its name (`copy_name`)."""
     mirror, _, source = copy.partition("/")
     return mirror, f"{source_uri}#{source}"
 
@@ -2088,9 +2106,18 @@ async def known_documents(
     return known
 
 
-async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Read an ordinary document for mining without preparing a mirror leg."""
-    return _get_output(await _ordinary_get_row(input), input.source_uri)
+async def ordinary_read(input: KnowledgeGetInput) -> tuple[KnowledgeGetOutput, DocumentRow | None]:
+    """Read an ordinary document for mining without preparing a mirror leg: the answer,
+    and the row it serves (None for none), whose label columns label what is mined from
+    it."""
+    row = await ordinary_row(input)
+    return _get_output(row, input.source_uri), row
+
+
+async def ordinary_row(input: KnowledgeGetInput) -> DocumentRow | None:
+    """The row `ordinary_read` serves, without building its answer: for a caller that
+    compares the row with an earlier read."""
+    return await _ordinary_get_row(input)
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
@@ -2114,15 +2141,15 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
 
 
 # What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
-_LABEL_COLUMNS = ("namespace", "input_namespaces", "reach_removed")
+_LABEL_COLUMNS = ("source_uri", "namespace", "label_set_id", "input_namespaces", "reach_removed")
 
 
 async def readable_heads(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> list[dict[str, Any]]:
-    """The namespace and label columns (`documents.head_reach`) of the live documents
-    `knowledge.get` serves the caller at `source_uris`, read together and without noting
-    them as served (a write's label reads them, `server.memory.app.labels`): the
+    """The address, namespace and label columns (`documents.head_reach`) of the live
+    documents `knowledge.get` serves the caller at `source_uris`, read together and without
+    noting them as served (a write's label reads them, `server.memory.app.labels`): the
     namespace's own, else the admitted copy of a mirror the namespace marks; an address
     that holds neither is left out. Raises `StampsUnread` when what the namespace withholds
     could not be read (`copy_freshness.served` with `strict`), and `LabelStateUnavailable`

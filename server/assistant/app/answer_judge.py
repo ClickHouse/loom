@@ -51,7 +51,6 @@ from pathlib import Path
 from typing import Any, Final, Literal, get_args
 
 from server.assistant.app import evidence, service
-from server.assistant.app.tools import Receipt
 from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.core.ch import set_query_tag
@@ -291,18 +290,20 @@ def user_prompt(question: str, answer: str, excerpts: Sequence[str]) -> str:
     )
 
 
-def evidence_for(answer: str, receipts: Sequence[Receipt]) -> tuple[str, ...]:
-    """A live answer's evidence: the excerpt of each item a citation of `answer` names
-    (`evidence.cited_nodes`, in citation order), then of every other item the receipts
-    hold, in receipt order (`evidence.result_nodes`). An item without text, such as a
+def evidence_for(checked: evidence.Checked) -> tuple[str, ...]:
+    """A live answer's evidence, read from the last check of its text: the excerpt of each
+    item a verified citation matched (`Checked.matched`, in citation order), then of every
+    other item the receipts that check saw hold, in receipt order
+    (`evidence.result_nodes`), so a read the answer ran after it, such as a correction
+    turn's whose first text the answer kept, gives none. An item without text, such as a
     result's container, takes no slot, so a search's earlier hits never push a cited
     excerpt out. At most `excerpts`, each cut to `excerpt_chars` (user_template())."""
     t = user_template()
     seen: set[int] = set()  # the receipts' own dicts, so identity dedupes
     out: list[str] = []
     nodes = itertools.chain(
-        evidence.cited_nodes(answer, receipts),
-        (node for r in receipts for node in evidence.result_nodes(r.result)),
+        (node for _, _, node in checked.matched),
+        (node for r in checked.receipts for node in evidence.result_nodes(r.result)),
     )
     for node in nodes:
         if id(node) in seen:
@@ -369,8 +370,8 @@ _ROUTE = re.compile(r"^(?:bedrock:|vertex:)?(?:[a-z-]+\.)*")
 def _family(model: str, provider: str) -> str:
     """The model's family (`provider_for_model` on its bare name): `anthropic` for a name
     starting with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or
-    `chatgpt`, else `provider`. Two families served under one provider read apart only
-    when one of the bare names starts so."""
+    `chatgpt`, else `provider`. Two models served under one provider read as different
+    families only when one of their bare names starts with one of those prefixes."""
     return provider_for_model(_ROUTE.sub("", (model or "").lower()), provider)
 
 
@@ -723,7 +724,7 @@ async def _judge_counted(item: QueuedAnswer) -> None:
 
 # Traced: each judgment is paid model calls whose generations need a trace, made only
 # after capture consent `all` was checked for every scope whose text they carry.
-_q = LoopBoundQueue(name="answer-judge", maxsize=_MAX_QUEUE, handle=_judge_counted, traced=True)
+_q = LoopBoundQueue(name="answer_judge", maxsize=_MAX_QUEUE, handle=_judge_counted, traced=True)
 
 
 async def stop() -> None:

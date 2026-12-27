@@ -394,6 +394,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     provider_command.drain_task_sets = _true
     provider_command.flush_registered_buffers = _true
     provider_command._retire_until = _retire
+    provider_command.retire_dead_on_host = _noop
     code_backfill.connect_code_plane = _noop
     code_backfill._backfill_head = _head
     code_backfill._backfill_paths = _paths

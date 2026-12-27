@@ -44,7 +44,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     async def stored(*_a: Any, **_kw: Any) -> None:
         return None
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's label sets carry no item
+
     monkeypatch.setattr(write.labels, "record_write", stored)
+    monkeypatch.setattr(write.labels, "items_of_set", no_items)
     return store
 
 

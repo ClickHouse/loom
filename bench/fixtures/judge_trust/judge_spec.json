@@ -16,6 +16,6 @@
     "org": "acme",
     "namespaces": ["docs"]
   },
-  "verifier_toolset_sha256": "cd51c00318aa2e9a9547b842749f6eebe37228e71c051d90e30a50eb1b8725a3",
+  "verifier_toolset_sha256": "e0eb9a8544890c824e7561cdb4c5f7bc06ae4e6ab475bee6a67c62fbafc29f60",
   "prompts_dir": "bench/rubrics/claim_verifier"
 }

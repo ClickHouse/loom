@@ -418,6 +418,8 @@ def _enclosing_unit(pf: ParsedFile, line: int) -> Symbol | None:
     else the container (an interface's field type is the interface's)."""
     best: Symbol | None = None
     for s in pf.symbols:
+        if s.kind == "local_function":
+            continue  # Its enclosing function still owns the chunk and call sites.
         if s.start_line <= line <= s.end_line and (
             best is None or (s.end_line - s.start_line) < (best.end_line - best.start_line)
         ):

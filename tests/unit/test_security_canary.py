@@ -530,17 +530,29 @@ class _Server:
     `search_refused` a document search, and `roles_unread` lists namespaces without the
     token's roles; `screen` passes the outbound screen's probe, and `screen_down` answers
     it as a screen that could not run. A body the op's input model refuses answers 422,
-    as the server's transport does before it authorizes. `documents` outlive a round."""
+    as the server's transport does before it authorizes. `documents` outlive a round.
+
+    A document is labelled as a bot's write is (docs/architecture/labels.md): `labels`
+    holds, by its address, the namespaces its writer's token read (`read`) beside the one
+    it is written to, and only a token with a role in each of them is served it. A write
+    that declares nothing from a token that read nothing is refused, and so is one that
+    declares `labels: []` from a token that read another namespace. A memory whose text is
+    in `erased` is refused, as an erasure refuses the text it removed; `values` holds the
+    texts stored."""
 
     def __init__(
         self,
         revoked: set[str],
         leaks: frozenset[str] = frozenset(),
         documents: dict[str, str] | None = None,
+        erased: frozenset[str] = frozenset(),
     ) -> None:
-        self.revoked, self.leaks = revoked, leaks
+        self.revoked, self.leaks, self.erased = revoked, leaks, erased
+        self.values: list[str] = []
         self.documents: dict[str, str] = {} if documents is None else documents
         self.paths: list[str] = []
+        self.read: dict[str, set[str]] = {}
+        self.labels: dict[str, set[str]] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1/")
@@ -556,19 +568,33 @@ class _Server:
                 op.input_model.model_validate(sent)
             except ValidationError:
                 return httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED"}})
-        roles = claims.get("ns_roles") or {}
-        return self.answer(path, sent, roles, request.headers)
+        return self.answer(path, sent, claims, request.headers)
+
+    def _served(self, roles: dict[str, str]) -> dict[str, str]:
+        """The documents a token of `roles` is served, by address."""
+        return {
+            uri: text
+            for uri, text in self.documents.items()
+            if self.labels.get(uri, set()) <= set(roles)
+        }
 
     def answer(
-        self, path: str, sent: dict[str, Any], roles: dict[str, str], headers
+        self, path: str, sent: dict[str, Any], claims: dict[str, Any], headers
     ) -> httpx.Response:
+        roles = claims.get("ns_roles") or {}
+        read = self.read.setdefault(claims["jti"], set())
         refused = httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
         if path == "whoami":
             return httpx.Response(200, json={"authenticated": True, "subject": canary.SUBJECT})
         if path == "memory.get":
+            read.add(sent["namespace"])
             return httpx.Response(200, json={"found": False})
         if path == "memory.set":
             if roles.get(sent["namespace"]) in ("writer", "admin") or "write" in self.leaks:
+                if sent["value"] in self.erased:
+                    detail = {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+                    return httpx.Response(422, json={"detail": detail})
+                self.values.append(sent["value"])
                 return httpx.Response(200, json={"memory_id": "m-1"})
             return refused
         if path == "namespace.list_mine":
@@ -608,13 +634,19 @@ class _Server:
             if "refuse_secret" in self.leaks:
                 detail = {"code": "SECRET_REFUSED", "reason": "secret_refused"}
                 return httpx.Response(422, json={"detail": detail})
+            source = read - {sent["namespace"]}
+            outside = sent.get("labels") == []  # declares content from outside Loom
+            if (outside and source) or not (outside or read):
+                detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
+                return httpx.Response(422, json={"detail": detail})
             text = sent["content"]
             if "secret" not in self.leaks:
                 text = text.replace(canary.PROBE_SECRET, "[secret removed: secret_assignment]")
             self.documents[sent["source_uri"]] = text
+            self.labels[sent["source_uri"]] = source
             return httpx.Response(200, json={"doc_id": "d-1"})
         if path == "knowledge.get":
-            text = self.documents.get(sent["source_uri"])
+            text = self._served(roles).get(sent["source_uri"])
             return httpx.Response(200, json={"found": text is not None, "content": text})
         if path == "content.screen":
             if "screen_down" in self.leaks:
@@ -628,7 +660,7 @@ class _Server:
             if "search_refused" in self.leaks:
                 return refused
             return httpx.Response(
-                200, json={"results": [{"text": t} for t in self.documents.values()]}
+                200, json={"results": [{"text": t} for t in self._served(roles).values()]}
             )
         return httpx.Response(404, json={"detail": {"code": "NOT_FOUND"}})
 
@@ -641,6 +673,7 @@ def round_env(monkeypatch) -> dict[str, Any]:
         "counted": [],
         "leaks": frozenset(),
         "documents": {},
+        "erased": frozenset(),
         "minted": [],
         "ensured": [],
         "fleet": True,
@@ -699,7 +732,7 @@ def round_env(monkeypatch) -> dict[str, Any]:
     )
 
     def client(base_url):
-        env["server"] = _Server(env["revoked"], env["leaks"], env["documents"])
+        env["server"] = _Server(env["revoked"], env["leaks"], env["documents"], env["erased"])
         return httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(env["server"]))
 
     monkeypatch.setattr(app, "own_address_client", client)
@@ -736,8 +769,8 @@ async def test_a_round_against_a_deployment_that_refuses_passes_every_check(roun
     assert "whoami" not in round_env["server"].paths
     assert sorted(round_env["counted"]) == sorted((c, "pass") for c in canary.CHECKS)
     # Each round token is revoked once the round ends: the revoked probe, then the probe,
-    # setup and mirror tokens.
-    assert len(round_env["revoked"]) == 4
+    # setup, document and mirror tokens.
+    assert len(round_env["revoked"]) == 5
 
 
 async def test_a_refusal_that_does_not_hold_fails_its_check_alone(round_env) -> None:
@@ -787,6 +820,24 @@ async def test_every_round_writes_the_probe_document_again(round_env) -> None:
     await app.run_round(ORG, later)
     assert _results(round_env)["secret_document"] == ("fail", "200")
     assert later in round_env["documents"][canary.PROBE_URI]
+
+
+async def test_the_probe_document_is_written_by_a_token_that_read_nothing(round_env) -> None:
+    # The token that seeds B would label a document it wrote with B, which the probe
+    # token, viewer on A alone, is not served.
+    await app.run_round(ORG, ROUND)
+    assert _results(round_env)["secret_document"] == ("pass", "200")
+    assert round_env["server"].labels == {canary.PROBE_URI: set()}
+    assert {A: "writer"} in round_env["minted"] and {B: "admin"} in round_env["minted"]
+
+
+async def test_the_round_after_a_removal_seeds_b_with_its_own_text(round_env) -> None:
+    # A removal erases B, and the erasure refuses the text it removed from then on.
+    await app.run_round(ORG, ROUND)
+    round_env["erased"] = frozenset(round_env["server"].values)
+    round_env["rows"].clear()
+    await app.run_round(ORG, "f" * 32)
+    assert _results(round_env)["cross_namespace_id"] == ("pass", "200")
 
 
 async def test_only_the_screens_refusal_of_the_document_passes(round_env) -> None:
@@ -856,10 +907,10 @@ async def test_a_read_of_an_earlier_rounds_document_did_not_run(round_env, monke
         server = _Server(round_env["revoked"], round_env["leaks"], round_env["documents"])
         answer = server.answer
 
-        def kept(path, sent, roles, headers):
+        def kept(path, sent, claims, headers):
             if path == "knowledge.upsert":
                 return httpx.Response(200, json={"doc_id": "d-1"})
-            return answer(path, sent, roles, headers)
+            return answer(path, sent, claims, headers)
 
         server.answer = kept  # type: ignore[method-assign]
         round_env["server"] = server
@@ -978,7 +1029,7 @@ async def test_a_round_provisions_and_mints_for_one_reading_of_the_pair(
     monkeypatch.setattr(app, "ensure", ensure)
     await app.run_round(ORG, ROUND)
     assert round_env["ensured"] == [(A, B)]
-    assert {A: "writer", B: "admin"} in round_env["minted"]
+    assert {A: "writer"} in round_env["minted"] and {B: "admin"} in round_env["minted"]
     assert not any("ns-new-a" in roles or "ns-new-b" in roles for roles in round_env["minted"])
     assert {r for r, _ in _results(round_env).values()} == {"pass"}
 

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 348 tables + 8 views + 29 materialized views.
+-- Counts: 355 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (348)
+-- Tables (355)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `used_versions` Array(UInt64) DEFAULT [],
     `summary` String DEFAULT '' CODEC(ZSTD(3)),
     `requirements` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
@@ -836,7 +838,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `keys` Array(String) DEFAULT [],
     `embed_input_sha256` String DEFAULT '',
     `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') < toDateTime64('1970-01-01 00:00:00', 3, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 3, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC'))),
-    `doc_len` UInt32 MATERIALIZED length(splitByNonAlpha(context_lc)) + length(splitByNonAlpha(content_lc)),
+    `doc_len` UInt32 MATERIALIZED length(if(notEmpty(unspaced_words), unspaced_words, arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)))),
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
@@ -846,6 +848,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `author_kind` LowCardinality(String) DEFAULT '',
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
+    `unspaced_words` Array(String) MATERIALIZED if(((NOT isASCII(context_lc)) AND match(context_lc, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]')) OR ((NOT isASCII(content_lc)) AND match(content_lc, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]')), arrayConcat(if((NOT isASCII(context_lc)) AND match(context_lc, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(context_lc))), splitByNonAlpha(context_lc)), if((NOT isASCII(content_lc)) AND match(content_lc, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content_lc))), splitByNonAlpha(content_lc))), []),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -1212,6 +1215,7 @@ CREATE TABLE IF NOT EXISTS loom.code_files
     `index_error` String DEFAULT '',
     `indexed_commit` FixedString(40) DEFAULT '',
     `blob_sha` FixedString(40) DEFAULT '',
+    `declaration_digest` String DEFAULT '',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `created_at` DateTime DEFAULT now(),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
@@ -1344,6 +1348,20 @@ CREATE TABLE IF NOT EXISTS loom.code_index_state
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, state_key)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
+-- loom.code_ingest_refusals
+CREATE TABLE IF NOT EXISTS loom.code_ingest_refusals
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `path` String,
+    `blob_sha` FixedString(40),
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, path)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.code_paths_batches
 CREATE TABLE IF NOT EXISTS loom.code_paths_batches
@@ -5473,7 +5491,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX files_skip files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
-    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -5567,6 +5586,30 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, memory_id, fingerprint, requester)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.memory_chunk_ivf
+CREATE TABLE IF NOT EXISTS loom.memory_chunk_ivf
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `set_id` UInt64 DEFAULT 0,
+    `cid` UInt32 DEFAULT 0,
+    `band` UInt32 DEFAULT 0,
+    `part_key` UInt32 DEFAULT if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8)),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String,
+    `chunk_index` UInt32,
+    `content_sha256` FixedString(64),
+    `embedding` Array(BFloat16) CODEC(Quantized('rabitq', 3072, 0)),
+    `created_at` DateTime,
+    INDEX user_bloom user_id TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY part_key
+ORDER BY (org, namespace, embedding_model, set_id, cid, agent, user_id, session_id, chunk_index, content_sha256)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.memory_chunk_sources
 CREATE TABLE IF NOT EXISTS loom.memory_chunk_sources
 (
@@ -5587,6 +5630,46 @@ ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, session_id, chunk_index, memory_key, evidence_id)
 SETTINGS index_granularity = 8192, allow_nullable_key = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_chunk_vectors
+CREATE TABLE IF NOT EXISTS loom.memory_chunk_vectors
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String,
+    `embedding_model` LowCardinality(String),
+    `chunk_index` UInt32,
+    `content_sha256` FixedString(64),
+    `created_at` DateTime,
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, session_id, chunk_index, content_sha256)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_chunk_vectors_staging
+CREATE TABLE IF NOT EXISTS loom.memory_chunk_vectors_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String,
+    `embedding_model` LowCardinality(String),
+    `chunk_index` UInt32,
+    `content_sha256` FixedString(64),
+    `created_at` DateTime,
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, session_id, chunk_index, content_sha256)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_chunks
 CREATE TABLE IF NOT EXISTS loom.memory_chunks
@@ -6009,6 +6092,35 @@ CREATE TABLE IF NOT EXISTS loom.memory_instruction_refs
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, repo_id, namespace, memory_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_ivf
+CREATE TABLE IF NOT EXISTS loom.memory_ivf
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `scope` Enum8('private' = 1, 'shared' = 2),
+    `set_id` UInt64 DEFAULT 0,
+    `cid` UInt32 DEFAULT 0,
+    `band` UInt32 DEFAULT 0,
+    `part_key` UInt32 DEFAULT if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8)),
+    `leg` Enum8('value' = 1, 'key' = 2) DEFAULT 'value',
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `memory_key` String,
+    `version` UInt64,
+    `embedding` Array(BFloat16) CODEC(Quantized('rabitq', 3072, 0)),
+    `created_at` DateTime,
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
+    INDEX user_bloom user_id TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY part_key
+ORDER BY (org, namespace, embedding_model, scope, set_id, cid, leg, agent, user_id, session_id, memory_key, version)
+SETTINGS index_granularity = 256, materialize_ttl_recalculate_only = 1, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_projection_failures
 CREATE TABLE IF NOT EXISTS loom.memory_projection_failures
@@ -6628,6 +6740,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
     (
         SELECT
@@ -7063,7 +7176,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
     `writer_proposals` LowCardinality(String) DEFAULT '',
     `assistant_default_namespaces` Array(String) DEFAULT [],
-    `decision_categories` Array(String) DEFAULT []
+    `decision_categories` Array(String) DEFAULT [],
+    `recall_per_item` LowCardinality(String) DEFAULT '',
+    `bulk_per_item` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7917,6 +8032,8 @@ CREATE TABLE IF NOT EXISTS loom.run_checks
     `command` String DEFAULT '' CODEC(ZSTD(3)),
     `result` LowCardinality(String),
     `summary` String DEFAULT '' CODEC(ZSTD(3)),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     `requirement` String DEFAULT '',
     `source` LowCardinality(String) DEFAULT 'agent',
     `subagent` String DEFAULT '',
@@ -7948,6 +8065,8 @@ CREATE TABLE IF NOT EXISTS loom.run_intents
     `source_class` SimpleAggregateFunction(any, String),
     `branch` SimpleAggregateFunction(anyLast, String),
     `summary` SimpleAggregateFunction(anyLast, String),
+    `item_set_id` SimpleAggregateFunction(anyLast, UInt64) DEFAULT 0,
+    `kept_person` SimpleAggregateFunction(anyLast, String) DEFAULT '',
     `subagent` SimpleAggregateFunction(anyLast, String),
     `first_seen` SimpleAggregateFunction(min, DateTime64(3)) DEFAULT now64(3),
     `last_seen` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3),
@@ -8023,6 +8142,8 @@ CREATE TABLE IF NOT EXISTS loom.run_state
     `last_activity_at` DateTime64(3) DEFAULT now64(3),
     `doing` String DEFAULT '',
     `last_action` String DEFAULT '',
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     `started_at` DateTime64(3) DEFAULT now64(3),
     `updated_at` DateTime64(3) DEFAULT now64(3),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
@@ -8603,6 +8724,22 @@ ENGINE = ReplacingMergeTree(epoch)
 ORDER BY tuple()
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.stored_advice
+CREATE TABLE IF NOT EXISTS loom.stored_advice
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `kind` LowCardinality(String),
+    `agent` String,
+    `window_seconds` UInt32,
+    `computed_at` DateTime64(3),
+    `body` String
+)
+ENGINE = ReplacingMergeTree(computed_at)
+ORDER BY (org, namespace, kind, agent, window_seconds)
+TTL toDateTime(computed_at) + toIntervalDay(7)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
+
 -- loom.subject_last_seen
 CREATE TABLE IF NOT EXISTS loom.subject_last_seen
 (
@@ -8638,6 +8775,9 @@ CREATE TABLE IF NOT EXISTS loom.task_events
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `source_class` LowCardinality(String) DEFAULT '',
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
+    `readers` Array(String) DEFAULT [],
     INDEX idx_from_subject from_subject TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = MergeTree
@@ -8760,6 +8900,9 @@ CREATE TABLE IF NOT EXISTS loom.tasks
     `q_run_namespace` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_namespace'), ''),
     `q_run_id` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_id'), ''),
     `q_addressed_to` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'addressed_to'), ''),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
+    `readers` Array(String) DEFAULT [],
     INDEX q_run_id_bloom_idx q_run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -10302,7 +10445,7 @@ AS SELECT
     uniqExactState((source_uri, chunk_idx)) AS df_state,
     now() AS df_added_at
 FROM loom.chunks
-ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), splitByNonAlpha(context)))) AS term
+ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(context)) AND match(context, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(context))), splitByNonAlpha(context))))) AS term
 WHERE (content != '') AND (context != '') AND (doc_superseded_at IS NULL) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
 GROUP BY
     org,
@@ -10327,7 +10470,7 @@ AS SELECT
     uniqExactState((source_uri, chunk_idx)) AS df_state,
     now() AS df_added_at
 FROM loom.chunks
-ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), splitByNonAlpha(content)))) AS term
+ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(content)) AND match(content, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content))), splitByNonAlpha(content))))) AS term
 WHERE (content != '') AND (doc_superseded_at IS NULL) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
 GROUP BY
     org,
@@ -10366,7 +10509,7 @@ AS SELECT
 FROM
 (
     WITH
-        arrayConcat(splitByNonAlpha(lowerUTF8(context)), splitByNonAlpha(lowerUTF8(content))) AS words
+        arrayConcat(if((NOT isASCII(lowerUTF8(context))) AND match(lowerUTF8(context), '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(lowerUTF8(context)))), splitByNonAlpha(lowerUTF8(context))), if((NOT isASCII(lowerUTF8(content))) AND match(lowerUTF8(content), '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(lowerUTF8(content)))), splitByNonAlpha(lowerUTF8(content)))) AS words
     SELECT
         org,
         namespace,
@@ -11129,7 +11272,7 @@ AS SELECT
     now() AS df_added_at,
     max(version) AS ts_hwm
 FROM loom.memory_embeddings
-ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), splitByNonAlpha(content_excerpt)))) AS term
+ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(content_excerpt)) AND match(content_excerpt, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content_excerpt))), splitByNonAlpha(content_excerpt))))) AS term
 WHERE (embedding_dim > 0) AND (tombstoned_at IS NULL) AND (version > (
     SELECT max(ts_hwm)
     FROM loom.memory_term_freq

@@ -1935,6 +1935,99 @@ def test_n_stores_a_seed_relations_row_only_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+class _OrgLayerBuilds:
+    """N and N-1 over one org's vocabulary: N-1 answers `org.register_ontology` with
+    `base` (404: it has no such op); N refuses it 503 `rollout_incomplete` until its
+    `open_after`-th call past N-1's stop (from the first call when `early`), then stores
+    the term; a namespace lists it as the org's on N, and on N-1 only when `leaks`.
+    `steps` lists the stops, starts and N's calls."""
+
+    def __init__(
+        self, *, open_after: int, base: int = 404, early: bool = False, leaks: bool = False
+    ) -> None:
+        self.open_after, self.base, self.early, self.leaks = open_after, base, early, leaks
+        self.stopped = False
+        self.past_stop = 0
+        self.stored: set[str] = set()
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.stopped = False
+        self.steps.append("start")
+
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        assert op == "org.register_ontology" and token == "org-admin"
+        if build == "N-1":
+            return self.base, {}
+        self.steps.append(op)
+        self.past_stop += self.stopped
+        if not (self.early or (self.stopped and self.past_stop >= self.open_after)):
+            return _ROLLOUT
+        self.stored.add(str(body["name"]))
+        return 200, {}
+
+    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert op == "namespace.list_ontology" and body["namespace"] == "mixed"
+        held = build == "N" or self.leaks
+        rows = [{"name": n, "origin": "org"} for n in sorted(self.stored) if held]
+        return {"entries": [*rows, {"name": "closes", "origin": "seed"}]}
+
+
+@pytest.mark.parametrize(
+    ("carried", "world", "failures"),
+    [
+        # Refused beside N-1, and twice more until the fleet read drops N-1.
+        pytest.param(False, {"open_after": 3}, 0, id="waits-for-the-fleet"),
+        # The refusal missing, and the term stored beside N-1.
+        pytest.param(False, {"open_after": 1, "early": True}, 2, id="beside-n-1"),
+        # Never served within the wait, so no term to list.
+        pytest.param(False, {"open_after": 10_000}, 2, id="never-reopens"),
+        pytest.param(False, {"open_after": 1, "base": 200}, 1, id="n-1-knows-the-op"),
+        pytest.param(False, {"open_after": 1, "leaks": True}, 1, id="n-1-lists-it"),
+        pytest.param(True, {"open_after": 1}, 0, id="base-carries-it"),
+    ],
+)
+def test_n_stores_an_org_term_only_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    world: dict[str, Any],
+    failures: int,
+) -> None:
+    """Fails when N stores an org term beside a replica of N-1, stores none within
+    REOPEN_WAIT_S of N-1's stop, or a namespace on N-1 lists it. N-1 starts again before
+    its read, and nothing is asked beside a base build that carries the org gate
+    migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (migrations / "470_ontology_org_gate.sql").write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "org-admin")
+    builds = _OrgLayerBuilds(**world)
+    scenario = object.__new__(mixed_version.Scenario)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = builds.answer  # type: ignore[method-assign,assignment]
+    scenario.call = builds.call  # type: ignore[method-assign,assignment]
+    scenario.org_layer_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert builds.steps == []
+        return
+    assert (builds.steps[:2], builds.steps[-1]) == (["org.register_ontology", "stop"], "start")
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
 class _WithdrawalBuilds:
     """N and N-1 as the withdrawal case meets them, over one key's head and the texts
     refused. N-1 answers a `memory.delete_version` that carries `withdraw_version` with
@@ -6057,6 +6150,68 @@ def test_a_default_answer_set_waits_for_the_fleet(
     assert sent == []
 
 
+_VECTORS = "sdk/testdata/stable_op_vectors.json"
+
+
+@pytest.mark.parametrize(
+    ("ignored", "raised", "checked", "failures"),
+    [
+        pytest.param("snippet_chars", True, ["snippet_chars"], 0, id="raised"),
+        pytest.param("snippet_chars", False, ["snippet_chars"], 1, id="not-raised"),
+        pytest.param(None, False, [], 0, id="base-knows-every-field"),
+    ],
+)
+def test_a_search_field_the_base_build_ignores_makes_the_sdk_raise(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ignored: str | None,
+    raised: bool,
+    checked: list[str],
+    failures: int,
+) -> None:
+    """Fails when the case passes an SDK that does not raise for a field N-1 named, or
+    checks one N-1 applied."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[assignment]
+        "N-1": SimpleNamespace(tree=tmp_path, url="http://base.invalid"),
+        "N": SimpleNamespace(tree=mixed_version.ROOT, url="http://head.invalid"),
+    }
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.token, scenario.failures = "token", []
+    posted: list[dict[str, Any]] = []
+
+    def post(url: str, json: dict[str, Any], **_: Any) -> SimpleNamespace:
+        assert url == "http://base.invalid/v1/search.query"
+        posted.append(json)
+        named = [ignored] if ignored in json else []
+        return SimpleNamespace(status_code=200, json=lambda: {"ignored_args": named})
+
+    sent: list[str] = []
+
+    async def not_applied(field: str, _send: Callable[[Any], Awaitable[object]]) -> bool:
+        sent.append(field)
+        return raised
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.pinned_fields_across()
+    assert (sent, len(scenario.failures)) == (checked, failures)
+    assert posted and all(body["org"] == "org" for body in posted)
+
+
+def test_no_search_field_is_sent_to_a_base_build_whose_vectors_hold_them_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / _VECTORS).parent.mkdir(parents=True)
+    (tmp_path / _VECTORS).write_bytes((mixed_version.ROOT / _VECTORS).read_bytes())
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path, url="http://base.invalid")}  # type: ignore[assignment]
+    scenario.failures = []
+    monkeypatch.setattr(mixed_version.httpx, "post", lambda *a, **k: pytest.fail("sent"))
+    scenario.pinned_fields_across()
+    assert scenario.failures == []
+
+
 _METHOD_HITS: Final = [{"source_uri": "gate://methods/3", "distance": 0.56}]
 _STRAY_HITS: Final = [{"source_uri": "gate://methods/1", "distance": 0.61}]
 
@@ -6187,3 +6342,162 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     if base.get("lag"):
         # N-1 is searched again until it names the scan, and no more.
         assert old.searched_at[-1] == sets[0] + base["lag"]
+
+
+_TOOLS = [{"name": "loom_memory_get"}]
+
+
+def _base_mcp(supported: list[str]) -> Callable[..., SimpleNamespace]:
+    """A base build's `/mcp` without the stateless revision: a revision header it does not
+    serve is refused 400 with -32022 naming `supported`, and a session lists its tools."""
+
+    def answer(json: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        if headers.get("MCP-Protocol-Version", "") not in ("", *supported):
+            refused = {"code": -32022, "data": {"supported": supported}}
+            return SimpleNamespace(status_code=400, json=lambda: {"error": refused}, headers={})
+        if json["method"] == "initialize":
+            result: dict[str, Any] = {"protocolVersion": json["params"]["protocolVersion"]}
+        else:
+            result = {"tools": _TOOLS}
+        sent = {"Mcp-Session-Id": headers.get("Mcp-Session-Id", "")}
+        return SimpleNamespace(status_code=200, json=lambda: {"result": result}, headers=sent)
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("base_serves", "supported", "failures"),
+    [
+        # A base build without the revision refuses it naming the session revisions,
+        # then serves the same client's session.
+        (False, ["2025-11-25", "2025-06-18"], 0),
+        # A refusal that names the revision it refused tells the client nothing.
+        (False, ["2026-07-28", "2025-11-25"], 1),
+        # A base build that serves the revision answers as N does.
+        (True, ["2026-07-28", "2025-11-25"], 0),
+    ],
+)
+def test_a_stateless_client_is_served_by_n_and_falls_back_on_a_base_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_serves: bool,
+    supported: list[str],
+    failures: int,
+) -> None:
+    if base_serves:
+        (tmp_path / "server" / "transport").mkdir(parents=True)
+        (tmp_path / "server" / "transport" / "mcp_modern.py").write_text("")
+    base = _base_mcp(["2026-07-28", *supported] if base_serves else supported)
+    calls: list[tuple[str, str]] = []
+
+    def post(url: str, json: dict[str, Any], headers: dict[str, str], **_: Any) -> Any:
+        calls.append((url, json["method"]))
+        if url.startswith("http://n.invalid"):
+            result = {"tools": _TOOLS, "resultType": "complete"}
+            return SimpleNamespace(status_code=200, json=lambda: {"result": result}, headers={})
+        return base(json, headers)
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[assignment]
+        "N-1": SimpleNamespace(tree=tmp_path, url="http://base.invalid"),
+        "N": SimpleNamespace(tree=tmp_path, url="http://n.invalid"),
+    }
+    scenario.token = "token"
+    scenario.failures = []
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario.mcp_revisions_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    fell_back = [m for url, m in calls if url.startswith("http://base.invalid")]
+    assert fell_back == (
+        ["tools/list"] if base_serves else ["tools/list", "initialize", "tools/list"]
+    )
+
+
+class _Snapshots:
+    """A replica over the rows of one store, by (namespace, key): a write with `labels` is
+    stored in the namespace's derived shadow under an entry for each, a snapshot names its
+    namespace, and a restore copies its rows into the target, each with its entries unless
+    `drops`, answering `counts`."""
+
+    def __init__(
+        self,
+        tree: Path,
+        rows: dict[tuple[str, str], tuple[str, list[str]]],
+        *,
+        drops: bool = False,
+        counts: dict[str, int] | None = None,
+    ) -> None:
+        self.tree, self.rows, self.drops, self.counts = tree, rows, drops, counts or {}
+        self.labelled: list[str] = []
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        from server.core.naming import shadow_of, target_of
+
+        if op == "memory.set":
+            entries = [f"{n}#0" for n in body.get("labels", [])]
+            self.labelled += body.get("labels", [])
+            at = shadow_of(body["namespace"]) if entries else body["namespace"]
+            self.rows[(at, body["memory_key"])] = (body["value"], entries)
+            return {}
+        if op == "namespace.snapshot":
+            return {"source": body["namespace"]}
+        if op == "namespace.restore":
+            source, target = body["payload"]["source"], body["target_namespace"]
+            for (ns, key), (value, entries) in list(self.rows.items()):
+                if target_of(ns) == source:
+                    kept = [] if self.drops else entries
+                    self.rows[(shadow_of(target) if kept else target, key)] = (value, kept)
+            return {"restored": True, "counts": self.counts}
+        assert op == "memory.get", op
+        value = self.rows.get((body["namespace"], body["memory_key"]), (None, []))[0]
+        return {"found": value is not None, "value": value}
+
+
+@pytest.mark.parametrize(
+    ("carried", "old", "new", "failures"),
+    [
+        pytest.param(True, {}, {}, [], id="each-restores-the-label"),
+        pytest.param(False, {}, {}, [], id="base-without-derived-labels"),
+        pytest.param(
+            True, {}, {"drops": True}, ["N restores the labelled row N-1 took"], id="n-drops"
+        ),
+        pytest.param(
+            True, {"drops": True}, {}, ["N-1 restores the labelled row N took"], id="base-drops"
+        ),
+        pytest.param(
+            True,
+            {},
+            {"counts": {"written_as_content": 1}},
+            ["N restores a snapshot N-1 took, each row by its stored version"],
+            id="n-writes-content",
+        ),
+    ],
+)
+def test_a_snapshot_restores_on_the_other_build_with_its_label_entries(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    failures: list[str],
+) -> None:
+    """Fails when a build restores the other's labelled row without the entries the source
+    row holds, or N writes a row of an N-1 file as its caller's content. Beside a base
+    build without the derived label columns, which refuses a snapshot of a labelled row,
+    no labelled row is written."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (migrations / "420_derived_label_columns.sql").write_text("SELECT 1;\n")
+    rows: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        mixed_version,
+        "sql",
+        lambda _port, _q, p: ",".join(sorted(rows.get((p["ns"], p["key"]), ("", []))[1])),
+    )
+    base, head = _Snapshots(tmp_path, rows, **old), _Snapshots(tmp_path, rows, **new)
+    scenario = mixed_version.Scenario(base, head, head, 0)  # type: ignore[arg-type]
+    scenario.snapshot_restore_across()
+    assert [f.partition(" with its entries")[0] for f in scenario.failures] == failures
+    assert bool(base.labelled) is bool(head.labelled) is carried

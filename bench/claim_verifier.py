@@ -78,10 +78,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from bench._gate import (
+    GATE_EXIT,
     GATE_REPEATS,
     GoldProvenance,
     GoldProvenanceError,
-    MixedFingerprintError,
     add_gate_arguments,
     gate_from_args,
     judge_context,
@@ -189,8 +189,6 @@ _UNESCAPED: Final[Mapping[str, str]] = {
     "t": "\t",
 }
 _SLOT: Final = re.compile(r"\{\{(\w+)\}\}")
-# What `gate` exits with: 0 on pass, 1 on fail, 3 on any other verdict, 2 when it refuses.
-GATE_EXIT: Final[Mapping[str, int]] = {"pass": 0, "fail": 1}
 # A suite case's outcome by its item's majority label; any other label is `unavailable`.
 SUITE_OUTCOMES: Final[Mapping[str, str]] = {"CORRECT": "pass", "WRONG": "fail"}
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
@@ -345,11 +343,11 @@ def load_spec(path: Path) -> VerifierSpec:
 def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, Scoring]:
     """The judge's configuration, and the scoring file it read once. The configuration
     holds its models in tier order; the prompt files' bytes; the rubric's bytes; the
-    budgets and the decisions per tier; the scoring file's bytes, with its risk level and
-    thresholds, and the reply schemas; the three tools' digest; the grounding checker's
-    identity; and the code, constants and fixed budgets its bench/judge_configs.py entry
-    names, from building the prompts and sending the requests to reading the replies and
-    running the cascade."""
+    budgets and the decisions per tier; the scoring file's bytes and the values read from
+    it, with the defaults it leaves out, its risk level and thresholds among them; the
+    reply schemas; the three tools' digest; the grounding checker's identity; and the code,
+    constants and fixed budgets its bench/judge_configs.py entry names, from building the
+    prompts and sending the requests to reading the replies and running the cascade."""
     raw = scoring_path.read_bytes()
     scoring = Scoring.model_validate_json(raw)
     prompts = ROOT / spec.prompts_dir
@@ -370,6 +368,8 @@ def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, S
         budgets=tuple(sorted(budgets.items())),
         scoring_sha256=text_digest(
             hashlib.sha256(raw).hexdigest(),
+            # The values as read: a default the file leaves out counts too.
+            json_digest(scoring.model_dump(mode="json")),
             code.scoring_sha256,
             json_digest([m.model_json_schema() for m in (Extraction, Decision, GoldEvidence)]),
         ),
@@ -611,10 +611,13 @@ class VerifierDispatcher:
     SQL text in its arguments is refused before anything is sent, and counted in `refused`
     by kind. Every other call is sent as the model made it: the token's reach, which the
     preflight checked, bounds what it reads, so no namespace is forced. A `loom_search`
-    result's `coverage.complete` is kept in the call's trace."""
+    result's `coverage.complete` is kept in the call's trace. `refuse_sql=False` serves the
+    harness's own reads, whose arguments are the operator's gold and no model's: a source
+    URI such as `create-table.md` reads as SQL."""
 
-    def __init__(self, session: McpSession) -> None:
+    def __init__(self, session: McpSession, *, refuse_sql: bool = True) -> None:
         self.session = session
+        self.refuse_sql = refuse_sql
         self.refused: Counter[str] = Counter()
 
     async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
@@ -623,7 +626,7 @@ class VerifierDispatcher:
         op, _ = op_of({"params": {"name": name, "arguments": args}})
         if op is None or not op.read_only:
             return self._refuse("write", op.name if op else "")
-        if sql_text(args):
+        if self.refuse_sql and sql_text(args):
             return self._refuse("sql", op.name)
         trace: dict[str, Any] = {}
         try:
@@ -995,16 +998,20 @@ class Prompts:
     decide: str  # the template of a decision over a run's results, rendered per call
 
 
-def load_prompts(spec: VerifierSpec) -> Prompts:
+def _prompt_files(spec: VerifierSpec) -> dict[str, str]:
+    """Each prompt file and the rubric under the spec's prompts directory, by name.
+    `judge_config` hashes these files by name and bytes, which covers the list without it
+    being one of the constants the judge's entry names; `load_prompts`, whose code the
+    entry names, reads the files only through this helper."""
     d = ROOT / spec.prompts_dir
-    rubric = (d / RUBRIC_FILE).read_text(encoding="utf-8")
-    verify = render((d / "verify.md").read_text(encoding="utf-8"), rubric=rubric)
-    return Prompts(
-        (d / "extract.md").read_text(encoding="utf-8"),
-        verify,
-        rubric,
-        (d / "decide.md").read_text(encoding="utf-8"),
-    )
+    return {name: (d / name).read_text(encoding="utf-8") for name in (*PROMPT_FILES, RUBRIC_FILE)}
+
+
+def load_prompts(spec: VerifierSpec) -> Prompts:
+    texts = _prompt_files(spec)
+    rubric = texts[RUBRIC_FILE]
+    verify = render(texts["verify.md"], rubric=rubric)
+    return Prompts(texts["extract.md"], verify, rubric, texts["decide.md"])
 
 
 async def _retried[T](send: Callable[[], Awaitable[T]]) -> T:
@@ -1125,7 +1132,8 @@ class Verifier:
         self, model: str, prompt: str, max_tokens: int, step: str
     ) -> tuple[str | None, float, str]:
         """(the reply or None, what every billed reply cost, a failed send's included, why
-        it failed). The request is sent again as the tool loop's are (`_retried`)."""
+        it failed). The request is sent again as the tool loop's are (`_retried`). A reply
+        whose body is not JSON fails this request only."""
         usage: dict[str, Any] = {}
 
         async def send() -> str:
@@ -1139,7 +1147,7 @@ class Verifier:
             text = await _retried(send)
         except httpx.HTTPStatusError as e:
             failure = f"{step}: http {e.response.status_code}"
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, ValueError) as e:
             failure = f"{step}: {type(e).__name__}"
         usd = turn_cost_usd(
             model, input_tokens=usage.get("tin", 0), output_tokens=usage.get("tout", 0)
@@ -1169,7 +1177,7 @@ class Verifier:
         verifier's token, so a checker decision cites what the run read. A document the
         token cannot read, or that is gone, gives none."""
         c = self.scoring.checker
-        dispatcher = VerifierDispatcher(self.session)
+        dispatcher = VerifierDispatcher(self.session, refuse_sql=False)
         out: list[Window] = []
         for evidence in gold_evidence(item):
             text = await fetched_document(dispatcher, evidence.model_dump(exclude_none=True))
@@ -1877,25 +1885,31 @@ def _gold_of(items: Mapping[str, Item], item_ids: set[str]) -> GoldProvenance | 
     return require_people_gold([{"id": i, "gold": items[i].gold} for i in sorted(item_ids)])
 
 
+def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
+    """ValueError naming each arm's item and trial judged more than once, as a run resumed
+    into its own file or two files joined hold: that answer would count twice."""
+    twice = [
+        f"arm {arm} item {item} trial {trial}"
+        for arm, group in rows_of.items()
+        for (item, trial), n in Counter((r.get("item_id"), r.get("trial")) for r in group).items()
+        if n > 1
+    ]
+    if twice:
+        raise ValueError(f"{path}: judged twice: {'; '.join(twice)}")
+
+
 def gate(args: argparse.Namespace) -> int:
     """`gate`: arm B against arm A over one judgments file of one judge, under its trust
-    snapshot. ERROR answers are broken runs of their arm, never WRONG."""
+    snapshot. ERROR answers are broken runs of their arm, never WRONG. Rows of other arms
+    are not read."""
     try:
         rows = [row for _, row in _jsonl(Path(args.judgments))]
         rows_of = {arm: [r for r in rows if r.get("arm") == arm] for arm in (args.a, args.b)}
         if empty := [arm for arm, group in rows_of.items() if not group]:
             raise ValueError(f"{args.judgments}: no answers of arm {', '.join(empty)}")
-        twice = [
-            f"arm {arm} item {item} trial {trial}"
-            for arm, group in rows_of.items()
-            for (item, trial), n in Counter(
-                (r.get("item_id"), r.get("trial")) for r in group
-            ).items()
-            if n > 1
-        ]
-        if twice:
-            raise ValueError(f"{args.judgments}: judged twice: {'; '.join(twice)}")
-        if any("tier_outcomes" in c for r in rows for c in r.get("claims") or ()):
+        _refuse_judged_twice(args.judgments, rows_of)
+        compared = [r for group in rows_of.values() for r in group]
+        if any("tier_outcomes" in c for r in compared for c in r.get("claims") or ()):
             raise ValueError(
                 f"{args.judgments} is a --record-confidence run: its rows choose thresholds "
                 "and carry no verdict; gate a run without that flag"
@@ -1911,7 +1925,7 @@ def gate(args: argparse.Namespace) -> int:
             raise ValueError(
                 f"{args.judgments} was judged by {judged}; --spec and --scoring describe {fp}"
             )
-        gold = _gold_of(read_items(Path(args.items)), {str(r["item_id"]) for r in rows})
+        gold = _gold_of(read_items(Path(args.items)), {str(r["item_id"]) for r in compared})
         ctx = judge_context(
             args,
             fingerprint=judged,
@@ -1921,7 +1935,7 @@ def gate(args: argparse.Namespace) -> int:
             },
             gold=gold,
         )
-    except (OSError, ValueError, MixedFingerprintError, GoldProvenanceError) as e:
+    except (OSError, ValueError) as e:
         return _refused([str(e)])
     a, b = (rows_of[arm] for arm in (args.a, args.b))
     labels = [{(r["item_id"], r["trial"]): list(r["repeat_labels"]) for r in g} for g in (a, b)]
@@ -1934,17 +1948,17 @@ def gate(args: argparse.Namespace) -> int:
         labels[0],
         labels[1],
         judge=ctx,
-        clusters={(r["item_id"], r["trial"]): str(r["item_id"]) for r in rows},
+        clusters={(r["item_id"], r["trial"]): str(r["item_id"]) for r in compared},
         broken_a=broken[0],
         broken_b=broken[1],
     )
     print("\n".join([*result.lines(), *_arm_lines(rows_of, scoring.alpha)]))
-    return GATE_EXIT.get(result.verdict, 3)
+    return GATE_EXIT[result.verdict]
 
 
-def _trial_rule(answers: Collection[int]) -> str:
+def _trial_rule(answers_per_item: Collection[int]) -> str:
     """The trial rule a suite body states: a majority of each item's answers."""
-    lo, hi = min(answers), max(answers)
+    lo, hi = min(answers_per_item), max(answers_per_item)
     return f"majority of {lo}" if lo == hi else f"majority of {lo} to {hi}"
 
 
@@ -1967,8 +1981,9 @@ def suite_body(args: argparse.Namespace) -> int:
         if not rows:
             of_arm = f" of arm {args.arm}" if args.arm else ""
             raise ValueError(f"{args.judgments}: no answers{of_arm}")
+        _refuse_judged_twice(args.judgments, {args.arm or arms[0]: rows})
         judge = rows_fingerprint(rows, source=args.judgments)
-    except (OSError, ValueError, MixedFingerprintError) as e:
+    except (OSError, ValueError) as e:
         return _refused([str(e)])
     labels: dict[str, list[str]] = {}
     for r in rows:

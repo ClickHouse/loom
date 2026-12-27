@@ -225,9 +225,10 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
     when the caller's label scope admits its label (`audit_label.served`), a copy's source
-    name, and a copy rule run's source counts, only to a caller who reads that source, and
-    a repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to."""
+    name, and a copy rule run's source counts, only to a caller who reads that source, the
+    namespaces of a changed default label only to one who reads them, and a repository
+    group edit's members, or a trunk access change's branches, only to one `code.repos`
+    lists them to."""
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
@@ -358,8 +359,14 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await gate_row("audit.list")
-        scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+        # The org layer's vocabulary rows beside the namespace's own: the namespace
+        # inherits the org's terms, so their history is part of its own.
+        inherited = ""
+        if input.namespace != "-":
+            inherited = audit_repo.ORG_ONTOLOGY_MATCH
+            params["org_ontology_events"] = list(audit_repo.ORG_ONTOLOGY_EVENTS)
+        scope_where = f" AND (namespace = {{ns:String}}{inherited})"
         if input.mirror_purges:
             held = await _mirrors_of(input.org, input.namespace)
         if held:
@@ -367,7 +374,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             # of (org, mirror, event_type).
             scope_where = (
                 " AND (namespace = {ns:String} OR (namespace IN {mirrors:Array(String)}"
-                " AND event_type = {mirror_event:String}))"
+                f" AND event_type = {{mirror_event:String}}){inherited})"
             )
             params.update(mirrors=held, mirror_event=PURGED)
         if input.namespace == "-":

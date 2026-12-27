@@ -282,6 +282,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "TypeScript / JavaScript type, value and member reference edges, the "
         "TypeScript lane's own; applied by the same targeted backfill as lang_typescript.py"
     ),
+    "lang_typescript_locals.py": (
+        "Lexically scoped declarations, applied by the same targeted backfill as lang_typescript.py"
+    ),
     "lang_typescript_nodes.py": (
         "TypeScript / JavaScript syntax-tree helpers the TypeScript parser walks "
         "with; applied by the same targeted backfill as lang_typescript.py"
@@ -411,6 +414,7 @@ def test_stage_partition_is_pinned() -> None:
             "edges_treesitter.py",
             "tree_walk.py",
             "registration.py",
+            "ts_call_sites.py",
             "ts_receivers.py",
             "py_receivers.py",
             "py_member_reads.py",
@@ -453,6 +457,7 @@ def test_stage_partition_is_pinned() -> None:
         "tokenize.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -479,6 +484,7 @@ def test_stage_partition_is_pinned() -> None:
         "spans.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -499,6 +505,7 @@ def test_stage_partition_is_pinned() -> None:
         "spans.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -856,25 +863,23 @@ def test_a_heal_waits_while_a_dependents_step_is_owed_then_goes_on_after_its_las
     assert repo.state["extractor_stamp"]["value"] == "s2", "the walk completed"
 
 
-def test_a_pass_whose_owed_step_waits_still_fails_its_tier_with_the_backlog_kind(
+def test_a_pass_whose_owed_step_fails_still_fails_its_tier_with_the_steps_error(
     monkeypatch,
 ) -> None:
     """The re-chunk's wait records nothing of its own: the reconciliation's retry of the
-    owed step that finds the scan record full still fails the ingest tier, and the record
-    reads as `dependents_backlog`."""
+    owed step that fails still fails the ingest tier, with the step's error."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget
-    from server.code.app.index.dependents import OWED_KEY, ScanQueueFull
-    from server.code.domain.index import tier_health
+    from server.code.app.index.dependents import OWED_KEY
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
     for name in ("_retire_refused", "fill_registrations"):
         monkeypatch.setattr(w, name, AsyncMock())
     monkeypatch.setattr(w.twin_purge, "maybe_purge", AsyncMock())
-    monkeypatch.setattr(w, "_retry_owed", AsyncMock(side_effect=ScanQueueFull(3, 47)))
+    monkeypatch.setattr(w, "_retry_owed", AsyncMock(side_effect=TimeoutError("read")))
     progress = {
         "target": "s2",
         "cursor": 1,
@@ -902,8 +907,7 @@ def test_a_pass_whose_owed_step_waits_still_fails_its_tier_with_the_backlog_kind
     asyncio.run(go())
     heal.assert_not_called()
     error = result.tier_outcomes[("o", "n", "ingest")]
-    assert error == "reconcile: ScanQueueFull"
-    assert tier_health.classify(error) == "dependents_backlog"
+    assert error == "reconcile: TimeoutError"
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

@@ -56,10 +56,14 @@ neither key, and a server that predates them returns neither
 
 `GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
 (`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
-the same name, and `write_labels`, whether a write is labelled with the namespaces its
+the same name, `write_labels`, whether a write is labelled with the namespaces its
 caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
-`ops.capabilities` reports it). A bot's token (an `sa:` subject) gets `flags` too, the
-flags the token carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
+`ops.capabilities` reports it), and `declassifies`, whether the token's own subject has
+labelled outputs to review: it holds the declassify role of a label namespace in use, or
+answers for a target with a derived shadow or `declassify_review`
+([labelled outputs](../architecture/labels.md#labelled-outputs)). A bot's token (an `sa:`
+subject) gets `flags` too, the flags the token carries in the shape `/v1/admin/bots.list`
+lists them: `read_only`, `grants_only`,
 `grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
 `require_audience`, `companion_writer`, `declares_derivation`, `isolates_contexts` and
 `unknown`. A bot token with a flag this server does not enforce, or
@@ -136,8 +140,8 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 `POST /v1/assistant/chat/completions` is a [stable route](./operations.md#stable-contracts)
 at contract 1. Its contract pins the body keys it reads (`messages`, `stream` and the
 `loom` options), the whole answer, and the `{"mirrored": true}` head frame and the
-`loom.step`, `loom.text_done`, `loom.chart`, `loom.citations` and `loom.done` events of a
-streamed one.
+`loom.step`, `loom.text_retry`, `loom.text_done`, `loom.chart`, `loom.citations` and
+`loom.done` events of a streamed one.
 Only `user` and `assistant` messages are read: any other role (`system`, `developer`,
 `tool`) is accepted and its message dropped. A message's `content` is text or a list of
 parts, whose `text` parts are read. Any other key of a chat-completions body is accepted
@@ -145,6 +149,9 @@ and not read, and the traffic-class hint (`traffic_class`, `tags`, `consumer`) i
 on every op, outside the contract. `mirrored`, `audience`, `live` and `ignored_args` are
 sent only when set. A client skips a `loom.*` event it does not know, so a new event is
 an additive change ([assistant surfaces](../architecture/assistant.md#surfaces)).
+`loom.text_retry` voids the text streamed before it, which a client that skips it would
+keep, so it is sent only to a request that sets `loom.citation_retry` to true
+([the correction turn](../architecture/assistant.md#the-correction-turn)).
 
 `GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
@@ -973,9 +980,10 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
 and `knowledge.source.worker.renew`), `source.worker.write`
-(`knowledge.source.worker.commit`, `knowledge.source.worker.put` and
-`knowledge.source.worker.put_identities`), `run.progress` and `default` (`server/core/ratelimit.py`,
-`DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
+(`knowledge.source.worker.commit`, `knowledge.source.worker.put`,
+`knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`),
+`run.progress` and `default` (`server/core/ratelimit.py`, `DEFAULT_LIMITS`). Every tier
+that applies to the call must admit it:
 
 | Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

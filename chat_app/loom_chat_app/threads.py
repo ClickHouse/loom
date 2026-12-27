@@ -113,6 +113,21 @@ def _item(m: ThreadMessage, speaker: Speaker) -> dict[str, str]:
     return item
 
 
+def _said_before(
+    thread: Sequence[ThreadMessage], question: ThreadMessage, requester: str, lead: str | None
+) -> list[tuple[ThreadMessage, Speaker]]:
+    """The thread's messages with text sent before `question`, each with who said it, but
+    the app's posts other than its answers and the message `lead` names, which the
+    history already starts with (None for none)."""
+    said: list[tuple[ThreadMessage, Speaker]] = []
+    for m in thread:
+        if m.sent_at >= question.sent_at or m.ref.key in (question.ref.key, lead):
+            continue
+        if m.text.strip() and (speaker := _speaker(m, requester)) is not None:
+            said.append((m, speaker))
+    return said
+
+
 async def _read_again(adapter: Adapter, ref: MessageRef) -> ThreadMessage | None:
     """The message as it reads now; None when it is gone or the app can no longer read
     it, such as after it was removed from the conversation."""
@@ -150,21 +165,12 @@ async def history(
             origin_pair.append((root, "assistant"))
     kept_origin = [(m, s) for m, s in origin_pair if m.text.strip()][-limit:]
     truncated = len(thread) >= THREAD_MAX and thread[-1].sent_at < question.sent_at
-    picked = (
-        []
-        if truncated
-        else [
-            (m, speaker)
-            for m in thread
-            if m.sent_at < question.sent_at
-            and m.ref.key != question.ref.key
-            and not (origin is not None and m.ref.key == turn.thread_key)  # it leads
-            and m.text.strip()
-            and (speaker := _speaker(m, turn.requester)) is not None
-        ]
-    )
+    lead = turn.thread_key if origin is not None else None
+    picked = [] if truncated else _said_before(thread, question, turn.requester, lead)
+    # The newest of them that fit beside the origin pair, which never takes more than
+    # `limit`.
     room = limit - len(kept_origin)
-    chosen = kept_origin + (picked[-room:] if room else [])
+    chosen = kept_origin + picked[max(len(picked) - room, 0) :]
     items = [_item(m, s) for m, s in chosen]
     over = sum(1 for m, _ in chosen if len(m.text) > limits.MAX_MESSAGE_CHARS)
     metrics.HISTORY_SENT.record(len(items))

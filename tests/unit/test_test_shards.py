@@ -239,11 +239,15 @@ def test_the_command_merges_into_the_weights_file_the_environment_names(
     assert json.loads(default.read_text()) == {_OTHER: 4.0}
 
 
+def _jobs() -> dict[str, dict[str, Any]]:
+    """The jobs of `ci.yml`, by job id."""
+    return yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+
+
 def test_the_weights_job_runs_after_a_failed_part_and_not_in_a_cancelled_run() -> None:
     """Fails when the job is skipped after a failed part (no status function in its
     condition), or starts in a run a newer push cancelled (`always()`)."""
-    workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
-    job = workflow["jobs"]["shard-weights"]
+    job = _jobs()["shard-weights"]
     assert set(job["needs"]) == {"validate-ref", "unit", "integration", "integration-postgres"}
     assert job["if"] == "${{ !cancelled() && needs.validate-ref.result == 'success' }}"
 
@@ -323,10 +327,9 @@ def test_a_file_pytest_ignores_takes_no_share_of_a_part(
 
 def _split_steps() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
     """Each step of `ci.yml` that sets LOOM_TEST_SHARD, as (job id, job, step)."""
-    workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
     return [
         (job_id, job, step)
-        for job_id, job in workflow["jobs"].items()
+        for job_id, job in _jobs().items()
         for step in job.get("steps", [])
         if step.get("env", {}).get("LOOM_TEST_SHARD")
     ]
@@ -339,10 +342,17 @@ def _numbered_parts(job: dict[str, Any]) -> list[int]:
 def test_a_job_split_by_its_parts_runs_every_share() -> None:
     """Fails when a job's LOOM_TEST_SHARD count and its numbered matrix parts disagree: a
     part past the count is refused, and a share that no part runs is never tested. Fails too
-    when the step that combines the unit parts' coverage data lists another count: the
-    floors are then applied without the lines of a part it leaves out."""
+    when the step that combines the unit parts' coverage data for the changed-line report
+    lists another count: the report then leaves out a part's lines, or the step fails on a
+    part that does not exist."""
     steps = _split_steps()
-    text = (_shards.ROOT / ".github/workflows/ci.yml").read_text()
+    # The script lines of the changed-line report's job: a comment that holds the list is
+    # not one of them.
+    combine = [
+        line.strip()
+        for step in _jobs()["python-patch-coverage"]["steps"]
+        for line in str(step.get("run", "")).splitlines()
+    ]
     for _, job, step in steps:
         count = str(step["env"]["LOOM_TEST_SHARD"]).removeprefix("${{ matrix.part }}/")
         parts = _numbered_parts(job)
@@ -351,7 +361,7 @@ def test_a_job_split_by_its_parts_runs_every_share() -> None:
             matrix = job["strategy"]["matrix"]
             assert list(matrix) == ["part"] and len(parts) == len(matrix["part"]), job["name"]
             n = len(parts)
-            assert f"parts=(.coverage.unit-{{1..{n}}})" in text, "the coverage step's part list"
+            assert f"parts=(.coverage.unit-{{1..{n}}})" in combine, "the report's part list"
         else:
             n = int(count)
             assert f"of {n}" in job["name"]
@@ -409,8 +419,7 @@ def _misfits(
         if weights[alone] > bound * 60:
             fix = (
                 f"no part count fits, since {alone} alone holds {weights[alone] / 60:.1f} "
-                "minutes. "
-                "Split that file."
+                "minutes. Split that file."
             )
         else:
             fits = next(

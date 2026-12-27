@@ -3,14 +3,18 @@ both transports: over HTTP right after the parse, before session protection, the
 checks, branch resolution, validation and authorization; over MCP right after the
 entry's process slot, before `loom_op` routing and the screen, both of which read
 grants and write refusal rows. An early refusal is ledgered with an empty body and,
-on MCP, answers at once. The namespace tier comes after authorization and before the
-audit row and the first-write registration, and a call it refuses gets its org token
-back. An identity field UTF-8 cannot encode is refused right after the charge and the
-org's slot, over HTTP after session protection too, before any other gate reads it."""
+on MCP, answers at once. The org's slot leaves a row for each of its refusals: the org's
+own share in use, and a process pool's tenant reserve refusing the org. The namespace
+tier comes after authorization and before the audit row and the first-write
+registration, and a call it refuses gets its org token back. An identity field UTF-8
+cannot encode is refused right after the charge and the org's slot, over HTTP after
+session protection too, before any other gate reads it."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import ExitStack
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -23,7 +27,7 @@ import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import admission, ratelimit, tenant_slots
+from server.core import admission, ratelimit, tenant_pool, tenant_slots
 from server.core.ratelimit import Limit, Limiter
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -372,6 +376,74 @@ def test_a_wildcard_tokens_long_poll_past_the_held_share_waits_as_a_request(
     r = _http(world, "wild", {"org": ORG, "namespace": NS, "wait_seconds": 5})
     assert r.status_code == 200, r.text
     assert world["seen"]["ran"] == [NS]
+
+
+@pytest.fixture
+def reserve_refuses_the_org(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """A serving process whose request pool of 8 keeps 2 for orgs that hold little of it,
+    while ORG holds the other 6: the pool has room for a request, and its reserve refuses
+    ORG that request's slot."""
+    from server.transport.body_limit import BodyLimitMiddleware
+
+    world["app"].add_middleware(BodyLimitMiddleware, max_bytes=1 << 20)
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "max_in_flight_requests", 8)
+    with ExitStack() as running:
+        for _ in range(6):
+            request = admission.Admission()
+            request.take(admission.REQUESTS)
+            request.identify(ORG)
+            running.callback(request.release)
+        yield
+    _no_slots_left()
+
+
+@pytest.mark.usefixtures("reserve_refuses_the_org")
+def test_http_refused_by_the_tenant_reserve_at_its_orgs_slot_leaves_its_row(
+    world: dict[str, Any],
+) -> None:
+    """A token that names no org claims the request's slot for its target org once
+    authorized. Fails when the reserve's refusal there leaves no row, where the slot's
+    other refusal, the org's own share in use, leaves one."""
+    r = _http(world, "wild", {"org": ORG, "namespace": NS})
+    assert r.status_code == 429, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("SERVER_BUSY", "requests")
+    assert 1 <= int(r.headers["Retry-After"]) == detail["retry_after_s"] <= 3
+    seen = world["seen"]
+    assert seen["gate"][-1] == "authorize"  # the slot is claimed once authorized
+    assert seen["ledger"] == [("http", "SERVER_BUSY", {"org": ORG, "namespace": NS})]
+    assert seen["audit"] == seen["registered"] == seen["ran"] == []
+
+
+@pytest.mark.usefixtures("reserve_refuses_the_org")
+@pytest.mark.parametrize(
+    ("who", "authorized"),
+    [
+        # An org token claims the slot with its early charge, before routing and the screen.
+        ("bob", False),
+        # A token that names no org claims it for its target org once authorized.
+        ("wild", True),
+    ],
+)
+def test_mcp_refused_by_the_tenant_reserve_at_its_orgs_slot_leaves_its_row(
+    world: dict[str, Any], who: str, authorized: bool
+) -> None:
+    """Fails when the reserve's refusal at the org's slot leaves no row, where the slot's
+    other refusal, the org's own share in use, leaves one; or when it is not the tool
+    result that refusal is."""
+    result = _mcp(world, who, _tool({"org": ORG, "namespace": NS}))["result"]
+    assert result["isError"] is True, result
+    body = result["structuredContent"]
+    assert (body["code"], body["status"], body["reason"]) == ("SERVER_BUSY", 429, "requests")
+    assert 1 <= body["retry_after_s"] <= 3
+    seen = world["seen"]
+    assert ("authorize" in seen["gate"]) is authorized
+    assert [row[:2] for row in seen["ledger"]] == [("mcp", "SERVER_BUSY")]
+    assert seen["audit"] == seen["registered"] == seen["ran"] == seen["slept"] == []
 
 
 def test_an_mcp_batch_charges_each_tools_call_and_leaves_no_slot(world: dict[str, Any]) -> None:

@@ -355,7 +355,13 @@ back.
   replica seals under it. The check also fails while a value opens under neither root,
   naming it: a previous root that is not the one replaced opens none of the values under
   that one. Keep the previous root until each named value is entered again, or until the
-  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`. The reseal
+  does not reach a `namespace.snapshot` file: the seals of one taken under the replaced
+  root verify only while that root is `LOOM_SEALING_SECRET_PREVIOUS`. Once it is removed,
+  a memory of such a snapshot that no stored version matches restores as the restoring
+  caller's content: without its documents, labelled by what that caller read, and not at
+  all when only another person reads it. Take fresh snapshots before removing the
+  previous root.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own
   record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
@@ -820,10 +826,19 @@ reads an index and the index builds drop every index's storage.
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
 (1) the builds running at once ([the memory
 budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
-its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
-the oldest release Loom runs on.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size from which a graph pays
+off. A documents namespace that follows the documents default, `hnsw`, gets its graph
+with no admin step: the index worker queues its build within an hour of the namespace
+passing that size, once each of its sources has completed its first full listing
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds),
+[graphs of the class default](../architecture/vector-index-methods.md#graphs-of-the-class-default)).
+A graph that would not fit the memory budget or the org's share of it, beside the
+graphs loaded and the org's graphs still to load, is not queued, and the namespace
+stays on its scan with the status reason `over_budget`, so size
+`vector_similarity_index_cache_size` (or the budget) for the graphs of every namespace
+past the minimum. The index needs the `knowledge_vector_index` worker, and `hnsw` is
+refused while a replica runs a ClickHouse release older than 26.8.66.20, the oldest
+release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`
@@ -1785,18 +1800,20 @@ holding its event loop for tens of milliseconds once the heap is a few GB.
 `build_commit`.
 
 The web processes share small files (rate-limit table, runtime overrides, graph marks) in
-`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. With a
-plain `docker run`, mount it the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`:
-a bare `--tmpfs /run/loom` is root's and open to everyone, so the server passes it over
-for `/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the
-files stay in the writable layer, and a restarted container
-does not remove an earlier one's; remove the container (`docker run --rm`) rather than
-restarting it. With a read-only root filesystem and no tmpfs, several web processes have
-nowhere to share: with `LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says
-so, and with it set above 1, or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot
-use, it stops and says why. Mount the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable
-directory only the server's user can enter (mode 0700: a looser one is refused, not
-changed).
+`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. Keep the
+rate-limit table on a tmpfs (a memory-backed filesystem), including a path set with
+`LOOM_RATELIMIT_SHARED_PATH`: every request writes it, and on a disk filesystem such a write
+can wait on the journal and stall the process's event loop. With a plain `docker run`, mount
+`/run/loom` the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare
+`--tmpfs /run/loom` is root's and open to everyone, so the server passes it over for
+`/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the files
+stay in the writable layer, and a restarted container does not remove an earlier one's;
+remove the container (`docker run --rm`) rather than restarting it. With a read-only root
+filesystem and no tmpfs, several web processes have nowhere to share: with
+`LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says so, and with it set above 1,
+or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot use, it stops and says why. Mount
+the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable directory only the server's user can
+enter (mode 0700: a looser one is refused, not changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
@@ -1990,7 +2007,7 @@ flowchart LR
   P -.->|idle or stopped| G["loom-green :7782 + loom-green-workers"]
   B --> CH[(ClickHouse)]
   G --> CH
-  B --- V["shared: .env, code mirrors, loom-shared"]
+  B --- V["shared: .env, code mirrors, loom-ratelimit"]
   G --- V
 ```
 
@@ -1998,8 +2015,8 @@ flowchart LR
   (`LOOM_COLOUR=blue|green`, `LOOM_COLOUR_PORT=7781|7782`), gives each colour a web
   container (`loom-<colour>`, workers `off`) and a workers container
   (`loom-<colour>-workers`, workers `auto`, no published port). The colours share `.env`,
-  the code mirrors and a `loom-shared` volume with the rate-limit table. The supervisor
-  lease is in the deployment's stores.
+  the code mirrors and a `loom-ratelimit` tmpfs volume for the rate-limit table. The
+  supervisor lease is in the deployment's stores.
 - `dev/docker-compose.proxy.yml` runs nginx (`loom-proxy`) on host `:7777` with
   `deploy/proxy/nginx.conf`. It forwards to the colour named in
   `var/proxy/upstream.conf` (template: `deploy/proxy/upstream.conf.example`). A swap is

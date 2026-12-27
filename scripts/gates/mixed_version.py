@@ -257,6 +257,10 @@ Then it writes from each build and reads from the other, and checks:
   file while N-1 serves (a 503 `rollout_incomplete` with a 30-second retry beside an N-1
   without the ontology types migration) and records its version, and N-1's register of
   the term the file wrote keeps the term's `source` (skipped where N-1 serves the plan);
+- N-1 answers `org.register_ontology` 404; while N-1 serves, N refuses it with a 503
+  `rollout_incomplete` and a 30-second retry and stores no org term; once N-1 stops, N
+  stores it and lists it in a namespace as the org's, and N-1, started again, lists no
+  such term (skipped where N-1 carries the org gate migration);
 - a branch's `inherits_trunk_access` sent alone to `code.repo.set_access` on N-1 is
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
@@ -323,6 +327,14 @@ Then it writes from each build and reads from the other, and checks:
   derived shadow and tombstones its row under the target at the same version, and the
   base build, started again, reads one head for the key at most, never its own earlier
   text (skipped where N-1 carries the gate);
+- a `namespace.snapshot` either build takes restores on the other into a namespace of its
+  own, and the restored row reads back with the source's text: N restores an N-1 file,
+  whose rows carry no seal and no `version_text`, by the version each row holds in the
+  source, writing none as the restorer's content, and N-1 restores an N file, ignoring
+  `labelled_memories`, its counts and each row's `seal` and `version_text`; a row written
+  with `labels` restores into the target's derived shadow with the source row's label
+  entries (skipped where N-1 has no derived label columns). The gate stores no per-item
+  row, so the N file's `labelled_memories` is empty;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -374,6 +386,11 @@ Then it writes from each build and reads from the other, and checks:
   lists the same or the three without `loom_query`, in that order; N answers a call to
   the former fetch name `loom_knowledge_get` as an unknown tool, and a base build
   serves `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`;
+- a 2026-07-28 client's stateless `tools/list` is served by N, and a base build that
+  does not serve that revision refuses it 400 with -32022 naming the revisions it serves,
+  none of them 2026-07-28; the same client then opens a 2025-11-25 session there with
+  `initialize` and lists its tools (a base build that serves 2026-07-28 answers the
+  stateless request as N does);
 - N answers a `knowledge.get` whose `items` name two documents with both, in the
   order named; a base build without `items` refuses it with 422 for want of
   `source_uri` (a base build with `items` answers as N does);
@@ -528,6 +545,9 @@ Then it writes from each build and reads from the other, and checks:
   does not know the fields answers without counts, names the three in `ignored_args`,
   and so makes the Python SDK raise `NotAppliedError` (a base build that knows them
   answers as N);
+- `search.query` sent through N's Python SDK to N-1 with a field of N's stable-op vectors
+  that N-1 names in `ignored_args` makes the SDK raise `NotAppliedError` naming it
+  (skipped where N-1 names none);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -1326,6 +1346,7 @@ class Scenario:
         self.labelled_rows_across()
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
+        self.snapshot_restore_across()
         self.default_label_across()
         self.answer_sets_across()
         self.workstream_briefs_across()
@@ -1333,6 +1354,7 @@ class Scenario:
         self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
+        self.org_layer_waits_for_the_fleet()
         self.ontology_files_across()
         self.branch_access_across()
         self.repo_audience_across()
@@ -1363,6 +1385,7 @@ class Scenario:
         self.catalog_cursor_across()
         self.continuation_across()
         self.context_listing_across()
+        self.mcp_revisions_across()
         self.fetch_items_across()
         self.fetch_fresh_across()
         self.links_across()
@@ -1408,6 +1431,7 @@ class Scenario:
         self.live_tier_across()
         self.unfurl_option_across()
         self.unfurl_sections_across()
+        self.pinned_fields_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1436,6 +1460,80 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def snapshot_restore_across(self) -> None:
+        """A snapshot one build takes restores on the other, into a namespace of its own.
+        N restores an N-1 file, whose rows carry no seal and no `version_text`, by the
+        version each holds in the source, so no row is the restorer's content; N-1 restores
+        an N file and ignores what it does not know (`labelled_memories` and its counts,
+        each row's `seal` and `version_text`). Each restored row reads back on the build
+        that restored it with the text the source holds. Where N-1 carries the derived
+        label columns, without which a snapshot of a labelled row is refused, the source
+        also holds a row written with `labels` naming `r1`, which the taker stores in the
+        source's derived shadow: the restored row sits in the target's derived shadow with
+        the same label entries. The gate stores no per-item row (that takes a mirrored
+        source), so `labelled_memories` is empty here."""
+        from server.core.naming import shadow_of
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        labelled = any(migrations.glob("*_derived_label_columns.sql"))
+        tag = uuid.uuid4().hex[:6]
+        for taker, restorer in (("N-1", "N"), ("N", "N-1")):
+            name = taker.lower().replace("-", "")
+            source, target = f"snap-{name}-{tag}", f"snap-{name}-to-{tag}"
+            r1 = f"snap-{name}-r1-{tag}"
+            token = mint(self.org, source, subject=f"sa:snap-{name}-{tag}", also=(target, r1))
+            text = f"the snapshot {taker} took"
+            at = {"org": self.org, "agent": "gate", "memory_key": "fact"}
+            summary = {
+                **at,
+                "namespace": source,
+                "memory_key": "summary",
+                # Far from `text`: a value close to another key's would be merged into it.
+                "value": f"the north stairwell holds {tag} folding chairs",
+                "labels": [r1],
+            }
+            what = f"{restorer} restores a snapshot {taker} took"
+            try:
+                self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                if labelled:
+                    self.call(taker, "memory.set", summary, token)
+                payload = self.call(
+                    taker, "namespace.snapshot", {"org": self.org, "namespace": source}, token
+                )
+                body = {"org": self.org, "target_namespace": target, "payload": payload}
+                out = self.call(restorer, "namespace.restore", body, token)
+                got = self.call(restorer, "memory.get", {**at, "namespace": target}, token)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, what)
+                continue
+            counts = out.get("counts") or {}
+            self.check(
+                out.get("restored") is True and "written_as_content" not in counts,
+                f"{what}, each row by its stored version",
+            )
+            served = dict(got.get("memory") or got)
+            self.check(served.get("value") == text, f"{restorer} serves the row it restored")
+            if labelled:
+                held = self.label_entries(shadow_of(source), "summary")
+                restored = self.label_entries(shadow_of(target), "summary")
+                self.check(
+                    bool(held) and restored == held,
+                    f"{restorer} restores the labelled row {taker} took with its entries "
+                    f"({held!r}, restored {restored!r})",
+                )
+
+    def label_entries(self, namespace: str, key: str) -> str:
+        """The label entries of the live row of `key` in `namespace`, sorted and joined by
+        commas; '' when the row holds none or there is no such row."""
+        return sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(arraySort(input_namespaces), ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": namespace, "key": key},
+        )
 
     def shared_history_across(self) -> None:
         """A promote by each build, and a demote by N-1, are in the history of shared
@@ -5284,6 +5382,58 @@ class Scenario:
             "N-1 serves the seed relations' rows N stored as follows and unused, not accepted",
         )
 
+    def org_layer_waits_for_the_fleet(self) -> None:
+        """An org's vocabulary (rule 943). N-1 has no org vocabulary op: it answers
+        `org.register_ontology` 404. While N-1 serves, N refuses it with a 503, a 30-second
+        retry and reason `rollout_incomplete`, and the gate's namespace lists no org term.
+        Once N-1 stops, N stores the term and the namespace lists it as the org's; N-1,
+        started again for the cases after this one, never reads the org layer, so it lists
+        no such term. Skipped where N-1 carries the gate migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_ontology_org_gate.sql")):
+            print("  skip  org vocabulary: N-1 carries the gate migration")
+            return
+        admin = mint(self.org, "*", role="org_admin")
+        name = "gate_invoice"
+        body = {"org": self.org, "kind": "entity_type", "name": name, "description": "A bill."}
+        status, _ = self.answer("N-1", "org.register_ontology", body, admin)
+        self.check(status == 404, f"N-1 answers org.register_ontology 404 ({status})")
+
+        def origins(build: str) -> list[str]:
+            listed = self.call(
+                build,
+                "namespace.list_ontology",
+                {"org": self.org, "namespace": self.ident["namespace"], "status": None},
+            )
+            return [e.get("origin", "") for e in listed.get("entries") or [] if e["name"] == name]
+
+        status, detail = self.answer("N", "org.register_ontology", body, admin)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses org.register_ontology with a 503 rollout_incomplete and a 30-second "
+            "retry while N-1 serves",
+        )
+        self.check(origins("N") == [], "N stores no org term while N-1 serves")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, detail = self.answer("N", "org.register_ontology", body, admin)
+            # until N-1's stop row lands, or its last beat leaves the live window
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+                status, detail = self.answer("N", "org.register_ontology", body, admin)
+            self.check(
+                status == 200,
+                f"N serves org.register_ontology once N-1 has stopped "
+                f"({status} {detail.get('reason')})",
+            )
+            self.check(origins("N") == ["org"], "N lists the org's term in every namespace")
+        finally:
+            base.start()
+        self.check(origins("N-1") == [], "N-1 lists no org term: it never reads the org layer")
+
     def ontology_files_across(self) -> None:
         """A `loom-ontology/1` file's plan and apply (rule 910). N-1 has neither op: it
         answers both 404, and this checkout's `loom ontology apply` against it says the
@@ -6600,6 +6750,71 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def mcp_revisions_across(self) -> None:
+        """A 2026-07-28 client beside both builds. N serves its stateless `tools/list`. A
+        base build that does not serve the revision refuses it 400 with -32022 naming the
+        revisions it serves, every one older; the client then opens a 2025-11-25 session
+        there with `initialize` and lists its tools. A base build that serves 2026-07-28
+        answers the stateless request with its tools."""
+        modern, session = "2026-07-28", "2025-11-25"
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": modern,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "gate", "version": "1.0.0"},
+        }
+        auth = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
+
+        def sent(build: str, method: str, params: dict[str, Any], **headers: str) -> Any:
+            body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            return httpx.post(
+                f"{self.builds[build].url}/mcp",
+                json=body,
+                headers={**auth, **headers},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def stateless(build: str) -> Any:
+            stamp = {"MCP-Protocol-Version": modern, "Mcp-Method": "tools/list"}
+            return sent(build, "tools/list", {"_meta": meta}, **stamp)
+
+        tree = self.builds["N-1"].tree
+        base_serves = (tree / "server" / "transport" / "mcp_modern.py").exists()
+        try:
+            r = stateless("N")
+            tools = (r.json().get("result") or {}).get("tools") if r.status_code == 200 else None
+            self.check(bool(tools), "N serves a 2026-07-28 tools/list")
+            r = stateless("N-1")
+            if base_serves:
+                listed = (r.json().get("result") or {}).get("tools")
+                self.check(r.status_code == 200 and bool(listed), "N-1 serves it too")
+                return
+            error = r.json().get("error") or {}
+            supported = (error.get("data") or {}).get("supported") or []
+            self.check(
+                (r.status_code, error.get("code")) == (400, -32022)
+                and bool(supported)
+                and modern not in supported,
+                "N-1 refuses a 2026-07-28 tools/list with -32022 naming its revisions",
+            )
+            opened = uuid.uuid4().hex
+            hello = {
+                "protocolVersion": session,
+                "capabilities": {},
+                "clientInfo": meta["io.modelcontextprotocol/clientInfo"],
+            }
+            r = sent("N-1", "initialize", hello, **{"Mcp-Session-Id": opened})
+            agreed = (r.json().get("result") or {}).get("protocolVersion")
+            self.check(agreed == session, "N-1 opens a 2025-11-25 session for the same client")
+            opened = r.headers.get("Mcp-Session-Id") or opened
+            stamp = {"Mcp-Session-Id": opened, "MCP-Protocol-Version": session}
+            r = sent("N-1", "tools/list", {}, **stamp)
+            # Its own tools: a base build's listing may differ from N's by design.
+            listed = (r.json().get("result") or {}).get("tools")
+            self.check(bool(listed), "N-1 lists its tools in the session")
+        except (httpx.HTTPError, ValueError, AssertionError) as e:
+            print(f"  {e}")
+            self.check(False, "each build answers a 2026-07-28 client over MCP")
 
     def fetch_items_across(self) -> None:
         """`knowledge.get` with `items` naming two documents N added. N answers both, in
@@ -10218,6 +10433,43 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N and N-1 answer the writes of a document with a quoted page")
+
+    def pinned_fields_across(self) -> None:
+        """`search.query` through N's Python SDK to N-1 with a field of N's stable-op
+        vectors: the first field N-1's vectors lack (every field where N-1 has none) that
+        N-1 names in `ignored_args` makes the SDK raise `NotAppliedError` naming it, as for
+        any op with a contract. Skipped where N-1 names none."""
+        vectors = "sdk/testdata/stable_op_vectors.json"
+
+        def requests(path: Path) -> dict[str, dict[str, Any]]:
+            if not path.is_file():
+                return {}
+            ops = json.loads(path.read_text(encoding="utf-8"))["ops"]
+            return {
+                r["field"]: r["body"]
+                for v in ops
+                if v["op"] == "search.query"
+                for r in v["requests"]
+            }
+
+        known = requests(self.builds["N-1"].tree / vectors)
+        for field, body in requests(ROOT / vectors).items():
+            if field in known:
+                continue
+            r = httpx.post(
+                f"{self.builds['N-1'].url}/v1/search.query",
+                json={**self.ident, **body},
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            if r.status_code != 200 or field not in (r.json().get("ignored_args") or []):
+                continue
+            self.check(
+                asyncio.run(self.not_applied(field, lambda a, b=body: a.client.search.query(b))),
+                f"the Python SDK raises NotAppliedError for the search.query {field} N-1 did "
+                "not apply",
+            )
+            return
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

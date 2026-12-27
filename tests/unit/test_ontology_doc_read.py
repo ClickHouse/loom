@@ -5,16 +5,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import re
 import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli_ontology
 
 from server.core import yaml_shape
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.app import ontology_plan_apply as opa
 from server.identity.domain import ontology_doc
 
+ROOT = Path(__file__).resolve().parents[2]
 DOC = """format: loom-ontology/1
 scope: {org: acme, namespace: billing}
 terms:
@@ -44,6 +49,22 @@ async def test_a_document_reads_as_its_terms() -> None:
     member_of = doc.terms[("relation_verb", "member_of")]
     assert (member_of.layer, member_of.memory_facts) == ("copy_of", True)
     assert doc.terms[("attribute", "tier")].status == "retired"
+
+
+async def test_an_org_term_reads_at_the_layer_it_names() -> None:
+    text = (
+        HEAD_A + "    follow: org\n    aliases: [b]\n"
+        "  - kind: attribute\n    name: tier\n    hide: org\n    status: pending\n"
+    )
+    doc = await opa.parse(text, "yaml")
+    a, tier = doc.terms[("entity_type", "a")], doc.terms[("attribute", "tier")]
+    assert (a.layer, a.layer_of, a.status, a.values) == (
+        "follow",
+        "org",
+        "accepted",
+        {"aliases": ["b"]},
+    )
+    assert (tier.layer, tier.layer_of, tier.status) == ("hide", "org", "pending")
 
 
 async def test_yaml_and_json_read_alike() -> None:
@@ -96,6 +117,35 @@ async def _fault(text: str, fmt: ontology_doc.DocumentFormat = "yaml") -> Valida
             "Not applied: line 6: a seed relation is hidden, never retired: write hide: seed",
             6,
         ),
+        (
+            "format: loom-ontology/1\nterms:\n  - kind: relation_verb\n    name: member_of\n"
+            "    follow: org\n",
+            "Not applied: line 5: follow names the layer the term comes from, seed or org, "
+            'got "org"',
+            5,
+        ),
+        (
+            HEAD_A + "    follow: org\n    description: Ours.\n",
+            "Not applied: line 6: follow: org takes description from the org; write copy_of: "
+            "org to keep a copy",
+            6,
+        ),
+        (
+            HEAD_A + "    hide: org\n    status: retired\n",
+            "Not applied: line 6: an org term is hidden, never retired: write hide: org",
+            6,
+        ),
+        (
+            HEAD_A + "    follow: org\n    status: pending\n",
+            "Not applied: line 6: a follow takes the org's status: write copy_of: org for a "
+            "pending copy",
+            6,
+        ),
+        (
+            HEAD_A + "    copy_of: org\n    memory_facts: true\n",
+            "Not applied: line 6: memory_facts is set only on a seed relation",
+            6,
+        ),
     ],
 )
 async def test_a_yaml_fault_names_its_line(text: str, message: str, line: int | None) -> None:
@@ -135,6 +185,12 @@ async def test_a_json_key_written_twice_is_refused() -> None:
     )
 
 
+# What each document past the bound is told to do: a file is split into parts, and a base
+# holds only the earlier terms its file holds.
+_SPLIT = "split it into parts of at most {limit} and apply each without prune, or each with its own base."
+_CUT = "send as base only the earlier version's terms this file holds."
+
+
 @pytest.mark.parametrize(("base", "what"), [(False, "file"), (True, "base")])
 async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     base: bool, what: str
@@ -144,9 +200,36 @@ async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     assert caught.value.extra["reason"] == "document_too_large"
     assert caught.value.extra["limit"] == ontology_doc.MAX_BYTES
     assert caught.value.extra["document"] == what
-    said = "the base" if base else "the document"
+    said = "the base" if base else "the file"
     # rounded up: one byte past 2 MiB never reads as 2.0
-    assert caught.value.message.startswith(f"Not applied: {said} is 2.1 MiB, past the 2 MiB")
+    told = _CUT if base else _SPLIT.format(limit="2 MiB")
+    assert caught.value.message == (
+        f"Not applied: {said} is 2.1 MiB, past the 2 MiB a plan reads; {told}"
+    )
+
+
+@pytest.mark.parametrize("base", [False, True])
+async def test_the_refusal_states_the_bound_it_reads(
+    base: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", 2**20)
+    with pytest.raises(ValidationError) as caught:
+        await opa.parse("#" * (2**20 + 1), "yaml", base=base)
+    said = "the base" if base else "the file"
+    told = _CUT if base else _SPLIT.format(limit="1 MiB")
+    assert caught.value.message == (
+        f"Not applied: {said} is 1.1 MiB, past the 1 MiB a plan reads; {told}"
+    )
+
+
+def test_each_client_s_copy_of_the_bound_is_the_server_s() -> None:
+    """Fails when the bound the CLI or the dashboard compares an export's size with, and
+    the dashboard refuses a picked file past, drifts from `MAX_BYTES`."""
+    assert cli_ontology.PLAN_MAX_BYTES == ontology_doc.MAX_BYTES
+    source = (ROOT / "frontend/src/views/structure/planLimit.ts").read_text(encoding="utf-8")
+    stated = re.search(r"^export const PLAN_MAX_BYTES = ([\d *]+);$", source, re.MULTILINE)
+    assert stated is not None
+    assert math.prod(int(n) for n in stated[1].split("*")) == ontology_doc.MAX_BYTES
 
 
 async def test_a_yaml_parse_waits_for_the_slot_then_is_told_to_retry(

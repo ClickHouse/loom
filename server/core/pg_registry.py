@@ -123,6 +123,8 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("writer_proposals", "LowCardinality(String)"),
     ("assistant_default_namespaces", "Array(String)"),
     ("decision_categories", "Array(String)"),
+    ("recall_per_item", "LowCardinality(String)"),
+    ("bulk_per_item", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -331,6 +333,13 @@ async def orgs() -> list[str]:
     """Every org holding a head row, whatever its state, in order, by a skip scan of the
     primary key."""
     return [str(r["org"]) for r in await pg.fetch(pg.skip_scan_sql(TABLE))]
+
+
+async def orgs_holding(conn: Any, namespace: str, *, limit: int) -> list[str]:
+    """The orgs whose head holds a row of `namespace`, whatever its state, in order, at
+    most `limit` of them, on `conn`: a diagnostic's read across every org."""
+    sql = f"SELECT org FROM {TABLE} WHERE namespace = $1 ORDER BY org LIMIT $2"
+    return [str(r["org"]) for r in await conn.fetch(sql, namespace, limit)]
 
 
 async def count(where: str, *args: Any) -> int:

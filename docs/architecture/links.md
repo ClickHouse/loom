@@ -268,9 +268,10 @@ checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
 too. Their aliases count for declared cardinality, for a closure, for the ontology
-warnings and for the names the facts reads serve. A verb's inverse is read the other way
-round: a closure over it walks the verb's facts the other way, and the facts reads serve a
-fact stated under it under the verb's name with its ends swapped
+notes a memory write answers and for the names the facts reads serve, and a fact a write
+states under an alias is stored under the verb's own form. A verb's inverse is read the
+other way round: a closure over it walks the verb's facts the other way, and the facts
+reads serve a fact stated under it under the verb's name with its ends swapped
 ([relation names](../features/entity-graph.md#relation-names)). The other relation fields
 apply to links only.
 
@@ -413,14 +414,15 @@ lineage writes links under them, and a namespace cannot take their names over:
 - a read serves a row under one of their names or inverses only when the lineage
   asserter wrote it.
 
-`namespace.list_ontology` answers the four with `reserved: true` and never lists a
-namespace row of their names in their place; that row is listed with
-`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
-live namespace relation, one with relation fields or a derived rule, that shares a
-spelling with a decision relation: on a seed entry, the namespace's row of its name; on
-a namespace entry, a relation named as one of their inverses, or one that lists one of
-their spellings as its inverse or an alias. A plain memory verb of one of the names is
-the memory plane's alone and is not shadowed.
+`namespace.list_ontology` answers the four with `reserved: true`. A namespace row of one
+of their names is listed in the seed entry's place, with `origin: seed`, the seed's
+relation fields, which links read, and the row's status, memory-facts use and `sha256`,
+so a change sent back over it names the row it changes; the register answers the row as
+stored. `shadowed: true` marks a live namespace relation, one with relation fields or a
+derived rule, that shares a spelling with a decision relation: on a seed entry, the
+namespace's row of its name; on a namespace entry, a relation named as one of their
+inverses, or one that lists one of their spellings as its inverse or an alias. A plain
+memory verb of one of the names is the memory plane's alone and is not shadowed.
 
 A namespace that registered one of the four names, or one of their inverses, as a
 relation or a memory verb under a build that allowed it loses that name for links: its
@@ -428,21 +430,25 @@ stored links are no longer served, the next derive of each item tombstones them,
 profile or a schema that still names it is refused until it names another relation. A
 relation also loses every other spelling it lists. The way out is to register the
 relation under another name, point the profiles and schemas at it (a profile change
-derives the stored items again, so the links come back under the new name), and retire
-the old relation: from its Structure menu for a decision relation's name, with the
-row's **Retire** for an inverse. A relation that lists one of their spellings as its
-inverse or an alias keeps its name and loses that spelling: an edit gives it another,
-since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
-registration with status `tombstoned`, which keeps the stored fields and is never
-refused for a decision relation's spelling.
+derives the stored items again, so the links come back under the new name), and take the
+old relation out: for a decision relation's name, with **Drop this namespace's copy** on
+its row (`namespace.set_inherited_ontology` with `follow`), which drops its relation
+fields; for an inverse, with the row's **Retire**. A relation that lists one of their
+spellings as its inverse or an alias keeps its name and loses that spelling: an edit
+gives it another, since an edit that keeps it is refused `relation_alias_conflict`. A
+retire of a relation named as one of their inverses, or of one that lists one of their
+spellings as its inverse or an alias, is a registration with status `tombstoned`, which
+keeps the stored fields and is never refused for that spelling; a register that sends
+`tombstoned` for one of the four names is refused `inherited_term`, since a namespace
+never hides one.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
 such as a memory verb registered under that name, takes the seed's relation fields and
-keeps its own status, description and cardinality, so retiring `references` needs only
-its status. The first call that sets a relation field on a seed name starts from the
-seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
-the seed again, register the seven fields at their defaults.
+keeps its own status, description and cardinality. The first call that sets a relation
+field on a seed name starts from the seed's fields, so setting `aliases` alone keeps the
+seed's inverse and types. To follow the seed again, register the seven fields at their
+defaults.
 
 A spelling two namespace entries with relation fields claim, which two registrations
 racing can store, is dropped from the namespace's index with a warning in the server
@@ -618,9 +624,11 @@ call or an earlier one tombstoned it, is deleted with lightweight deletes, the e
 first. The deletes run inside the governance path `store.derived` ([governance
 journal](../reference/governance-journal.md)), since they finish replacing the decision's
 set; the reads that choose those keys are decision reads, and `[]` with `erase` leaves no
-row the decision owns. No Loom path calls the writer: a test holds the list of modules
-that may call it, which is empty, and checks that only the link writer passes `lineage` to
-`normalise` or `plan`.
+row the decision owns. One module calls the writer,
+`server/memory/app/decision_lineage_links.py`, on each lineage event of a mined decision
+([lineage links](decision-lineage.md#lineage-links)): a test holds the list of modules
+that may call it and checks that only the link writer passes `lineage` to `normalise` or
+`plan`.
 
 ## Writing links
 
@@ -652,7 +660,7 @@ strong links first, and counts the rest as capped.
 | retraction       | every class but decision lineage, and every alias                      | when a document is deleted or retired                               |
 | a board listing  | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
 | a declarer       | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
-| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, which no Loom path calls                    |
+| decision lineage | a decision's lineage (`lineage:decision`)                              | `assert_lineage_links`, on each lineage event of a mined decision   |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -771,12 +779,17 @@ read every derivation record of the namespace, so each is cut within its lease o
 the second pass at nine tenths of what is left of the lease's block, a wave's at half of
 what is left of its claim's. A cut pass ends as a failed one does and leaves the rest of
 the block its time: the removal's is logged, and a wave's fails the wave as any of its
-failed steps does. For a day after a removal, the governance pass retracts what the
-removed source still holds ([below](#repairing-a-removed-sources-links)). A declarer's
-links survive the removal; only their item's deletion removes them. A moved item's live
-links and aliases are written again under its new address at new versions with their
-`asserted_at` kept, before the old address's tombstone retracts them (`carry_on_move`); a
-failed carry is logged and the move stands.
+failed steps does. A board listing keeps no derivation record, so neither pass reaches
+the board links a sync turn still running wrote after the first retraction: once the row
+is retired, the removal tombstones the links of the source's listing of each board its
+board state names, and a listing that writes after that reads the source retired and
+tombstones its board's links itself. For a day after a removal, the governance pass
+retracts what the removed source still holds
+([below](#repairing-a-removed-sources-links)). A declarer's links survive the removal;
+only their item's deletion removes them. A moved item's live links and aliases are
+written again under its new address at new versions with their `asserted_at` kept,
+before the old address's tombstone retracts them (`carry_on_move`); a failed carry is
+logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
@@ -906,8 +919,9 @@ or the value spells it. `declared_links.stated` asserts one `references` link un
 `stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
 skipped), at most 500 (each address past them counted `urls_cut`): each address once
 over the stored forms a person may paste of the same document (`document_addresses`),
-none to the item's own address, and none to a URL that holds a contact in its user, path
-or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+none to the item's own address, none to a URL that names no valid address (each mention
+counted `address_invalid`), and none to a URL that holds a contact in its user, path or
+query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
 closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
 test a field value or URL as it stands and percent-decoded once, since a query keeps its
 bytes and an email in a query value is most often encoded (`ada%40example.com`). The
@@ -1402,15 +1416,18 @@ none of them read would count 0; neither does a failed count, and the last one a
 too, so only a person takes them over HTTP (`document_rules.require_person`): an agent's
 token, and any call over MCP, is refused with 403 `person_only` and
 `refused_action: "link_audit"` before any read. `status` answers counts, the interval and
-the serving state, no item text, so any namespace admin's token reads it over HTTP.
-`sample` and `label` wait for the link writers' gate (`links_open`, 503
-`rollout_incomplete` before it) and take only the version the profile runs now (409
-`extractor_version_not_current` for an earlier one). `label` takes only a sample whose
-owner is still at the revision its span was cut at, the text the labeller was shown (409
-`audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
-there); `status` reads any version up to the current one, and an earlier inline version
-reads no label, since the apply that stopped it retired them. A version above it, or an id
-the profile does not run, answers 404.
+the serving state, no item text, so any namespace admin's token reads it over HTTP. A
+`sample` is refused with 403 `field_class_not_granted`, after that check and before any
+read, where a [field class](sharing.md#field-classes) of the source's namespace is hidden
+from the request, as it masks no title and no span; a titled end stored in another
+namespace where one is hidden is named with its title `masked`. `sample` and `label` wait
+for the link writers' gate (`links_open`, 503 `rollout_incomplete` before it) and take
+only the version the profile runs now (409 `extractor_version_not_current` for an earlier
+one). `label` takes only a sample whose owner is still at the revision its span was cut
+at, the text the labeller was shown (409 `audit_sample_stale` otherwise: a later `sample`
+cuts it again when the match is still there); `status` reads any version up to the current
+one, and an earlier inline version reads no label, since the apply that stopped it retired
+them. A version above it, or an id the profile does not run, answers 404.
 
 ## Reading links
 
@@ -1522,13 +1539,17 @@ A head is readable when the caller reaches its namespace and the address is not 
 withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A row is kept only when its owner is live and readable and its other
-end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
-shows the namespace a reader reads an item in, a mirrored copy's registration rather than
-its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
-the seed and the nodes an answer serves.
+copy is never read. A mirrored copy the caller did not name is readable, as the other end
+of a link or as the item that asserts a link or an alias, only where search and listing
+also show it to the caller (`ReadPlan.discoverable`,
+[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
+is found by its address, by the read check alone. A row is kept only when its owner is
+live and readable and its other end resolved, and only then is it joined into a link and
+counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
+decision address resolves to no head and its owner has none, so a lineage row is dropped
+and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
+copy's registration rather than its mirror, and never a copy's suffix, and the kind of
+source that wrote it, read once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -1552,6 +1573,21 @@ either read fails, the finding's links are dropped and the read still answers; w
 fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
 when its record resolves in the row's namespace, which then counts as the namespace of an
 item asserting the link the reader may read.
+
+A decision's address, and a version's, resolves the same way to the extractor's mined
+decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
+the active decision records, one of the extractor's rows and one of the versions named,
+gathered with the findings read, and none when the batch holds no decision address. The
+decision is a live node of kind `decision` in the namespace that stores it, titled with
+the outcome of the version it names (at most 120 characters; none for a decision whose
+row is `high`), of the source class its record stores (`imported` for a record that
+stores none, so its text is fenced as copied). It resolves under the same conditions as
+a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
+the decision holds an active record and, for a version, that version is held; a decision
+whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
+resolves in the row's namespace. When a read fails, the decision links are dropped and
+`degraded` names `knowledge: decisions_unread`
+([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors
 
@@ -3015,6 +3051,8 @@ build writes is erased by this one.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.
+- A mirrored copy its caller did not name is an owner or an end of a served link only
+  where search and listing show it to the reader.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.

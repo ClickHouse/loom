@@ -227,9 +227,9 @@ server-fault rules read
 First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
 kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
 every 15 minutes with the counts. A shared bucket table that cannot be opened or written
-(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
-`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
-to stop admitting unmetered calls while it is fixed.
+(the host's `ratelimit_shared_path`, the filesystem under it) is the usual cause; fix it,
+or set `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the
+next error) to stop admitting unmetered calls while it is fixed.
 
 ## LoomAfterWriteStepBehind
 
@@ -919,6 +919,46 @@ First steps:
   `/v1/capabilities`.
 - `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
   try in `next_attempt_at`.
+
+## LoomDecisionOwnersInactive
+
+Open decisions have had an owner whose account was deactivated or removed for longer than
+`memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
+`loom.decision.owners_inactive`). An open decision is active, not superseded, rejected,
+conflicted, deleted, expired or past its stated validity, and has no recorded outcome,
+whatever its date. The `decision_cascade` pass counts them over every org of the
+namespace directory it may take, whether their decisions were mined or recorded through
+`decision.record`. The server compares each owner's departure with the live setting, so
+the rule reads no setting. The departure is when the identity provider's SCIM row for the
+person last changed, which a deactivation or a removal does. A repeated deactivation, or a
+later change of a departed person's SCIM user such as a new userName or email list,
+starts the count again. With more than 10,000 deactivated users, one read keeps the most
+recent departures and leaves out those who left longest ago, so the gauge is a floor:
+the pass's `owners_capped_orgs` (`/v1/admin/workers.status`) counts the orgs it is one
+for, and the alert fires only on the decisions of the people the read kept. A pass that
+runs out of time before every org is read counts the orgs it left in
+`owners_unread_orgs`, publishes the count of the orgs it read when above 0, also a floor,
+and the next pass reads on from there. Only a decision whose owner was linked to a person
+counts; an owner stored as a name alone never does. Nothing is lost while the alert fires:
+the decisions keep being served, with their old owner.
+
+First steps:
+
+- The `decision_cascade` worker's log line "open decisions whose owner left past the
+  alert days, by org/namespace", written at each pass that counts any, names each org
+  and namespace that holds them with its count, the 20 with the most first.
+- `namespace.worklist` with `kinds: ["decision_owner_inactive"]` in each namespace the
+  log line names lists one entry per person who left, with the person's name as a
+  decision quotes it in `label`, the open decisions in `open_count`, and the oldest one's
+  said time in `waiting_since` and its id in `ref`
+  (`loom worklist --kind decision_owner_inactive`). A writer of the namespace lists the
+  kind.
+- Read the oldest decision with `loom review show REF --namespace NS`, REF the entry's
+  `ref`, and review it with `decision.review`. A decision stops counting once its own row
+  names another owner, as when the writer that recorded it records it again with its new
+  owner through `decision.record`, as the same agent, user and session, or once it is
+  superseded, rejected, deleted, expired or past its stated validity, or its outcome is
+  recorded. The entry then names the next oldest at the next read.
 
 ## LoomCatalogCardProbeFailing
 
@@ -2790,6 +2830,75 @@ What clears an item depends on its kind:
   waiting until its writes are more than 90 days old;
 - either kind: turn `declassify_review` off on the target in Namespace settings →
   Governance.
+
+## LoomDecisionQualityBelowGate
+
+For 15 minutes, the latest report of an open deployment decision stratum task had a figure
+below the decision quality gate for the origin the alert names. The gauge
+`loom.decision.stratum.below_gate` counts, per origin, the namespaces with such a report;
+the process that holds the workers' lease reads it from the store every five minutes, and
+it names no namespace. A report is computed only when a namespace admin asks for one
+(`knowledge.suites.decision_sample` with `action=report`), so the alert follows the
+measurement, not each mining pass.
+
+Nothing changed because of it. A report writes no setting, source or default: whether a
+namespace keeps mining decisions of that origin is its admin's call
+([deployment decision strata](../features/memory/decision-strata.md#the-report)).
+
+First step: list the namespaces and tasks below the gate, with database access:
+
+```sql
+SELECT org, namespace, task_id, JSONExtract(body, 'below', 'Array(String)') AS below
+FROM loom.decision_strata FINAL
+WHERE row_kind = 'report'
+  AND (org, namespace, task_id) IN (
+      SELECT org, namespace, task_id FROM loom.decision_strata FINAL
+      WHERE row_kind = 'task' AND state = 'open' AND expires_at > now())
+  AND has(below, '<origin>')
+SETTINGS do_not_merge_across_partitions_select_final = 1;
+```
+
+Then read each one's stored report as an admin of its namespace ([Calling an
+operation](../reference/cli.md#calling-an-operation)):
+
+```bash
+loom call knowledge.suites.decision_sample action=get --namespace <namespace>
+```
+
+`action=report` computes a fresh one. The SDK's CLI computes one too and prints each
+origin's figures as a table, then the origins below the gate
+([deployment decision strata from a terminal](../features/memory/decision-strata.md#from-a-terminal)):
+
+```bash
+loom suites decisions report --namespace <namespace>
+```
+
+Their admins see the same report on the Health page, under **Decision quality**, and on
+the Regression suites page's **Decision labelling** tab, whose **Report** computes a fresh
+one ([in the dashboard](../features/memory/decision-strata.md#in-the-dashboard)).
+
+In the answer of `get` or `report`:
+
+- `figures` gives each figure of each drawn origin with its counts (`hits` of `n`), its
+  value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the
+  gate. Decision precision fails when its interval's low bound is under 0.85; every other
+  figure fails when its value is under its own threshold. A figure over fewer than 30
+  items reads `too_few` and never fails, so a fresh task raises nothing.
+- The precision figures come from the people's reviews of the sampled decisions; recall
+  from the documents two labellers labelled and agreed on, or a third adjudicated;
+  lineage from the linked sets whose every document has settled gold, from two agreeing
+  labels or an adjudication. `origins` says how far each got.
+- `by_source` gives decision precision and recall per source. A source that fails where
+  the origin's other sources pass points at that source's items or its connector, not at
+  the origin.
+- `public_default_origins` names the origins Loom's own public stratum passed, for
+  comparison.
+
+Then the admin decides: turn mining of that origin off on the sources that fail
+(`mine_decisions`), keep it on and draw again after the miner changes, or keep it on as
+it is. Closing the task (`action=close`) takes its namespace out of the count, and so does
+the task's expiry 180 days after its draw; the alert clears once no open task's report has
+the origin below the gate.
 
 ## Related
 

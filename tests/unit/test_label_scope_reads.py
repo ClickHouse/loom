@@ -129,8 +129,9 @@ _PAIR = (
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
-    "a target `live_revisions` served no row for (`stewardship._unserved`), and the note of "
-    "an assign's or a review's target (`stewardship._label_rows`)"
+    "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
+    "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
+    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
@@ -289,7 +290,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:key_heads_across_sessions",
             "server.memory.store.pg_memory:live_heads_in",
             "server.memory.store.pg_memory:live_heads_of",
-            "server.memory.store.pg_memory:live_keys",
             "server.memory.store.pg_memory:live_sibling_heads",
             "server.memory.store.pg_memory:pair_still_held",
             "server.memory.store.pg_memory:parked_heads",
@@ -356,6 +356,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
@@ -431,6 +432,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.profile_search:profile_locate_sql",
             "server.memory.app.profile_search:profile_vectors_sql",
             "server.memory.app.retrieval.chunks:_chunk_candidates_sql",
+            "server.memory.app.retrieval.chunks:_chunk_graph_sql",
+            "server.memory.app.retrieval.chunks:_graph_stage_one",
             "server.memory.app.retrieval.chunks:_chunk_stage2_one_trip_sql",
             "server.memory.app.retrieval.chunks:_named_chunks",
             "server.memory.app.retrieval.chunks:_neighbour_parent_keys",
@@ -462,6 +465,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
+            "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.review_queue:queue_keys_sql",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
@@ -505,7 +510,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
             "server.memory.store.past_time:before_retained_history",
+            "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
+            "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
@@ -566,7 +573,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
             "server.knowledge.store.vector_index:count_past",
+            "server.knowledge.store.vector_index:namespace_sizes",
             "server.knowledge.store.vector_index:namespaces_before",
+            "server.knowledge.store.vector_index:namespaces_past",
             "server.knowledge.store.vector_index:staging_exact_neighbours",
             "server.knowledge.store.vector_index:unlisted_orgs",
             "server.knowledge.store.vector_recentre:_held",
@@ -579,6 +588,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.projections:held_pairs_ctes",
             "server.memory.app.reembed:_database_memory_page_sql",
             "server.memory.domain.spelling_rollup_sql:fold_sql",
+            "server.memory.store.chunk_vector_index:batch_end",
             "server.memory.store.code_links:_drop_unlinkable",
             "server.memory.store.code_links:_heads",
             "server.memory.store.code_links:backfill_page",
@@ -638,6 +648,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
             "server.memory.store.term_freq:rebuild",
+            "server.memory.store.vector_copy:counts",
+            "server.memory.store.vector_copy:dead_keys",
+            "server.memory.store.vector_copy:fill",
+            "server.memory.store.vector_copy:missing",
+            "server.memory.store.vector_copy:recall_sample",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
@@ -800,6 +815,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:turns_to_embed",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
+            # the promotion pass's count of a live source's statement shapes
+            "server.live.store.proven:shapes_past",
             "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
@@ -850,6 +867,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.declassify:write_heads": (
         "the rows a declared list's writes stored, read by the ids their audit rows name: "
         "the caller gives a title only for a row its own scope admits"
+    ),
+    "server.memory.store.history:_target_sql": (
+        "the read of a version by (memory_id, version): a redaction's of the version it "
+        "scrubs, and a restore's match of a payload row, whose stored label the restore "
+        "takes only where its caller administers the version's namespace; neither serves "
+        "the row"
     ),
     "server.memory.store.declassify:target_counts": _STATISTICS,
     "server.memory.store.declassify:waiting_runs": _STATISTICS,
@@ -915,6 +938,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:delete_owned_keys",
             "server.knowledge.store.item_links:derivation_records",
+            # the lineage writer's read of the decisions whose lineage links a purge rewrites
+            # (`item_links_read.lineage_holders`)
+            "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
         ),
         _WRITE,
@@ -961,6 +987,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:write": (
+        "a Postgres record write's read, under the key's record lock, of the head it replaces "
+        "with its writer's label fields: it folds onto the head only when `admits` passes "
+        "(`records._served_head`), restates over another writer's labelled head "
+        "(`records._foreign_label`), and quotes it in no conflict row when the row carries a "
+        "label"
+    ),
     "server.memory.store.records:key_heads": (
         "a finding's keyed head read: its record write decides on every row, and the links "
         "read and the confirmation read none of a namespace whose rows the request's label "
@@ -1078,7 +1111,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
             "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",
@@ -1086,7 +1118,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.redaction:key_versions",
             "server.memory.store.redaction:kind_record_scrubs",
             "server.memory.store.redaction:kind_records",
-            "server.memory.store.redaction:run_scrubs",
             "server.memory.store.redaction:scrub_shared_copies",
             "server.memory.store.redaction:set_chunk_count",
         ),
@@ -1535,5 +1566,52 @@ def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
         "through_a_tuple": {"documents", "chunks"},
         "through_a_list": {"chunks"},
         "through_a_dict": {"documents", "chunks"},
+    }
+    assert not any(fn.guarded for fn in reads.values())
+
+
+_FIELD_FIXTURE = """
+from typing import NamedTuple
+
+
+class Copy(NamedTuple):
+    count: str
+    sample: str
+
+
+_LIVE = "SELECT key FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+FACTS = Copy(
+    count=f"SELECT count() FROM loom.memory_ivf WHERE key NOT IN ({_LIVE})",
+    sample="SELECT v FROM loom.memory_ivf WHERE org = {org:String}",
+)
+CHUNKS = Copy(
+    count="SELECT count() FROM loom.memory_ivf WHERE org = {org:String}",
+    sample="SELECT v FROM loom.memory_chunks WHERE org = {org:String}",
+)
+
+
+async def counted(ch, copy: Copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+
+
+async def sampled(ch, copy: Copy, org):
+    return await ch.query_all(f"{copy.sample} LIMIT 10", {"org": org})
+
+
+async def untyped(ch, copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+"""
+
+
+def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
+    """Fails when a read of a statement held in a field of a module-level instance, through
+    a parameter annotated with its class, is not seen as a read of what each instance's
+    field reads, so a read with no condition would pass."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "counted": {"memory_embeddings"},
+        "sampled": {"memory_chunks"},
     }
     assert not any(fn.guarded for fn in reads.values())

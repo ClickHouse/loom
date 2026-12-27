@@ -1473,10 +1473,12 @@ state with reason `unknown`. A readable one is listed in the namespaces that may
 mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
 at a time without `FINAL`), each kept only when the caller reads it, before the cap of
 200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
-mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
-two repositories lists under both, and a decision mark of one of the repository's own
-documents (`repo-doc:<id>:`), since a decision part names no repository.
+`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
+and noted as `identity: mark_namespaces_unverified`. Every repository filter
+(`document_marks._repo_term`) keeps a mark with an open part in the repository
+(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
+decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
+decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -1987,7 +1989,9 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunk's `hidden`, so a default ranking from them reads none of a hidden chunk's. A hit says why its
   original hid it in `hidden`, and `loom_search` prints the label under it.
 - **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
-  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
+  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text, and a meeting's or chat's turn ranges
+  count it (`hidden_text.ranges_in_served`): each moves left past the cuts before it and shrinks by one inside it, and
+  a turn the cuts leave out whole is not listed. The outline and synthesis leave hidden
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).

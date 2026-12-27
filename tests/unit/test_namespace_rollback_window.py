@@ -90,8 +90,9 @@ async def test_the_history_reads_test_the_window_at_the_instant_of_the_refusal(
     asked = _rollback(timedelta(days=30) - timedelta(seconds=5))
     started = datetime.now(UTC)
     await handler.handle_namespace_rollback(asked)
-    (days, now), second = seen
-    assert second == (days, now) and days == 30
+    # The earliest version, then one change read for the namespace and one for its shadow.
+    (days, now), *rest = seen
+    assert rest == [(days, now)] * 2 and days == 30
     assert started <= now <= datetime.now(UTC)
     assert asked.as_of >= now - timedelta(days=30)
 

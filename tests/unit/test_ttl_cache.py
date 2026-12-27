@@ -534,6 +534,24 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
+    "server/core/vectors/index/class_store.py::_statements": (
+        "none: a vector class the code declares"
+    ),
+    "server/core/vectors/index/class_store.py::batch_end_sql": (
+        "none: a base table the code declares and a flag"
+    ),
+    "server/core/vectors/index/class_store.py::counts_sql": (
+        "none: two tables the code declares and two flags"
+    ),
+    "server/core/vectors/index/class_store.py::fill_sql": (
+        "none: two tables the code declares and two flags"
+    ),
+    "server/core/vectors/index/class_store.py::graph_rows_sql": (
+        "none: a vector class the code declares"
+    ),
+    "server/core/vectors/index/class_store.py::missing_sql": (
+        "none: two tables the code declares and two flags"
+    ),
     "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
     "server/core/vectors/index/state.py::_write_slot_sql": (
         "none: a table and a slot the code names"
@@ -543,8 +561,14 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
     "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
+    "server/identity/domain/ontology_starters.py::document": (
+        "none: a starter vocabulary this build ships"
+    ),
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
+    ),
+    "server/identity/domain/vocabulary_fold.py::stored_key": (
+        "none: a term spelling an admin's ontology register names"
     ),
     "server/knowledge/app/composite_run.py::_input_schema": "none: a model class",
     "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",

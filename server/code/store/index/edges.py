@@ -578,6 +578,7 @@ class EdgesMixin(CodeRepoBase):
         first_paths: Sequence[str] = (),
         own_first: bool = False,
         outside: tuple[str, str] | None = None,
+        ordered: bool = True,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -596,6 +597,9 @@ class EdgesMixin(CodeRepoBase):
         whole `limit` on itself and starve the other anchors (a per-anchor k,
         typically 10). Ordering is applied before the cap, so the compiler
         tier and the higher confidences survive it. None keeps the flat LIMIT.
+
+        `ordered=False` skips sorting when the caller discards a result that
+        reaches `limit`. A ranked subset always needs the order.
 
         The two qualified names close the ORDER BY: (tier, confidence, path,
         line) ties whenever one call site has several callees (`a(b())`),
@@ -648,6 +652,8 @@ class EdgesMixin(CodeRepoBase):
             raise ValueError("tests_only and production_only exclude each other")
         if own_first and direction != "callees":
             raise ValueError("own_first reads callees")
+        if not ordered and (per_match or caller_revision or first_paths or own_first):
+            raise ValueError("ranked edges require ordering")
         if outside and not outside[1]:
             raise ValueError("outside takes a prefix: nothing is outside the root")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
@@ -678,6 +684,12 @@ class EdgesMixin(CodeRepoBase):
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
         own_order_sql = "own DESC," if own_first else ""
+        order = (
+            f"""ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
+                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id"""
+            if ordered
+            else ""
+        )
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
@@ -694,8 +706,7 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
-                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
+            {order}
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,

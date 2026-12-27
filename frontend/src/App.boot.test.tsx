@@ -1084,10 +1084,12 @@ describe("a link's namespace", () => {
     render(<App />);
     await until(() => useStore.getState().orgNamespaces.length > 0);
     expect(useStore.getState().orgNamespaces.map((r) => r.namespace)).toEqual([NS, "team-x"]);
+    // A row the tab built, marked as one list_mine did not answer (`added`).
     expect(useStore.getState().orgNamespaces[1]).toMatchObject({
       role: "jwt",
       kind: "memory",
       description: "team-x notes",
+      added: true,
     });
     // The person's own rows stay list_mine's: every surface of theirs reads only those.
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
@@ -1152,6 +1154,10 @@ describe("a link's namespace", () => {
     await bootReached();
     expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-b-shared" }, deniedNamespace: null });
     expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
+    // The row the tab added is marked as one list_mine did not answer.
+    expect(useStore.getState().reachedNamespaces).toMatchObject([
+      { namespace: "group-b-shared", role: "jwt", added: true },
+    ]);
     // The next visit does not remember its kind: namespace.get is asked again.
     expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).not.toHaveProperty("group-b-shared");
   });

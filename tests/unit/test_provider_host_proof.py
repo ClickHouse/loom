@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
@@ -148,10 +149,9 @@ def _row(participant: UUID, proof: str, **over: Any) -> dict[str, Any]:
     }
 
 
-@pytest.mark.asyncio
-async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _deployment(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The ClickHouse `_default_client` reads, which records its authority, with no query
+    of any participant running and nothing retired yet."""
     from types import SimpleNamespace
 
     from server.core import pg_profile
@@ -164,6 +164,17 @@ async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
     client = SimpleNamespace(query_one=authority)
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(barrier, "_default_client", lambda: client)
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(return_value=0))
+    monkeypatch.setattr(barrier, "record_retirement", AsyncMock())
+    monkeypatch.setattr(barrier, "_last_here", -float("inf"))
+    return client
+
+
+@pytest.mark.asyncio
+async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _deployment(monkeypatch)
     me, dead, busy, paused, remote = (uuid4() for _ in range(5))
     monkeypatch.setattr(barrier, "process_identity", lambda: me)
     gone = _with(pid=_dead_pid())
@@ -181,9 +192,7 @@ async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
         "running_queries",
         AsyncMock(side_effect=lambda p, **_scope: int(str(p) == str(busy))),
     )
-    record = AsyncMock()
-    monkeypatch.setattr(barrier, "record_retirement", record)
-    monkeypatch.setattr(barrier, "_last_here", -float("inf"))
+    record = barrier.record_retirement
     assert await barrier.retire_dead_here(end=monotonic() + 1, now=100.0) == 1
     record.assert_awaited_once()
     # The retired row keeps the dead participant's last beat, not the time of its retirement.
@@ -194,6 +203,233 @@ async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
     assert (
         await barrier.retire_dead_here(end=monotonic() + 1, now=100.0 + barrier.HERE_S / 2) == 0
     )  # throttled
+
+
+@pytest.fixture
+def fresh_boot_read() -> Iterator[None]:
+    """Drop this process's kept boot and PID namespace before and after a test that
+    patches their read."""
+    pp._boot_and_pidns.cache_clear()
+    yield
+    pp._boot_and_pidns.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_boot_read")
+async def test_rows_of_another_namespace_are_skipped_with_no_system_call_per_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server in a container shares its ClickHouse with many short commands on its host
+    and with other containers, whose processes it cannot judge: it skips each such row from
+    the text of its proof, having read its own boot and PID namespace once, and holds the
+    loop briefly."""
+    import time
+
+    _deployment(monkeypatch)
+    reads: list[int] = []
+
+    def read() -> tuple[str, str]:
+        reads.append(1)
+        return "boot-1", "4026532266"  # a container's PID namespace
+
+    def probed(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"a process outside this container was probed: {args}")
+
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", read)
+    monkeypatch.setattr(pp.socket, "gethostname", probed)
+    monkeypatch.setattr(pp, "_pid_stopped", probed)
+    monkeypatch.setattr(pp, "namespace_census", probed)
+    on_host = [f"host|boot-1||{pp._INITIAL_PIDNS}|{1000 + n}|{n}||" for n in range(10_000)]
+    other_container = [f"c|boot-1|{'c' * 64}|4026532300|{n}|{n}||" for n in range(10_000)]
+    rows = [_row(uuid4(), proof) for proof in on_host + other_container]
+    participants = AsyncMock(return_value=rows)
+    monkeypatch.setattr(barrier, "participants", participants)
+    started = time.thread_time()
+    assert await barrier.retire_dead_here(end=monotonic() + 30, now=100.0) == 0
+    assert time.thread_time() - started < 0.5
+    assert len(reads) == 1
+    # Only this boot's rows are read: no process proves anything about another boot.
+    assert participants.await_args.kwargs["boot"] == "boot-1"
+    barrier.record_retirement.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fresh_boot_read")
+async def test_a_failed_read_of_its_own_boot_reads_no_row_and_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process that could not read its own boot judges no proof, so it reads no
+    participant; the next call reads again, and the first read that works is kept."""
+    _deployment(monkeypatch)
+    results: list[Any] = [OSError("too many open files"), ("boot-1", "4026532266")]
+
+    def read() -> tuple[str, str]:
+        result = results.pop(0)
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", read)
+    participants = AsyncMock(return_value=[])
+    monkeypatch.setattr(barrier, "participants", participants)
+    assert await barrier.retire_dead_on_host(end=monotonic() + 1) == 0
+    participants.assert_not_awaited()
+    assert await barrier.retire_dead_on_host(end=monotonic() + 1) == 0
+    assert participants.await_args.kwargs["boot"] == "boot-1"
+    assert pp.this_boot() == "boot-1" and results == []  # kept: no third read
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX")
+@pytest.mark.usefixtures("fresh_boot_read")
+def test_a_forked_child_reads_its_own_boot_and_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", lambda: ("boot-1", "4026532266"))
+    assert pp._boot_and_pidns() == ("boot-1", "4026532266")
+    monkeypatch.setattr(pp, "_read_boot_and_pidns", lambda: ("boot-1", "4026532267"))
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            code = 0 if pp._boot_and_pidns() == ("boot-1", "4026532267") else 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.WEXITSTATUS(status) == 0
+    assert pp._boot_and_pidns() == ("boot-1", "4026532266")  # the parent keeps its own
+
+
+@pytest.mark.asyncio
+async def test_the_read_of_one_boots_rows_binds_the_boot() -> None:
+    from types import SimpleNamespace
+
+    from server.insights.store import provider_participants as store
+
+    client = SimpleNamespace(query_all=AsyncMock(return_value=[]))
+    assert await store.participants(ch=client, boot="b00t-1") == []
+    sql, params = client.query_all.await_args.args
+    assert sql.startswith(store.PARTICIPANTS_SQL)
+    assert sql.endswith(" AND arrayElement(splitByChar('|', host_proof), 2) = {boot:String}")
+    assert params == {"boot": "b00t-1"} and "b00t-1" not in sql
+
+
+@pytest.mark.asyncio
+async def test_only_a_judgeable_dead_process_is_retired_and_the_loop_runs_between_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    _deployment(monkeypatch)
+    me, dead, other_namespace, other_boot = (uuid4() for _ in range(4))
+    monkeypatch.setattr(barrier, "process_identity", lambda: me)
+    pid = _dead_pid()
+    gone = _with(pid=pid)
+    rows = [
+        _row(me, pp.host_proof()),
+        _row(other_namespace, _with(container="", pidns="1", pid=_dead_pid())),
+        _row(other_boot, _with(boot="another-boot", pid=_dead_pid())),
+        _row(dead, gone),
+    ]
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    probed: list[str] = []
+
+    def pid_stopped(pid: str, start: str) -> bool:
+        probed.append(pid)
+        return real(pid, start)
+
+    real = pp._pid_stopped
+    monkeypatch.setattr(pp, "_pid_stopped", pid_stopped)
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0)
+
+    ticker = asyncio.create_task(tick())
+    try:
+        assert await barrier.retire_dead_here(end=monotonic() + 1, now=100.0) == 1
+    finally:
+        ticker.cancel()
+        await asyncio.gather(ticker, return_exceptions=True)
+    assert ticks > 1  # the loop ran while the rows were checked
+    assert set(probed) == {pid}  # never the other rows' dead pids
+    proof = barrier.record_retirement.await_args.args[0]
+    assert proof.participant == dead and proof.after == 5
+    assert proof.host_proof == pp.certified(gone) and proof.evidence == ""
+    barrier.record_retirement.assert_awaited_once()
+
+
+def _enroll() -> None:
+    from server.core import retirement
+
+    retirement.get_gate().enrolled = True
+
+
+@pytest.mark.asyncio
+async def test_a_command_retires_an_earlier_command_on_its_host_that_was_killed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A command killed before its shutdown leaves its row, which a server in a container
+    can never prove stopped: the next command on the host retires it after its work."""
+    from server.insights.app import provider_command as command
+
+    _deployment(monkeypatch)
+    killed, running = uuid4(), uuid4()
+    rows = [
+        _row(killed, _with(pid=_dead_pid())),
+        _row(running, _with(pid=str(os.getppid()), start=pp._start_ticks(os.getppid()))),
+    ]
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    events: list[str] = []
+    monkeypatch.setattr(command, "register_process", AsyncMock(side_effect=_enroll))
+    monkeypatch.setattr(
+        command, "_finish_participant", AsyncMock(side_effect=lambda: events.append("finished"))
+    )
+    monkeypatch.setattr(
+        barrier,
+        "record_retirement",
+        AsyncMock(side_effect=lambda proof, **_: events.append(f"retired {proof.participant}")),
+    )
+    async with command.participant_command():
+        events.append("work")
+    assert events == ["work", f"retired {killed}", "finished"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
+async def test_a_command_whose_check_of_its_host_fails_still_succeeds(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: type[Exception]
+) -> None:
+    from server.insights.app import provider_command as command
+
+    _deployment(monkeypatch)
+    monkeypatch.setattr(barrier, "participants", AsyncMock(side_effect=failure("cut off")))
+    monkeypatch.setattr(command, "register_process", AsyncMock(side_effect=_enroll))
+    monkeypatch.setattr(command, "_finish_participant", AsyncMock())
+    with caplog.at_level("WARNING", logger=command.__name__):
+        async with command.participant_command():
+            pass
+    command._finish_participant.assert_awaited_once()
+    # Running out of time is no failure: the next command goes on with the rows left.
+    assert ("not retired" in caplog.text) is (failure is RuntimeError)
+
+
+@pytest.mark.asyncio
+async def test_a_command_whose_work_failed_does_not_check_its_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.app import provider_command as command
+
+    _deployment(monkeypatch)
+    participants = AsyncMock(return_value=[])
+    monkeypatch.setattr(barrier, "participants", participants)
+    monkeypatch.setattr(command, "register_process", AsyncMock(side_effect=_enroll))
+    monkeypatch.setattr(command, "_finish_participant", AsyncMock())
+    with pytest.raises(RuntimeError, match="the work failed"):
+        async with command.participant_command():
+            raise RuntimeError("the work failed")
+    participants.assert_not_awaited()
+    command._finish_participant.assert_awaited_once()
 
 
 def _fresh_process_stat(

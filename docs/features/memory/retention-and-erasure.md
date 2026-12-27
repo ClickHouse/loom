@@ -69,6 +69,11 @@ kind names, counts, severities and rule versions, and no key, value, user, agent
 sample, so no erasure removes it: the rows of a deleted or erased namespace stay until
 they are 400 days old.
 
+`loom.stored_advice` holds each namespace's health summary, which `context.pack` renders:
+finding codes, counts, shares and the audit's remedy texts, and no key, value, user or
+sample, so no erasure removes it either: the row of a deleted or erased namespace stays
+until it is 7 days old.
+
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
 query a code read op was sent, the ids and paths it returned, the session, client and
 caller that made the call, and the `user_id` the request named (`-` when it named none),
@@ -320,6 +325,20 @@ the same namespace overrides and no warm tier. An index row carries its source r
 `created_at`, so it expires at the same instant. The index build copies no row past its
 expiry, and builds a namespace's index again when its hourly audit finds rows a TTL
 merge left past it ([document vector search](../document-vector-search.md#retention)).
+`memory_chunk_vectors` and its staging table hold copies of `memory_chunks`, which keeps
+no window, so they keep none either: their rows leave with the chunks they copy. An
+erasure of a user or a namespace drops the namespace's partitions of both tables, and a
+redaction, a decision purge or a label erasure that deletes chunks asks the chunk index
+to be built again without them
+([the memory chunk index](../../architecture/clickhouse.md#the-memory-chunk-index)).
+
+The coded copies of memory's `ivf` scopes follow the same rule: `memory_ivf` takes the
+window of `memory_embeddings`, with its overrides and no warm tier, and `memory_chunk_ivf`
+keeps none, as `memory_chunks`. An erasure of a user or a namespace deletes every copy row
+and memory centroid of the namespaces it reaches in the step `memory_copies.delete`, and a
+redaction, a decision purge or a label erasure has the namespace's `ivf` build delete its
+centroids and begin again, deleting the rows of the removed versions
+([the memory coded copies](../../architecture/clickhouse.md#the-memory-coded-copies)).
 
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever
@@ -538,6 +557,12 @@ that names a namespace an org-wide read hides from it, a restricted namespace wi
 grant and claim or a repository its reach does not cover, answers 404
 `NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
 ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
+When no named namespace is hidden for sure but the check of one could not be verified
+because a read it needed failed, a repository's check included, the erasure answers 403
+`AUTH_INSUFFICIENT` with `retryable: true`, starts nothing and counts as the server's
+failure. A repository registry or a repository's cached grant map that could not be read
+answers 503 `BACKEND_UNAVAILABLE` instead, once no name is refused for sure or left
+unverified.
 
 Over MCP `erasure.request` serves the `session` scope only. A call there with `scope_type`
 `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP` after the op's
@@ -810,6 +835,27 @@ flowchart TD
   older than that is reached only by issuing its `erasure.request` again, which starts a
   new saga: it erases everything the user holds then, what they wrote after the first
   erasure included.
+- **Proven queries a person wrote**: the
+  shared records of the ad hoc statements their assistant answers cited
+  ([proven queries](../live-queries.md#proven-queries)) hold agent, user and session `-`,
+  so no step that matches a user id finds them. `memory.proven_query_by_actor` finds
+  the versions the live plane wrote for the user, by their reserved `source_trace` and
+  the principal their `actor` names, under every spelling the directory ties to the
+  user, in `loom.memory` and `loom.memory_versions` and, under the Postgres authority, in
+  the heads and the journal's rows. It runs before `memory.tombstone` and
+  `memory_principals.scrub`, which rewrites that writer, and removes each record with
+  every version, copy and search row, as a mined decision's purge does. A record another
+  writer also wrote a version of, by revising, pinning or deleting it, is not removed:
+  no other writer's version is deleted, and `memory_principals.scrub` rewrites the
+  user's name on it as on any memory another principal revised. The step waits for the
+  mutations that delete a record's history, which carry its tag, and for any other
+  writer's mutation on those tables, behind which it sends none of its own, up to
+  `LOOM_ERASURE_MUTATION_WAIT_S` in all. A run that outlasts the wait fails, and the
+  attempt counts. The census counts the rows left of the records the user alone
+  wrote (`proven_query:<table>`, and under the Postgres authority
+  `proven_query:pg:<table>`), from the same read of both stores the step makes, so a
+  record either store shows another writer's version of is counted in neither. Another
+  person's records stay.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and that no other writer's live document,
@@ -914,12 +960,17 @@ flowchart TD
   does not match the row, the mentor counts no large set and no tracker-tagged set for a
   rewritten row, and the skill fetch counts leave it out.
 - **Mentor profiles.** Each server process keeps an agent's
-  [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
+  [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
+  `LOOM_MENTOR_TTL_SECONDS`, built from its read of the agent or, under a plain label
+  scope, from the deployment's read in `loom.stored_advice`, which expires 7 days after it
+  was computed.
   Beside it the process keeps, under the claims of each token that asked and the host its
   request came in on, the profile as that token is told it (its repository count and its
   `code.*` call counts), for the same time at most.
-  A profile holds counts, hint codes and names from the server's configuration, never a
-  memory key or a value, so no step clears it, and its counts stay until it is read again.
+  A profile holds counts, hint codes and names from the server's configuration, and the
+  stored read holds counts, flags and the server's own operation and fact names; neither
+  holds a memory key or a value, so no step clears them, and their counts stay until the
+  agent is read again.
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
   brief, and only while a live row holds it; a user erasure scrubs the user's rows there
   to `<erased>`, and the mentor names no scrubbed key and does not count scrubbed keys as
@@ -1772,15 +1823,16 @@ once.
 `erasure.request` with `scope_type` `speaker` erases what a preview answered: the person's
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
-documents, deleted ones for good (they can no longer be restored), and the decisions whose
-current version quotes them, in a document's current text or in an older version. A
-decision it keeps (one only an earlier version or a pending proposal quotes, or one that
-only names the person) has those earlier versions' texts and quotes scrubbed and its
-pending proposals that quote or link the person deleted, with its names, status and
-said time kept. Its owner and decision maker name the person too, by their quoted name or
-by the person's keys, so a decision that names them only there is kept unless
-`include_naming_decisions` is set, and the person's keys leave its owner and decision
-maker, so no read resolves it to the person. A decision found only by its owner or
+documents, deleted ones for good (they can no longer be restored), and the decision
+extractor's decisions whose current version quotes them, in a document's current text or
+in an older version. A decision it keeps (one only an earlier version or a pending
+proposal quotes, one that only names the person, or one another writer recorded, marked
+`kept` in the preview, whose current version stays as written) has those earlier
+versions' texts and quotes scrubbed and its pending proposals that quote or link the
+person deleted, with its names, status and said time kept. Its owner and decision maker
+name the person too, by their quoted name or by the person's keys, so a decision that
+names them only there is kept unless `include_naming_decisions` is set, and the person's
+keys leave its owner and decision maker, so no read resolves it to the person. A decision found only by its owner or
 decision maker in a mirror the erasure includes or, for an org admin, in a namespace its
 preview did not search loses the person's keys and is kept whatever
 `include_naming_decisions` asks: the preview read no owner or decision maker there, so it
@@ -1854,7 +1906,8 @@ carries per-item entries, and a decision stored in an included mirror, is erased
 same way but counted only on its mirror line, whose `derived` figure a platform admin
 alone reads in `mirror_lines`. A held derived
 document is erased at its hold's release and counted then, in namespaces you
-administer, where `held_derived` lists those still waiting; one its writer revised
+administer, where `held_derived` lists the first 500 still waiting and
+`held_derived_total` counts every one; one its writer revised
 during the hold loses only the revisions up to the one judged, and is not counted. Its
 receipt adds the
 documents whose current text no longer held the person while an older version did
@@ -2279,7 +2332,10 @@ then `place`, and `update` adding one, answer 503 `OVERLOADED`, `detail.reason`
 | `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion or erasure waits, `if_removed` those removing targets lets go. |
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
-numbers restart in each namespace, so a hold is addressed by its namespace and id.
+numbers restart in each namespace, so a hold is addressed by its namespace and id. A
+titled document's `title` in a hold's answers reads `masked` where a
+[field class](../../architecture/sharing.md#field-classes) of the namespace is hidden
+from the request, and its address is always answered.
 
 **On each surface.** MCP lists `place`, `list` and `get`, and hides `update` and
 `release`: a release lets deferred deletions run, and a person decides that.
