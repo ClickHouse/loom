@@ -1077,9 +1077,10 @@ async def _chunk_narrowed_count(
     asks for (`_chunk_count`), raised for the postfilter when the request's identity
     terms (`_chunk_identity`) may keep less than every row (`_share_count`); None, the
     scan, when `limit` passes the ceiling, the terms keep less than
-    `vector_filter_postfilter_min_share` of the rows, or a count failed. `rows` counts the namespace's rows of the graph or the
-    copy and `kept` those the terms keep, as `chunk_vector_index.index_rows_count` and
-    `kept_count` do, each answer kept under `scope`."""
+    `vector_filter_postfilter_min_share` of the rows, or a count failed. `rows` counts
+    the namespace's rows of the graph or the copy and `kept` those the terms keep, as
+    `chunk_vector_index.index_rows_count` and `kept_count` do, each answer kept under
+    `scope`."""
     count = _chunk_count(limit)
     if count is None:
         return None

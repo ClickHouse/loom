@@ -413,6 +413,20 @@ def test_an_index_that_proposes_no_key_sends_no_statement(
     assert _run(ch) == [] and ch.calls == []
 
 
+@pytest.mark.parametrize("method", ["exact", "codes_first"])
+def test_a_scope_its_scan_serves_asks_no_index(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A scan method proposes no key and needs none of the write's index inputs: the
+    read with only the scope's parameters ranks the scope."""
+    asked = _indexed(monkeypatch, method, ["x"])
+    ch = _TwoStageCH([("x", 0.1)], {"x"})
+    params = {"org": "o", "ns": "n", "max_dist": 0.3}
+    asyncio.run(cf.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY))
+    [stage_a] = [sql for sql, p in ch.calls if "k" in p]
+    assert asked == [] and "peer_keys" not in stage_a
+
+
 _SHADOW = label_scope.LabelScope(targets=("n",), shadows={naming.shadow_of("n"): (7,)})
 _REMOVALS = label_scope.LabelScope(targets=("n",), unheld={"n": ("restricted",)})
 
