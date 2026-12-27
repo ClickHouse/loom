@@ -10,7 +10,8 @@
  * answer no chart. `citationRetry: true` gives a citation or name that fails its check one
  * correction turn, which voids the text yielded so far (`textRetry`), and
  * `requireQuotes: true` refuses an answer whose doc, memory or live citation carries no
- * verified quote.
+ * verified quote. With `clarify: true` an answer to a question with two or more readings
+ * may ask which one is meant, in place of answering (`answer.clarification`).
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -104,11 +105,13 @@ export interface AssistantCitation {
   sqlDigest: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   docSets: AssistantCitationDocSet[];
-  /** For live: the operation, as `<namespace>/<live source>/<operation>`. */
+  /** For live: the operation, as `<namespace>/<live source>/<operation>`; for a part of a
+   *  composite read, `<namespace>/composite/<name>#<part>`. */
   operation: string;
   /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
   operationTitle: string;
-  /** For live: the digest of the operation and its bound parameters. */
+  /** For live: the digest of the operation and its bound parameters; for a part of a
+   *  composite read, the composite's approved digest, which covers no parameters. */
   parameterDigest: string;
   /** For live: when the live source read the rows, ISO UTC; '' otherwise. */
   fetchedAt: string;
@@ -305,6 +308,16 @@ export interface ChartDropped {
   reason: string;
 }
 
+/** What an answer asks in place of answering a question with two or more readings: one
+ *  `question`, its `choices` in order, each a short `label` and the whole question it asks
+ *  (`value`, to send as the next question when the person picks it), and the index of the
+ *  recommended one. */
+export interface AssistantClarification {
+  question: string;
+  choices: { label: string; value: string }[];
+  recommended: number;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -365,6 +378,11 @@ export interface AssistantAnswer {
    *  shared conversations) or `unavailable` (the screen could not run); '' when it did
    *  not, and from an older server. */
   screenWithheld: string;
+  /** Under `clarify: true`, what the answer asks in place of answering a question with two
+   *  or more readings; its `text` is then the question with the numbered choices, its
+   *  `support` `none`. null for an answer, for one that is malformed, and from a server
+   *  that predates the option. */
+  clarification: AssistantClarification | null;
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -442,6 +460,10 @@ export interface AskInput {
    *  A server that did not apply it (such a citation without a quote) throws
    *  `NotAppliedError` once the answer ends. */
   requireQuotes?: boolean;
+  /** `true` lets an answer to a question with two or more readings ask which one is meant,
+   *  in place of answering (`answer.clarification`); off by default, so only `true` is sent.
+   *  A server that predates the option answers as usual. */
+  clarify?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -483,6 +505,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.charts === false ? { charts: false } : {}),
       ...(input.citationRetry ? { citation_retry: true } : {}),
       ...(input.requireQuotes ? { require_quotes: true } : {}),
+      ...(input.clarify ? { clarify: true } : {}),
     };
     const body = {
       stream: true,
@@ -558,6 +581,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         charts: [],
         chartsDropped: [],
         screenWithheld: "",
+        clarification: null,
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -828,6 +852,29 @@ function chartOf(c: Record<string, unknown>): AssistantChart | null {
   return { title, mark, x, y, color: color ?? null, receipt, points, lowerBound: c.lower_bound === true, spec };
 }
 
+/** The clarification `loom.citations` carried; null for none and for one that is malformed:
+ *  no question, a choice without a label and a value, or a recommended index that names no
+ *  choice. */
+function clarificationOf(raw: unknown): AssistantClarification | null {
+  if (!isObject(raw) || typeof raw.question !== "string" || !Array.isArray(raw.choices)) return null;
+  const choices = raw.choices.flatMap((c) =>
+    isObject(c) && typeof c.label === "string" && typeof c.value === "string"
+      ? [{ label: c.label, value: c.value }]
+      : [],
+  );
+  const recommended = raw.recommended;
+  if (
+    choices.length === 0 ||
+    choices.length !== raw.choices.length ||
+    typeof recommended !== "number" ||
+    !Number.isInteger(recommended) ||
+    recommended < 0 ||
+    recommended >= choices.length
+  )
+    return null;
+  return { question: raw.question, choices, recommended };
+}
+
 /** A number the server sent, or null when it is none. */
 function numberOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -912,6 +959,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
       .flatMap((d) =>
         typeof d.title === "string" && typeof d.reason === "string" ? [{ title: d.title, reason: d.reason }] : [],
       );
+    answer.clarification = clarificationOf(event.clarification);
     return "";
   }
   // One chart per event, in the order the answer declared them; a malformed one is skipped.
