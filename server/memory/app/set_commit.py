@@ -885,10 +885,11 @@ def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
 async def _land_plain_clickhouse(
     w: _SetWrite, ch: Any, *, high: bool, verdict: str = "", stub: dict[str, Any] | None = None
 ) -> int:
-    """`_land_plain_row` on ClickHouse. A row with no search document retires the vectors of
-    the version it replaces; one whose document follows the answer (`set_after_answer`)
-    inserts the `stub` of that document right after it, as a write that waits inserts the
-    document itself, and the fence lifts the stub with the row."""
+    """`_land_plain_row` on ClickHouse. A row that is not embedded (`high`, or a type with
+    no vectors) retires the vectors of the version it replaces; one whose document follows
+    the answer (`set_after_answer`) inserts the `stub` of that document right after it, as a
+    write that waits inserts the document itself, and the fence lifts the stub with the
+    row."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 

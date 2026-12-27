@@ -1559,6 +1559,31 @@ async def test_a_keys_next_value_whose_duplicate_verdict_does_not_land_probes_it
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [True, False], ids=["flagged", "row_changed"])
+async def test_a_keys_next_value_close_to_a_pinned_row_probes_its_restaters(
+    monkeypatch, landed: bool
+) -> None:
+    """Fails when a revision close to a pinned row skips the restate probe of the value it
+    replaced: flagged conflicted with that row or not, it stays the key's served value, and
+    its probe runs as after a clear verdict."""
+    pinned = [_peer(pinned=True)]
+    _wire(monkeypatch, ConflictResult(verdict="rejected", peers=pinned, pinned_blocker_id=_PEER_ID))
+    marks = _judged(monkeypatch, landed=landed)
+    outcomes = _counted(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    head = _live_head(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert len(marks) == 1 and (outcomes == ["conflicted"]) is landed
+    assert probed == [(head.value, "clear")]
+
+
+@pytest.mark.asyncio
 async def test_a_keys_next_value_whose_stub_fails_answers_and_runs_its_graph_work(
     monkeypatch,
 ) -> None:

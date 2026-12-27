@@ -1750,8 +1750,9 @@ The gate passes on zero violations of these checks:
   the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
   120 s more: a fault can lose the step that stores its search document
   ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
-  and the embedding worker's orphan scan takes its row once it is 90 s old, the grace the
-  gate's servers run with, on a pass at most 30 s later.
+  and the embedding worker takes its row once it is 90 s old, the grace the gate's servers
+  run with (its orphan scan, or the fill of a revision's stub once its hold ends), on a pass
+  at most 30 s later.
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
   its completion was observed. No row of its scope holds a write acknowledged before the
   cut, no read that began after completion returns one, and the census of a scope whose

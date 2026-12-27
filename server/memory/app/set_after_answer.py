@@ -328,8 +328,9 @@ async def judge_after_answer(
         if not marked and conflicts.resolver_mark(result) is not None:
             with sequential_reads():  # the vector row the verdict's status mirror wrote
                 await stamp_judged(head, mark=OWED_MARK, ch=ch)
-        if not landed and result.verdict in ("duplicate", "merge", "rejected"):
-            # A verdict that did not land leaves a claim of its own, as a clear one does.
+        if landed != "duplicate" and result.verdict in ("duplicate", "merge", "rejected"):
+            # Unless the row became a duplicate, it is a claim of its own, as after a clear
+            # verdict: a close pinned row's flag leaves it served.
             result = ConflictResult(verdict="clear", peers=[])
         await restates.after_set(w, result, cfg)
     except asyncio.CancelledError:
