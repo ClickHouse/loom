@@ -24078,6 +24078,106 @@ def test_a_label_settings_audit_row_names_only_the_label_namespaces_its_reader_r
             assert changes(op, r.json()) == scoped, (op, who)
 
 
+def test_a_label_settings_audit_row_names_the_admins_who_lose_the_namespace_only_to_its_admin(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A confirmed change of a namespace's default label keeps, in the counts of its
+    `namespace.label_settings` row, the admins who lose the namespace, as the dry run
+    named them. T's label takes K, which Ana, an admin of T by a grant, does not read. A
+    viewer of T who reads K lists the row with the list empty beside
+    `admins_losing_total` and with no `row_hash`, and Ana's name is nowhere in the
+    answer. An admin of T who reads K is named her by `audit.list` and `erasure.export`,
+    and the audit tail of `namespace.snapshot` names her to no caller. The control: the
+    dry run names her to the org admin, who then gets the row as stored, with its hash."""
+    event, names, total = "namespace.label_settings", "admins_losing", "admins_losing_total"
+    org, tag = unique_org("label-admins"), uuid.uuid4().hex[:6]
+    t, k = (f"{name}-{tag}" for name in ("team", "board"))
+    boss_subject, ana = f"boss-{tag}@example.com", f"ana-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+
+    def register(namespace: str, **fields: Any) -> dict[str, Any]:
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject, **fields}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    for namespace in (t, k):
+        register(namespace)
+    granted = _post(
+        control_plane_url,
+        boss,
+        "grants.create",
+        {"org": org, "namespace": t, "subject": ana, "role": "admin"},
+    )
+    assert granted.status_code == 200, granted.text[:300]
+    acl_change_adopted()
+    preview = register(t, default_label=[k], dry_run=True)["label_preview"]
+    # The positive control: the dry run names Ana to the org admin who makes the change.
+    assert (preview[names], preview[total]) == ([ana], 1), preview
+    confirm = str(preview["preview_sha256"])
+    assert register(t, default_label=[k], preview_sha256=confirm)["registered"]
+    acl_change_adopted()
+
+    bodies = {
+        "audit.list": {"org": org, "namespace": t, "event_type": event, "limit": 10},
+        "erasure.export": {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": t,
+            "requester": "ops@example.com",
+        },
+        "namespace.snapshot": {"org": org, "namespace": t},
+    }
+
+    def changes(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The label change rows of `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        rows = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        return [r for r in rows if r["event_type"] == event]
+
+    def change(op: str, token: str, who: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The one label change row of `op`'s 200 to `token`, and its subject: the row
+        lands after the change answers, and a process that has yet to read the change
+        holds T's label empty."""
+        got: list[httpx.Response] = []
+
+        def listed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies[op]))
+            return got[-1].status_code == 200 and len(changes(op, got[-1].json())) == 1
+
+        wait_until(listed, max_wait=30, interval=0.5, description=f"{who} reads the row by {op}")
+        (row,) = changes(op, got[-1].json())
+        return row, json.loads(row["subject_json" if op == "namespace.snapshot" else "subject"])
+
+    row, stored = change("audit.list", boss, "the org admin")
+    assert (stored["counts"][names], stored["counts"][total]) == ([ana], 1), stored
+    assert re.fullmatch(r"[0-9a-f]{64}", row["row_hash"]), row
+    counted = {**stored, "counts": {**stored["counts"], names: []}}
+
+    viewer = person(f"val-{tag}@example.com", [t, k], "viewer")
+    admin = person(f"adm-{tag}@example.com", [t, k], "admin")
+    row, subject = change("audit.list", viewer, "the viewer of T")
+    assert subject == counted and row["row_hash"] == "", row
+    assert ana not in json.dumps(row)
+    for who, token in (("the admin of T", admin), ("the org admin", boss)):
+        for op in ("audit.list", "erasure.export"):
+            assert change(op, token, who)[1] == stored, (op, who)
+        # The tail leaves the server in a file: it counts the admins for every caller.
+        row, subject = change("namespace.snapshot", token, who)
+        assert subject == counted and ana not in json.dumps(row), who
+
+
 def test_a_document_move_s_audit_rows_name_its_other_end_only_to_a_reader_of_it(
     control_plane_url: str, mint_test_token
 ) -> None:

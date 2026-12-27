@@ -331,6 +331,18 @@ hash. The call's own audit row (`namespace.register`, `collection.settings_set`)
 `default_label` as how many namespaces it names, and its ledger row and that row's digest
 are built without it ([ledger arguments](security.md#secrets)).
 
+The counts of that audit row name the admins who lose the namespace (`admins_losing`, at
+most 20), as the dry run named them to the org admin who made the change. A group's
+grant, or for a collection a grant on a collection above, can make a person one of them,
+and `grants.list` names the group, or nothing, to a member. So `audit.list` and
+`erasure.export` name them only to a caller who administers the row's namespace
+(`restricted_access.administered_namespaces`, one admin check for each namespace of an
+answer whose rows name an admin). Any other caller gets `admins_losing` as `[]` beside
+`admins_losing_total`, which still counts them, and no `row_hash` from `audit.list`. A
+snapshot's audit tail names them to no caller, the namespace's admin included: the tail
+leaves the server in a file. The preview hash covers no count, so it stays whole beside
+the empty list.
+
 ### Reading a labelled namespace
 
 The gate's last step, `namespace_labels.filter_reach` at the end of

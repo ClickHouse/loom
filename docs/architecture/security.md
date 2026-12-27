@@ -1885,6 +1885,15 @@ exist:
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
+- The same row's counts name the admins who lose the namespace (`admins_losing`), as the
+  change's dry run named them to the org admin who made it. A group's grant, or a grant
+  on a collection above, can make a person one of them, and `grants.list` names the
+  group, or nothing, to a member. `audit.list` and `erasure.export` name them only to a
+  caller who administers the row's namespace, with one admin check for each namespace of
+  an answer whose rows name one (`restricted_access.administered_namespaces`). Any other
+  caller gets the list empty beside `admins_losing_total`, which counts them, and a
+  snapshot's audit tail names them to no caller. A check that fails withholds the names
+  and marks the request.
 - The audit rows of a document move and of a declassification name other namespaces by
   the same rule, with each distinct name checked once per read. A move is audited
   twice (`knowledge.move`): by the op's own row where the documents were, which names

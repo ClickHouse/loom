@@ -591,7 +591,10 @@ trunk, for every caller. A `namespace.label_settings` row names in `default_labe
 before and after, only the label namespaces the caller reads, in stored order, and counts
 the others beside each list in `default_label_hidden`, as the settings read does; a row
 that leaves a name out carries its `preview_sha256`, which covers the names, as
-`{"chars": 64}` ([default label](../../architecture/labels.md#setting-it)). A
+`{"chars": 64}` ([default label](../../architecture/labels.md#setting-it)). Its counts
+name the admins who lose the namespace (`admins_losing`) only to an admin of the row's
+namespace: any other caller gets the list empty beside `admins_losing_total`, which
+counts them, and the audit tail of `namespace.snapshot` names them to no caller. A
 `knowledge.move` row names the namespace at the move's other end only to a caller who
 reads it and leaves it blank for any other: `to_namespace` on the row filed where the
 documents were, `from_namespace` on the row filed where they went

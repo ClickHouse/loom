@@ -2,8 +2,12 @@
 subject holds what each changed setting held and holds (`from` and `to`), and a changed
 default label names other namespaces there. A reader is named the ones it reads and told
 how many it does not, as the settings read answers the default label (`LabelSettingsOut`).
+The subject also holds the counts of the change's dry run, which name the admins who lose
+the namespace: an admin of the namespace is named them, and any other reader is told how
+many they are.
 Pure; the readers gather the names and make the viewer check
-(`server/memory/app/copy_rule_audit.py`)."""
+(`server/memory/app/copy_rule_audit.py`) and the admin check
+(`restricted_access.administered_namespaces`)."""
 
 from __future__ import annotations
 
@@ -22,6 +26,13 @@ _HIDDEN: Final = "default_label_hidden"
 # The value that confirmed the change: a SHA-256 over what the change does, which holds
 # every name of the default label, before and after (`label_settings._preview`).
 _PREVIEW: Final = "preview_sha256"
+# The counts of the change's dry run, and in them the admins who lose the namespace, by
+# subject: each a person a grant makes an admin of the namespace, a group's grant and a
+# grant on a collection above included (`label_settings._preview`), where the
+# namespace's grant list names the group or nothing. `admins_losing_total` beside it
+# counts them.
+_COUNTS: Final = "counts"
+_ADMINS: Final = "admins_losing"
 
 
 def _audit_object(subject: str) -> dict[str, Any] | None:
@@ -55,20 +66,37 @@ def label_namespaces(event: str, subject: str) -> set[str]:
     return {n for side in _SIDES for n in _entries(parsed, side) if isinstance(n, str)}
 
 
-def scoped_label_subject(subject: str, readable: Collection[str]) -> str:
-    """The audit subject of `CHANGED_EVENT` for a reader who reads `readable`: as stored,
-    byte for byte, when its default label names no other namespace, before or after;
-    otherwise each side's `default_label` keeps the names in `readable`, in stored order,
-    and `default_label_hidden` beside it counts the entries left out. The value that
-    confirmed the change covers every name, so with a name left out it is answered as its
-    length alone, the form an op's audit subject keeps a field named for a SHA-256 in
-    (`audit.names_a_hash`). Every other field is as stored. An entry that is not a name
-    is left out and counted, and a subject that is not a JSON object, or whose side is
-    not one, is withheld whole."""
+def _admins(parsed: dict[str, Any]) -> Any:
+    """What the subject holds as the admins who lose the namespace; None for a subject
+    with no counts or none of them."""
+    counts = parsed.get(_COUNTS)
+    return counts.get(_ADMINS) if isinstance(counts, dict) else None
+
+
+def names_an_admin(event: str, subject: str) -> bool:
+    """Whether the audit subject of a label settings change names an admin who loses
+    the namespace; False for another event."""
+    return event == CHANGED_EVENT and bool(_admins(_audit_object(subject) or {}))
+
+
+def scoped_label_subject(subject: str, readable: Collection[str], *, admins: bool = False) -> str:
+    """The audit subject of `CHANGED_EVENT` for a reader who reads `readable` and, with
+    `admins`, administers the row's namespace: as stored, byte for byte, when its default
+    label names no namespace outside `readable`, before or after, and it names no admin
+    the reader is not answered. Otherwise each side's `default_label` keeps the names in
+    `readable`, in stored order, and `default_label_hidden` beside it counts the entries
+    left out. The value that confirmed the change covers every name, so with a name left
+    out it is answered as its length alone, the form an op's audit subject keeps a field
+    named for a SHA-256 in (`audit.names_a_hash`). The admins who lose the namespace are
+    named only with `admins`: for any other reader `counts.admins_losing` is empty, and
+    `admins_losing_total` beside it still counts them. The value that confirmed the
+    change covers no count, so it stays. Every other field is as stored. An entry that
+    is not a name is left out and counted, and a subject that is not a JSON object, or
+    whose side is not one, is withheld whole."""
     parsed = _audit_object(subject)
     if parsed is None:
         return "{}"
-    cut: dict[str, Any] = {}
+    sides: dict[str, Any] = {}
     hidden = 0
     for side in _SIDES:
         if _LABEL not in parsed.get(side, {}):
@@ -76,11 +104,12 @@ def scoped_label_subject(subject: str, readable: Collection[str]) -> str:
         entries = _entries(parsed, side)
         kept = [n for n in entries if isinstance(n, str) and n in readable]
         hidden += len(entries) - len(kept)
-        cut[side] = parsed[side] | {_LABEL: kept, _HIDDEN: len(entries) - len(kept)}
-    if not hidden:
-        return subject
+        sides[side] = parsed[side] | {_LABEL: kept, _HIDDEN: len(entries) - len(kept)}
+    cut: dict[str, Any] = sides if hidden else {}
     confirmed = parsed.get(_PREVIEW)
-    if confirmed:
+    if hidden and confirmed:
         # A value that is not text is no hash the change stores: it keeps no length.
         cut[_PREVIEW] = {"chars": len(confirmed) if isinstance(confirmed, str) else 0}
-    return json.dumps(parsed | cut, sort_keys=True)
+    if not admins and _admins(parsed):
+        cut[_COUNTS] = parsed[_COUNTS] | {_ADMINS: []}
+    return json.dumps(parsed | cut, sort_keys=True) if cut else subject

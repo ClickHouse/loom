@@ -24308,6 +24308,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      without the entry. `tests/unit/test_ledger_row_unchecked_namespace.py` checks N's
      side; the mixed-version gate does not check this rule.
 
+974. **A label settings audit row names the admins who lose the namespace only to its
+     admin** (no migration; the subject `audit.list`, `erasure.export` and a snapshot's
+     audit tail answer for a `namespace.label_settings` audit row): both builds store the
+     same row, whose counts name the admins who lose the namespace (`admins_losing`). N's
+     `audit.list` and `erasure.export` answer that list only to a caller who administers
+     the row's namespace and `[]` beside `admins_losing_total` to any other, with no
+     `row_hash` from `audit.list`, and N's snapshot audit tail answers `[]` to every
+     caller. N-1 answers the list as stored to every reader of the row. While both builds
+     serve, a member of the namespace gets the names from an N-1 replica and none from an
+     N one, for a row of either build, and after a rollback every reader of the row gets
+     them. A snapshot N-1 took keeps the names in its audit tail.
+     `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

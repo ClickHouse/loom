@@ -146,6 +146,8 @@ from server.erasure.store.ledger import REACHED_NAMESPACES
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.restricted_access import administered_namespaces
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
@@ -794,12 +796,25 @@ async def _as_the_caller_reads(
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_namespaces(org, events)
+    # The admins a label settings change names, only to an admin of the row's namespace.
+    admin_of = await administered_namespaces(
+        org,
+        (
+            str(r.get("namespace"))
+            for r, (event, subject) in zip(aud_rows, events, strict=True)
+            if names_an_admin(event, subject)
+        ),
+    )
     ledger = [scoped_ledger_row(r, readable) for r in evt_rows]
     audited = [
         {
             **r,
             "subject": caller_audit_subject(
-                event, subject, readable_names=readable, listed_namespaces=listed
+                event,
+                subject,
+                readable_names=readable,
+                listed_namespaces=listed,
+                names_admins=str(r.get("namespace")) in admin_of,
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)

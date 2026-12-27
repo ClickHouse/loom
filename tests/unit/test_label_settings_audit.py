@@ -6,6 +6,12 @@ These tests fail when the row names a label namespace its reader does not read, 
 reader of every name gets the row other than as stored, or when an audit reader
 (`audit.list`, `erasure.export`, a snapshot's audit tail) answers the row without asking
 which of its names the caller reads.
+
+The row's counts name the admins who lose the namespace. An admin of the row's namespace
+is named them, any other reader is told how many they are, and a snapshot's audit tail
+names them to nobody. These tests fail when a reader who does not administer the
+namespace is named one, or when a reader makes the admin check for a row that names
+none.
 """
 
 from __future__ import annotations
@@ -17,10 +23,14 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.auth.fail_closed import answered_unverified
 from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import request_work
+from server.core.errors import BackendUnavailableError
 from server.erasure.domain.failure_reason import caller_audit_subject
-from server.identity.api.models_labels import LabelSettingsOut
+from server.identity.api.models_labels import LabelPreview, LabelSettingsOut
 from server.identity.app import label_settings, restricted_access
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.store.audit import AuditRow
 from server.memory.app import copy_rule_audit
 from server.operations.base import Role
@@ -46,6 +56,14 @@ SCOPED = {
     "to": {"default_label": ["legal"], "default_label_hidden": 2, "working_for": ["x"]},
     "preview_sha256": WITHHELD_VALUE,
 }
+
+
+# A change whose dry run named two admins who lose the namespace, of three who do.
+ADMINS = ["bo@example.com", "zed@example.com"]
+NAMING_COUNTS = {**COUNTS, "admins_losing": ADMINS, "admins_losing_total": 3}
+NAMING = json.dumps({**SUBJECT, "counts": NAMING_COUNTS})
+# Its counts for a reader who does not administer the namespace.
+COUNTED = {**NAMING_COUNTS, "admins_losing": []}
 
 
 def _read(readable: set[str], stored: str = STORED) -> Any:
@@ -214,6 +232,55 @@ async def test_the_row_the_writer_stores_is_the_row_a_reader_is_scoped(
     }
 
 
+def test_the_admins_who_lose_the_namespace_are_named_only_to_its_admin() -> None:
+    """Fails when a reader who does not administer the row's namespace is named an admin
+    the change's dry run named, when that reader is not told how many they are, or when
+    an admin of the namespace gets the row other than as stored."""
+    every = frozenset(NAMES)
+    # Byte for byte, to an admin who reads every name of the label.
+    assert caller_audit_subject(EVENT, NAMING, readable_names=every, names_admins=True) == NAMING
+    # The default withholds, and the value that confirmed the change covers no count.
+    answered = caller_audit_subject(EVENT, NAMING, readable_names=every)
+    assert json.loads(answered) == {**SUBJECT, "counts": COUNTED}
+    assert not any(admin in answered for admin in ADMINS)
+    # Each cut is its own: an admin who reads one name, and a member who reads one.
+    legal = frozenset({"legal"})
+    named = caller_audit_subject(EVENT, NAMING, readable_names=legal, names_admins=True)
+    assert json.loads(named) == {**SCOPED, "counts": NAMING_COUNTS}
+    assert _read({"legal"}, NAMING) == {**SCOPED, "counts": COUNTED}
+    # The fields are the dry run's, which names at most as many.
+    assert {"admins_losing", "admins_losing_total"} <= set(LabelPreview.model_fields)
+
+
+@pytest.mark.parametrize(
+    ("counts", "names"),
+    [
+        ({"admins_losing": [], "admins_losing_total": 0}, False),
+        ({"grant_holders": 3}, False),
+        ({"admins_losing": ADMINS, "admins_losing_total": 2}, True),
+        # A value of another shape is withheld as a name is.
+        ({"admins_losing": "bo@example.com"}, True),
+    ],
+)
+def test_a_change_that_names_no_admin_is_answered_as_stored(
+    counts: dict[str, Any], names: bool
+) -> None:
+    stored = json.dumps(
+        {"from": {"working_for": []}, "to": {"working_for": ["x"]}} | {"counts": counts}
+    )
+    assert names_an_admin(EVENT, stored) is names
+    assert not names_an_admin("memory.set", stored)
+    answered = caller_audit_subject(EVENT, stored)
+    assert (answered == stored) is not names
+    assert json.loads(answered)["counts"] == ({**counts, "admins_losing": []} if names else counts)
+    assert caller_audit_subject(EVENT, stored, names_admins=True) == stored
+
+
+def test_a_subject_with_no_counts_names_no_admin() -> None:
+    for stored in ("not json", "[1]", '{"counts": ["bo@example.com"]}', '{"counts": null}', "{}"):
+        assert not names_an_admin(EVENT, stored)
+
+
 @pytest.fixture
 def noted() -> list[tuple[str, str, str]]:
     """The restricted-access note of each check that passed: its op, the namespace and
@@ -329,3 +396,146 @@ async def test_the_snapshot_tail_names_only_the_label_namespaces_the_caller_read
     # A restricted namespace the caller reads is recorded as one the op named, the tag
     # `audit.list` and `erasure.export` record it with: an audit row named it here.
     assert noted == [("namespace.snapshot", "legal", "op")]
+
+
+@pytest.fixture
+def roles(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Role]]:
+    """A caller who reads every namespace asked about and administers `team` alone: each
+    check made, as its namespace and role."""
+    checked: list[tuple[str, Role]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        assert org == ORG and role in (Role.VIEWER, Role.ADMIN)
+        checked.append((namespace, role))
+        return role == Role.VIEWER or namespace == NS
+
+    async def note(auth: Any, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    return checked
+
+
+def _admin_checks(roles: list[tuple[str, Role]]) -> list[str]:
+    return sorted(namespace for namespace, role in roles if role == Role.ADMIN)
+
+
+async def test_audit_list_names_the_admins_only_in_a_namespace_the_caller_administers(
+    roles: list[tuple[str, Role]],
+) -> None:
+    """Fails when `audit.list` names the admins of a label settings change to a caller
+    who does not administer the row's namespace, checks a namespace twice, or checks one
+    whose rows name no admin. A row answered without the names answers no `row_hash`,
+    which covers the stored subject."""
+    from server.insights.app import audit as handler
+
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+
+    def row(namespace: str, subject: str, n: int) -> AuditRow:
+        return AuditRow(
+            ts=now,
+            event_type=EVENT,
+            org=ORG,
+            namespace=namespace,
+            actor="user:root",
+            subject=subject,
+            request_id=f"r{n}",
+            row_hash="ab" * 32,
+        )
+
+    page = [
+        row(NS, NAMING, 0),
+        row("other", NAMING, 1),
+        row("other", NAMING, 2),
+        row("third", STORED, 3),
+    ]
+    rows = await handler._caller_rows(ORG, page)
+    assert [json.loads(r.subject)["counts"] for r in rows] == [
+        NAMING_COUNTS,
+        COUNTED,
+        COUNTED,
+        COUNTS,
+    ]
+    assert [r.row_hash for r in rows] == ["ab" * 32, "", "", "ab" * 32]
+    assert rows[0].subject == NAMING and rows[3].subject == STORED
+    assert _admin_checks(roles) == ["other", NS]
+
+
+async def test_erasure_export_names_the_admins_only_in_a_namespace_the_caller_administers(
+    roles: list[tuple[str, Role]],
+) -> None:
+    from server.erasure.app import handlers
+
+    rows: list[dict[str, object]] = [
+        {"event_type": EVENT, "namespace": NS, "subject": NAMING},
+        {"event_type": EVENT, "namespace": "other", "subject": NAMING},
+        {"event_type": EVENT, "namespace": "third", "subject": STORED},
+        {"event_type": "memory.set", "namespace": "fourth", "subject": NAMING},
+    ]
+    _, audited = await handlers._as_the_caller_reads(ORG, [], rows)
+    assert [str(r["subject"]) for r in audited[::2]] == [NAMING, STORED]
+    assert json.loads(str(audited[1]["subject"])) == {**SUBJECT, "counts": COUNTED}
+    # Another event's subject is no label settings change, whatever it holds.
+    assert audited[3]["subject"] == NAMING
+    assert _admin_checks(roles) == ["other", NS]
+
+
+async def test_the_snapshot_tail_names_no_admin_to_any_caller(
+    monkeypatch: pytest.MonkeyPatch, roles: list[tuple[str, Role]]
+) -> None:
+    """Fails when a snapshot's audit tail names an admin a label settings change names:
+    the tail leaves the server in a file, so it counts them for every caller, the
+    namespace's admin included, and makes no admin check."""
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_snapshot as ns_handlers
+    import server.memory.app.namespace_types as types
+    from server.identity.api.models import NamespaceSnapshotInput
+
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "loom.audit_log" not in sql:
+                return []
+            return [{"ts": now, "event_type": EVENT, "actor": "user:root", "subject_json": NAMING}]
+
+        async def query_one(self, sql: str, params: Any = None) -> None:
+            return None
+
+        async def insert(self, *a: Any, **k: Any) -> None:
+            return None
+
+    async def _no_types(org: str, namespace: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
+    monkeypatch.setattr(types, "list_type_configs", _no_types)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    out = await ns_handlers.handle_namespace_snapshot(
+        NamespaceSnapshotInput(org=ORG, namespace=NS, include_audit_tail_n=5)
+    )
+    assert [json.loads(a.subject_json) for a in out.audit_tail] == [{**SUBJECT, "counts": COUNTED}]
+    assert _admin_checks(roles) == []
+
+
+async def test_an_admin_check_that_fails_withholds_the_admins_and_marks_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a failed check of the caller's admin role fails the answer, or names
+    the admins: the namespace is left out, the request is marked as answered without the
+    check, and the log names the error's class alone."""
+
+    async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        assert (org, role) == (ORG, Role.ADMIN)
+        if namespace == "down":
+            raise BackendUnavailableError("grant read failed for down")
+        return namespace == NS
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    request_work.begin()
+    with caplog.at_level("WARNING"):
+        held = await restricted_access.administered_namespaces(ORG, ["down", NS, "other", NS, ""])
+    assert held == frozenset({NS})
+    assert answered_unverified()
+    assert "BackendUnavailableError" in caplog.text and "grant read failed" not in caplog.text
