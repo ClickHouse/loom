@@ -21170,10 +21170,11 @@ in ClickHouse as before.
      keeps such a row, so the requester's added row of its key is erased by
      `speaker.added`. N's export applies the request's `include_per_item` to its
      `derived_rows`, `decisions` and `added_rows` (false or `"own"` serves no per-item
-     row); N-1's ignores the field and serves the per-item rows its checks admit. No
-     write stores a label that carries items yet. A row stored in a mirror can exist
-     while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica counts
-     such a row as any derived row. The new answer and status fields (`mirrors[].derived`
+     row); N-1's ignores the field and serves the per-item rows its checks admit. A
+     write stores a label that carries items only once every live process runs that
+     migration too (rule 928). A row stored in a mirror can exist while N-1 runs, and
+     N-1 has no gate: a confirmation sent to an N-1 replica counts such a row as any
+     derived row. The new answer and status fields (`mirrors[].derived`
      on the preview, `mirror_lines[].derived` on `erasure.status`, `mirror_lines` on
      `erasure.list`) are additions an N-1 client
      ignores. A rollback keeps the columns, which N-1 writes with their defaults and never
@@ -22591,7 +22592,73 @@ in ClickHouse as before.
      `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
-927. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+927. **A mined decision's lineage links are written only once every live build deletes
+     them with what it removes** (`462_decision_lineage_links_gate.sql`, no statement;
+     `decision_lineage_links.DECISION_LINKS_MIGRATION`). N sends each mined decision's
+     whole lineage link set, with `erase` from its privacy cascade and its decision
+     purge, so no link row names a removed item. N-1, which already keeps one record per
+     mined decision (rule 923), purges a decision and keeps one a privacy removal
+     reached without touching their links, and the document retraction leaves decision
+     lineage rows, so a `decided_in` row naming the removed document would stay, owned
+     by a decision no later event reaches. So N writes a link only once
+     `decision_gates.links_ready` holds: rule 923's marks and migration 462 on every live
+     process, besides the link writers' own gate. Before that N sends no set and its
+     purge erases only where a link row may exist (`item_links_write.may_hold_rows`). A
+     decision N-1 changes while N serves keeps the set it had until N's next lineage
+     event for it. **Rollback**: the link rows stay in `loom.item_links` and
+     `loom.item_link_ends`; N-1 serves none of them, since it resolves no decision end.
+     A decision N-1 purges keeps its link rows, which no read serves once the decision
+     is gone and which a namespace erasure deletes. A privacy removal that reaches a
+     mined decision while the fleet reads behind, on N-1 or on N, which then sends no
+     set, leaves the decision's `decided_in` row naming the removed item: no later event
+     of the settled key reaches it, no read resolves its end, and a namespace erasure
+     deletes it. To leave no row naming a removed item, roll forward before a privacy
+     removal. `tests/unit/test_decision_gates.py` checks the gate; the mixed-version
+     gate does not check this rule.
+
+928. **A write drawn from per-item reads stores its items only once every live build
+     reads, erases and keeps them** (`463_per_item_write_gate.sql`, a migration with no
+     statement; `label_scope.PER_ITEM_WRITE_MIGRATION`, `labels.per_item_ready`). N
+     stores such a write's items as its label's item set, in its person's own scope, in
+     its writer identity's, or for the readers every item's list admits, and refuses the
+     write 503 `OVERLOADED`, reason `rollout_incomplete`, storing nothing, until
+     `machines.fleet_at` says every live process runs migration 435 (rule 873: item reads
+     recorded and a label set's items read), migration 439 (rule 868: a person erasure
+     that tells per-item rows apart) and migration 463. The three are separate migrations,
+     and each is read. N-1, a build at migration 435 or above and below 463, reads a row's
+     items but writes over the row without them: its `memory.set`, bulk and working-memory
+     revisions, its consolidation merge and its copies store a version whose label set
+     carries no item, served to every reader its entries admit. It also reads the kept
+     entry of a writer identity (`user:bot:<family>#kept`, `user:tok:<jti>#kept`,
+     `user:ses:<sid>#kept`) as the kept entry of a person whose handle is spelled that
+     way. So no row whose label carries items exists while N-1 serves, and a rollback
+     below migration 463 is refused by `loom doctor --rollback-to` while a shadow row's
+     label set carries items, and under the Postgres memory authority while any label set
+     carries items (`rollback_per_item_rows`). N-1 ignores `per_item_outcome`, a top-level
+     field of every op that takes it, the bulk ops included, and names it in `ignored_args`; it
+     answers no `withheld`, `withheld_from_readers` or `applied`, which N's clients read
+     as absent. After a mirror read, N-1 refuses 422 `derived_from_mirror` a bot's write
+     and a person's into a target that labels people's writes, and stores a person's write
+     into any other target for every reader of it, where N keeps it for that person unless
+     every reader is admitted. Until every live process runs migration 435 no read records
+     an item entry (`run_reads.items_recorded`, `ItemEvidence.recorded`): N then answers 503
+     `rollout_incomplete` to those writes of a bot and of a person into a target that labels
+     people's writes, and stores a person's write into any other target as N-1 does. A
+     process below migration 435 records no item for the reads it serves, so a read may
+     have recorded none until its newest beat and a margin of two live windows and the
+     shutdown drain (`run_reads.unrecorded_until`). A run that read a mirror by then holds
+     a write from it 503 `derivation_pending` for good, whatever item entries the run
+     recorded later (`run_incomplete`: write from a new run). A token run's read rows
+     outlive the window its writer identity's item entries count in, and under the
+     Postgres authority a repeated read keeps its row's first time, so a bot's token run
+     that read a mirror by then holds each of the bot's content writes 503
+     `derivation_pending` until that time leaves `labels_token_run_window_s`, with that
+     wait as its `Retry-After`: the window (8 hours by default) and the margin after the
+     last such process's beat.
+     `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
+     `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
+     check N's side; the mixed-version gate does not check this rule.
+929. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
@@ -22640,7 +22707,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.
-928. **A redaction finds a promoted copy by the value ClickHouse serves too**
+930. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
      its null members and empty objects, with a whole float as an integer and a dotted key
      nested, and `memory.promote` copies the served value. N

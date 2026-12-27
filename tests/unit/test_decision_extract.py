@@ -19,6 +19,7 @@ import pytest
 from server.cli import decisions as cli
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage
@@ -29,6 +30,7 @@ from server.memory.app.search.scoring import per_key_fetch
 from server.memory.domain import decision_extract as dx
 from server.memory.domain import lineage
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
+from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import PR_SOURCE_TAG
 from server.memory.domain.delete_marks import (
@@ -1004,6 +1006,268 @@ async def test_an_identical_record_is_left_alone(monkeypatch) -> None:
     world.record(_key(c), _same_fields(c), files=[HEADER])
     report = await _run()
     assert world.recorded == [] and report.records[0].action == "unchanged"
+
+
+class _LinkRun:
+    """A run's lineage links over stubs: the gates open; the decisions with no link from
+    the document (`unlinked`: key -> when its current version was said, or an error the
+    read raises; None: every edge's key, said at `SAID`); the link scopes (None: unread);
+    each comparison asked, as (key, outcome compared, said time), answered from `answers`
+    in turn (a deferral's reason, or a match), then with no match; and each scope link and
+    set sent."""
+
+    def __init__(self, mp: pytest.MonkeyPatch) -> None:
+        from server.memory.app import decision_lineage_links as lineage_links
+
+        self.unlinked: dict[str, datetime] | Exception | None = None
+        self.scopes: list[str] | None = ["payments"]
+        self.answers: list[Any] = []
+        self.compared: list[tuple[str, str, datetime | None]] = []
+        self.links: list[tuple[str, str, ScopeLink]] = []
+        self.sets: list[str] = []
+        run = self
+
+        async def ready() -> bool:
+            return True
+
+        async def unlinked(org: str, ns: str, edges: Any) -> dict[str, datetime]:
+            if isinstance(run.unlinked, Exception):
+                raise run.unlinked
+            return dict.fromkeys(edges, SAID) if run.unlinked is None else run.unlinked
+
+        async def link_scopes(org: str, scope: Any) -> list[str] | None:
+            return run.scopes
+
+        async def scope_match(ctx: Any, key: str, inp: Any, quotes: Any, scopes: Any, **kw: Any):
+            run.compared.append((key, inp.outcome, kw.get("said_at")))
+            return run.answers.pop(0) if run.answers else None
+
+        async def link_scope(org: str, ns: str, key: str, link: ScopeLink) -> bool:
+            run.links.append((ns, key, link))
+            return True
+
+        async def assert_set(org: str, ns: str, key: str, **kw: Any) -> bool:
+            run.sets.append(key)
+            return True
+
+        mp.setattr(lineage_links, "ready", ready)
+        mp.setattr(lineage_links, "unlinked", unlinked)
+        mp.setattr(lineage_links, "link_scope", link_scope)
+        mp.setattr(lineage_links, "assert_set", assert_set)
+        mp.setattr(placing, "link_scopes", link_scopes)
+        mp.setattr(placing, "scope_match", scope_match)
+
+
+SAID = datetime(2026, 3, 2, 9, tzinfo=UTC)
+OTHER_DECISION = "decision:" + "b" * 32
+
+
+def _joined(key: str) -> placing.ScopeMatch:
+    """The candidate under `key`, said later, owns a `restates` link to another scope's."""
+    return placing.ScopeMatch(
+        "ns", key, ScopeLink("restates", decision_address("payments", OTHER_DECISION))
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True], ids=["never sent", "linked"])
+async def test_a_decision_with_no_link_from_its_document_is_compared_with_link_scopes_again(
+    monkeypatch, linked: bool
+) -> None:
+    """A decision this document states whose set holding its `decided_in` was never sent
+    (mined before links were kept, or its scope link was not sent) is compared with the
+    run's link scopes again and sends its set though unchanged. Fails when such a
+    decision is never joined to another scope's decision, or when a linked one spends a
+    placement call and resends its set on every mining."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    links = _LinkRun(monkeypatch)
+    links.unlinked = {} if linked else None
+
+    report = await _run()
+
+    assert report.records[0].action == "unchanged"
+    assert links.compared == ([] if linked else [(_key(c), c["outcome"], SAID)])
+    assert links.sets == ([] if linked else [_key(c)])
+
+
+@pytest.mark.asyncio
+async def test_a_decision_compared_again_is_compared_as_its_active_version_stands(
+    monkeypatch,
+) -> None:
+    """Fails when a decision compared with the link scopes again is compared in the words
+    and at the said time of this document's quotes rather than its active version's: its
+    current version may have been said after this document, and the link would take the
+    wrong owner and direction."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    stored = _same_fields(c) | {"outcome": "spill into sorted runs, merged once at the end"}
+    world.record(_key(c), stored, files=[HEADER])
+    links = _LinkRun(monkeypatch)
+    later = datetime(2026, 5, 1, tzinfo=UTC)
+    links.unlinked = {_key(c): later}
+
+    await _run()
+
+    assert links.compared == [(_key(c), stored["outcome"], later)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["flagged", "outcome_known", "revised"])
+async def test_a_decision_with_no_link_is_compared_again_as_the_run_leaves_it(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a decision of this document whose set was never sent is compared with
+    the link scopes before the run knows what it does to it. One the run flags is not
+    compared and sends no set, so its mark stays for a run that leaves it standing; one
+    whose outcome is known is compared as stored, said when its active version was, and
+    sends its set; one the run revises is compared in the words it writes, said when its
+    quotes were, not in those of the version it replaces."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    other = {"outcome": "spill into sorted runs, merged once at the end"}
+    if ends == "flagged":
+        world.record(_key(c), _same_fields(c) | {"reasoning": "We keep a hash set."}, pinned=True)
+    elif ends == "outcome_known":
+        known = other | {"realized_outcome": "no spill regressions", "success": True}
+        tags = ["decision", "decision:outcome-known", "decision:success"]
+        world.record(_key(c), _same_fields(c) | known, files=[], tags=tags)
+    else:
+        world.record(_key(c), _same_fields(c) | other | {"reasoning": "We keep a hash set."})
+    links = _LinkRun(monkeypatch)
+
+    report = await _run()
+
+    assert report.records[0].action == ends
+    compared = {
+        "flagged": [],
+        "outcome_known": [(_key(c), other["outcome"], SAID)],
+        "revised": [(_key(c), c["outcome"], None)],
+    }
+    assert links.compared == compared[ends]
+    assert links.sets == ([] if ends == "flagged" else [_key(c)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["restated", "version"])
+async def test_a_decision_this_document_is_one_source_of_is_compared_again(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a decision of several versions that this document is one source of, and
+    that runs no `decided_in` from it yet, sends its set uncompared, which clears its mark
+    for good: one it still states is compared as its active version stands, said then;
+    one it gives a new current version is compared in that version's words, said when
+    its quotes were."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.lineage_ready = True
+    active = _same_fields(c) | {"outcome": "spill at half the limit"}
+    world.record(_key(c), active)
+    world.edges = [_edge(world.rows[-1], record_ids=("v1",), stance="restates")]
+    _statements(monkeypatch, _key(c), {"v1": c["outcome"]})
+    if ends == "version":
+        world.gone_keys = {_key(c)}
+        _placed_change(monkeypatch, world, "version", "v2")
+    links = _LinkRun(monkeypatch)
+
+    report = await _run()
+
+    assert report.records[0].action == ends
+    said = {"restated": (active["outcome"], SAID), "version": (c["outcome"], None)}
+    assert links.compared == [(_key(c), *said[ends])]
+    assert links.sets == [_key(c)]
+
+
+_DEFERRALS = {
+    "lost call": "",
+    "unreadable reply": placing._UNREADABLE,
+    "unsearchable scope": placing._UNSEARCHED,
+    "unread link scopes": de._SCOPES_UNREAD,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", list(_DEFERRALS))
+async def test_a_new_decision_not_compared_with_its_link_scopes_is_left_for_the_next_mining(
+    monkeypatch, why: str
+) -> None:
+    """Fails when a new decision whose comparison with the link scopes could not be made is
+    written anyway: its set would then hold this document's `decided_in`, and no later
+    mining would compare it again. It is left unwritten, as a deferred placement is, and
+    a mining of the same revision compares it, writes it and joins it."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    links = _LinkRun(monkeypatch)
+    retry = _DEFERRALS[why]
+    if why == "unread link scopes":
+        links.scopes = None
+    else:
+        links.answers = [retry]
+
+    first = await _run()
+
+    (rec,) = first.records
+    assert (rec.action, rec.retry) == ("deferred", retry) and world.recorded == []
+    assert links.sets == [] and links.links == []
+    # A lost call is reported by the call itself.
+    deferred = [d.reason for d in first.dropped if d.refused]
+    assert deferred == ([f"{_key(c)}: deferred: {retry}"] if retry else [])
+
+    links.scopes, links.answers = ["payments"], [_joined(_key(c))]
+    second = await _run()
+
+    assert second.records[0].action == "written" and len(world.recorded) == 1
+    compared = 1 if why == "unread link scopes" else 2
+    assert [k for k, _o, _s in links.compared] == [_key(c)] * compared
+    assert links.links == [("ns", _key(c), _joined(_key(c)).link)]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_whose_comparison_is_deferred_again_keeps_its_set_back(
+    monkeypatch,
+) -> None:
+    """Fails when a decision compared with the link scopes again, whose comparison could
+    not be made, sends its set: the set would hold this document's `decided_in`, and no
+    later mining would compare it. Its set is held back and the run is refused, so a
+    mining of the same revision compares it and then sends it."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    links = _LinkRun(monkeypatch)
+    links.answers = [placing._UNSEARCHED]
+
+    first = await _run()
+
+    assert first.records[0].action == "unchanged" and links.sets == []
+    assert [d.reason for d in first.dropped if d.refused] == [
+        f"{_key(c)}: deferred: {placing._UNSEARCHED}"
+    ]
+    await _run()
+    assert len(links.compared) == 2 and links.sets == [_key(c)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_cannot_read_which_decisions_are_unlinked_sends_none_found_unchanged(
+    monkeypatch,
+) -> None:
+    """Fails when a run that could not read which decisions run no link from this document
+    sends the set of one it finds unchanged, which would clear the mark of one still to
+    compare with the link scopes, or settles the document, so that comparison waits for
+    its next revision."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    links = _LinkRun(monkeypatch)
+    links.unlinked = RuntimeError("store down")
+
+    report = await _run()
+
+    assert report.records[0].action == "unchanged"
+    assert links.compared == [] and links.sets == []
+    assert report.refused == [f"lineage links: failed: {de._UNLINKED_UNREAD}"]
+    links.scopes = []
+    assert (await _run()).refused == []
 
 
 @pytest.mark.asyncio

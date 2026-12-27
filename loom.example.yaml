@@ -1467,6 +1467,15 @@ settings:
   # (label_too_wide) rather than stored for almost nobody. [live]
   # write_label_max_namespaces: 16
 
+  # Restricted items a write's label may carry and stay labelled for the target's
+  # readers; past it the write is kept for its person or its writer alone. Read at write
+  # time only. [live]
+  # write_label_max_items: 64
+
+  # Restricted items a kept row's label may carry; past it the write is refused
+  # (per_item_label_over_limit). Read at write time only. [live]
+  # kept_label_max_items: 4096
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]

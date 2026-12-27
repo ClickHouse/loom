@@ -147,6 +147,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(document_rules, "rules_for_many", rules_for_many)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's label sets carry no item
+
+    monkeypatch.setattr(write_labels, "items_of_set", no_items)
     return w
 
 
@@ -508,7 +513,7 @@ def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ran: list[str] = []
 
     async def label_for_write(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(entries=("r1",), person="")
+        return SimpleNamespace(entries=("r1",), person="", stored_apart=True)
 
     async def record_write(*_: Any, **__: Any) -> None:
         ran.append("record_write")

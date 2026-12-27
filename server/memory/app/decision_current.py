@@ -113,11 +113,23 @@ async def key_edges(org: str, key: MemoryKey, memory_id: str | None) -> list[Lin
 async def held_versions(org: str, namespace: str, key: str) -> list[KindRecord]:
     """The extractor's held versions of `key`: its active and superseded records, those a
     retire may tombstone."""
+    return (await held_versions_by_key(org, namespace, [key])).get(key, [])
+
+
+async def held_versions_by_key(
+    org: str, namespace: str, keys: Collection[str]
+) -> dict[str, list[KindRecord]]:
+    """The extractor's held versions of each of `keys`, oldest first, by key: one keyed
+    read."""
     with decision_reads(), own_write_reads():
         held = await records.kind_record_history(
-            org, namespace, SCHEMA_NAME, [(key, *EXTRACTOR_WRITER)]
+            org, namespace, SCHEMA_NAME, [(key, *EXTRACTOR_WRITER) for key in keys]
         )
-    return [r for r in held if r.identity == EXTRACTOR_WRITER]
+    out: dict[str, list[KindRecord]] = {}
+    for r in held:
+        if r.identity == EXTRACTOR_WRITER:
+            out.setdefault(r.memory_key, []).append(r)
+    return out
 
 
 async def retire_versions(
@@ -293,6 +305,7 @@ __all__ = [
     "audit_version",
     "extractor_identity",
     "held_versions",
+    "held_versions_by_key",
     "key_edges",
     "retire_versions",
     "settled_changes",

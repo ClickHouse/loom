@@ -109,6 +109,12 @@ _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
 
 
+def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
+    """Whether a decision row is served: not tombstoned, and in a status the cascade
+    judges (DECIDABLE_STATUSES), so neither deleted nor marked wrong."""
+    return tombstoned_at is None and status in DECIDABLE_STATUSES
+
+
 @dataclass(frozen=True, slots=True)
 class Quote:
     text: str

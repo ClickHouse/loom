@@ -75,6 +75,11 @@ def test_only_an_unread_record_is_retryable() -> None:
     assert (lost.extra["retryable"], lost.extra["category"]) == (False, "configuration")
     # The hint served beside the message gives the message's own advice.
     assert labels.RUN_INCOMPLETE_TEXT.endswith(lost.to_detail()["next_step"])
+    assert labels.RUN_ITEMS_LOST_TEXT.endswith(lost.to_detail()["next_step"])
+    # A writer identity's hold passes, from any run, once its reads leave the window.
+    held = DerivationPendingError("m", held_s=90)
+    assert held.headers() == {"Retry-After": "90"} and "retryable" not in held.to_detail()
+    assert held.to_detail()["next_step"].startswith("Retry after 90 seconds")
     unread = RunLabelUnavailableError("m", cause="label_state")
     assert unread.headers() == {"Retry-After": "5"}
     assert (unread.extra["reason"], unread.extra["cause"]) == (
