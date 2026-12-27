@@ -320,6 +320,21 @@ def test_independent_definitions_keep_each_prefaced_request(
         "Which file defines `resize_image(data)`? Which file implements `PixelFilter(image)`?",
         "Which file defines `resize_image(data)`? Which file defines `flip_axis(data)`? "
         "Which file defines `Missing(x)`?",
+        "For overlays, where is resize_image defined? For overlays, where is PixelFilter implemented?",
+        "Please, show me the definition of resize_image. Please, show me the implementation of PixelFilter.",
+        "First: which file defines Missing(x)? Next: which file defines resize_image? "
+        "Last: which file declares flip_axis?",
+        "Step 1: which file defines resize_image(data)? Step 2: which file implements PixelFilter(image)?",
+        "What module defines resize_image? Which class implements PixelFilter?",
+        "What is the definition of resize_image? What is the implementation of PixelFilter?",
+        "Locate resize_image in the editor. For overlays, give me the implementation of PixelFilter.",
+        "I saw resize_image and PixelFilter defined together. Where are they implemented?",
+        "Definition of resize_image. Implementation of PixelFilter.",
+        "I want the definition of resize_image. I need the implementation of PixelFilter.",
+        "Where does resize_image run? Implementation of PixelFilter.",
+        "Where is resize_image defined and where is PixelFilter implemented?",
+        "The module declares resize_image and flip_axis. Which file defines Missing(data)?",
+        "Definition of Missing(x). Definition of resize_image. Definition of flip_axis.",
     ],
 )
 def test_definition_requests_with_extra_conditions_cannot_use_names_alone(query: str) -> None:
@@ -337,6 +352,7 @@ def test_definition_requests_with_extra_conditions_cannot_use_names_alone(query:
     "query",
     [
         "I saw resize_image and flip_axis defined together. Where are they implemented?",
+        "The definition of resize_image changed. Where does flip_axis run?",
         "Where does resize_image run? Where does flip_axis run?",
     ],
 )
@@ -346,6 +362,45 @@ def test_a_report_or_prose_question_can_still_name_both_endpoints(query: str) ->
         _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
     )
     assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/axes.py")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are resize_image and implementation.PixelFilter declared?",
+        "Where does resize_image run? Where does implementation.PixelFilter run?",
+        "The implementation of resize_image changed. Where are resize_image and PixelFilter declared?",
+    ],
+)
+def test_an_implementation_mention_outside_the_request_keeps_the_declaration(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file(
+            "img/filters.ts",
+            _symbol("PixelFilter", "implementation::PixelFilter", kind="interface"),
+        ),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/filters.ts")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How does Synth.play change pitch? Locate the player call and bend_note implementation.",
+        "For a PitchWheel with the bend_note option, find the controller and the implementation "
+        "that shifts the tone.",
+    ],
+)
+def test_an_implementation_can_describe_only_one_end_of_a_call(query: str) -> None:
+    catalog = _catalog(
+        _file(
+            "music/synth.py",
+            _symbol("play", "music.synth::Synth::play", kind="method"),
+            _symbol("PitchWheel", "music.synth::PitchWheel", kind="class"),
+        ),
+        _file("music/notes.py", _symbol("bend_note", "music.notes::bend_note")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("music/synth.py", "music/notes.py")
 
 
 @pytest.mark.parametrize(

@@ -11,12 +11,13 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
-from loom.file_intent import command_text, sentences
+from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
+    _QUESTION_START,
     _complete,
     _is_package_reference,
     _locations,
@@ -39,7 +40,14 @@ from loom.pointers import implementation_path
 _FILES = 500
 _ROWS = 8192
 _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
-_DEFINITION_INTENT = re.compile(_DEFINITION_REQUEST.format(name=r".+?"), re.I)
+_REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re.I)
+_DEFINITION_INTENT = re.compile(
+    rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
+    r"|\b(?:which|what)\b.*?\b(?:defines|declares|implements)\b"
+    r"|\b(?:definition|declaration|implementation)\s+of\b",
+    re.I,
+)
+_WHERE_IMPLEMENTED = re.compile(r"\bwhere\s+(?:is|are)\s+.+?\s+implemented\b", re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +187,21 @@ class FileCatalog:
             owners.append(next(iter(paths)))
         return tuple(owners) if len(set(owners)) == len(owners) else ()
 
+    def _unresolved_definitions(
+        self, parts: tuple[Sentence, ...], anchors: tuple[str, ...]
+    ) -> bool:
+        """A report may name both endpoints of one request for their locations."""
+        requests = [
+            part
+            for part in parts
+            if part.asked or _REQUEST.search(part.action) or _DEFINITION_INTENT.match(part.action)
+        ]
+        if len(parts) > 1 and any(_DEFINITION_INTENT.search(p.action) for p in requests or parts):
+            return True
+        if len(anchors) > 1 and any(_WHERE_IMPLEMENTED.search(p.action) for p in requests):
+            return any(not self._definition(name, True) for name in anchors)
+        return False
+
     def _definition(self, name: str, implementation: bool) -> tuple[str, ...] | None:
         """Return None for prose and () for an exact name without a unique owner."""
         # Root packages and hyphenated modules can only match their stored spelling.
@@ -226,18 +249,15 @@ class FileCatalog:
         name, implementation = definition_reference(query)
         if (exact := self._definition(name, implementation)) is not None:
             return exact
-        if "?" in query[:-1] or ". " in query:
-            parts = sentences(query)
-            if not parts:
-                return ()
+        parts = sentences(query)
+        if not parts:
+            return ()
+        if len(parts) > 1:
             owners: list[str] = []
             for part in parts:
                 action = re.sub(r"^show\s+me\s+", "show ", part.action, flags=re.I)
                 target, needs_implementation = definition_reference(action)
                 if target == action:
-                    # Never answer an unsupported definition request with just its names.
-                    if _DEFINITION_INTENT.match(action):
-                        return ()
                     continue
                 owner = self._definition(target, needs_implementation)
                 if not owner:
@@ -248,7 +268,10 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
-        if anchors := _ordered_anchors(query):
+        anchors = _ordered_anchors(query)
+        if self._unresolved_definitions(parts, anchors):
+            return ()
+        if anchors:
             if contextual_names(query, anchors):
                 return ()
             named = self._linked(anchors)
