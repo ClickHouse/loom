@@ -968,11 +968,11 @@ class DeferredSources:
             return self._local.shortlist(query, expected_commit=expected_commit)
         if type(query) is not str or expected_commit != self._catalog.commit:
             return ()
-        query = command_text(query.strip())
+        query = query.strip()
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_local(query, self._paths, self._catalog):
+        if paths or not _can_use_local(command_text(query), self._paths, self._catalog):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -1307,10 +1307,11 @@ class SourceCatalog:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
-        query = command_text(query.strip())
+        query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
+        query = command_text(query)
         if (
             self._overflows
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None

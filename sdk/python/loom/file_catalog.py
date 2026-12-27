@@ -127,11 +127,11 @@ class FileCatalog:
         """
         if type(query) is not str or expected_commit != self.commit:
             return ()
-        query = command_text(query.strip())
+        query = query.strip()
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
-        return paths if paths and can_use_sources(query, paths, self) else ()
+        return paths if paths and can_use_sources(command_text(query), paths, self) else ()
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
@@ -178,7 +178,7 @@ class FileCatalog:
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Return candidate paths or () to ask the live index. No network or model calls."""
-        query = command_text(query.strip())
+        query = query.strip()
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
         name, implementation = definition_reference(query)
@@ -229,7 +229,9 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        answer = _locations(query, match(self._modules, query)) or _locations(
+        # Preserve the original declaration and anchor checks. Only the
+        # topic matcher needs the command to distinguish a subject from a destination.
+        answer = _locations(query, match(self._modules, command_text(query))) or _locations(
             query, connected(query, (), self._owners, self._links)
         )
         # A lowercase request can match the filename of the contract itself.

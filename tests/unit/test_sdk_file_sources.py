@@ -2203,3 +2203,35 @@ def test_request_openings_cannot_shorten_other_inputs(query: str) -> None:
     from loom.file_intent import command_text
 
     assert command_text(query) == query
+
+
+@pytest.mark.parametrize("command", ["trace", "describe", "follow"])
+def test_request_openings_cannot_promote_a_destination_after_a_trace(command: str) -> None:
+    sources = {"src/ledger.py": "def ledger(): pass\n", "src/handler.py": "def persist(): pass\n"}
+    catalog = _catalog(sources)
+    query = f"I’m trying to {command} the batch exporter that writes to the ledger."
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local is not None
+        assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("subject", ["tests for", "callers of", "documentation for"])
+def test_request_openings_cannot_authorize_a_new_linked_answer(subject: str) -> None:
+    sources = {
+        "src/writer.py": "def record_order(): pass\n",
+        "src/reader.py": "def load_order(): pass\n",
+        "src/sync.py": "def do_it(): return record_order(load_order())\n",
+    }
+    catalog = _catalog(sources)
+    query = f"I’d like to find the {subject} record_order and load_order."
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local is not None
+        assert not local.shortlist(query, expected_commit=_COMMIT)
