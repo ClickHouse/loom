@@ -7,6 +7,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from starlette.exceptions import HTTPException
@@ -23,7 +24,14 @@ from server.code.app.search.priors import (
 from server.code.app.search.state import _SearchState
 from server.code.app.spans import code_span
 from server.code.app.symbol.resolve import _indexed_commit
-from server.code.domain.connectivity import Neighborhood, blend, connections, personalized, support
+from server.code.domain.connectivity import (
+    Neighborhood,
+    blend,
+    connections,
+    personalized,
+    support,
+    unique_interior,
+)
 from server.code.domain.extract.tokenize import _subtokens, code_tokens
 from server.code.domain.index.graph_stamp import STAMP_KEYS
 from server.code.domain.index.repos import repo_for_namespace
@@ -94,6 +102,10 @@ def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], boo
     return allowed
 
 
+def _leaf(name: str) -> str:
+    return name.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+
+
 def _named_skeletons(
     query: str,
     whole: set[str],
@@ -107,7 +119,7 @@ def _named_skeletons(
     for unit in ranked[:_MAX_SEEDS]:
         if unit.kind != "class_skeleton" or unit.unit_id not in ids or not allowed(unit.path):
             continue
-        name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        name = _leaf(unit.symbol)
         if len(name.replace("_", "")) > len(query):
             continue
         parts = _subtokens(name)
@@ -144,7 +156,7 @@ def _roots(
     literal: list[tuple[str, str, CodeUnit]] = []
     partial: list[tuple[str, str, CodeUnit]] = []
     for unit in ranked:
-        name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        name = _leaf(unit.symbol)
         named = name.lower() in whole
         sid = ids.get(unit.unit_id)
         if sid and unit.kind == "function":
@@ -257,15 +269,22 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
             raise _Gap("stale definition")
 
 
-def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str], str]) -> None:
+def _record(
+    rows: list[_Row],
+    nodes: dict[str, _Row],
+    calls: dict[tuple[str, str], str],
+    skipped: set[tuple[str, str]] | None,
+) -> None:
     for edge in rows:
         u, v = edge["from_symbol_id"], edge["to_symbol_id"]
-        if u == v or u not in nodes or v not in nodes:
+        if u == v:
             continue
-        owner, target = nodes[u], nodes[v]
+        owner, target = nodes.get(u), nodes.get(v)
         tier = edge["tier"]
         if (
-            tier not in {"treesitter", "scip"}
+            owner is None
+            or target is None
+            or tier not in {"treesitter", "scip"}
             or edge["edge_kind"] != "calls"
             or edge["confidence"] < 0.8
             or edge["path"] != owner["path"]
@@ -273,6 +292,8 @@ def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str
             or edge["to_qualified_name"] != target["qualified_name"]
             or not owner["start_line"] <= edge["line"] <= owner["end_line"]
         ):
+            if skipped is not None:
+                skipped.add((u, v))
             continue
         if _indexed_commit(edge["indexed_commit"]) != _indexed_commit(owner["extent_commit"]):
             raise _Gap("stale call")
@@ -281,7 +302,12 @@ def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str
 
 
 async def _walk(
-    repo: CodeRepo, org: str, ns: str, seeds: dict[str, CodeUnit], allowed: Callable[[str], bool]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    seeds: dict[str, CodeUnit],
+    allowed: Callable[[str], bool],
+    skipped: set[tuple[str, str]] | None,
 ) -> tuple[dict[str, _Row], dict[tuple[str, str], str], Neighborhood]:
     frontier = list(seeds)
     nodes: dict[str, _Row] = {}
@@ -304,7 +330,7 @@ async def _walk(
         if new:
             nodes.update(await _definitions(repo, org, ns, sorted(new), allowed))
         try:
-            _record(rows, nodes, calls)
+            _record(rows, nodes, calls, skipped)
         except _Gap:
             # A revision mismatch can mean the owner itself is stale.
             # Check it against the file before attributing the gap to a call.
@@ -381,6 +407,62 @@ def _owns(node: _Row, unit: CodeUnit, *, first: bool = False) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class DirectedRequest:
+    source: str
+    target: str
+
+
+def directed_request(query: str, candidates: list[CodeUnit]) -> DirectedRequest | None:
+    """Take direction from an explicit question, never from retrieval order."""
+    text = " ".join(query.split()).rstrip("?.")
+    name = r"([A-Za-z_]\w*)(?:\(\))?"
+    match = re.fullmatch(rf"how (?:does|can) {name} (?:reach|call) {name}", text, re.I)
+    if not match:
+        match = re.fullmatch(
+            rf"(?:trace|follow) (?:(?:the )?call path )?(?:from )?{name} to {name}", text, re.I
+        )
+    if not match or match[1].lower() == match[2].lower():
+        return None
+    # The ordinary walk chooses one spelling in rank order. It need not be unique.
+    for endpoint in match.groups():
+        hits = [u for u in candidates if _leaf(u.symbol).lower() == endpoint.lower()]
+        if len(hits) != 1 or hits[0].kind != "function" or _leaf(hits[0].symbol) != endpoint:
+            return None
+    return DirectedRequest(match[1], match[2])
+
+
+def _helpers(
+    request: DirectedRequest | None,
+    graph: Neighborhood,
+    calls: dict[tuple[str, str], str],
+    nodes: dict[str, _Row],
+    seeds: dict[str, CodeUnit],
+    exact: set[str],
+    skipped: set[tuple[str, str]] | None,
+) -> tuple[str, ...]:
+    if not request or len(seeds) != 2 or exact != {u.unit_id for u in seeds.values()}:
+        return ()
+
+    by_name = {_leaf(u.symbol): sid for sid, u in seeds.items()}
+    counts = Counter(_leaf(n["qualified_name"]).lower() for n in nodes.values())
+    for name in (request.source, request.target):
+        if name not in by_name or counts[name.lower()] != 1:
+            return ()
+        sid = by_name[name]
+        if not _owns(nodes[sid], seeds[sid], first=True):
+            return ()
+    source, target = by_name[request.source], by_name[request.target]
+    # Either directed half of the walk could have lost a rival. An unrelated
+    # caller of the source or callee of the target cannot hide a shorter route.
+    if skipped and any(
+        u == source or (source, u) in calls or v == target or (v, target) in calls
+        for u, v in skipped
+    ):
+        return ()
+    return unique_interior(graph, calls, source, target)
+
+
 async def _candidates(
     repo: CodeRepo,
     org: str,
@@ -390,17 +472,19 @@ async def _candidates(
     scores: dict[str, float],
     ranked: list[CodeUnit],
     ids: dict[str, str],
-    exact: set[str],
-) -> tuple[dict[str, CodeUnit], dict[str, float]]:
+    path: tuple[str, ...],
+) -> dict[str, CodeUnit]:
     # Prefer the chunk search already ranked. A graph-only unit must still be the live
     # definition carrying that id, not an overload with the same name.
     known: dict[str, CodeUnit] = {}
     for unit in ranked:
         sid = ids.get(unit.unit_id)
-        if sid in scores and _owns(nodes[sid], unit):
+        if sid is not None and (sid in scores or sid in path) and _owns(nodes[sid], unit):
             known.setdefault(sid, unit)
-    missing = sorted(scores.keys() - known.keys())
-    if missing:
+    # Extend an existing lookup only. A route never opens a batch of its own.
+    needed = scores.keys() - known.keys()
+    if needed:
+        missing = sorted(needed | (set(path) - known.keys()))
         rows = await repo.definition_chunks(
             org, ns, model, [(nodes[s]["path"], nodes[s]["qualified_name"]) for s in missing]
         )
@@ -411,11 +495,15 @@ async def _candidates(
             and symbols[0] in missing
             and row["kind"] == "function"
         ]
-        await _decorated_starts(repo, org, ns, model, nodes, candidates)
+        await _decorated_starts(
+            repo, org, ns, model, nodes, ((s, u) for s, u in candidates if s in needed)
+        )
         for sid, unit in candidates:
             if _owns(nodes[sid], unit, first=True):
                 unit.via = "connectivity"
                 known[sid] = unit
+        if not needed.intersection(known) or not set(path).issubset(known):
+            known = {sid: unit for sid, unit in known.items() if sid in scores}
         added = {sid: known[sid] for sid in missing if sid in known}
         if added:
             # Keep this read inside the walk so a failed or capped read drops the graph.
@@ -428,10 +516,26 @@ async def _candidates(
                 {unit.unit_id: [sid] for sid, unit in added.items()},
                 stats=stats,
             )
-    return (
-        {unit.unit_id: unit for unit in known.values()},
-        {u.unit_id: scores[s] for s, u in known.items() if u.unit_id not in exact},
-    )
+    return known
+
+
+def _complete(
+    path: tuple[str, ...],
+    nodes: dict[str, _Row],
+    seeds: dict[str, CodeUnit],
+    units: dict[str, CodeUnit],
+) -> list[str]:
+    if not path or any(s not in units for s in path):
+        return []
+    if any(units[s].kind != "function" or not _owns(nodes[s], units[s], first=True) for s in path):
+        return []
+    # Per-symbol diversity must leave the group intact.
+    group = [*seeds.values(), *(units[s] for s in path)]
+    if len({(u.path, u.symbol) for u in group}) != len(group):
+        return []
+    if len({u.unit_id for u in group if u.unit_id}) != len(group):
+        return []
+    return [units[s].unit_id for s in path]
 
 
 async def rank_connected(
@@ -445,6 +549,7 @@ async def rank_connected(
     query: str,
     method: str,
     path_prefix: str,
+    request: DirectedRequest | None = None,
 ) -> list[CodeUnit]:
     """One optional walk after calibration. No exact lookup, abstention or reranker changes."""
     result, work = st.result, st.work
@@ -468,7 +573,8 @@ async def rank_connected(
     work["connectivity_seeds"] = len(seeds)
 
     async def build() -> _Order:
-        nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed)
+        skipped: set[tuple[str, str]] | None = set() if request else None
+        nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed, skipped)
         await _decorated_starts(
             repo,
             org,
@@ -490,16 +596,31 @@ async def rank_connected(
         if scores and method != "support":
             walk = personalized(graph, weighted=method == "weighted")
             scores = {u: walk[u] for u in scores}
-        units, values = await _candidates(
-            repo, org, ns, st.model, nodes, scores, ranked, ids, exact
-        )
+        path = _helpers(request, graph, calls, nodes, seeds, exact, skipped)
+        # Preserve each method's blend when it already has all the path candidates.
+        if path and not set(path).difference(scores, ids.values()):
+            path = ()
+        units = await _candidates(repo, org, ns, st.model, nodes, scores, ranked, ids, path)
+        values = {
+            u.unit_id: scores[s] for s, u in units.items() if s in scores and u.unit_id not in exact
+        }
         if not values:
             return ranked, frozenset()
         by_id = {u.unit_id: u for u in ranked}
         order = blend(list(by_id), exact, values, {})
-        by_id.update(units)
-        work["connectivity_candidates"] = len(values)
-        return [by_id[u] for u in order], frozenset(exact.union(values))
+        helpers = _complete(path, nodes, seeds, units)
+        if helpers:
+            # Keep the shared connector first, then fill in the missing steps in
+            # call order. A continuation may replay with a different page budget.
+            helpers.sort(key=lambda key: key not in values)
+            order = (
+                order[: len(exact)] + helpers + [u for u in order[len(exact) :] if u not in helpers]
+            )
+        by_id.update(
+            {u.unit_id: u for sid, u in units.items() if sid in scores or u.unit_id in helpers}
+        )
+        work["connectivity_candidates"] = len(values.keys() | set(helpers))
+        return [by_id[u] for u in order], frozenset(exact.union(values, helpers))
 
     return await _bounded_ranking(repo, org, ns, st, ranked, method, build)
 

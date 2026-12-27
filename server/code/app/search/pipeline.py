@@ -244,6 +244,12 @@ async def search(
             sort_by=sort_by,
             kind_prior=kind_prior,
             connectivity=connectivity,
+            allow_directed=(
+                connectivity != "off"
+                and by_score
+                and not prioritized
+                and bodies in ("auto", "none")
+            ),
             path_prefix=path_prefix,
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
