@@ -102,7 +102,13 @@ def _document(uri: str) -> str:
 async def test_the_candidate_read_is_a_range_of_the_documents_key_past_the_page(
     tmp_path: Path,
 ) -> None:
-    ch = Captured(tmp_path, ddl("documents"), *(_document(f"docs/{i}.md") for i in range(5)))
+    # Keep the five parts separate across the setup, read and EXPLAIN processes.
+    ch = Captured(
+        tmp_path,
+        ddl("documents"),
+        "ALTER TABLE loom.documents MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+        *(_document(f"docs/{i}.md") for i in range(5)),
+    )
     rows = await store.witness_candidates(
         ORG, CandidateFilter(("pub",)), after=("pub", "docs/2.md"), n=1_000, ch=ch
     )
