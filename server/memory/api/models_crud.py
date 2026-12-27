@@ -150,9 +150,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`,
     # `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience`
-    # and what marks a private note when set. With a time field it also keeps `verdict`,
-    # `coverage`, `withheld` and `since`. An unknown name is a 422. Empty (the default) =
-    # every field.
+    # and what marks a private note when set. A labelled row's answer also keeps its
+    # `label`. With a time field it also keeps `verdict`, `coverage`, `withheld` and
+    # `since`. An unknown name is a 422. Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -310,6 +310,10 @@ class MemoryGetOutput(
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
         without_names_replaced(data)
+        # A decision with no source folded past the lineage limit, and every other row,
+        # pays nothing for the count.
+        if not self.lineage_folded:
+            data.pop("lineage_folded", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         # The verdict and its item fields only on an answer for another time; the
@@ -409,7 +413,8 @@ class MemoryGetOutput(
     # writer stated none.
     evidence_class: str = ""
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
-    # without, and the removals that lapsed. Absent for an unlabelled row.
+    # without, and the removals that lapsed. Absent for an unlabelled row. A projection
+    # keeps it whatever `fields` names (`read_projection.GET_ALWAYS`).
     label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
@@ -461,6 +466,10 @@ class MemoryGetOutput(
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # How many of a mined decision's sources were folded past the lineage limit
+    # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first
+    # and the latest never among them. Left out at 0 and for a row that is no decision.
+    lineage_folded: int | None = None
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
@@ -1509,8 +1518,9 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`,
     # `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
     # scope and code state fields and a copied row's `source_class`. A deleted entry also
-    # keeps `restore_refused`, and an entry of a list at another time `verdict`, `withheld`,
-    # `since` and `source_class`. Empty = every field. See MemoryGetInput.fields.
+    # keeps `restore_refused`, a labelled one its `label`, and an entry of a list at another
+    # time `verdict`, `withheld`, `since` and `source_class`. Empty = every field. See
+    # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1659,7 +1669,8 @@ class _MemoryListEntry(
     source_class: str = ""
     valid_to: datetime | None = None
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
-    # without, and the removals that lapsed. Absent for an unlabelled row.
+    # without, and the removals that lapsed. Absent for an unlabelled row. A projection
+    # keeps it whatever `fields` names (`read_projection.LIST_ENTRY_ALWAYS`).
     label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Comes with every entry, projected or not, and is

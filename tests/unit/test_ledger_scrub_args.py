@@ -234,7 +234,8 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
 
     # The spend rollup's step needs its refreshable view.
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
-    assert await memory_steps.scrub_events_by_user("org-a", "u1", ["u1"], ch=kept) == len(rows)  # type: ignore[arg-type]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "u1", ["u1"], ["u1"], ch=kept) == len(rows)  # type: ignore[arg-type]
     after = await _rows(kept)
 
     erased = {
@@ -341,12 +342,219 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
         assert after[request_id] == before[request_id], request_id
 
 
+def _call(
+    request_id: str,
+    op: str,
+    sent: dict[str, Any],
+    answer: dict[str, Any] | None = None,
+    *,
+    org: str = "org-a",
+    user_id: str = "-",
+    subject: str = "ci",
+    audience: str = "",
+) -> dict[str, Any]:
+    """The row of one call of `op` by `subject`, with the map the projections write of
+    what it sent and of what it was answered."""
+    identity = {"org": org, "namespace": "a", "agent": "api", "user_id": user_id}
+    args = project_args({**identity, **sent}, OPERATIONS_BY_NAME[op].input_model)
+    if answer is not None:
+        args |= project_result(answer, op_name=op)
+    return event_row(
+        org=org,
+        namespace="a",
+        agent="api",
+        user_id=user_id,
+        subject=subject,
+        audience=audience,
+        operation=op,
+        request_id=request_id,
+        memory_key=sent.get("memory_key", ""),
+        args=args,
+    )
+
+
+def _less(row: dict[str, Any], *columns: str) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in columns}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_the_user(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a user erasure does not write `<erased>`, on a row of another caller of
+    the org in either stream, over each entry under `subject` or `read_user_id`, on the
+    request side or the result side, whose value is one of the spellings that name the
+    user and nobody else (the entry list) alone or after `user:`, in any letter case, and
+    over the digest of that call's arguments; when it rewrites that row's `user_id`,
+    `subject`, `memory_key`, another entry or another column, or an entry that names
+    another user beside one that names this one; when the user's own call or a call
+    answered to them is not rewritten as a row its columns select, or has an empty entry
+    filled; when a spelling of the user's that is not in the entry list, a value that only
+    starts with or holds a spelling, a spelling under another name or a row of another
+    org selects a row; or when a second run counts or changes a row."""
+    grant = {"subject": "u1", "role": "viewer"}
+    read = {"found": True, "conflict_verdict": ""}
+    own = _call("own", "memory.get", {"memory_key": "notes/one"}, user_id="u1", subject="user:u1")
+    answered = _call(
+        "answered",
+        "memory.get",
+        {"memory_key": "notes/one"},
+        {**read, "memory_key": "notes/one", "duplicate_of": ""},
+        user_id="u2",
+        subject="user:u2",
+        audience="user:u1",
+    )
+    named = [
+        _call("grant", "grants.create", grant, grant),
+        _call("grant-email", "grants.create", {**grant, "subject": "U1@Example.com"}),
+        _call("grant-principal", "grants.create", {**grant, "subject": "User:U1@Example.com"}),
+        # The answer alone holds a subject.
+        _call(
+            "invite",
+            "grants.invite",
+            {"to": "u1", "role": "viewer"},
+            {"outcome": "granted", "role": "viewer", "subject": "u1"},
+        ),
+        _call(
+            "pin",
+            "memory.get",
+            {"memory_key": "notes/two", "read_user_id": "u1"},
+            {**read, "memory_key": "notes/two"},
+            user_id="u2",
+            subject="user:u2",
+        ),
+        # An address in the entry list alone: an alias the directory admits as the user's.
+        _call("grant-alias", "grants.create", {**grant, "subject": "u1.alias@example.com"}),
+        # One entry names the user, the other names another user.
+        _call(
+            "pin-named",
+            "memory.get",
+            {"memory_key": "notes/two", "read_user_id": "u1", "subject": "u2"},
+            user_id="u2",
+            subject="user:u2",
+        ),
+    ]
+    # The statement runs on both tables: this row sits in the private one.
+    private = _call("revoke", "grants.revoke", {"subject": "u1"})
+    others = [
+        _call("grant-u2", "grants.create", {**grant, "subject": "u2"}),
+        # A spelling of the user's that another account holds: in no entry list.
+        _call("grant-held", "grants.create", {**grant, "subject": "u2@example.com"}),
+        _call("longer", "grants.create", {"subject": "u10", "role": "u1"}),
+        _call("group", "grants.create", {**grant, "subject": "group:u1"}),
+        _call("other-key", "skill.get", {"name": "u1"}),
+        _call("org-b", "grants.create", grant, grant, org="org-b"),
+    ]
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(insert_sql("loom.agent_events", [own, answered, *named, *others]))
+    kept.create(insert_sql("loom.agent_events_private", [private]))
+    before = await _rows(kept)
+    assert len(before) == 10 + len(others)
+    # The projections wrote what the expectations below rewrite and keep.
+    assert before["grant"]["args"]["subject"] == before["grant"]["args"]["out_subject"] == "u1"
+    assert "subject" not in before["invite"]["args"]
+    assert before["pin"]["args"]["read_user_id"] == "u1"
+    assert before["pin"]["args"]["out_conflict_verdict"] == ""
+    assert before["answered"]["args"]["out_duplicate_of"] == ""
+    assert before["pin-named"]["args"]["subject"] == "u2"
+    assert before["grant-held"]["args"]["subject"] == "u2@example.com"
+    assert before["longer"]["args"]["role"] == before["other-key"]["args"]["name"] == "u1"
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    # The spend rollup's step needs its refreshable view.
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+    # The user's spellings, which the columns are matched by, and the entry list: the
+    # address another account holds is left out of it, and the alias is in it alone.
+    spellings = ["u1", "u1@example.com", "u2@example.com"]
+    naming = ["u1", "u1.alias@example.com", "u1@example.com"]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "u1", spellings, naming, ch=kept) == 10  # type: ignore[arg-type]
+    after = await _rows(kept)
+
+    granted = {"_sha256": ERASED, "role": "viewer", "subject": ERASED}
+    rewritten = {
+        "grant": {**granted, "out_role": "viewer", "out_subject": ERASED},
+        "grant-email": granted,
+        "grant-principal": granted,
+        "invite": {
+            "_sha256": ERASED,
+            "role": "viewer",
+            "out_outcome": "granted",
+            "out_role": "viewer",
+            "out_subject": ERASED,
+        },
+        "revoke": {"_sha256": ERASED, "subject": ERASED},
+        # The key the call read stays, in the column and in both entries.
+        "pin": {
+            "_sha256": ERASED,
+            "memory_key": "notes/two",
+            "read_user_id": ERASED,
+            "out_found": "true",
+            "out_conflict_verdict": "",
+            "out_memory_key": "notes/two",
+        },
+        "grant-alias": granted,
+        # The `subject` that names another user is as written.
+        "pin-named": {
+            "_sha256": ERASED,
+            "memory_key": "notes/two",
+            "read_user_id": ERASED,
+            "subject": "u2",
+        },
+    }
+    assert rewritten.keys() == {r["request_id"] for r in (*named, private)}
+    for name, expected in rewritten.items():
+        row, written = after[name], before[name]
+        # The map keeps its keys: only values are rewritten.
+        assert row["args"].keys() == written["args"].keys(), name
+        assert row["args"] == expected, name
+        # Every column but `args` is as written: the caller's `user_id` and `subject`,
+        # the `memory_key` and the cost columns among them.
+        assert _less(row, "args") == _less(written, "args"), name
+    assert (after["pin"]["user_id"], after["pin"]["memory_key"]) == ("u2", "notes/two")
+    assert (after["grant"]["user_id"], after["grant"]["subject"]) == ("-", "ci")
+
+    # The user's own call loses its `user_id` and `subject`, and what it pointed at.
+    row, written = after["own"], before["own"]
+    assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, ERASED, ERASED)
+    assert row["args"] == {"_sha256": ERASED, "memory_key": ERASED}
+    columns = ("args", "user_id", "subject", "memory_key")
+    assert _less(row, *columns) == _less(written, *columns)
+    # A call answered to the user keeps its caller and loses the audience and what it
+    # pointed at: every listed entry that is not empty.
+    row, written = after["answered"], before["answered"]
+    assert (row["user_id"], row["subject"]) == ("u2", "user:u2")
+    assert (row["audience"], row["memory_key"]) == (ERASED, ERASED)
+    assert row["args"] == {
+        "_sha256": ERASED,
+        "memory_key": ERASED,
+        "out_found": "true",
+        "out_conflict_verdict": "",
+        "out_duplicate_of": "",
+        "out_memory_key": ERASED,
+    }
+    columns = ("args", "audience", "memory_key")
+    assert _less(row, *columns) == _less(written, *columns)
+
+    for other in others:
+        assert after[other["request_id"]] == before[other["request_id"]], other["request_id"]
+    # A second run selects none of the rows the first rewrote.
+    assert await scrub("org-a", "u1", spellings, naming, ch=kept) == 0  # type: ignore[arg-type]
+    assert await _rows(kept) == after
+
+
 def test_the_scrub_list_follows_the_classification() -> None:
     """Fails when the list an erasure rewrites lacks a key that names or digests what a
     call addressed, under its own name or the result prefix, or holds an identity column,
     `source_id`, or the name of a count, a flag or a mode that no op fills with a text, a
-    key or names; or when a scrub statement lacks a listed name or rewrites an empty
-    entry."""
+    key or names; when a scrub statement lacks a listed name or rewrites an empty entry;
+    when the entries a user erasure matches by value on every row of the org are others
+    than `subject` and `read_user_id` on each side, or one of them is not in the list;
+    when the entry term binds another list than `naming`, or a column term binds it; or
+    when the person scrub's statement or its predicate, or the namespace scrub's
+    statement, holds `mapExists(`."""
     listed = set(memory_steps.ARGS_SCRUB_KEYS)
     assert len(listed) == len(memory_steps.ARGS_SCRUB_KEYS)
     for name in (
@@ -398,6 +606,65 @@ def test_the_scrub_list_follows_the_classification() -> None:
         assert "AND v != ''" in statement
         for name in listed:
             assert f"'{name}'" in statement, name
+    assert memory_steps.ARGS_USER_KEYS == (
+        "out_read_user_id",
+        "out_subject",
+        "read_user_id",
+        "subject",
+    )
+    assert set(memory_steps.ARGS_USER_KEYS) <= listed
+    assert memory_steps._ARGS_USER <= IDENTIFIER_KEYS - UNPLACED_ROW_KEYS
+    assert "mapExists(" in memory_steps._USER_EVENTS
+    for name in memory_steps.ARGS_USER_KEYS:
+        assert f"'{name}'" in memory_steps._USER_EVENTS, name
+    # An entry is matched by the entry list alone, and a column by the user's spellings.
+    entry, by_column = memory_steps._ENTRY_NAMES_USER, memory_steps._USER_BY_COLUMN
+    assert "{naming:Array(String)}" in entry and "{spellings:" not in entry
+    assert "{spellings:Array(String)}" in by_column and "{naming:" not in by_column
+    for statement in (
+        memory_steps._SPEAKER_EVENTS_SCRUB,
+        memory_steps.SPEAKER_EVENTS,
+        memory_steps.EVENTS_SCRUB_MUTATION,
+    ):
+        assert "mapExists(" not in statement
+
+
+# The words of a row key (its parts between `_`) that name a principal.
+_PRINCIPAL_WORDS = frozenset(
+    "user users subject subjects member members owner owners assignee assignees actor "
+    "person persons people principal principals author authors email emails login handle "
+    "account accounts reviewer reviewers participant participants speaker recipient "
+    "requester grantee invitee approver creator maker steward stewards human identity "
+    "behalf by to for who whom".split()
+)
+# The row keys with such a word whose entry holds no user by value: what each holds.
+_NO_USER_BY_VALUE: dict[str, str] = {
+    "user_request": (
+        "the digest and the length of a text `run.begin` sent: rewritten on the user's own "
+        "rows as a text key"
+    ),
+}
+
+
+def _with_a_principal_word(keys: Iterable[str]) -> set[str]:
+    return {key for key in keys if _PRINCIPAL_WORDS & set(key.split("_"))}
+
+
+def test_every_row_key_with_a_principal_word_is_matched_by_value_or_reviewed() -> None:
+    """Fails when a key a ledger row can hold has a word that names a principal and is
+    neither in `steps_memory._ARGS_USER`, the names a user erasure matches by value on
+    every row of the org, nor in `_NO_USER_BY_VALUE` with what its entry holds; or when
+    `_NO_USER_BY_VALUE` holds a key of `_ARGS_USER` or a key no row holds. Whoever adds
+    such a key adds it to `_ARGS_USER` where an entry under it holds a user, or to
+    `_NO_USER_BY_VALUE` with what it holds. The limit of this case: a user id sent under a
+    key with no such word (`name`, `entity`) is not found."""
+    made_up = ("owner_id", "assigned_to", "approved_by", "top_k", "memory_id")
+    assert _with_a_principal_word(made_up) == {"owner_id", "assigned_to", "approved_by"}
+    row_keys = IDENTIFIER_KEYS | TEXT_KEYS | COUNTED_KEYS
+    found = _with_a_principal_word(row_keys)
+    assert sorted(found - memory_steps._ARGS_USER - _NO_USER_BY_VALUE.keys()) == []
+    assert sorted(_NO_USER_BY_VALUE.keys() & memory_steps._ARGS_USER) == []
+    assert sorted(_NO_USER_BY_VALUE.keys() - row_keys) == []
 
 
 _WORD = "a word of Loom's code, a stored state or the echo of the request's mode or label"
@@ -467,8 +734,8 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "knowledge.source.worker.commit knowledge.source.worker.put "
         "knowledge.source.worker.put_identities knowledge.source.push_configure "
         "knowledge.source.push_status knowledge.source.push_confirm decision.review "
-        "namespace.join namespace.register_ontology code.scip_status code.paths_status "
-        "memory.user_corrections.accept",
+        "namespace.join namespace.register_ontology org.register_ontology code.scip_status "
+        "code.paths_status memory.user_corrections.accept",
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),
     "rerank": (

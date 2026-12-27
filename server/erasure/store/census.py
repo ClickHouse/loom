@@ -59,6 +59,7 @@ from server.erasure.store.predicates import (
     CONSENT_NS,
     CONSENT_PERSON,
     CORRECTION_PERSON,
+    CREDIT_CITER_UP_TO,
     DECISION_PERSON,
     DOCUMENT_PERSON,
     DRAFT_PERSON,
@@ -303,6 +304,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
+    "loom.code_ingest_refusals",
     "loom.code_paths_batches",
     "loom.code_paths_parts",
     "loom.code_pr_decision_reads",
@@ -706,6 +708,17 @@ _CENSUS: tuple[Substrate, ...] = (
         RECEIPT_READER_UP_TO,
         "read_receipts.delete",
         "read_receipts.delete",
+        speaker_step="speaker.receipts",
+    ),
+    # Which item a checked citation credited against its run: the namespace's credits, and
+    # in the user scope the citations the user made up to the second the erasure was
+    # recorded in. A person erasure takes the credits that name the person by an
+    # identifier that is no Loom user id, with their receipts.
+    Substrate(
+        "loom.citation_credits",
+        CREDIT_CITER_UP_TO,
+        "citation_credits.delete",
+        "citation_credits.delete",
         speaker_step="speaker.receipts",
     ),
     # An answer's record names its asker and audience, and every namespace it read with the
@@ -1338,7 +1351,9 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       the step counts again itself before the user's
 #                                       rows go.
 #   agent_events.scrub               — identity and what each call addressed
-#                                       rewritten, rows kept for cost;
+#                                       rewritten, and the entries that name the
+#                                       user on the rows of other callers of the
+#                                       org, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
@@ -1839,6 +1854,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "flags and the server's own codes and texts; no key, value, user or sample; expires "
         "7 days after it was computed."
     ),
+    "loom.scoped_advice": (
+        "context.pack's advice per (org, namespace, kind, agent, window) and the digest of "
+        "the label scope it was counted under: counts, shares, flags and the server's own "
+        "codes and texts; no key, value, user or sample; expires 7 days after it was computed."
+    ),
     "loom.agent_turn_usage": "token counts and cost per turn; no text.",
     "loom.namespace_write_marks": "last-write marks per plane (AggregatingMergeTree).",
     "loom.namespace_write_keys": "each namespace's last-write time as a Keeper key.",
@@ -1904,10 +1924,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": (
-        "admin-registered kinds/names for the ontology, with the usage notes and code refs "
-        "an admin declared, each entity type's parent type, the label of the file or "
-        "starter that set a term, and the entity kinds' specs: patterns and field names, "
-        "no values."
+        "admin-registered terms of a namespace or of its org's layer (namespace `_org`): "
+        "kinds, names, aliases, parent types, usage notes and code refs an admin declared, "
+        "the label of the file or starter that set a term, and the entity kinds' specs: "
+        "patterns and field names, no values."
     ),
     "loom.ontology_files": (
         "the last applied version per ontology file and namespace: the source label and "
@@ -2707,9 +2727,10 @@ async def table_residue(
         # entity as link ends name it and their person asserters, and the entity person
         # keys of their verified emails.
         params |= user_params(org, scope_value, spellings, contact_keys)
-        # Where the count of the user's read receipts, code calls, answer feedback and
-        # decision stratum rows stops (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`,
-        # `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`, `STRATA_PERSON_UP_TO`).
+        # Where the count of the user's read receipts, citation credits, code calls, answer
+        # feedback and decision stratum rows stops (`RECEIPT_READER_UP_TO`,
+        # `CREDIT_CITER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
+        # `FEEDBACK_PERSON_UP_TO`, `STRATA_PERSON_UP_TO`).
         params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
     # user's upload records, those of an original a held head not yet published names too.

@@ -9,7 +9,11 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from loom.file_annotations import names_annotation
+from loom.file_endpoints import contextual_names
 from loom.file_links import Link, connected, read_links
+from loom.file_ordering import OrderSite, read_orders
+from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _complete,
     _is_package_reference,
@@ -40,6 +44,9 @@ class _Declaration:
     kind: str
     qualified: str
     name: str
+    start: int = field(default=0, compare=False, repr=False)
+    end: int = field(default=0, compare=False, repr=False)
+    tier: str = field(default="", compare=False, repr=False)
 
 
 def _typescript_contracts(path: str, rows: list[_Declaration]) -> list[_Declaration]:
@@ -91,6 +98,9 @@ class FileCatalog:
     _links: tuple[Link, ...] = field(default=(), repr=False)
     _contracts: frozenset[_Declaration] = field(default_factory=frozenset, repr=False)
 
+    _locals: tuple[LocalFunction, ...] | None = field(default=(), repr=False)
+    _orders: tuple[OrderSite, ...] = field(default=(), repr=False)
+
     def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
         # A quoted method can include separators and share a qualified name
@@ -120,7 +130,7 @@ class FileCatalog:
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
-        return paths if paths and can_use_sources(query, paths) else ()
+        return paths if paths and can_use_sources(query, paths, self) else ()
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
@@ -174,7 +184,23 @@ class FileCatalog:
         # Root packages and hyphenated modules can only match their stored spelling.
         stored = _is_package_reference(name)
         if stored or looks_named(name):
-            matches = self._matches(name.replace("::", "."), stored=stored)
+            normalized = name.replace("::", ".")
+            if self._locals is None and "." in normalized:
+                return ()
+            if self._locals and "." in normalized:
+                scoped = [
+                    d
+                    for d in self._locals
+                    if ("." + d.qualified.replace("::", ".")).endswith("." + normalized)
+                ]
+                if scoped:
+                    # A quoted method can have the same address under a different key.
+                    if len(scoped) != 1 or (stored and scoped[0].qualified != name):
+                        return ()
+                    if self._matches(normalized, stored=True):
+                        return ()
+                    return (scoped[0].path,)
+            matches = self._matches(normalized, stored=stored)
             if stored and not any(d.qualified == name for d in matches):
                 return ()
             # A contract and the code implementing it can live in different files.
@@ -185,8 +211,11 @@ class FileCatalog:
             paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
+            if contextual_names(query, anchors):
+                return ()
             named = self._linked(anchors)
-            return _locations(query, named or connected(query, anchors, self._owners, self._links))
+            choices = named or connected(query, anchors, self._owners, self._links)
+            return () if names_annotation(query, choices) else _locations(query, choices)
         if query.isidentifier():
             matches = self._matches(query)
             if matches:
@@ -205,7 +234,7 @@ class FileCatalog:
         # A lowercase request can match the filename of the contract itself.
         if implementation and any(self._contract_at(path, name) for path in answer):
             return ()
-        return answer
+        return () if names_annotation(query, answer) else answer
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
@@ -240,7 +269,7 @@ def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
         or not 1 <= start <= end <= loc
     ):
         return None
-    return _Declaration(path, kind, qualified, name)
+    return _Declaration(path, kind, qualified, name, start, end, row["tier"])
 
 
 def _file(row: Any) -> tuple[str, list[_Declaration]] | None:
@@ -369,4 +398,6 @@ def from_files(
         tuple(modules),
         read_links(files, by_file) if include_links else (),
         frozenset(contracts),
+        read_scopes(files, _ROWS - count) if include_links else (),
+        read_orders(by_name),
     )

@@ -4,7 +4,8 @@ The first is a declared-`external` row nobody attested, or a hit that repeats
 one. It is held out while LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL is on
 (the default): each leg passes what it adds through probation as it joins the
 pool, so no later leg reads a held row for what to fetch next or counts it, and
-the pool is passed once more after the last leg. The second is a superseded
+the pool is passed once more after the last leg. The hold is the one the ask
+read where it started, carried on its run. The second is a superseded
 row, which leaves the pool unless the caller asked for retired rows with
 `include_superseded`. The question's own search result keeps its hits either
 way. The pure filters have their own tests; these check that the pool applies
@@ -43,6 +44,11 @@ HITS = [
 ]
 
 
+def _hold_read() -> bool:
+    """The hold as an ask reads it where it starts: the setting, once, for its run."""
+    return bool(settings.memory_ask_exclude_unverified_external)
+
+
 def _run(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -64,6 +70,7 @@ def _run(
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=_hold_read(),
     )
 
 
@@ -183,6 +190,7 @@ def _leg_run(question: str, ranked: list[Any] | None = None) -> pool._AskRun:
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=_hold_read(),
     )
     run.ranked = list(ranked or [])
     run.query_text = question
@@ -341,7 +349,9 @@ async def test_every_leg_holds_out_what_it_adds_as_it_joins_the_pool(
     its options, bridge and facet completion) never joins the pool, so synthesis never
     reads it, when it is an `external` row nobody attested or repeats one, whatever class
     it names; an attested one joins. The leg runs with only its reads stubbed and nothing
-    after it. Fails when a leg adds a hit without passing it through probation."""
+    after it. Fails when a leg adds a hit without passing it through probation. Literal
+    completion and the stage of batches waiting for extraction add only turns, which
+    their own reads hold (`tests/unit/test_ask_holds_out_external_turns.py`)."""
     settings_override(memory_ask_exclude_unverified_external=held_out)
     held, kept = _leg_hits(leg)
     run = await _LEGS[leg](monkeypatch, [*held, *kept])

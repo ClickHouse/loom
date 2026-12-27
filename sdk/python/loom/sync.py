@@ -36,7 +36,7 @@ from loom.agent import Agent
 from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceCoverage, AudienceScope
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
-from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem
+from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem, _KeptWarningsHere
 from loom.retry import RetryPolicy
 from loom.run import _ACTIVE_RUN, RunClient, RunScope
 from loom.session_protection import SessionProtection
@@ -436,7 +436,9 @@ class SyncAgent:
         if self._closed:
             coro.close()  # avoid "coroutine was never awaited" warning
             raise RuntimeError("SyncAgent is closed")
-        return self._submit(coro).result(self._call_timeout_s)
+        # A store's kept warning names the caller's line, which the loop thread's stack lacks.
+        with _KeptWarningsHere():
+            return self._submit(coro).result(self._call_timeout_s)
 
     # --- lifecycle -----------------------------------------------------
     def close(self, failed: bool = False) -> None:

@@ -332,7 +332,7 @@ async def prm_metadata(request: Request) -> JSONResponse:
 # The bounds of a client's redirect URIs and name, registered dynamically or named by its
 # client ID metadata document (`client_metadata`).
 MAX_REDIRECT_URIS = 10
-CLIENT_NAME_MAX = 120
+CLIENT_NAME_MAX = 120  # not a setting: the length a client's name is cut to for display
 _MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.

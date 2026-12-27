@@ -6,9 +6,11 @@
     "code.draft_targets": "server/code/app/repo_scope.py",
     "code.grep": "server/code/app/grep.py",
     "code.search": "server/code/app/search_fanout.py",
+    "decision.review": "server/memory/app/decision_review.py",
     "erasure.export": "server/erasure/app/handlers.py",
     "memory.demonstrate": "server/memory/app/demonstrate.py",
-    "memory.search_trace": "server/memory/app/search/trace.py"
+    "memory.search_trace": "server/memory/app/search/trace.py",
+    "org.export_ontology": "server/identity/app/org_ontology.py"
   },
   "serves_no_namespace": {
     "code.repo_group.list": "an org's repository groups: their names and members, no item of a namespace",
@@ -40,7 +42,10 @@
     "namespace.list",
     "namespace.snapshot",
     "ops.projection_failures.list",
-    "org.model_calls"
+    "org.export_ontology",
+    "org.list_ontology",
+    "org.model_calls",
+    "org.plan_ontology"
   ],
   "item_note": "server/memory/app/read_receipts.py"
 }

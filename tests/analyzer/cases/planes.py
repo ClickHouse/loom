@@ -856,6 +856,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await K.retire_versions(ORG, NS, [("doc://a", 5)], embedding_models=["m"], when=_DT, ch=ch)
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
+    # A label credit's read of whether the request may read a live document, label only.
+    await D.admitted_heads(ORG, NS, ["doc://a"], columns=(), ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
@@ -1045,8 +1047,9 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a memory coded copy, `loom.memory_ivf` or `loom.memory_chunk_ivf`
     (`copy`): a search's candidates of the probed clusters, codes first and at full
-    precision, and a recall check's of every cluster; the count of a scope's or the
-    namespace's rows and of those a search's identity terms keep; the build's back-fill
+    precision, and a recall check's of every cluster; a write's conflict read of the
+    value rows; the count of a scope's or the namespace's rows and of those a search's
+    or a writer's identity terms keep; the build's back-fill
     count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
     recall sample and exact neighbours; the count of the dead rows, their keys and their
     delete by key, applied before it returns or after; and the sweep's reads and delete
@@ -1072,7 +1075,23 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
             ch=ch,
         )
     if facts:
+        # A write's conflict read of the probed clusters' value rows.
+        await C.value_rows(
+            ORG,
+            NS,
+            model=MODEL,
+            scope="private",
+            vector=[0.0] * 8,
+            cids=[1, 2],
+            count=40,
+            multiplier=4.0,
+            seconds=1,
+            ch=ch,
+        )
         await C.scope_rows(ORG, NS, model=MODEL, scope="private", ch=ch)
+        writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
+        bound = {"scope_uid": "u", "scope_sid": "s"}
+        await C.scope_rows(ORG, NS, model=MODEL, scope="private", terms=writer, params=bound, ch=ch)
         key: tuple[Any, ...] = ("private", "a", "-", "-", "k", 3, "value")
         of: tuple[Any, ...] = ("private", "a", "-", "-", "k")
     else:
@@ -1234,8 +1253,9 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
     walk of both legs, counts and checks, the fill of the staging table, its parts, the
     graphs' mutation and its state, the swap, the reads of a stored vector's candidates
-    of each leg, the read that loads the graphs, a search's candidates and the rows a
-    dry run prices a graph by."""
+    of each leg, the read that loads the graphs, a search's candidates and a write's
+    conflict read of the same rows, the counts of a scope's value rows and of those a
+    writer's user and session keep, and the rows a dry run prices a graph by."""
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -1286,17 +1306,24 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         of = (*own[:6], leg)
         await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
-    await V.candidates(
-        ORG,
-        NS,
-        model="m",
-        scope="private",
-        vector=[0.0] * 8,
-        count=160,
-        candidate_list=256,
-        seconds=1,
-        ch=ch,
-    )
+    # A search's candidates, and a write's conflict read of the same rows, unfolded.
+    for read in (V.candidates, V.leg_rows):
+        await read(
+            ORG,
+            NS,
+            model="m",
+            scope="private",
+            vector=[0.0] * 8,
+            count=160,
+            candidate_list=256,
+            seconds=1,
+            ch=ch,
+        )
+    # The scope's value rows, and those a writer's user and session keep.
+    await V.scope_rows(ORG, NS, model="m", scope="private", ch=ch)
+    writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
+    bound = {"scope_uid": "u", "scope_sid": "s"}
+    await V.scope_rows(ORG, NS, model="m", scope="private", terms=writer, params=bound, ch=ch)
     await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
     await V.indexed(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
@@ -1919,6 +1946,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    # ... and keyed, over the keys a graph or the clusters proposed.
+    proposed = [(AGENT, "-", "-", "k2")]
+    await conflict_candidates.peer_candidates(
+        ch, _peer, "", 50, label=label, method="hnsw", keys=proposed
+    )
     peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
     await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
@@ -2251,6 +2283,16 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         limit=2001,
         ch=ch,
     )
+
+
+async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The reads of citation credits: the distinct citers of each item, and the items a
+    run was served in a namespace and credited none of."""
+    from server.knowledge.store import citation_credits
+
+    items = [("memory", NS, "k1"), ("document", NS, "doc://a")]
+    await citation_credits.credit_counts(ORG, items, days=30, ch=ch)
+    await citation_credits.uncited_for_run(ORG, NS, "run-1", ch=ch)
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2690,21 +2732,51 @@ async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vocabulary cache's reads: whether a namespace may hold a deliverable entry, the
-    deliverable entries a build compiles, the state of each of their code refs, and the
-    accepted entity types the type tree of their parent types is built from."""
+    deliverable entries a build compiles, and the state of each of their code refs."""
     from server.identity.store import ontology, ontology_refs
 
     await ontology.any_vocabulary(ORG, NS, ch=ch)
     await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
     await ontology_refs.delivery_states(ORG, NS, ch=ch)
-    await ontology.read_type_parents(ORG, NS, ch=ch)
+
+
+async def _ontology_snapshot(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The ontology cache's reads: a namespace's snapshot with the org layer's stamp, the
+    org layer's rows the base is built from, and the relation verbs of many namespaces
+    with that stamp."""
+    from server.identity.store import ontology
+
+    await ontology.read_snapshot(ORG, NS, chars=640, ch=ch)
+    await ontology.read_org_rows(ORG, chars=640, ch=ch)
+    await ontology.read_relation_verbs(ORG, [NS, "other"], ch=ch)
+
+
+async def _ontology_org_reach(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Where an org change reaches: the candidates' copies, hides and pinned uses, each
+    namespace's type counts, the spellings the namespaces hold, and the rows that hold a
+    hit, but a candidate's own."""
+    from server.identity.store import ontology
+
+    gone, seeds = ["code-ns"], ["blocks"]
+    cand = [("entity_type", "invoice"), ("relation_verb", "blocks")]
+    await ontology.reach_terms(ORG, gone, cand, seeds, trackers=["tracker-ns"], ch=ch)
+    await ontology.reach_namespaces(ORG, [*gone, "tracker-ns"], ["invoice"], ch=ch)
+    await ontology.reach_spellings(ORG, gone, seeds, ch=ch)
+    own = [("bill", "entity_type", "invoice")]
+    await ontology.reach_shadows(ORG, gone, seeds, ["bill", "receipt"], own=own, ch=ch)
 
 
 async def _ontology_person_kinds(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The accepted entity types of an org whose spec marks their records people."""
+    """The entity types of an org whose spec marks their records people, where each one
+    names its kind (its own type or a follow of the org's live type), the namespaces that
+    hold one kind's spec, and the next namespace the entity walk visits."""
     from server.identity.store import ontology
 
     await ontology.person_kind_specs(ORG, limit=101, ch=ch)
+    await ontology.entity_kind_namespaces(
+        ORG, "employee", limit=101, after="eng", namespaces=[NS], ch=ch
+    )
+    await ontology.next_entity_namespace(ORG, NS, ["other"], ch=ch)
 
 
 async def _entity_person_records(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3419,12 +3491,13 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements on the proposals a source stated
     (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
-    and a document's, a new proposal, and a state change over the version read with its
-    read-back."""
+    and their ids, a document's, a new proposal, and a state change over the version read
+    with its read-back."""
     from server.memory.store import decision_proposals as store
 
     await store.pending_of(ORG, NS, ["k1"], ch=ch)
     await store.stored_of(ORG, NS, ["k1"], ch=ch)
+    await store.ids_of(ORG, NS, ["k1"], ch=ch)
     await store.of_document(ORG, NS, ["a.md"], ch=ch)
     proposal = store.Proposal(
         key=(NS, "loom-decisions", "-", "-", "k1"),
@@ -5008,6 +5081,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "citation_credits.reads",
+            "server.knowledge.store.citation_credits",
+            _citation_credit_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "runs.without_passes",
             "server.tasks.store.runs",
             _runs_without_passes,
@@ -5075,6 +5156,10 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("ontology_person_kinds", "server.identity.store.ontology", _ontology_person_kinds, {})
+    )
+    out.append(Case("ontology_snapshot", "server.identity.store.ontology", _ontology_snapshot, {}))
+    out.append(
+        Case("ontology_org_reach", "server.identity.store.ontology", _ontology_org_reach, {})
     )
     out.append(
         Case(

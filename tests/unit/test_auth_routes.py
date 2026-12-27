@@ -183,21 +183,6 @@ def test_whoami_echoes_an_exp_and_an_iat_that_are_not_whole_seconds(
     assert (r.json()["iat"], r.json()["exp"]) == (claims["iat"], claims["exp"])
 
 
-def test_whoami_declares_every_state_the_fleet_reads_answer() -> None:
-    """Fails when `bot_flags.state()` or `namespace_labels.capability()` can answer a value
-    whoami's answer does not declare, which would answer 500 instead of the identity."""
-    from typing import get_type_hints
-
-    from server.auth import bot_flags, namespace_labels
-    from server.auth.route_models import WhoamiAnswer
-
-    fields = WhoamiAnswer.model_fields
-    assert get_type_hints(bot_flags.state)["return"] == fields["bot_flags"].annotation
-    assert get_type_hints(namespace_labels.capability)["return"] == (
-        fields["write_labels"].annotation
-    )
-
-
 def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

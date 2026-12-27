@@ -12,6 +12,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { phoneLayout } from "../../test/phone";
+import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
 import { StewardshipPanel } from "./Stewardship";
 
 // The register below the line: an empty namespace, read once.
@@ -457,5 +458,38 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(registered()).toHaveLength(3);
     expect(screen.getByText("Weekly reminder: ops")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if the line reads list_mine's raw `token_role`: a role the gate answered as none
+  // would read as one the server decides. The tab reads no register for that role and draws
+  // no line, so the line is rendered alone.
+  it("the line tells a token the gate answered with no role there that it holds none", async () => {
+    stored = { ...base, reminder_inbox: "ops" };
+    owned = [inbox("ops")];
+    const noRole: MyNamespaceEntry = {
+      namespace: "team",
+      role: "admin",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      token_role: null,
+    };
+    act(() => {
+      useStore.setState({
+        identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+        whoami: { ...person, roles: [], ns_roles: { team: "viewer" } },
+        myNamespaces: Object.assign([noRole], { token_roles_read: true }),
+      });
+    });
+    render(<NamespaceReminderInbox org="acme" namespace="team" phone={false} />);
+    await screen.findByText("Weekly reminder: ops", undefined, WAIT);
+    await settle();
+    const line =
+      "Needs admin on team. This token holds no role there: its own role, and any grant it acts within there, limit it.";
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveAccessibleDescription(line);
+    expect(save()).toHaveAccessibleDescription(line);
   });
 });

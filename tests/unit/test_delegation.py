@@ -995,17 +995,19 @@ class _TablesCH:
     async def query_one(self, sql: str, params: Any = None, **k: Any) -> dict[str, Any] | None:
         if "SELECT *" in sql:
             return self.namespaces.get((params["org"], params["ns"]))
-        owners = params["subs"] if "lower(owner_email) IN {subs:" in sql else [params.get("sub")]
+        # The account statement matches an owner against `owners` and a grant's subject
+        # against `holders`. One that binds neither counts nothing and reads as an active
+        # account, which fails each case; a raise here would read as a disabled one.
         owned = [
             n
             for (org, _), n in self.namespaces.items()
-            if org == params["org"] and n["owner_email"].lower() in owners
+            if org == params["org"] and n["owner_email"].lower() in params.get("owners", ())
         ]
         held = [
             g
             for (org, _, sub), g in self.grants.items()
             if org == params["org"]
-            and sub.lower() in params["subs"]
+            and sub.lower() in params.get("holders", ())
             and g.get("status", "active") == "active"
         ]
         rank = {"admin": 3, "writer": 2, "viewer": 1}

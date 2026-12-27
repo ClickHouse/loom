@@ -1901,7 +1901,7 @@ def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, 
 def gate(args: argparse.Namespace) -> int:
     """`gate`: arm B against arm A over one judgments file of one judge, under its trust
     snapshot. ERROR answers are broken runs of their arm, never WRONG. Rows of other arms
-    are not read."""
+    are not compared."""
     try:
         rows = [row for _, row in _jsonl(Path(args.judgments))]
         rows_of = {arm: [r for r in rows if r.get("arm") == arm] for arm in (args.a, args.b)}

@@ -36,6 +36,8 @@ MAX_DRAFTS_PER_LABEL: Final = 16  # not a setting: bounds one label's report wri
 REPORT_LABELS: Final = ("wrong", "partly_correct", "unsure")
 # A person's label outranks automation's, which outranks the judge's.
 _RANK: Final[Mapping[str, int]] = {"person": 3, "automation": 2, "judge": 1}
+# A person's labels that credit the items the answer cited: their word that it is right.
+CREDITING_LABELS: Final = frozenset({"correct", "partly_correct"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,9 @@ class CitedItem:
     chunk_idx: int  # -1 for a whole item or a memory
     verified: bool
     doc_id: str = ""  # the copy knowledge.get served; '' when found by search only
+    # The citation carried a quote the item holds: verified when the answer completed, and
+    # what the answer's citation credits take. Not stored on the answer row.
+    quoted: bool = False
 
     def as_tuple(self) -> tuple[str, str, str, int, int, int, str]:
         """The stored tuple, in the column's field order."""

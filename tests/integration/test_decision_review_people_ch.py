@@ -91,7 +91,7 @@ async def test_a_correction_sets_the_owner_and_due_date_as_the_reviewers(org: st
 
     fields = CorrectFields(owner="Ben Ode", due=date(2027, 1, 15))
     out = await rv.review(org, NS, mid, "correct", fields=fields)
-    assert out.people is not None and "owner" in out.people.unlinked
+    assert out.stored_people is not None and "owner" in out.stored_people.unlinked
     stored = await _people(org, key, rv.AGENT)
     assert (stored["owner"], stored["owner_basis"]) == ("Ben Ode", "reviewed")
     assert (stored["due"], stored["due_basis"]) == ("2027-01-15", "reviewed")
@@ -264,7 +264,8 @@ async def test_a_corrected_owner_is_linked_and_owns_the_decision(
     assert former, "the extractor links an owner an account holds verified"
 
     out = await rv.review(org, NS, mid, "correct", fields=CorrectFields(owner=ben))
-    assert out.people is not None and out.people.owner == ben and out.people.unlinked == []
+    people = out.stored_people
+    assert people is not None and people.owner == ben and people.unlinked == []
     owners = {t for t in (await rv.head(org, NS, mid)).tags if t.startswith(OWNER_TAG)}
     assert owners and owners.isdisjoint(former), owners
 

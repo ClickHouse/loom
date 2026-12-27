@@ -257,6 +257,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
+            "heads_answer",  # probes availability without returning a document
             "hold_for_republish",
             "hold_heads",
             "hold_tombstones",
@@ -299,6 +300,7 @@ NOT_READS: dict[str, frozenset[str]] = {
 APPLIES = frozenset(
     {
         "knowledge.app.access_explain._withheld",
+        "knowledge.app.citation_credits.live_items",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.citations.first_unshared",
@@ -350,7 +352,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
@@ -530,15 +532,18 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # documents a later page of a link-filtered search serves again, those of the sample
     # a source profile preview draws, those of a link audit's sampled owners, and those
     # of the items an entity suggestion's example or an address decision's dry run
-    # names a mention by, each then checked by `visible`
+    # names a mention by, each then checked by `visible`; and those a source profile
+    # preview reads once a chunk is planned, of items it checked before it read their
+    # text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
-        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile.preview",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
     ),

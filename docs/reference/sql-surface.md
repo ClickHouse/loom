@@ -165,9 +165,11 @@ turn as `conversation.get` does, above. None of them shows:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
   cannot check; any row of a namespace named `crs-` and 24 hex digits, which is
-  reserved for code stores; and any row of a namespace whose name ends in `~derived`
+  reserved for code stores; any row of a namespace whose name ends in `~derived`
   after at least one character, a derived shadow whose
-  [labels](../architecture/labels.md#derived-namespaces) a view cannot check;
+  [labels](../architecture/labels.md#derived-namespaces) a view cannot check; and any row
+  of the namespace `_org`, which is reserved for the org's
+  [vocabulary](../architecture/team-vocabulary.md#the-org-layer);
 - tables outside the six views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments; and a view the user's grant does not name;
 - the `system` tables that show other users' statements, such as `system.query_log`,

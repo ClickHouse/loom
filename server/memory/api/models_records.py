@@ -314,6 +314,8 @@ class MemoryRecordQueryInput(ReplyResume, PerItemInput, AudienceInput):
 
 class MemoryRecordRow(BaseModel):
     record_id: str
+    # The schema the record is written under.
+    schema_name: str = ""
     memory_key: str = ""
     memory_id: str = ""
     record: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
