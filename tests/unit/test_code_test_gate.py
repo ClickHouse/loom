@@ -75,6 +75,19 @@ def test_run_recipes(path, run, unknown) -> None:
     assert tg.run_command_for(path) == (run, unknown)
 
 
+@pytest.mark.parametrize("path", [".test-d.ts", ".hidden.test-d.ts", ".hidden/grid.test-d.ts"])
+def test_type_check_overrides_keep_the_exact_hidden_name(path: str) -> None:
+    rules = '[{"pattern":"[.]test-d[.]ts$","run":"typecheck {path}"}]'
+    assert tg.run_command_for(path, rules) == (f"typecheck {path}", False)
+    assert tg.run_command_for("././" + path, rules) == (f"typecheck {path}", False)
+
+
+@pytest.mark.parametrize("path", ["/app.test-d.ts", "../app.test-d.ts", "src/../app.test-d.ts"])
+def test_run_templates_require_a_repository_path(path: str) -> None:
+    rules = '[{"pattern":"[.]ts$","run":"typecheck {path}"}]'
+    assert tg.run_command_for(path, rules) == ("", True)
+
+
 def test_run_overrides_win_and_bad_json_is_ignored() -> None:
     ov = '[{"pattern": "gtest_[^/]+\\\\.cpp$", "run": "unit_tests_dbms --gtest_filter={name}*"}]'
     assert tg.run_command_for("src/x/tests/gtest_parts.cpp", ov) == (

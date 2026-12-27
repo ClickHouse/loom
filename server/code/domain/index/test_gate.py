@@ -185,8 +185,11 @@ def _compile_overrides(raw: str) -> list[tuple[re.Pattern[str], str]]:
 def run_command_for(test_path: str, overrides_json: str = "") -> tuple[str, bool]:
     """(run, run_unknown). `run` is '' when no recipe matches; then
     run_unknown is True and the row says so instead of guessing."""
-    p = (test_path or "").strip().lstrip("./")
-    pp = PurePosixPath(p)
+    # Strip current-directory components, never the dot from a hidden name.
+    pp = PurePosixPath((test_path or "").strip())
+    if not pp.name or pp.is_absolute() or ".." in pp.parts:
+        return "", True
+    p = pp.as_posix()
     ctx = {
         "path": p,
         "dir": str(pp.parent) if str(pp.parent) != "." else ".",
