@@ -3051,44 +3051,69 @@ async def test_a_changed_shared_fact_cannot_replace_a_rejected_name(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("leg", ["recency", "lexical", "unmatched"])
 @pytest.mark.parametrize("current", ["active", "conflicted", "duplicate"])
-async def test_an_ordinary_recency_result_survives_reindexing_on_the_next_page(
-    world: SimpleNamespace, current: str
+async def test_an_ordinary_fact_survives_reindexing_on_the_next_page(
+    world: SimpleNamespace, current: str, leg: str
 ) -> None:
     from server.memory.app.retrieval.pool import _recency_backfill
+    from server.memory.app.retrieval.side_legs import (
+        _fetch_unmatched_candidates,
+        _lexical_recall_fallback,
+    )
     from server.memory.store.rows import reemit_version
     from tests.unit.test_memory_search_service import StubCH, _q
 
     _hold(world, guide=(HERE,))
-    ch = StubCH()
-    ch.query_all_returns.append(
-        [
-            {
-                "agent": "a",
-                "user_id": "-",
-                "session_id": "-",
-                "namespace": "ns",
-                "memory_key": "second",
-                "memory_type": "semantic",
-                "content_excerpt": "fact about the second policy",
-                "source_class": "asserted",
-                "distance": 0.2,
-                "tags": [HERE],
-                "status": "active",
-                "version": reemit_version({"version": 42}),
-                "content_sha256": "a" * 64,
-            }
-        ]
+    [guide] = world.hits_by_ns["ns"]
+    row = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "namespace": "ns",
+        "memory_key": "second",
+        "memory_type": "semantic",
+        "content_excerpt": "rule about the second policy",
+        "source_class": "asserted",
+        "distance": 0.2,
+        "tags": [HERE],
+        "status": "active",
+        "version": reemit_version({"version": 42}),
+        "content_sha256": "a" * 64,
+        "lex_score": 1,
+        "confidence": 0.8,
+    }
+    query = "procurement approval rule"
+    q = _q(
+        org="o",
+        agent="a",
+        tags=[HERE],
+        query_text=query,
+        search_mode="bm25_hybrid",
+        recency_intent=True,
+        recency_pool_weight=0.3,
+        include_top_n_unmatched=2,
     )
-    q = _q(tags=[HERE], recency_intent=True, recency_pool_weight=0.3)
-    guide, recent = await _recency_backfill(ch, q, world.hits_by_ns["ns"])
+    ch = StubCH()
+    ch.query_all_returns.append([row])
+    if leg == "lexical":
+        ch.query_all_returns.append([row])
+        [second] = await _lexical_recall_fallback(ch, q)
+    elif leg == "unmatched":
+        [second] = await _fetch_unmatched_candidates(ch, q, [guide], limit=2)
+    else:
+        guide, second = await _recency_backfill(ch, q, [guide])
     world.hits_by_ns["ns"] = [
         replace(guide, source_class="asserted", status="active", content_sha256="b" * 64),
-        replace(recent, rank_score=0.7),
+        replace(second, rank_score=0.7),
     ]
     world.heads["guide"] = {"content_sha256": "b" * 64, "source_class": "asserted"}
     world.heads["second"] = {"version": 42, "source_class": "asserted", "content_sha256": "a" * 64}
-    first = await handler.handle_memory_search_op(_asked(paging=True, top_k=1))
+    first = await handler.handle_memory_search_op(
+        _asked(
+            paging=True, top_k=1, query=query, search_mode="bm25_hybrid", include_top_n_unmatched=2
+        )
+    )
     assert _keys(first) == ["guide"] and first.next_page
     world.heads["second"]["status"] = current
     after = await handler.handle_memory_search_op(_asked(page=first.next_page, top_k=1))
