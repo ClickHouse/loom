@@ -55,7 +55,7 @@ backfill --paths-file`` over the TypeScript tree of a namespace.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
@@ -187,12 +187,23 @@ class _Walker:
     source: bytes
     mod: str
     imports: list[str] = field(default_factory=list)
-    _names: dict[str, int] = field(default_factory=dict)
+    _names: dict[tuple[str, str], int] = field(default_factory=dict)
     # The local names a later `export { X, Y as Z }` clause or `export default X`
     # exports — a declaration of one is exported
     exported: set[str] = field(default_factory=set)
 
     # ------------------------------------------------------------ symbols
+    def _number(self, symbol: Symbol) -> Symbol:
+        # A second binding in the same scope still needs its own id.
+        key = (symbol.qualified_name, symbol.signature)
+        count = self._names.get(key, 0) + 1
+        self._names[key] = count
+        if count == 1:
+            return symbol
+        return replace(
+            symbol, name=f"{symbol.name}#{count}", qualified_name=f"{symbol.qualified_name}#{count}"
+        )
+
     def _add(
         self,
         scope: tuple[str, ...],
@@ -204,29 +215,36 @@ class _Walker:
         has_body: bool = True,
         fn: Any = None,
     ) -> str:
-        qname = "::".join((self.mod, *scope, name))
-        # a second `const x` in the same scope (block-scoped redeclarations
-        # in tests) keeps its own row rather than clobbering the first
-        seen = self._names.get(f"{qname}|{signature}", 0)
-        self._names[f"{qname}|{signature}"] = seen + 1
-        if seen:
-            name = f"{name}#{seen + 1}"
-            qname = "::".join((self.mod, *scope, name))
-        self.pf.symbols.append(
-            Symbol(
-                return_type=_return_type_of(fn, self.source, doc) if fn is not None else "",
-                qualified_name=qname,
-                name=name,
-                kind=kind,
-                signature=signature,
-                path=self.pf.path,
-                start_line=span.start_point[0] + 1,
-                end_line=span.end_point[0] + 1,
-                doc_comment=doc,
-                has_body=has_body,
-            )
+        symbol = Symbol(
+            return_type=_return_type_of(fn, self.source, doc) if fn is not None else "",
+            qualified_name="::".join((self.mod, *scope, name)),
+            name=name,
+            kind=kind,
+            signature=signature,
+            path=self.pf.path,
+            start_line=span.start_point[0] + 1,
+            end_line=span.end_point[0] + 1,
+            doc_comment=doc,
+            has_body=has_body,
         )
-        return qname
+        # A matching overload must not take the implementation's unsuffixed name.
+        if kind != "function" or has_body:
+            symbol = self._number(symbol)
+        self.pf.symbols.append(symbol)
+        return symbol.qualified_name
+
+    def fold_overloads(self) -> None:
+        """Keep only implementations where present. Number standalone declarations in order."""
+        implemented = {
+            s.qualified_name for s in self.pf.symbols if s.kind == "function" and s.has_body
+        }
+        kept: list[Symbol] = []
+        for symbol in self.pf.symbols:
+            if symbol.kind != "function" or symbol.has_body:
+                kept.append(symbol)
+            elif symbol.qualified_name not in implemented:
+                kept.append(self._number(symbol))
+        self.pf.symbols = kept
 
     # ------------------------------------------------------------ program
     def walk_program(self, root: Any) -> None:
@@ -778,19 +796,6 @@ def _with_decorators(member: Any) -> Any:
     return member if first is member else _Span(first, member)
 
 
-def _fold_overloads(symbols: list[Symbol]) -> list[Symbol]:
-    """An overload signature (`function f(x: string): string;`, no body) beside its
-    implementation is the same function — one unit, the implementation's row, so `f()`
-    is not ambiguous. A bodiless declaration with no implementation (an
-    interface method, an abstract method, a `declare function`) keeps its row."""
-    implemented = {s.qualified_name for s in symbols if s.kind == "function" and s.has_body}
-    return [
-        s
-        for s in symbols
-        if not (s.kind == "function" and not s.has_body and s.qualified_name in implemented)
-    ]
-
-
 def parse_typescript_text(path: str, source: bytes, lang: str, grammar: str) -> ParsedFile:
     """`parse_typescript` with the language tag and grammar chosen by the caller (a Vue
     single-file component parses its script block, laid line-preservingly into a blank
@@ -800,7 +805,7 @@ def parse_typescript_text(path: str, source: bytes, lang: str, grammar: str) -> 
     w = _Walker(pf=pf, source=source, mod=module_scope(path))
     w.exported = export_clause_names(source.decode("utf-8", "replace"))
     w.walk_program(tree.root_node)
-    pf.symbols = _fold_overloads(pf.symbols)
+    w.fold_overloads()
     if b"@Component" in source:
         from server.code.domain.extract.lang_angular import stamp_selectors
 
