@@ -23,9 +23,9 @@ from tests.integration._resources import auth_on, past_rate_limit, unique_org
 
 pytestmark = [pytest.mark.asyncio]
 
-# What the rows of the first namespace share beside the question's words: text that makes
-# each hit large enough for a budget to hold some and leave out others.
-_FILLER = "lantern quartz meadow copper violet summit ember canyon willow "
+# What each row of the first namespace says of its subject, the first as the question
+# says it. Each row shares the question's subject, so it is close enough to be served,
+# and states a fact of its own, so none restates another.
 _FACTS = (
     "takes nine minutes",
     "runs after every deploy",
@@ -84,8 +84,7 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
         pytest.skip("needs a server that checks bearers: a scoped token's order sets the tiers")
     org, tag = unique_org("page-tier"), uuid.uuid4().hex[:6]
     first, later = f"first-{tag}", f"later-{tag}"
-    rows = {first: _FACTS, later: _FACTS[:1]}
-    for ns, facts in rows.items():
+    for ns, facts in ((first, _FACTS), (later, _FACTS[:1])):
         # A token per namespace: a write is a read of its namespace, and `labels: []`
         # after a read of another namespace is refused.
         seeder = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
@@ -102,8 +101,6 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
                     # its content comes from.
                     "labels": [],
                 }
-                if i:
-                    body["value"] += ". " + _FILLER * 4
                 await _post(http, "memory.set", body)
 
     # The question is the first row's own text, so that row's match is past the stop.
@@ -117,26 +114,27 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
         "coverage": "full",
         "explain": True,
     }
+    rows = {f"note-{first}-{i}" for i in range(len(_FACTS))}
     async with _client(control_plane_url, _scoped_token(org, first, later)) as http:
 
         async def ended_at_the_first() -> dict[str, Any] | None:
             out = await _post(http, "search.query", asked)
             served = {h["memory_key"] for h in out["memory"].get("results") or []}
-            every = {f"note-{first}-{i}" for i in range(len(_FACTS))}
-            return out if every <= served and _memory_leg(out)["state"] == "partial" else None
+            return out if rows <= served and _memory_leg(out)["state"] == "partial" else None
 
         full = await eventually(ended_at_the_first, max_wait=30, description="the first rows")
         unread = _unread(full)
         assert unread == ("partial", "tier_stop", [later])
         assert "cut" not in full, full["cut"]
+        hits = [h["memory_key"] for h in full["memory"]["results"]]
 
-        # A budget that holds the first hit: the cut leaves out the others and parks them.
+        # A budget of about the answer with one hit: the cut parks the hits it leaves out.
         head = {**full, "memory": {**full["memory"], "results": full["memory"]["results"][:1]}}
         cut = await _post(http, "search.query", {**asked, "reply_chars": _compact(head) + 600})
         assert cut["truncated"] is True and cut["cut"]["reason"] == "reply_budget"
         assert _unread(cut) == unread and cut["coverage"]["complete"] is False
         kept = [h["memory_key"] for h in cut["memory"]["results"]]
-        assert 0 < len(kept) < len(full["memory"]["results"])
+        assert 0 < len(kept) < len(hits)
 
         async def page_of(arguments: dict[str, Any]) -> dict[str, Any]:
             """The page `arguments` names, once it is readable: a cut parks its list by an
@@ -152,13 +150,14 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
         while (body.get("cut") or {}).get("next"):
             call = body["cut"]["next"]
             assert call["op"] == "search.query" and call["arguments"]["page"].startswith("page/")
-            body = await page_of(call["arguments"])
+            # The view of a page's coverage is the page request's own.
+            body = await page_of({**call["arguments"], "coverage": "full"})
             pages.append(body)
             assert len(pages) < 30, "the pages never end"
         assert pages
         for page in pages:
             assert _unread(page) == unread, page["coverage"]
             assert page["coverage"]["complete"] is False, page["coverage"]
-        # The pages serve the hits the cut left out, each once.
+        # The pages serve the hits the cut left out, each once and in order.
         paged = [h["memory_key"] for page in pages for h in page["memory"].get("results") or []]
-        assert kept + paged == [h["memory_key"] for h in full["memory"]["results"]]
+        assert kept + paged == hits
