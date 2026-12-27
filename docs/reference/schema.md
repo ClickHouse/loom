@@ -208,6 +208,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_hnsw_staging` | `MergeTree` | `(org, namespace, embedding_model, base, scope, item_key, version)` | `(org, namespace, embedding_model, base, scope)` |  | 1 skip index (vector_similarity) |
 | `code_hook_events` | `ReplacingMergeTree` | `(org, namespace, ts, session_id, event_id)` | `toYYYYMM(ts)` | `toDateTime(ts) + toIntervalDay(180)` | 2 skip index (bloom_filter) |
 | `code_index_state` | `ReplacingMergeTree(version)` | `(org, namespace, state_key)` |  |  |  |
+| `code_ingest_refusals` | `ReplacingMergeTree(version)` | `(org, namespace, path)` |  |  |  |
 | `code_paths_batches` | `ReplacingMergeTree(version)` | `(org, namespace, batch_id)` | `toYYYYMM(created_at)` | `created_at + toIntervalDay(30)` |  |
 | `code_paths_parts` | `MergeTree` | `(org, namespace, batch_id, seq)` | `toYYYYMM(created_at)` | `created_at + toIntervalDay(7)` |  |
 | `code_pr_decision_reads` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number, body_sha256, requeue)` |  |  | 1 skip index (set) |

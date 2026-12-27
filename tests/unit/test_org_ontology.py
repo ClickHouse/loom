@@ -1,0 +1,429 @@
+"""The org vocabulary ops (`org_ontology`, `ops_org_ontology`): each is an org admin's,
+reads no namespace grant, takes the identity every client sends without refusing it, runs
+its namespace op in the org layer with only the fields it was sent, refuses what only a
+namespace sets, words a refusal of the namespace core for the org, and answers every row of
+an org plan or apply with where it reaches."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core.errors import ValidationError
+from server.identity.api import models_org_ontology as models
+from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
+from server.identity.api.models_ontology_files import (
+    ExportPartial,
+    NamespaceApplyOntologyOutput,
+    NamespaceExportOntologyOutput,
+    NamespacePlanOntologyOutput,
+    PlanRow,
+)
+from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
+from server.identity.app import namespace_ontology, ontology_inherited, org_ontology
+from server.identity.domain.ontology_layers import ORG_LAYER, Refused, Term
+from server.identity.domain.ontology_reach import Candidate
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
+
+ORG_OPS = (
+    "org.apply_ontology",
+    "org.export_ontology",
+    "org.list_ontology",
+    "org.plan_ontology",
+    "org.register_ontology",
+    "org.set_inherited_ontology",
+)
+
+
+@pytest.mark.parametrize("name", ORG_OPS)
+def test_each_org_op_is_an_org_admins_and_reads_no_namespace_grant(name: str) -> None:
+    op = OPERATIONS_BY_NAME[name]
+    assert (op.required_role, op.skip_namespace_authz) == (Role.ORG_ADMIN, True)
+    assert "namespace" not in op.input_model.model_fields
+
+
+@pytest.mark.parametrize("name", [n for n in ORG_OPS if OPERATIONS_BY_NAME[n].audit])
+def test_each_audited_org_op_files_its_row_under_no_namespace_as_the_org_layer(name: str) -> None:
+    """Fails when an org row lands under the reserved namespace, which no audit read
+    names, or reads as a namespace's own change."""
+    op = OPERATIONS_BY_NAME[name]
+    assert op.audit_namespace is not None and op.audit_namespace(None, {}) == "-"
+    sent = {"org": "acme", "kind": "relation_verb", "name": "blocks"}
+    extra = {
+        "org.register_ontology": {},
+        "org.set_inherited_ontology": {"action": "hide"},
+        "org.apply_ontology": {"document": ""},
+    }[name]
+    inp = op.input_model.model_validate({**sent, **extra})
+    answer = {"previous": None, "entry": {"status": "accepted"}, "applied": {}, "rows": []}
+    assert op.audit_subject is not None and op.audit_subject(inp, answer)["layer"] == "org"
+
+
+@pytest.mark.parametrize("name", ["org.export_ontology", "org.list_ontology", "org.plan_ontology"])
+def test_an_org_read_is_fitted_to_its_reply_budget_as_its_namespace_twin(name: str) -> None:
+    """Fails when an org admin's agent gets a whole org's list, export or plan over MCP as
+    one reply past `mcp_reply_max_chars`: each takes the budget and is fitted by the shape
+    of its namespace op, and a cut list or export reads on by replay."""
+    from server.operations.reply_shape import ReplyResume
+    from server.transport.reply_budget import shape_of
+
+    op = OPERATIONS_BY_NAME[name]
+    twin = OPERATIONS_BY_NAME[name.replace("org.", "namespace.")]
+    shape = shape_of(op)
+    assert shape is not None and "reply_chars" in op.input_model.model_fields
+    resumes = issubclass(twin.input_model, ReplyResume)
+    assert issubclass(op.input_model, ReplyResume) == resumes == (shape.resume is not None)
+
+
+# What each namespace op of the vocabulary needs sent besides its scope.
+_NAMESPACE_OPS: dict[str, dict[str, Any]] = {
+    "namespace.register_ontology": {"kind": "entity_type", "name": "invoice"},
+    "namespace.list_ontology": {},
+    "namespace.confirm_ontology": {
+        "kind": "entity_type",
+        "name": "invoice",
+        "seen_commits": ["a" * 12],
+    },
+    "namespace.try_ontology": {},
+    "namespace.set_inherited_ontology": {
+        "kind": "relation_verb",
+        "name": "blocks",
+        "action": "hide",
+    },
+    "namespace.ontology_verbs": {},
+    "namespace.export_ontology": {},
+    "namespace.plan_ontology": {"document": "format: loom-ontology/1\n"},
+    "namespace.apply_ontology": {"document": "format: loom-ontology/1\n"},
+}
+
+
+@pytest.mark.parametrize("name", sorted(_NAMESPACE_OPS))
+async def test_each_namespace_handler_refuses_the_org_layer_again(name: str) -> None:
+    """Fails when a namespace op's handler reaches the org layer for a caller that skipped
+    the gate, which refuses `_org` to every token: each handler refuses it again, before
+    any read, and the org ops reach it through the cores alone."""
+    from server.core.errors import AuthInsufficientError
+
+    op = OPERATIONS_BY_NAME[name]
+    sent = {"org": "acme", "namespace": ORG_LAYER, **_NAMESPACE_OPS[name]}
+    with pytest.raises(AuthInsufficientError, match="reserved"):
+        await op.handler(op.input_model.model_validate(sent))
+
+
+def test_every_namespace_op_of_the_vocabulary_is_checked_for_the_org_layer() -> None:
+    """Fails when a namespace op of the vocabulary joins without the case above."""
+    scoped = {
+        op.name
+        for op in OPERATIONS_BY_NAME.values()
+        if op.name.startswith("namespace.")
+        and "ontology" in op.name
+        and "namespace" in op.input_model.model_fields
+    }
+    assert scoped == set(_NAMESPACE_OPS)
+
+
+def test_an_org_input_takes_the_identity_every_client_sends() -> None:
+    """Fails when the org input refuses the `namespace` and `agent` the SDKs and the
+    dashboard send with every call."""
+    sent = {"org": "acme", "namespace": "billing", "agent": "cli", "kind": "entity_type"}
+    listed = models.OrgListOntologyInput.model_validate(sent)
+    assert listed.org == "acme" and "namespace" not in listed.model_fields_set
+
+
+def test_the_namespace_input_holds_only_the_fields_sent_in_the_org_layer() -> None:
+    """Fails when a field the org call left out reaches the core as sent, which would
+    replace the stored value with the default."""
+    sent = models.OrgRegisterOntologyInput(
+        org="acme", kind="entity_type", name="invoice", description="A bill.", dry_run=True
+    )
+    inner = org_ontology._namespace_input(NamespaceRegisterOntologyInput, sent, "dry_run")
+    assert inner.namespace == ORG_LAYER
+    assert inner.model_fields_set == {"org", "namespace", "kind", "name", "description"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "said"),
+    [
+        ("code_refs", ["r:a.py#Invoice"], "code refs resolve per namespace"),
+        ("entity", {"key_pattern": "INV-[0-9]+"}, "entity specs tie records stored per namespace"),
+    ],
+)
+async def test_an_org_term_refuses_what_each_namespace_sets(
+    field: str, value: Any, said: str
+) -> None:
+    sent = models.OrgRegisterOntologyInput(
+        org="acme", kind="entity_type", name="invoice", **{field: value}
+    )
+    with pytest.raises(ValidationError) as refused:
+        await org_ontology.handle_org_register_ontology(sent)
+    assert refused.value.extra["reason"] == "org_field_not_allowed"
+    assert refused.value.extra["field"] == field and refused.value.message.startswith(said)
+
+
+def _org_register(name: str) -> NamespaceRegisterOntologyInput:
+    return NamespaceRegisterOntologyInput(
+        org="acme", namespace=ORG_LAYER, kind="relation_verb", name=name
+    )
+
+
+def test_a_register_refusal_at_the_org_layer_names_the_org_and_its_op() -> None:
+    """Fails when an org refusal names the reserved namespace or a namespace op, or when
+    the org's words replace text inside a term's own name."""
+    refused = namespace_ontology._inherited_term(
+        _org_register("parent_org"), Refused("inherited_term", "hide")
+    )
+    assert refused.message == (
+        "Not registered: parent_org comes from the seed, and a register does not change its "
+        'status; hide it in org acme with org.set_inherited_ontology {action: "hide"}.'
+    )
+    commands = namespace_ontology._commands(
+        {"kind": "relation_verb", "name": "parent_org"}, _org_register("x")
+    )
+    assert commands["hide"] == ("loom ontology hide parent_org --kind relation_verb --scope org")
+
+
+def test_a_namespace_refusal_keeps_the_namespace_and_its_op() -> None:
+    inp = NamespaceRegisterOntologyInput(
+        org="acme", namespace="billing", kind="relation_verb", name="blocks"
+    )
+    refused = namespace_ontology._inherited_term(inp, Refused("inherited_term", "hide"))
+    assert "hide it in billing with namespace.set_inherited_ontology" in refused.message
+    assert namespace_ontology._commands({"kind": "relation_verb", "name": "blocks"}, inp)[
+        "hide"
+    ].endswith("--namespace billing")
+
+
+def test_a_set_inherited_refusal_at_the_org_layer_names_the_org_register() -> None:
+    inp = NamespaceSetInheritedOntologyInput(
+        org="acme", namespace=ORG_LAYER, kind="relation_verb", name="blocks", action="hide"
+    )
+    term = Term(kind="relation_verb", name="blocks", status="pending", origin="seed")
+    refused = ontology_inherited._refusal(inp, Refused("pending_copy"), term)
+    assert "pending in org acme; accept it with org.register_ontology" in refused.message
+
+
+@pytest.mark.parametrize(
+    ("namespace", "op"),
+    [(ORG_LAYER, "org.list_ontology"), ("billing", "namespace.list_ontology")],
+)
+async def test_an_unread_files_entry_names_the_op_that_served_it(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, op: str
+) -> None:
+    """Fails when an org read's degraded entry names the namespace op, which sends an
+    operator, and the CLI's `applied --scope org`, to the wrong op."""
+    from server.identity.store import ontology_files as files_store
+    from server.observability import degradations
+
+    async def unread(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(files_store, "files", unread)
+    degradations.begin()
+    listed = await namespace_ontology.listed_files(
+        "acme", namespace, None, namespace_ontology.scope_op(namespace, "list_ontology")
+    )
+    noted = degradations.current()
+    assert listed is None and [n.split(" (")[0] for n in noted] == [f"{op}: files_unread"]
+
+
+def _plan_row(name: str, action: Any) -> PlanRow:
+    return PlanRow(kind="entity_type", name=name, action=action, sha256="absent")
+
+
+def _plan_answer(rows: list[PlanRow]) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": ORG_LAYER,
+        "rows": rows,
+        "totals": {},
+        "plan_sha256": "0" * 64,
+        "expect": [],
+        "types_accepted": 0,
+    }
+
+
+async def test_an_org_apply_answers_the_rows_it_leaves_as_they_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an apply that adds one term and leaves another `same` answers 500 after
+    it wrote: a row that changes nothing has no reach of its own, and says so with no
+    lines rather than none."""
+    from server.identity.app import ontology_plan_apply
+    from server.identity.domain import ontology_reach
+
+    answer = _plan_answer([_plan_row("contract", "add"), _plan_row("vendor", "same")])
+    asked: list[list[Candidate]] = []
+
+    async def apply(_input: Any, *, before_write: Any) -> NamespaceApplyOntologyOutput:
+        term = Candidate("entity_type", "contract", "change", ("contract", "deal"), offered=True)
+        await before_write(answer, {("entity_type", "contract"): term})
+        return NamespaceApplyOntologyOutput(**answer, applied={"written": 1})
+
+    async def reach(_org: str, candidates: list[Candidate], **_k: Any) -> Any:
+        asked.append(candidates)
+        part = ontology_reach.Reach(namespaces=2, offered_in=2)
+        return ontology_reach.Reach(namespaces=2, per_term={("entity_type", "contract"): part})
+
+    async def readable(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(ontology_plan_apply, "apply", apply)
+    monkeypatch.setattr(org_ontology, "org_reach", reach)
+    monkeypatch.setattr(org_ontology, "_readable", readable)
+    out = await org_ontology.handle_org_apply_ontology(
+        models.OrgApplyOntologyInput(org="acme", document="format: loom-ontology/1\n")
+    )
+    rows = {r.name: r.reach_lines for r in out.rows}
+    assert rows["vendor"] == [] and "Extraction offers it in 2 namespaces." in rows["contract"]
+    [[candidate]] = asked
+    assert (candidate.spellings, candidate.change, candidate.offered) == (
+        ("contract", "deal"),
+        "add",
+        True,
+    )
+
+
+async def test_an_org_plan_that_changes_nothing_answers_no_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.app import ontology_plan_apply
+
+    answer = _plan_answer([_plan_row("vendor", "same")])
+
+    async def plan(_input: Any) -> tuple[NamespacePlanOntologyOutput, dict[Any, Any]]:
+        return NamespacePlanOntologyOutput(**answer), {}
+
+    monkeypatch.setattr(ontology_plan_apply, "plan_with_candidates", plan)
+    out = await org_ontology.handle_org_plan_ontology(
+        models.OrgPlanOntologyInput(org="acme", document="format: loom-ontology/1\n")
+    )
+    assert out.reach is None and [r.reach_lines for r in out.rows] == [[]]
+
+
+async def test_an_org_export_records_the_org_layer_as_its_runs_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org export records nothing as its run's read: the gate hands an org op
+    no namespace, the document is the org layer's terms, and its answer names no namespace
+    the record could read that from."""
+    from server.core import request_work
+    from server.identity.app import ontology_files
+    from server.memory.app import run_reads
+
+    async def export(input: Any) -> NamespaceExportOntologyOutput:
+        assert input.namespace == ORG_LAYER
+        return NamespaceExportOntologyOutput(
+            document="format: loom-ontology/1\n", format="yaml", terms=0, partial=ExportPartial()
+        )
+
+    monkeypatch.setattr(ontology_files, "export_ontology", export)
+    with request_work.collect_served() as served:
+        out = await org_ontology.handle_org_export_ontology(
+            models.OrgExportOntologyInput(org="acme")
+        )
+    op = OPERATIONS_BY_NAME["org.export_ontology"]
+    assert run_reads.served_names(op, None, served, out) == {ORG_LAYER}
+
+
+def test_a_plan_rows_candidates_are_its_terms_once_applied() -> None:
+    """Fails when an org plan checks only a term's name for shadowing: a namespace term
+    spelled as an alias or an inverse the file adds is shadowed too. A follow of a seed
+    relation carries the seed's spellings, which its row does not store; it is offered to
+    extraction only once memory facts use it."""
+    from server.identity.app import ontology_plan_apply
+    from server.identity.domain.ontology_doc import TermEntry
+    from server.identity.domain.ontology_plan import Planned
+
+    def entry(kind: str, name: str, layer: Any, **fields: Any) -> TermEntry:
+        return TermEntry(kind, name, layer, "", "accepted", None, fields)
+
+    invoice = ("entity_type", "invoice")
+    blocks = ("relation_verb", "blocks")
+    plan = SimpleNamespace(
+        rows=[
+            Planned(invoice, "add", result=entry(*invoice, "own", aliases=["bill"])),
+            Planned(blocks, "same", loom=entry(*blocks, "follow", aliases=["stops"])),
+        ],
+        org={},
+    )
+    terms = ontology_plan_apply._candidates(plan)  # type: ignore[arg-type]
+    assert (terms[invoice].spellings, terms[invoice].offered) == (("invoice", "bill"), True)
+    assert terms[blocks].spellings[0] == "blocks" and not terms[blocks].offered
+    assert {"blocked_by", "stops"} <= set(terms[blocks].spellings)
+
+
+async def test_a_plan_row_reaches_as_the_register_dry_run_of_its_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org plan reads a term's usage notes from the fields the plan changes,
+    or counts a pending result as delivered: a row that edits only the description of a
+    term with notes is still told to agents where it applies, and one whose result is
+    pending is told nowhere."""
+    from server.identity.app import ontology_plan_apply
+    from server.identity.domain import ontology_reach
+    from server.identity.domain.ontology_doc import TermEntry
+    from server.identity.domain.ontology_plan import FieldChange, Planned
+
+    def entry(name: str, status: Any, description: str) -> TermEntry:
+        fields = {"description": description, "usage_notes": "Name the issuer."}
+        return TermEntry("entity_type", name, "own", "", status, None, fields)
+
+    def planned(name: str, status: Any) -> Planned:
+        edit = FieldChange("description", None, "A bill.", "A bill sent.", "A bill sent.")
+        return Planned(
+            ("entity_type", name),
+            "change",
+            loom=entry(name, "accepted", "A bill."),
+            result=entry(name, status, "A bill sent."),
+            fields=(edit,),
+        )
+
+    plan = SimpleNamespace(rows=[planned("invoice", "accepted"), planned("receipt", "pending")])
+    terms = ontology_plan_apply._candidates(plan)  # type: ignore[arg-type]
+    answer = _plan_answer([_plan_row("invoice", "change"), _plan_row("receipt", "change")])
+
+    async def reach(_org: str, candidates: list[Candidate], **_k: Any) -> Any:
+        return ontology_reach.reach(candidates, [], ["billing", "ops"])
+
+    async def readable(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(org_ontology, "org_reach", reach)
+    monkeypatch.setattr(org_ontology, "_readable", readable)
+    rows, reached = await org_ontology._plan_reach("acme", org_ontology._plan_answer(answer), terms)
+    assert reached is not None and reached.delivered_in == 2
+    lines = {r["name"]: r["reach_lines"] for r in rows}
+    assert "Delivered to agents in 2 namespaces (has usage notes)." in lines["invoice"]
+    assert not any(line.startswith("Delivered") for line in lines["receipt"])
+
+
+async def test_a_reach_links_only_the_namespaces_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reach offers to open a namespace the org admin's token cannot read, or
+    reads the caller's reach once per list."""
+    from server.auth import authz
+    from server.identity.domain import ontology_reach
+
+    asked: list[list[str]] = []
+
+    async def readable(_org: str, names: Any, *, unverified: str) -> list[str]:
+        asked.append(sorted(names))
+        return ["payments"]
+
+    monkeypatch.setattr(authz, "readable_among", readable)
+    reached = ontology_reach.Reach(
+        namespaces=3,
+        copied=ontology_reach.Sample(1, ("payments",)),
+        hidden=ontology_reach.Sample(2, ("ops", "support")),
+    )
+    wire = await org_ontology.wire_reach("acme", reached)
+    assert [(n.namespace, n.can_open) for n in wire.copied.names] == [("payments", True)]
+    assert [(n.namespace, n.can_open) for n in wire.hidden.names] == [
+        ("ops", False),
+        ("support", False),
+    ]
+    assert asked == [["ops", "payments", "support"]]

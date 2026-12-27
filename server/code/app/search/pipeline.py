@@ -17,6 +17,7 @@ from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _explain_score, _serve_page, _serve_unfused
+from server.code.app.search.shape import symbol_probe
 from server.code.app.search.state import CodeSearchResult, _model_name, _SearchState
 from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
@@ -138,6 +139,7 @@ async def search(
     result = CodeSearchResult(
         preview_reader=preview_reader,
         path_prefix=path_prefix,
+        page_offset=page_offset,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
     # Only the vector leg can use a second model from the deployment's allowlist.
@@ -154,6 +156,12 @@ async def search(
     query = _search_text(query, report, work)
     plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
     by_score = plain and sort_by == "score" and not min_fan_in
+    prioritized = path_prefix or report or extra_terms or kind_prior or track_path
+    unmodified = by_score and connectivity == "off" and not prioritized
+    custom = pr_leg_before or allow_source_pick or vector_model or vector_shortlist
+    defaults = legs in (None, "hybrid") and rerank_endpoint in ("", "none")
+    questions = unmodified and defaults and not custom
+    probe = by_score and not page_offset and query == as_sent
     st = await _route_before_legs(
         repo,
         org,
@@ -164,7 +172,7 @@ async def search(
         result=result,
         work=work,
         legs=legs,
-        probe_package=by_score and not page_offset and query == as_sent,
+        probe=symbol_probe(query, questions=questions) if probe else None,
         extra_terms=extra_terms,
         path_prefix=path_prefix,
         pattern_max_files=pattern_max_files,
@@ -241,15 +249,7 @@ async def search(
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
             preview=preview and not track_path,
-            allow_source_pick=(
-                allow_source_pick
-                and plain
-                and sort_by == "score"
-                and connectivity == "off"
-                and not (
-                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
-                )
-            ),
+            allow_source_pick=allow_source_pick and unmodified,
         )
         ranked = await _order_window(
             repo,
@@ -269,7 +269,8 @@ async def search(
             ),
         )
         if preview:
-            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
+            head = ranked[0] if questions and probe and ranked else None
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity, head)
         section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:

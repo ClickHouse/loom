@@ -191,6 +191,8 @@ def reads(monkeypatch):
         proposals={},
         proposal_calls=[],
         proposal_error=None,
+        active=[],
+        pending={},
     )
 
     async def edges_of_decisions(org, keys):
@@ -226,8 +228,8 @@ def reads(monkeypatch):
     async def guidance_heads(keys):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
-    async def no_records(org, ns, keys):
-        return []
+    async def active_decision_records(org, ns, keys):
+        return [r for r in state.active if r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
@@ -239,13 +241,18 @@ def reads(monkeypatch):
             if key[0] == ns and key[4] in keys
         }
 
+    async def pending_of(org, ns, keys):
+        return {k: list(v) for k, v in state.pending.items() if k in keys}
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The people read, which `records` scripts: here no decision record is found.
-    monkeypatch.setattr(decision_trust, "active_decision_records", no_records)
+    # The active decision records, which `active` scripts: by default none is found.
+    monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
     monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
+    # The pending proposals the review actions show, which `pending` scripts by memory key.
+    monkeypatch.setattr(decision_trust.decision_proposals, "pending_of", pending_of)
     return state
 
 

@@ -924,11 +924,11 @@ First steps:
 
 Open decisions have had an owner whose account was deactivated or removed for longer than
 `memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
-`loom.decision.owners_inactive`). An open decision is served, not superseded, rejected,
-deleted, expired or past its stated validity, and has no recorded outcome, whatever its
-date. The `decision_cascade` pass counts them over every org of the namespace directory
-it may take, whether their decisions were mined or recorded through `decision.record`.
-The server compares each owner's departure with the live setting, so
+`loom.decision.owners_inactive`). An open decision is active, not superseded, rejected,
+conflicted, deleted, expired or past its stated validity, and has no recorded outcome,
+whatever its date. The `decision_cascade` pass counts them over every org of the
+namespace directory it may take, whether their decisions were mined or recorded through
+`decision.record`. The server compares each owner's departure with the live setting, so
 the rule reads no setting. The departure is when the identity provider's SCIM row for the
 person last changed, which a deactivation or a removal does. A repeated deactivation, or a
 later change of a departed person's SCIM user such as a new userName or email list,
@@ -2883,8 +2883,7 @@ In the answer of `get` or `report`:
   value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the
   gate. Decision precision fails when its interval's low bound is under 0.85; every other
   figure fails when its value is under its own threshold. A figure over fewer than 30
-  items reads `too_few` and never fails, so a fresh task raises nothing. A people figure
-  that no review can correct reads `not_measured` and never fails either.
+  items reads `too_few` and never fails, so a fresh task raises nothing.
 - The precision figures come from the people's reviews of the sampled decisions; recall
   from the documents two labellers labelled and agreed on, or a third adjudicated;
   lineage from the linked sets whose every document has settled gold, from two agreeing

@@ -104,7 +104,9 @@ class MemoryOutlineOutput(AudienceEcho):
     # Sessions with a digest, newest first: date, the digest's first sentence,
     # its key-fact count and how many memory keys it compressed.
     sessions: list[_OutlineSession] = Field(default_factory=list)
-    # Number of live session digests in the namespace; 0 when `sessions_limit` is 0.
+    # Number of live session digests in the namespace, or for a caller whose label scope
+    # leaves out rows of it, of the digests it reads, counted to one past `sessions_limit`;
+    # 0 when `sessions_limit` is 0.
     sessions_total: int = 0
     # The entities with the most graph edges, with their degree.
     hubs: list[_OutlineHub] = Field(default_factory=list)
@@ -156,15 +158,21 @@ class _BacklinkRelated(BaseModel):
 class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
-    # True when the key has at least one stored version.
+    # True when the key has at least one stored version; a key whose rows you do not read
+    # answers as one nothing names, false with nothing listed or counted.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)
-    # Live session digests whose `derived_from` names this key, newest first.
+    # Live session digests whose `derived_from` names this key, newest first; one whose text
+    # its source rows no longer prove, or one of whose source rows you do not read, is left
+    # out.
     digests: list[_BacklinkDigest] = Field(default_factory=list)
-    # Live operator links pointing at this key: the source key and relation.
+    # Live operator links pointing at this key: the source key and relation, less those
+    # that name a row you do not read, or a session (`summary:<session>`, a key no live row
+    # holds) whose latest digest is not proved from rows you read.
     links_in: list[_BacklinkEdge] = Field(default_factory=list)
-    # Live operator links from this key: the target key and relation.
+    # Live operator links from this key: the target key and relation, left out as
+    # `links_in` are.
     links_out: list[_BacklinkEdge] = Field(default_factory=list)
     # The `depends_on` and `derived_from` links into this key, a run's reflection links
     # aside, whose source key holds a live memory the reader can see: one per resting key

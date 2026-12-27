@@ -67,6 +67,27 @@ async def admit(
     return await admit_seen(org, namespaces, seen, listing, cap_s, owed, parked=parked)
 
 
+async def admit_review_rows(
+    org: str, namespaces: Sequence[str], *, check_markers: bool = False
+) -> bool:
+    """Wait for committed memory rows and return whether the queue needs sequential reads.
+    A missing proposal or duplicate could otherwise look like an empty queue.
+    """
+    listing = await unconfirmed.listing()
+    owed = pg_memory.MEMORY_ROW
+    # A release makes a parked row due again. Check both states in the same snapshot.
+    seen = await pg_memory.barrier(
+        org, namespaces, owed, parked="history", marked=check_markers or listing is not None
+    )
+    if seen.parked:
+        raise ProjectionBehindError(
+            "A memory delivery is parked. Ask an operator to restore publication before retrying."
+        )
+    return await admit_seen(
+        org, namespaces, seen, listing, None, owed, require_published_history=True
+    )
+
+
 async def admit_seen(
     org: str,
     namespaces: Sequence[str] | None,
@@ -83,7 +104,7 @@ async def admit_seen(
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
     `namespaces`, those it does not overlay, up to `seen.marked`.
-    The proposal queue requires every delivery through that generation, including
+    Review queues require every delivery through that generation, including
     any that parked while the wait ran."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
@@ -102,7 +123,7 @@ async def admit_seen(
             ):
                 failure = "unpublished"
                 raise ProjectionBehindError(
-                    "A memory delivery has not reached the proposal queue yet."
+                    "A memory delivery has not reached the review queue yet. Try again shortly."
                 )
         if confirming is not None:
             await wait_confirmed(

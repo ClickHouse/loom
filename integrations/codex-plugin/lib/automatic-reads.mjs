@@ -42,17 +42,24 @@ export const AUTOMATIC_READ_HEADERS = Object.freeze({ "x-loom-read": "automatic"
 const TRUE_WORDS = new Set(["true", "on", "yes", "1"]);
 const FALSE_WORDS = new Set(["false", "off", "no", "0"]);
 
-/** `value` as an `include_per_item` value: true, false or "own"; null for a
- *  value that is none of them. */
-export function perItemValue(value) {
-  if (typeof value === "boolean") return value;
-  const word = String(value ?? "")
-    .trim()
-    .toLowerCase();
+/** A trimmed, lower-case `word` as an `include_per_item` value: true, false or
+ *  "own"; null for any other word. */
+export function perItemWord(word) {
   if (word === "own") return "own";
   if (TRUE_WORDS.has(word)) return true;
   if (FALSE_WORDS.has(word)) return false;
   return null;
+}
+
+/** `value` as an `include_per_item` value: true, false or "own"; null for a
+ *  value that is none of them. */
+export function perItemValue(value) {
+  if (typeof value === "boolean") return value;
+  return perItemWord(
+    String(value ?? "")
+      .trim()
+      .toLowerCase(),
+  );
 }
 
 /** The `automatic_per_item` setting and where it came from: LOOM_AUTOMATIC_PER_ITEM,

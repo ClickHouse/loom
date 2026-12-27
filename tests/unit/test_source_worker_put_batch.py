@@ -546,6 +546,22 @@ def test_an_invalid_entry_ends_the_batch_without_repeating_its_payload(
     assert lane.writes == 2  # the first entry's chunks and its row
 
 
+def test_a_text_past_the_live_bound_is_too_large_whatever_its_fields(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose text is past the live bound and whose tag is the
+    server's ends the batch VALIDATION_FAILED, where a put of it answers `too_large`: a
+    put inflates its text before it checks the fields."""
+    world.assign()
+    claim = ops._claim().claim
+    for module in (turns, ingest_lane):
+        monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    text = "# page-1\n\n" + "High water at the quay. " * 60
+    entry = _entry("page-1", text, tags=["source:other"])
+    assert ops._put(claim, entry).status == "too_large"
+    assert _statuses(_batch(claim, entry, _entry("page-2"))) == ["too_large", "stored"]
+
+
 def test_a_derived_batch_reads_its_card_only_for_an_entry_that_declares_nothing(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -748,6 +764,50 @@ def test_a_document_type_no_extractor_takes_is_answered_and_the_batch_goes_on(
         "EXTRACTOR_UNAVAILABLE",
         13,
     )
+
+
+def test_a_document_type_whose_title_the_screen_masks_is_extracted_once(
+    world: ops._World, lane: ops._Library, extractor: _Extractor
+) -> None:
+    """Fails when a document type sent again with the same bytes is extracted again
+    because the screen masked part of its title: its copy holds the masked title, which
+    the title as sent never equals, and each resend would cost an extraction."""
+    src = world.assign()
+    claim = ops._claim().claim
+    entry = _document("file-1", title=f"Tide tables {CLOUD}")
+    assert _statuses(_batch(claim, entry)) == ["stored"]
+    assert CLOUD not in lane.docs[assigned_uri(src.source_id, "file-1")]["title"]
+    writes = lane.writes
+    assert _statuses(_batch(claim, entry)) == ["unchanged"]
+    assert (len(extractor.calls), lane.writes) == (1, writes)
+
+
+def test_a_document_type_whose_copy_cannot_fit_is_not_extracted(
+    world: ops._World, lane: ops._Library, extractor: _Extractor
+) -> None:
+    """Fails when a document type of a source at its cap, or at an address another writer
+    holds, is sent to the extractor before it is refused, as a put of the original is
+    refused before its extraction: each resend would cost one."""
+    src = world.assign(max_documents=1)
+    claim = ops._claim().claim
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    assert _statuses(_batch(claim, _document("file-1"), _entry("page-2"))) == ["over_cap"] * 2
+    taken = assigned_uri(src.source_id, "file-2")
+    lane.docs[taken] = dict(
+        documents_repo.build_document_row(
+            prior=None,
+            org=ops.ORG,
+            namespace=ops.HOME,
+            source_uri=taken,
+            content="A member's own.",
+            actor="human:wes",
+            version=1,
+        )
+    )
+    held = _batch(claim, _document("file-2"), _entry("page-1", "# page-1\n\nNew."))
+    assert _statuses(held) == ["failed", "not_attempted"]
+    assert held.results[0].error_code == "SOURCE_ADDRESS_TAKEN"
+    assert extractor.calls == []
 
 
 @pytest.mark.parametrize(

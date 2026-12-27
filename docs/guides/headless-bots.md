@@ -866,10 +866,10 @@ enforced`, which it does once every live replica runs migration 408 and so label
 these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
 working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
-again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
-that release answers `enforced` but stores a working-memory block unlabelled: finish the
-upgrade before relying on the option for working-memory writes, or send a label field
-(`labels: []` for content from outside Loom), which such a replica names in
+again after 30 s. During an upgrade from a release at migration 394 and below 408, a
+replica of that release answers `enforced` but stores a working-memory block unlabelled:
+finish the upgrade before relying on the option for working-memory writes, or send a label
+field (`labels: []` for content from outside Loom), which such a replica names in
 `ignored_args`, so the client raises its not-applied error with the block stored. A
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each

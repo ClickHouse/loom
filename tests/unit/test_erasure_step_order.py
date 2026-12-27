@@ -853,10 +853,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "entity.erase_person",
         (("OTHER", "INSERT"), (D, "loom.entity_pairs"), (D, "loom.entity_records")),
     ),
-    # The reminders and questions that name the user, then the lines kept for them.
+    # The reminders and questions that name the user, then the answers kept for them on
+    # others' questions, blanked in place, then the lines kept for them.
     (
         "tasks.person_delete",
-        (("OTHER", "INSERT"), (D, "loom.tasks"), (U, "loom.tasks"), (D, "loom._migration_lock")),
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.tasks"),
+            (U, "loom.tasks"),
+            (U, "loom.tasks"),
+            (D, "loom._migration_lock"),
+        ),
     ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),

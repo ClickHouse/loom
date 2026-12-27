@@ -257,8 +257,10 @@ NOT_READS: dict[str, frozenset[str]] = {
             "encode_row",
             "failed",
             "follow_clickhouse",
+            "heads_answer",  # whether the heads answer: the row it reads is not used
             "hold_for_republish",
             "hold_heads",
+            "heads_answer",  # whether Postgres answers for the org: no document
             "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",
@@ -641,8 +643,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # The head a worker's original is written over: the worker's own copy.
     "knowledge.app.worker_originals._refresh": "worker",
     "knowledge.app.media_sources._write_original": "worker",
-    # A batch's heads, which its one write stores over: the worker's own copies.
-    "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_judged": "writer",

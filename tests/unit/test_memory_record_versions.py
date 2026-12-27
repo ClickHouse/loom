@@ -191,6 +191,44 @@ def test_every_version_serves_the_extractor_as_maker_empty(monkeypatch) -> None:
     assert item.field_states == {"outcome": "value", "decision_maker": "absent"}
 
 
+def test_each_read_names_the_schema_of_its_record(monkeypatch) -> None:
+    """Fails when a record read serves a row without its schema: the MCP fence reads a
+    person served with no basis as a source's on a decision's record alone, which it tells
+    by the row's schema."""
+    (row,) = _history(_MergingCH([_row("active", 100, T0, None, "incident")]), monkeypatch)
+    assert row.schema_name == "incident"
+    ch = _MergingCH([_row("active", 100, T0, None, SCHEMA_NAME)])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
+    assert current.schema_name == SCHEMA_NAME
+    then = {"rid": RID, "record_json": "{}", "next_version": 0, "status": "active"}
+    then |= {"version": 100, "since": "current"}
+    assert past_time_records._item(then, {}, "incident").schema_name == "incident"
+
+
+def test_a_record_with_no_key_names_the_schema_it_was_read_by(monkeypatch) -> None:
+    """Fails when a record with no key, which has no Postgres head and is read from
+    ClickHouse by the schema the query names, a column that read does not select, is served
+    without that schema."""
+
+    async def no_heads(*_: Any) -> tuple[list[dict], dict]:
+        return [], {}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+            if "loom.memory_record_fields" in sql:
+                return []
+            row = {"rid": RID, "memory_key": "", "mid": "", "record_json": '{"state": "open"}'}
+            return [row | {"status": "active", "updated_at": T0, "version": "1"}]
+
+    monkeypatch.setattr(h.pg_records, "heads_by_ids", no_heads)
+    monkeypatch.setattr(h.label_scope, "_loader", None)
+    monkeypatch.setattr(h, "get_client", lambda: _CH())
+    (row,) = asyncio.run(h._heads_by_ids("o", "n", [RID], "incident"))
+    assert (row.record_id, row.memory_key, row.schema_name) == (RID, "", "incident")
+    assert row.record == {"state": "open"}
+
+
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:
     ch = _MergingCH([_row("active", 100, T0, None)])
     monkeypatch.setattr(h, "get_client", lambda: ch)

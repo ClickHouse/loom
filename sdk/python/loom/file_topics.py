@@ -222,7 +222,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
             if (
                 key in module.names or (pair and _supports(words, module))
-            ) and not _incidental_file(query, stem):
+            ) and not _incidental_file(query, stem, module.names):
                 winner = module.path
     terms = set(_terms(roots))
     phrases = [

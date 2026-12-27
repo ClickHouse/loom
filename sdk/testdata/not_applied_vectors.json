@@ -494,6 +494,96 @@
         "stored": false,
         "message": "search.query: this server does not support entity_type; it answered without it"
       }
+    },
+    {
+      "name": "a namespace.register_ontology that ignored if_match_inherited_sha256",
+      "op": "namespace.register_ontology",
+      "read_only": false,
+      "applied": {
+        "code_refs": "",
+        "if_match_inherited_sha256": "",
+        "if_match_sha256": "",
+        "parent_type": "",
+        "transitive": "",
+        "usage_notes": "",
+        "audience": "audience"
+      },
+      "payload": {
+        "kind": "entity_type",
+        "name": "invoice",
+        "description": "A bill.",
+        "if_match_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "if_match_inherited_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "headers": {},
+      "answer": { "written": true, "ignored_args": ["if_match_inherited_sha256"] },
+      "raises": {
+        "fields": ["if_match_inherited_sha256"],
+        "stored": true,
+        "message": "namespace.register_ontology: this server does not support if_match_inherited_sha256; it stored the write without it"
+      }
+    },
+    {
+      "name": "the same namespace.register_ontology with if_match_inherited_sha256 applied",
+      "op": "namespace.register_ontology",
+      "read_only": false,
+      "applied": {
+        "code_refs": "",
+        "if_match_inherited_sha256": "",
+        "if_match_sha256": "",
+        "parent_type": "",
+        "transitive": "",
+        "usage_notes": "",
+        "audience": "audience"
+      },
+      "payload": {
+        "kind": "entity_type",
+        "name": "invoice",
+        "description": "A bill.",
+        "if_match_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "if_match_inherited_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "headers": {},
+      "answer": { "written": true },
+      "raises": null
+    },
+    {
+      "name": "a namespace.set_inherited_ontology that ignored if_match_inherited_sha256 absent",
+      "op": "namespace.set_inherited_ontology",
+      "read_only": false,
+      "applied": { "if_match_inherited_sha256": "", "audience": "audience" },
+      "payload": { "kind": "entity_type", "name": "invoice", "action": "hide", "if_match_inherited_sha256": "absent" },
+      "headers": {},
+      "answer": { "written": true, "ignored_args": ["if_match_inherited_sha256"] },
+      "raises": {
+        "fields": ["if_match_inherited_sha256"],
+        "stored": true,
+        "message": "namespace.set_inherited_ontology: this server does not support if_match_inherited_sha256; it stored the write without it"
+      }
+    },
+    {
+      "name": "an org.register_ontology under an audience answered with no echo",
+      "op": "org.register_ontology",
+      "read_only": false,
+      "applied": { "audience": "audience" },
+      "payload": { "kind": "entity_type", "name": "invoice" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "written": true },
+      "raises": {
+        "fields": ["audience"],
+        "stored": true,
+        "message": "org.register_ontology: this server does not support audience; it stored the write without it"
+      }
+    },
+    {
+      "name": "an org.set_inherited_ontology under an audience answered with its echo",
+      "op": "org.set_inherited_ontology",
+      "read_only": false,
+      "applied": { "audience": "audience" },
+      "payload": { "kind": "relation_verb", "name": "blocks", "action": "hide" },
+      "headers": { "X-Loom-Audience": "group:g1" },
+      "answer": { "written": true, "audience": ["group:g1"] },
+      "raises": null
     }
   ]
 }
