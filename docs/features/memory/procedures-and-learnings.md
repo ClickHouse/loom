@@ -124,9 +124,9 @@ Every match carries a trust `status`:
 | Status        | Meaning                                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `template`    | Promoted: at least 5 successful runs, a success rate of at least 0.8, and a topology `evolve` no longer changes.          |
-| `exercised`   | Has at least one recorded run.                                                                                            |
-| `authored`    | Registered and never run.                                                                                                 |
-| `candidate`   | Machine-mined and never run: listed last, labelled `(unproven)` in `context.pack`, dropped by `include_candidates=false`. |
+| `exercised`   | Authored procedure with at least one recorded run, or machine-mined procedure with at least 2 successful runs and a Beta posterior failure lower confidence bound (mean − sd, floored at 0) below 0.25. |
+| `authored`    | Registered and never run.                                                                                                                                            |
+| `candidate`   | Machine-mined and not yet proven by positive run evidence: listed last, labelled `(unproven)` in `context.pack`, dropped by `include_candidates=false`.              |
 | `quarantined` | Its last `strike_limit` runs all failed; dropped unless `include_quarantined=true`. The next success lifts it.            |
 
 `templates_only=true` returns templates alone. `for_agent` shows the calling agent's own
