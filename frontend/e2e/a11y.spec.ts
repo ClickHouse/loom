@@ -166,7 +166,7 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
 
   await item.getByRole("button", { name: "Edit and confirm…" }).click();
   const edit = page.getByRole("dialog", { name: "Edit and confirm" });
-  await expect(edit.getByLabel("Owner")).toHaveValue("Ben");
+  await expect(edit.getByRole("textbox", { name: "Owner", exact: true })).toHaveValue("Ben");
   await expect(edit.getByRole("button", { name: "Clear Owner" })).toBeVisible();
   expect(await violations(page)).toEqual([]);
   await page.keyboard.press("Escape");

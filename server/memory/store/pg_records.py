@@ -1024,8 +1024,8 @@ async def writer_records(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.identity_agent, r.user_id, r.session_id, "
-        "r.record_id::text AS rid, r.record_json, r.created_at FROM loom.records r "
-        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        "r.record_id::text AS rid, r.record_json, r.created_at, r.source_class "
+        "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         "AND (r.memory_key, r.identity_agent, r.user_id, r.session_id) IN "
         f"(SELECT * FROM unnest($4::text[], $5::text[], $6::text[], $7::text[])){served}",
         *args,
@@ -1055,12 +1055,14 @@ async def live_writer_head(
     org: str, namespace: str, schema_name: str, memory_key: str
 ) -> dict[str, Any] | None:
     """The key's head while its writer has a live row of the schema's kind there: its
-    writer, JSON and write time, or None."""
+    writer, JSON, write time and the class it stores (`source_class`, '' for a head that
+    stores none), or None."""
     if not _storable(org, namespace, schema_name, memory_key):
         return None
     live = _HEAD_WRITER_LIVE.format(kind="$3", also="")
     row = await pg.fetchrow(
-        "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at "
+        "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at, "
+        "r.source_class "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = $4 AND {live} ORDER BY r.version DESC LIMIT 1",
         org,

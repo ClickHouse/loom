@@ -2003,6 +2003,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
+    "loom.decision_mining_spend": (
+        "SummingMergeTree of decision mining's model spend: sums and call counts per (org, "
+        "namespace, source id, day, kind); no address or text; expires after 400 days."
+    ),
     "loom.usage_meter": (
         "the billing record: each process's running request counts, model spend and "
         "published revisions per (org, day, meter), and under the Postgres authority the "

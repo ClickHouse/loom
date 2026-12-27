@@ -52,7 +52,7 @@ from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_kinds import KindAssessment, kind_state
 from server.memory.api.models_suggestions import Suggestion
 from server.memory.app import decision_history, link_suggestions
-from server.memory.app.decision import seed_decision
+from server.memory.app.decision import read_class, seed_decision
 from server.memory.app.decision_history import ChainEnd, ChainLink, NodeId, StartSide
 from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
@@ -423,8 +423,8 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
     """A version of a decision as a row: the decision's mined row, with that version's
     outcome as its text ('' when the row reads high, when the key is `high` in any version
     (`KeyLife.high`), or when `memory.history` serves no statement of the version), the
-    version's class, and its said time (its ingest time when it states none) as when its
-    claim was written."""
+    copied class the version is read by, its record's and that row's (`read_class`), and
+    its said time (its ingest time when it states none) as when its claim was written."""
     said = (end.said.said_at or end.said.ingested_at) if end.said else None
     return ChainRow(
         memory_id=head.memory_id,
@@ -433,7 +433,10 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
         session_id=head.session_id,
         memory_type=head.memory_type,
         excerpt="" if head.sensitivity == "high" else _one_line(end.title),
-        source_class=copied_of(end.source_class),
+        # The end's class is never '': the links read names `imported` for a record that
+        # stores none (`decision_ends`), so here such a version is not read by its row
+        # alone, and neither is it in `_version_name`.
+        source_class=read_class(end.source_class, head),
         written_at=said,
     )
 
@@ -441,15 +444,15 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
 def _version_name(head: KindHead, end: ChainEnd, namespace: str) -> chain_text.NodeFacts:
     """What a sentence names of a version: `<key> as said <day>` by its kind alone, with
     its outcome unless the row reads high, the key is `high` in any version
-    (`KeyLife.high`), `memory.history` serves no statement of it or it was copied from
-    outside Loom."""
+    (`KeyLife.high`), `memory.history` serves no statement of it or it is read as copied
+    from outside Loom (`read_class`)."""
     name = chain_text.node_name(
         end.memory_key,
         namespace=namespace,
         version=end.version_id,
         said=end.said.said_at if end.said else None,
     )
-    if copied_of(end.source_class):
+    if read_class(end.source_class, head):
         return chain_text.NodeFacts(name, chain_text.COPIED_TYPE, None, "")
     excerpt = "" if head.sensitivity == "high" else _one_line(end.title)
     return chain_text.NodeFacts(name, head.memory_type, None, excerpt)
