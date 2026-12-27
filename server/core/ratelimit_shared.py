@@ -144,7 +144,11 @@ class SharedBucketStore:
                             f"{path}: existing table is {magic!r} v{ver} slots={hslots}, "
                             f"this process wants v{VERSION} slots={self.slots}"
                         )
-                    _reserve_table(fd, size)
+                    # Reserve only a short or sparse table: on a filesystem with
+                    # no fallocate, glibc rewrites a zero byte in every block,
+                    # racing the peers that write through the mapping.
+                    if st.st_size < size or st.st_blocks * 512 < size:
+                        _reserve_table(fd, size)
             finally:
                 fcntl.lockf(fd, fcntl.LOCK_UN, HEADER_SIZE, 0)
             self._mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
