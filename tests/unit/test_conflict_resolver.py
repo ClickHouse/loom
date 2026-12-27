@@ -3420,6 +3420,23 @@ async def test_a_rollout_decision_is_independent_of_a_measurement_site(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("decision", ["passed", "failed"])
+async def test_an_independent_decision_must_agree_before_dismissing_different_sites(
+    row_env: NS, reverse: bool, decision: str
+) -> None:
+    a = "The rollout passed and the retry delay is 1ms at station 1."
+    b = f"The rollout {decision} and the retry delay is 2ms at station 2."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    if decision == "passed":
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_locations"
+    else:
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(
     ("left", "right"),
     [
@@ -3430,6 +3447,10 @@ async def test_a_rollout_decision_is_independent_of_a_measurement_site(
         ("on Monday at 8am UTC", "on Monday at 08:00Z"),
         ("at 8 am", "at 08:00:00+00:00"),
         ("at 8 am PDT", "at 8am America/Los_Angeles"),
+        ("at 8 a.m.", "at 08:00"),
+        ("at 8am pst", "at 8:00 AM PST"),
+        ("at 8 a.m. PDT", "at 08:00-0700"),
+        ("at 8:00 p.m. America/Los_Angeles", "at 20:00 PST"),
         ("at 8am UTC+05:30", "at 08:00+0530"),
         ("at 8 am in production", "in production at 08:00"),
     ],
@@ -3438,10 +3459,11 @@ async def test_a_rollout_decision_is_independent_of_a_measurement_site(
 @pytest.mark.parametrize(
     "link", [" for ", ". This applies to ", ". It applies to ", ". That applies to "]
 )
+@pytest.mark.parametrize("reading", ["is 1ms", "changed from 2ms to 1ms"])
 async def test_a_clock_on_a_service_does_not_change_its_name(
-    row_env: NS, reverse: bool, left: str, right: str, service: str, link: str
+    row_env: NS, reverse: bool, left: str, right: str, service: str, link: str, reading: str
 ) -> None:
-    a = f"The retry delay is 1ms{link}billing {left}."
+    a = f"The retry delay {reading}{link}billing {left}."
     b = f"The retry delay is 2ms{link}{service} {right}."
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
     row_env.answer = _answer(_entry("p1", "contradiction", 1.0))

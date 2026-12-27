@@ -1425,6 +1425,24 @@ async def test_a_later_change_uses_the_date_of_its_own_claim(
     assert same_content_words(peer + "12.", changed)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "The rollout {decision} and the retry delay is 1ms at station {station}.",
+        "The retry delay at station {station} is 1ms, but the rollout {decision}.",
+        "The rollout {decision}; the station ID is {station} and the retry delay is 1ms.",
+    ],
+)
+async def test_a_site_cannot_explain_an_independent_decision(
+    env: NS, reverse: bool, threshold: float, template: str
+) -> None:
+    left = template.format(decision="passed", station=1)
+    right = template.format(decision="failed", station=2)
+    await _expect_dispute(env, reverse, threshold, left, right)
+
+
 async def _expect_dispute(
     env: NS, reverse: bool, threshold: float, changed: str, note: str
 ) -> None:

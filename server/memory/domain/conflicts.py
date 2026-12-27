@@ -338,11 +338,13 @@ _SERVICE_DAY = re.compile(
     rf"|{_WEEKDAY}|{_MONTH}(?:\s+\d{{4}})?|\d{{4}})\b",
     re.I,
 )
+_MERIDIEM = r"[ap]\.?\s*m"
 _SERVICE_TIME = re.compile(
-    r"\s+at\s+(?:\d{1,2}:\d\d(?::\d\d)?(?:\s*[ap]m)?|\d{1,2}\s*[ap]m)"
-    r"(?:\s*(?:(?:utc|gmt)?[+\-−]\d{1,2}(?::?\d\d)?|z|utc|gmt|"
-    r"(?-i:[A-Z]{1,3}[SD]T|CET|[EW]ET|"
-    r"[A-Z]\w+(?:/[\w+-]+){1,2})))?\b",
+    rf"\s+at\s+(?:\d{{1,2}}:\d\d(?::\d\d)?(?:\s*{_MERIDIEM})?|\d{{1,2}}\s*{_MERIDIEM})"
+    # A change can already have folded the service and its zone to lower case.
+    r"(?:\.?\s*(?:(?:utc|gmt)?[+\-−]\d{1,2}(?::?\d\d)?|z|utc|gmt|"
+    r"(?:[a-z]|ak|ha|a[cew]|nz|ce|ee)[sd]t|cet|[ew]et|"
+    r"[a-z]\w+(?:/[\w+-]+){1,2}))?\b",
     re.I,
 )
 _CHANGE_PREFIX = (
@@ -1603,6 +1605,17 @@ def _compound_site(text: str) -> bool:
     return False
 
 
+def _other_site_claims(text: str) -> list[str]:
+    """Keep an independent assertion even when it has no number or copula."""
+    other = []
+    for clause in _CLAUSE_GAP.split(_PLACE_NUMBER.sub(" ", text)):
+        if _READING.search(clause) or _CHANGE_FROM.search(clause):
+            continue
+        if claim := canonical(clause):
+            other.append(claim)
+    return other
+
+
 def _locations(text: str) -> dict[str, set[Decimal]]:
     """A coordinate can itself be the disputed value. Treat it as a site only
     alongside another reading in the same statement."""
@@ -1876,7 +1889,7 @@ def separate_facts_reason(a: str, b: str) -> str:
         # An identical note after the reading cannot turn its site into
         # the disputed value. Different second sentences can add a dispute.
         a, b = first_statement(left), first_statement(right)
-        if left[len(a) :] != right[len(b) :]:
+        if left[len(a) :] != right[len(b) :] or _other_site_claims(a) != _other_site_claims(b):
             return ""
         old, new = _locations(a), _locations(b)
         if any(old[k].isdisjoint(new[k]) for k in old.keys() & new.keys()):
