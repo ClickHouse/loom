@@ -622,8 +622,8 @@ A token whose read scope is narrowed to one user or session gets in a row's
 
 All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
 and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
-`conflicts.list`, and every other toolset except `assistant` reaches them through
-`loom_op`.
+`conflicts.list`, and `core` reaches both through `loom_op`. The `assistant` and
+`recall` toolsets serve neither operation.
 
 `conflicts.resolve` needs `admin`, with one exception: an agent of a workload trust
 settles the conflicts of its own namespace. It holds that namespace's owner grant, its
