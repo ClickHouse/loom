@@ -1326,6 +1326,80 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("hidden", ["deleted", "trimmed"])
+@pytest.mark.parametrize("remove_middle", [True, False])
+@pytest.mark.parametrize("last_width", [1, 2])
+async def test_a_warned_middle_decision_can_still_explain_the_oldest(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    hidden: str,
+    remove_middle: bool,
+    last_width: int,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 2)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.34)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    first, new, spare, old = world.hits_by_ns["ns"]
+    new = replace(new, distance=0.59, rank_score=0.41)
+    old = replace(old, distance=0.82, rank_score=0.18)
+    trimmed = hidden == "trimmed"
+    leading = [first]
+    middle = [new]
+    if trimmed:
+        leading = [
+            spare,
+            replace(first, content_excerpt="Store invoices.", distance=0.39, rank_score=0.61),
+        ]
+        world.heads["extra"] = {}
+        middle.append(
+            replace(
+                spare,
+                memory_key="extra",
+                content_excerpt="Check a receipt.",
+                content_sha256="extra",
+                distance=0.6,
+                rank_score=0.4,
+            )
+        )
+    world.hits_by_ns["ns"] = [*leading, *middle, old]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=len(leading),
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    page = (await handle_search(asked)).model_dump()["memory"]
+    assert [h["memory_key"] for h in page["results"]] == ["spare" if trimmed else "first"]
+    if not trimmed:
+        world.heads["first"] = {"status": "deleted"}
+    page = (
+        await handle_search(
+            SearchInput.model_validate({"org": "o", **page["cut"]["next"]["arguments"]})
+        )
+    ).model_dump()["memory"]
+    assert {h["memory_key"] for h in page["results"]} == {h.memory_key for h in middle}
+    assert all(h.get("below_threshold") for h in page["results"])
+    if remove_middle:
+        world.heads["new"] = {"status": "deleted"}
+    again = SearchInput.model_validate(
+        {"org": "o", **page["cut"]["next"]["arguments"], "top_k": last_width}
+    )
+    last = (await handle_search(again)).model_dump()["memory"]
+    assert [(h["memory_key"], bool(h.get("below_threshold"))) for h in last["results"]] == (
+        [] if remove_middle else [("old", True)]
+    )
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("size, removed", [(1, False), (1, True), (2, False), (3, False)])
 async def test_a_warning_only_page_can_qualify_history_after_strong_hits(
     world: SimpleNamespace,

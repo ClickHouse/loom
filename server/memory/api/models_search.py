@@ -1207,6 +1207,7 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     _page_positions: dict[int, _MemorySearchHit | None] = {}
     _history_base: str = ""
     _history_omitted: frozenset[int] = frozenset()
+    _history_warned: set[int] = set()
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False

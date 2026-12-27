@@ -435,6 +435,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         }
         out._history_base = payload.get("history_base", blob_key)
         out._history_omitted = omitted
+        out._history_warned = set(payload.get("history_warned") or ())
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)

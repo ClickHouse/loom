@@ -643,6 +643,7 @@ async def park(
                 "cut": cut.model_dump(mode="json", exclude_none=True),
                 "base": history.base,
                 "omitted": sorted(history.omitted),
+                **({"warned": sorted(history.warned)} if history.warned else {}),
             }
     if isinstance(result, SearchOutput) and result._memory_page is not None:
         query, filters = result._memory_page
@@ -1345,8 +1346,13 @@ async def _resume_ranking(
     missed = {r["history_rank"] for i in skipped if "history_rank" in (r := blob["refs"][i])}
     if missed:
         home = section["cut"]["next"]["arguments"]["namespace"]
-        await search_pages.omit_history(
-            input, home, section, tail["base"], frozenset(tail["omitted"]) | missed
+        await search_pages.record_history(
+            input,
+            home,
+            section,
+            tail["base"],
+            frozenset(tail["omitted"]) | missed,
+            frozenset(tail.get("warned", ())) - missed,
         )
 
 

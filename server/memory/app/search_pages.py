@@ -753,24 +753,32 @@ async def keep_visible_history(
     shown: Sequence[_MemorySearchHit],
 ) -> RankedHistory | None:
     """A result removed by the final answer cannot qualify a later predecessor.
-    When that happens, keep only a reference and the omitted positions. The
-    original page still owns all the content, access checks and expiry.
+    Keep the positions removed and those shown as independent warnings.
+    The original page still owns all the content, access checks and expiry.
     """
     if not output._page_positions or not section.get("cut"):
         return None
     kept = {id(h) for h in shown}
     positions = {id(h): i for i, h in output._page_positions.items() if id(h) in kept}
     omitted = output._page_positions.keys() - set(positions.values())
-    history = RankedHistory(output._history_base, output._history_omitted | omitted, positions)
-    if omitted:
-        await omit_history(input, namespace, section, history.base, history.omitted)
+    warned = frozenset(output._history_warned - omitted)
+    history = RankedHistory(
+        output._history_base, output._history_omitted | omitted, positions, warned
+    )
+    if omitted or warned.intersection(positions.values()):
+        await record_history(input, namespace, section, history.base, history.omitted, warned)
     return history if positions and section.get("cut") else None
 
 
-async def omit_history(
-    input: BaseModel, namespace: str, section: dict[str, Any], base: str, omitted: frozenset[int]
+async def record_history(
+    input: BaseModel,
+    namespace: str,
+    section: dict[str, Any],
+    base: str,
+    omitted: frozenset[int],
+    warned: frozenset[int],
 ) -> None:
-    """Point the continuation at the original ranking with the unseen positions excluded."""
+    """Refer to the original ranking and record how this answer changed what the reader saw."""
     args = section["cut"]["next"]["arguments"]
     parsed = parse_handle(args.get("page", ""))
     if parsed is None:
@@ -780,6 +788,7 @@ async def omit_history(
             "v": PAGE_VERSION,
             "history_base": base,
             "history_omitted": sorted(omitted),
+            **({"history_warned": sorted(warned)} if warned else {}),
         }
     )
     owner = page_owner(input)
@@ -850,14 +859,18 @@ async def read_page(
                 return None
             base = payload["history_base"]
             omitted = payload.get("history_omitted")
+            warned = payload.get("history_warned", [])
             if not (
                 isinstance(base, str)
                 and base.startswith(PAGE_PREFIX)
                 and len(base) == len(PAGE_PREFIX) + _PAGE_DIGITS
                 and all(c in "0123456789abcdef" for c in base[len(PAGE_PREFIX) :])
                 and isinstance(omitted, list)
-                and omitted
-                and all(type(i) is int and i >= 0 for i in omitted)
+                and isinstance(warned, list)
+                and (omitted or warned)
+                and (ranked or not warned)
+                and all(type(i) is int and i >= 0 for i in omitted + warned)
+                and not set(omitted).intersection(warned)
             ):
                 return None
             original = await load_page(
@@ -881,9 +894,27 @@ async def read_page(
                 ):
                     return None
                 prior = min(offset, len(original.get("refs") or []))
-            if max(omitted) >= prior:
+            if max(omitted + warned) >= prior:
                 return None
             payload = {**original, "history_base": base, "history_omitted": omitted}
+            if warned:
+                first = original.get("first_page_scope") or []
+                rows = [*first, *(original.get("hits") or [])]
+                for i in warned:
+                    if (
+                        i >= len(rows)
+                        or not isinstance(rows[i], dict)
+                        or not rows[i].get("superseded_by")
+                        or not rows[i].get("below_threshold")
+                    ):
+                        return None
+                    rows[i] = {**rows[i], "kept_warning": True}
+                payload.update(
+                    history_warned=warned,
+                    first_page_scope=rows[: len(first)],
+                    hits=rows[len(first) :],
+                    answer_positions=sorted(set(original["answer_positions"]) | set(warned)),
+                )
     if payload is None:
         return None
     if payload.get("v") == PAGE_VERSION and (

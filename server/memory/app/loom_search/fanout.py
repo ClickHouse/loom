@@ -327,6 +327,10 @@ def drop_flagged_hits(
     kept = [
         h for h in hits if id(h) in named or not (isinstance(h, dict) and h.get("below_threshold"))
     ]
+    if not kept:
+        # A warned answer on the previous page can explain this page's
+        # evidence without turning it into a high-confidence match.
+        beside = tuple(h for h in beside if not h.get("history_row", {}).get("kept_warning"))
     if len(kept) == len(hits) or (not kept and not beside):
         return memory
     replaced = replaced_facts(hits, kept, beside)
@@ -1542,9 +1546,19 @@ def _served_memory(plan: SearchPlan, result: SectionResult | None) -> _ServedMem
     # reader would have seen with both decisions on the same page.
     if not all(model._kept_warning for _, model in models.values()):
         section = drop_flagged_hits(section, named=named, beside=earlier)
+    # A linked decision can become an independent warning when the
+    # stronger answer was withheld. Only the final page knows this.
+    newly_warned = set()
     for row in section.get("results") or ():
         if row.get("below_threshold") and id(row) not in named:
-            models[id(row)][1]._kept_warning = True
+            model = models[id(row)][1]
+            if model.superseded_by and not model._kept_warning:
+                newly_warned.add(id(model))
+            model._kept_warning = True
+    if newly_warned:
+        found._history_warned.update(
+            i for i, h in found._page_positions.items() if id(h) in newly_warned
+        )
     return _ServedMemory(
         section,
         models,

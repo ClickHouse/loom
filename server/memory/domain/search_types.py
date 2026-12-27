@@ -526,6 +526,7 @@ class RankedHistory(NamedTuple):
     base: str
     omitted: frozenset[int]
     positions: dict[int, int]
+    warned: frozenset[int]
 
 
 class PageFilters(NamedTuple):
