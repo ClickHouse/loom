@@ -175,6 +175,15 @@ CHECKS: dict[str, tuple[str, str, dict[str, Any], str, str | None]] = {
     ),
     "cell": ("server.auth.tenancy.acted_for_and_held", FLAT_TOOL, SCOPE, OP, OP),
     "defaults": ("server.transport.mcp_call._caller_defaults", FLAT_TOOL, SCOPE, OP, OP),
+    # The probe's caller has no default namespace, so a search that names an org and no
+    # namespace is addressed among that org's namespaces (`_address_away`).
+    "search address": (
+        "server.auth.fanout.resolve_fanout",
+        "loom_search",
+        {"org": "acme", "query": "q"},
+        "search.query",
+        "search.query",
+    ),
     "private save": ("server.memory.app.private_notes.address", FLAT_TOOL, SCOPE, OP, OP),
     "branch name": ("server.transport.gates.with_branch_name", FLAT_TOOL, SCOPE, OP, OP),
     "audience": ("server.transport.gates.audience", FLAT_TOOL, SCOPE, OP, OP),
@@ -210,11 +219,12 @@ def test_an_error_a_check_before_the_handler_raises_is_ledgered_and_answered(
     monkeypatch: pytest.MonkeyPatch, check: str, status: int
 ) -> None:
     """Fails when an error raised by a read of the screen, the primer, the cell check, the
-    caller's defaults, a private save's address, the branch name, the audience or the gate
-    leaves the tool call as a raise, which answers the HTTP request with no JSON-RPC frame
-    and loses a batch its other answers: a 5xx is the JSON-RPC error a gate's 503 gets,
-    with the error's own status, and a 4xx a tool result with its code. Each leaves one
-    row, the server's for a 5xx and the caller's for a 4xx."""
+    caller's defaults, a search's namespaces in the org it names, a private save's address,
+    the branch name, the audience or the gate leaves the tool call as a raise, which answers
+    the HTTP request with no JSON-RPC frame and loses a batch its other answers: a 5xx is
+    the JSON-RPC error a gate's 503 gets, with the error's own status, and a 4xx a tool
+    result with its code. Each leaves one row, the server's for a 5xx and the caller's for
+    a 4xx."""
     stubbed, tool, arguments, named, ledgered = CHECKS[check]
     raised = _raised(status)
 

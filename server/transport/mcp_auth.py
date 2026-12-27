@@ -686,12 +686,8 @@ async def _screen_tool_call(
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
     except LoomServerError as e:
-        # A read the check could not make past its cache (a 503): counted against the
-        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
-        # answers. A 4xx (another cell's org, one the org registry refuses) is the caller's
-        # to fix, and a tool error. Escaping, either would answer a bare HTTP error with no
-        # JSON-RPC frame. A tool that is no op is named by the method, never by the
-        # caller's text.
+        # An error of the check no arm above names: ledgered, then `gate_answer`. A tool
+        # that is no op is named by the method, never by the caller's text.
         from server.transport.mcp_call import gate_answer
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
