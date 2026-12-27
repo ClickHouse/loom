@@ -136,7 +136,6 @@ export function StarterDialog({
   const [applyError, setApplyError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
-  const primary = useRef<HTMLButtonElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
@@ -150,10 +149,6 @@ export function StarterDialog({
       summary.current?.focus();
     }
   }, [plan]);
-
-  useLayoutEffect(() => {
-    if (applyError !== null) primary.current?.focus();
-  }, [applyError]);
 
   const load = async () => {
     setListError(null);
@@ -392,7 +387,6 @@ export function StarterDialog({
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
             <Button
-              ref={primary}
               type="primary"
               htmlType="button"
               loading={busy}
