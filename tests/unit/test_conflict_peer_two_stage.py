@@ -700,8 +700,8 @@ def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> Non
 def test_a_postgres_head_is_dated_by_its_updated_at() -> None:
     """A head read from the Postgres authority is a peer of a check made once its row is in
     as the clause dates a ClickHouse row: by its `updated_at` second, then its version. A
-    revision of a key first written long before keeps that `created_at`, and is no peer of
-    a check whose row was stored before the revision."""
+    revision of a key first written long before keeps that `created_at`, and is no peer of a
+    check whose row was stored before the revision."""
     inserted = {"before_s": 1_800_000_000, "before_version": 42}
     first = datetime.fromtimestamp(1_700_000_000, UTC).replace(tzinfo=None)
 
