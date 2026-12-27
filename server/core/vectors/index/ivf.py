@@ -104,6 +104,13 @@ class Assigned:
     band: int
 
 
+def wants_clusters(rows: int, *, scan_rows: int) -> bool:
+    """Whether a graph scope whose coded copy holds `rows` live rows has that copy
+    clustered: once it reaches `scan_rows`, the class's scan threshold, so a search its
+    graph cannot serve reads the probed clusters rather than every row."""
+    return rows >= scan_rows
+
+
 def clusters_for(rows: int, target: int, dim: int) -> tuple[int, str | None]:
     """Clusters to train for `rows` vectors of `dim` dimensions at `target` rows a
     cluster, and what capped them: `router` at MAX_CLUSTERS, `sample_memory` where the

@@ -2742,6 +2742,13 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "may read the private teams' issues; required for private_teams access namespace; "
         "refused over MCP (a person gives it).",
     )
+    issue_event_fields: list[Annotated[str, StringConstraints(max_length=64)]] | None = Field(
+        default=None,
+        max_length=16,
+        description="github, and linear team and workspace sources: the issue fields whose "
+        "changes each issue document lists as History turns after its comments, by default "
+        "status, resolution and assignee where the kind reports them; [] lists none.",
+    )
 
 
 _KIND_OPTIONS = (

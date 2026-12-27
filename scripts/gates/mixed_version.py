@@ -425,11 +425,11 @@ Then it writes from each build and reads from the other, and checks:
   settings, N's in the embedder's tokens), and a lexical `knowledge.search` on either
   build finds the passage near the end of both;
 - a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
-  class's slot, is searched by each build through its clusters, or by the scan on a
-  base build before the migration that stores chunk vectors in the copy alone, with
-  the rows a search that asks for brute force returns; each build answers its status,
-  N with a default method for every vector class; and a `brute_force` set through N
-  writes its row over the `ivf` one, after which N-1 searches by the scan within one
+  class's slot, is searched by each build through its clusters, or by the scan on a base
+  build before the migration that lets a write store chunk vectors in the copy alone,
+  with the rows a search that asks for brute force returns; each build answers its
+  status, N with a default method for every vector class; and a `brute_force` set through
+  N writes its row over the `ivf` one, after which N-1 searches by the scan within one
   method state cache period (the base build's checks skipped where it has no vector
   search method);
 - a `decision.record` naming an owner is served by a base build without the people
@@ -7502,13 +7502,14 @@ class Scenario:
     def vector_methods_across(self) -> None:
         """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it,
         which no build serves for code, in an org of its own so that no build holds its
-        state from before the rows. A build whose tree carries the migration that stores
-        chunk vectors in the coded copy alone (`vector_copy.VECTORS_IN_COPY_MIGRATION`)
-        reads the namespace through its clusters, the whole copy as one cluster while no
-        `ivf` build has run, and names `ivf` in `vector_methods`. An earlier base build
-        scans it: one without the centroids' migration serves no `ivf`, and one with it
-        reads the clusters only once an index worker pass has filled the copy and
-        written its `ready` row, and the builds run no workers before `one_leader`.
+        state from before the rows. A build whose tree carries the migration that lets a
+        write store chunk vectors in the coded copy alone
+        (`vector_copy.VECTORS_IN_COPY_MIGRATION`) reads the namespace through its
+        clusters, the whole copy as one cluster while no `ivf` build has run, and names
+        `ivf` in `vector_methods`. An earlier base build scans it: one without the
+        centroids' migration serves no `ivf`, and one with it reads the clusters only
+        once an index worker pass has filled the copy and written its `ready` row, and
+        the builds run no workers before `one_leader`.
         Either way a search returns what one that asks for brute force returns. Each
         answers the namespace's status: N one block per vector class with its default,
         and the documents namespace-wide scope configured `ivf` by its override, in a
@@ -7584,8 +7585,8 @@ class Scenario:
             )
             served = answered(label, "knowledge.search", search)
             exact = answered(label, "knowledge.search", {**search, "brute_force": True})
-            # A tree with the migration that stores chunk vectors in the copy alone reads
-            # a new `ivf` namespace through its clusters.
+            # A tree with the migration that lets a write store chunk vectors in the copy
+            # alone reads a new `ivf` namespace through its clusters.
             migrations = self.builds[label].tree / "schemas" / "migrations"
             clustered = any(migrations.glob("*_chunk_vectors_in_copy.sql"))
             method = "ivf" if clustered else "brute_force"

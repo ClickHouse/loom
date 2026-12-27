@@ -196,6 +196,7 @@ _SKIP_HANDLERS = {
     "handle_memory_cross_promote",
     "handle_erasure_request",
     "handle_memory_delete",
+    "handle_memory_delete_op",
     "handle_memory_redact",
     "handle_memory_outcome_run",
     "handle_memory_record_write",
@@ -959,6 +960,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     for days in (0, 7):
         await V.live_chunks(ORG, NS, model="m", days=days, ch=ch)
     await V.written_7d(ORG, NS, model="m", ch=ch)
+    await V.fallback_searches(ORG, NS, ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     # The upgrade's reads, and the method rows it writes for the namespaces holding none.
     await V.staging_applied_at(ch=ch)
@@ -1049,11 +1051,11 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     (`copy`): a search's candidates of the probed clusters, codes first and at full
     precision, and a recall check's of every cluster; a write's conflict read of the
     value rows; the count of a scope's or the namespace's rows and of those a search's
-    or a writer's identity terms keep; the build's back-fill
-    count and insert, its cluster sizes, rewrite batch, held keys, delete of moved rows,
-    recall sample and exact neighbours; the count of the dead rows, their keys and their
-    delete by key, applied before it returns or after; and the sweep's reads and delete
-    of a namespace's rows."""
+    or a writer's identity terms keep; the build's back-fill count and insert under a
+    band, its cluster sizes, rewrite batch and held keys of a band, delete of moved rows
+    by cluster, band and key, recall sample and exact neighbours; the count of the dead
+    rows, their keys and their delete by key, applied before it returns or after; and
+    the sweep's reads and delete of a namespace's rows."""
     from server.memory.store import vector_copy as C
 
     facts = c["copy"] == "facts"
@@ -1107,11 +1109,11 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
         key = ("s", 1, "a" * 64, 1)
         of = ("s", 1, "a" * 64)
     await C.missing(copy, ORG, NS, **span)
-    await C.fill(copy, ORG, NS, **span, rows=10)
+    await C.fill(copy, ORG, NS, **span, rows=10, band=64)
     await C.cluster_sizes(copy, ORG, NS, model=MODEL, ch=ch)
-    await C.rewrite_rows(copy, ORG, NS, model=MODEL, dim=8, ids=(1, 4), rows=10, ch=ch)
-    await C.held_in_range(copy, ORG, NS, model=MODEL, ids=(1, 4), keys=[key], ch=ch)
-    await C.delete_moved(copy, ORG, NS, model=MODEL, moved=[(0, key)], ch=ch)
+    await C.rewrite_rows(copy, ORG, NS, model=MODEL, dim=8, ids=(1, 4), band=64, rows=10, ch=ch)
+    await C.held_in_range(copy, ORG, NS, model=MODEL, ids=(1, 4), band=64, keys=[key], ch=ch)
+    await C.delete_moved(copy, ORG, NS, model=MODEL, moved=[(0, 0, key)], ch=ch)
     await C.recall_sample(copy, ORG, NS, model=MODEL, dim=8, leg="value", vectors=10, seed=1, ch=ch)
     await C.exact_neighbours(copy, ORG, NS, model=MODEL, of=of, vector=[0.0] * 8, count=10, ch=ch)
     await C.counts(copy, ORG, NS, model=MODEL)
@@ -2286,13 +2288,12 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """The reads of citation credits: the distinct citers of each item, and the items a
-    run was served in a namespace and credited none of."""
+    """The read of citation credits: the distinct citers of each item, which a search's
+    citation prior reads."""
     from server.knowledge.store import citation_credits
 
     items = [("memory", NS, "k1"), ("document", NS, "doc://a")]
     await citation_credits.credit_counts(ORG, items, days=30, ch=ch)
-    await citation_credits.uncited_for_run(ORG, NS, "run-1", ch=ch)
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:

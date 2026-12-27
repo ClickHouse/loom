@@ -30,13 +30,27 @@ func (m *pathMatcher) Accepts(path string) bool {
 _ASK = "Where does the matcher strip the extension before testing the path?"
 
 
+_STEM = """
+func (m *pathMatcher) Stem(s string) string {
+    if !m.pattern.MatchString(s) {
+        return ""
+    }
+    if i := strings.LastIndex(s, "."); i >= 0 {
+        s = s[:i]
+    }
+    return s
+}
+"""
+
+
 def _files(source=_SOURCE, tier="treesitter", extra="", *, owner="pathMatcher"):
     sources = {_PATH: source, "other.go": extra or "package filters\n"}
     rows = []
     for path, text in sources.items():
         declarations = []
+        body, stem, _ = text.partition(f"\nfunc (m *{owner}) Stem(")
+        lines = body.splitlines()
         if f"type {owner}" in text:
-            lines = text.splitlines()
             struct_end = lines.index("}") + 1
             for name, kind, start, end in [
                 (owner, "struct", 8, struct_end),
@@ -53,6 +67,17 @@ def _files(source=_SOURCE, tier="treesitter", extra="", *, owner="pathMatcher"):
                         end_line=end,
                     )
                 )
+        if stem:
+            declarations.append(
+                dict(
+                    name="Stem",
+                    kind="function",
+                    qualified_name=f"filters::{owner}::Stem",
+                    tier=tier,
+                    start_line=len(lines) + 2,
+                    end_line=len(text.splitlines()),
+                )
+            )
         rows.append(
             dict(
                 path=path,
@@ -274,6 +299,34 @@ def test_the_report_and_the_requested_slice_agree(query):
         assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
 
 
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "condition,ok",
+    [
+        ("lacks an extension", True),
+        ("has none", True),
+        ("omits the extension", True),
+        ("lacks a fragment", False),
+        ("lacks a tag", False),
+        ("omits a fragment", False),
+        ("lacks an extension and a tag", False),
+    ],
+)
+def test_a_contrast_cannot_name_a_different_missing_part(first, condition, ok):
+    report = (
+        "The path matcher accepts a request with an extension even though the pattern "
+        + condition
+        + "."
+    )
+    q = " ".join((_ASK, report) if first else (report, _ASK))
+    catalog, sources = _files(_DISPATCH)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(q, expected_commit=_HEAD) == ((_PATH,) if ok else ())
+
+
 @pytest.mark.parametrize(
     "report",
     [
@@ -390,3 +443,346 @@ def test_the_receiver_cannot_shadow_the_delimiter_package():
     local = catalog.with_sources(sources, expected_commit=_HEAD)
     assert local is not None
     assert not local.shortlist(_ASK, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Before checking the path, where does the matcher remove the extension?",
+        "Find where the extension is removed from the path before it is matched.",
+        "Locate the code that trims the extension before matching the path.",
+        "Where’s the extension stripped from the path before matching it?",
+        "A request with an extension still matches when my path pattern doesn't include the extension. "
+        "Where does the path matcher drop the extension before matching the path?",
+        "My path pattern has no extension, but a request with one still matches. "
+        "Before matching the path, which file removes the extension?",
+    ],
+)
+def test_ordered_removal_keeps_the_input_and_removed_part(query):
+    catalog, sources = _files(_DISPATCH)
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+        assert not local.shortlist(query.replace("extension", "fragment"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "After checking the path, where does the matcher remove the extension?",
+        "Before checking the path, where does the matcher keep the extension?",
+        "Before checking the path, where doesn't the matcher remove the extension?",
+        "Before checking the path, where does the writer remove the extension?",
+        "Before checking the path, where does the matcher remove the extension from the address?",
+        "Find the path extension. " + _ASK,
+        "Find where the path is removed from the extension before it is matched.",
+        "Locate the test that trims the extension before matching the path.",
+        "Where's the extension stripped from the path before logging and matching it?",
+        "A request with an extension still matches when the path pattern lacks a tag. " + _ASK,
+        "My path pattern has no extension, but a request without one still matches. " + _ASK,
+        "My path pattern has no extension, but a request with one does not match. " + _ASK,
+        "My path pattern has no extension, but a private request with one still matches. " + _ASK,
+    ],
+)
+def test_only_the_reference_may_lack_the_suffix(query):
+    catalog, sources = _files(_DISPATCH)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+_OPPOSED = "How does a request with an extension match a path pattern without one?"
+_STEP = "Where does the path matcher drop the extension before it compares the path?"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _OPPOSED,
+        _OPPOSED.replace("How", "Why"),
+        _OPPOSED.replace("a request", "the request").replace("one", "the extension"),
+        _OPPOSED.replace("with an extension", "that has the extension").replace(
+            "without one", "that lacks an extension"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "action",
+    [
+        _STEP,
+        _STEP.replace("compares", "checks"),
+        _STEP.replace("it compares", "comparing"),
+        _ASK,
+    ],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_a_question_explaining_a_match_needs_the_same_suffix(case, action, first):
+    catalog, sources = _files(_DISPATCH)
+    q = " ".join([action, case] if first else [case, action])
+    assert catalog.source_paths_for(q, expected_commit=_HEAD)
+    local = catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD)
+    assert local and local.shortlist(q, expected_commit=_HEAD) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("request with", "request without"),
+        ("with an extension", "with a stem"),
+        ("without one", "with one"),
+        ("path pattern", "query pattern"),
+        ("without one", "without a prefix"),
+        ("request with", "customer with"),
+        ("it compares", "it never compares"),
+        ("it compares", "it overwrites"),
+        ("the path?", "the query?"),
+        ("before", "after"),
+        ("the extension before", "the path before"),
+        ("drop", "not drop"),
+        ("match a", "fail to match a"),
+        ("extension match", "extension and a header match"),
+        ("one?", "one in tests?"),
+    ],
+)
+def test_an_inconsistent_removal_must_go_back_to_search(a, b):
+    catalog, sources = _files(_DISPATCH)
+    q = _OPPOSED + " " + _STEP
+    assert a in q
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(q.replace(a, b), expected_commit=_HEAD)
+
+
+_OBSERVATION = (
+    "A request with an extension matches my path pattern even though I left the extension "
+    "out of the pattern."
+)
+_COMPARISON = "Where in the path matcher does the extension get removed before the comparison?"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _OBSERVATION + " " + _COMPARISON,
+        _COMPARISON + " " + _OBSERVATION,
+        _OBSERVATION + " " + _STEP,
+        _OBSERVATION.replace(" even though I", ", but we").replace("matches", "still matches")
+        + " Before the match, where in the path matcher is the extension dropped?",
+    ],
+)
+def test_the_named_matcher_compares_the_value_from_the_observation(query):
+    catalog, sources = _files(_DISPATCH)
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+def test_a_different_matcher_can_compare_a_shortened_token():
+    source = (
+        _SOURCE.replace("path", "token")
+        .replace("PathExtension", "TokenChecksum")
+        .replace("pattern", "reference")
+    )
+    catalog, sources = _files(source, owner="tokenMatcher")
+    query = (
+        "A token that contains a checksum matches our token reference though we left the "
+        "checksum out of our token reference. Where in the token matcher does the checksum "
+        "get stripped from the token before the comparison?"
+    )
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("request with", "request without"),
+        ("request with", "pattern with"),
+        ("with an extension", "with a fragment"),
+        ("matches", "never matches"),
+        ("my path pattern", "my address pattern"),
+        ("my path pattern", "my path matcher"),
+        ("pattern", "template"),
+        ("I left", "I never left"),
+        ("left the extension", "left the fragment"),
+        ("left the extension", "left one"),
+        ("request with an extension", "request with one"),
+        ("out of the pattern", "out of the request"),
+        ("out of the pattern", "out of the address pattern"),
+        ("out of the pattern", "out of the pattern and the path"),
+        ("path matcher", "address matcher"),
+        ("path matcher", "path writer"),
+        ("does the", "is the"),
+        ("get removed", "is removed"),
+        ("extension get", "tag get"),
+        ("get removed", "not get removed"),
+        ("get removed", "get removed from the pattern"),
+        ("before", "after"),
+        ("the comparison", "the second comparison"),
+        ("the comparison", "matching the address"),
+        ("the comparison", "the comparison and logging"),
+    ],
+)
+def test_the_comparison_cannot_change_operands_or_order(old, new):
+    catalog, sources = _files(_DISPATCH)
+    query = _OBSERVATION + " " + _COMPARISON
+    assert old in query
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(query.replace(old, new), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("extension out", "fragment out"),
+        ("the pattern.", "the request."),
+        ("I left the extension", "I took a fragment"),
+    ],
+)
+def test_an_explicit_match_does_not_override_a_conflicting_omission(change):
+    catalog, sources = _files(_DISPATCH)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    query = _OBSERVATION.replace(*change) + " " + _ASK
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(source=_SOURCE),
+        dict(extra=_DISPATCH),
+        dict(source=_DISPATCH.replace("[:pos]", "[pos:]")),
+    ],
+)
+def test_the_report_cannot_establish_the_matched_value_without_a_unique_site(changes):
+    catalog, sources = _files(**({"source": _DISPATCH} | changes))
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVATION + " " + _COMPARISON, expected_commit=_HEAD)
+
+
+_AFTER = _COMPARISON.replace("before", "after")
+_REVERSED = (
+    "Where does the matcher remove the path from the extension before matching the extension?"
+)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _AFTER,
+        "After the match, where in the path matcher is the extension dropped?",
+        _COMPARISON.replace("removed", "removed from the pattern"),
+        _COMPARISON.replace("removed", "removed from the reference"),
+        _REVERSED,
+    ],
+)
+def test_a_split_matcher_cannot_reverse_the_slice_or_its_input(question):
+    catalog, sources = _files(_DISPATCH, extra='package filters\n\nimport "strings"\n' + _STEM)
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and not view.shortlist(question, expected_commit=_HEAD)
+
+
+def test_a_matcher_can_remove_the_same_part_before_and_after_in_one_file():
+    catalog, sources = _files(_DISPATCH + _STEM)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(_AFTER, expected_commit=_HEAD) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _COMPARISON,
+        _ASK,
+        _OBSERVATION.replace("even though", "after") + " " + _COMPARISON,
+        "Where is the path matcher that removes an extension?",
+    ],
+)
+def test_a_split_matcher_keeps_supported_and_unrelated_requests(question):
+    catalog, sources = _files(_DISPATCH, extra='package filters\n\nimport "strings"\n' + _STEM)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(question, expected_commit=_HEAD) == (_PATH,)
+
+
+def test_a_different_matcher_also_checks_which_part_is_removed():
+    source = (
+        _DISPATCH.replace("path", "token")
+        .replace("PathExtension", "TokenChecksum")
+        .replace("matchPath", "matchToken")
+        .replace("readPath", "readToken")
+    )
+    catalog, sources = _files(source, owner="tokenMatcher")
+    question = _REVERSED.replace("path", "token").replace("extension", "checksum")
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(question, expected_commit=_HEAD)
+    assert local.shortlist(
+        _ASK.replace("path", "token").replace("extension", "checksum"), expected_commit=_HEAD
+    ) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which file removes the extension from the path after matching the path?",
+        "Where does the matcher remove the extension after matching the path?",
+    ],
+)
+@pytest.mark.parametrize("operation", ["MatchString(s)", "Match([]byte(s))"])
+def test_another_method_can_compare_before_removal_without_the_same_spelling(query, operation):
+    catalog, sources = _files(_DISPATCH + _STEM.replace("MatchString(s)", operation))
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and view.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+def test_a_comment_is_not_a_second_method():
+    source = _DISPATCH.replace(
+        "path := readPath(input)",
+        "// MatchString is called once.\n        path := readPath(input)",
+    )
+    catalog, sources = _files(source, extra='package filters\n\nimport "strings"\n' + _STEM)
+    assert not catalog.shortlist(_REVERSED, expected_commit=_HEAD)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_REVERSED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("operation", ["MatchString(path)", "Match([]byte(path))"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file removes the extension from the path after matching the path?",
+        "Where does the matcher remove the extension after matching the path?",
+    ],
+)
+def test_a_later_branch_can_match_before_removal(operation, question):
+    suffix = """    path := readPath(input)
+    if !m.pattern.MatchString(path) {
+        return false
+    }
+    if pos := strings.LastIndex(path, "."); pos != -1 {
+        path = path[:pos]
+    }
+    return path != ""
+}
+"""
+    source = _DISPATCH.partition("    return false\n}")[0] + suffix.replace(
+        "MatchString(path)", operation
+    )
+    catalog, sources = _files(source)
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and view.shortlist(question, expected_commit=_HEAD) == (_PATH,)
+        assert view.shortlist(_ASK, expected_commit=_HEAD) == (_PATH,)

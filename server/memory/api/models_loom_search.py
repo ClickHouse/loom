@@ -104,7 +104,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import RecentNote
+from server.memory.domain.search_types import PageFilters, RankedHistory, RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -758,6 +758,14 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # Earlier decisions that a reply cut must check before serving their predecessors.
+    _memory_history: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+    # A reply cut can put an answer needed by the ranked tail on another page.
+    _ranked_history: RankedHistory | None = PrivateAttr(default=None)
+    # The original reply and the positions skipped or shown with a new warning.
+    _reply_history: tuple[str, set[int], set[int]] | None = PrivateAttr(default=None)
+    # The query and filters that earned a ranked page, for a further cut by reply size.
+    _memory_page: tuple[str, PageFilters] | None = PrivateAttr(default=None)
     # The same for `memory.private_results`.
     _private_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on

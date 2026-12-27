@@ -14349,6 +14349,16 @@
       "integer"
      ]
     },
+    "discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "doc_id": {
      "required": false,
      "type": [
@@ -17836,6 +17846,16 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "items[].discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "items[].doc_id": {
@@ -34444,6 +34464,16 @@
       "integer"
      ]
     },
+    "knowledge.results[].discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "knowledge.results[].discussion.turns_truncated": {
      "required": false,
      "type": [
@@ -35960,6 +35990,16 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "memory.results[].discussion.turns[].turn_kind": {
+     "enum": [
+      "message",
+      "event"
+     ],
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "memory.results[].discussion.turns_truncated": {

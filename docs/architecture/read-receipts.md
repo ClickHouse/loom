@@ -2443,12 +2443,10 @@ observations, and a count of them counts distinct citers.
 The run is the one the call declared (an assistant answer's own run, which its tool reads
 file their receipts under), else the run bound to the request, else `req:<request id>`.
 Over MCP the session's run labels a citation check by name, as it labels the receipted
-reads whose input has no `run_id`. So a run's served items and its credits pair up:
-`uncited_for_run` in `server/knowledge/store/citation_credits.py` gives the documents and
-memories a run was served in a namespace that it credited none of, for tests; a served
-item of another kind, such as a list entry or a skill, can take no credit and is left
-out. `bench/relied_on_set.py --kind document` pairs each run's served and credited
-documents with its own statements. One read takes counts: a search's
+reads whose input has no `run_id`. So a run's served items and its credits pair up; a
+served item of another kind, such as a list entry or a skill, can take no credit.
+`bench/relied_on_set.py --kind document` pairs each run's served and credited documents
+with its own statements. One read takes counts: a search's
 [citation prior](../features/knowledge.md#citation-prior) reorders the document hits the
 search already serves by `credit_counts`. No answer carries a credit or a count of them.
 
@@ -2456,15 +2454,15 @@ The citer is the caller: `actor` is `kind:subject` from the token, and the agent
 and session are read as a receipt reads them. `user_bound` is 1 when the credential
 vouches for the user: the user the token is pinned to (`read_user_id`), the folded person
 who asked the answer, or the folded person who labelled it. A user the request only names
-is stored with `user_bound` 0, so a user erasure still finds the row and the citer count
-leaves the user out: a body `user_id` under a token with no pin, whether its scope is the
-whole namespace or `own_user`, and a user named to the transport. So is the `-` of a call
-under a narrowed audience, whose scope reads the rows of no one user. A count of distinct
-citers, `credit_counts`, counts a person's own credential (a `human:` actor) once,
-whatever user its rows name or bind, so a person who checks an item and labels it counts
-once. It counts a service account (a `process:` actor) once per user its credential
-vouched for (`user_bound` 1), and once for all the users its requests only named: one
-token that names five users counts once.
+is stored with `user_bound` 0, so a user erasure still finds the row while the row says no
+credential vouched for the user, and the citer count leaves the user out: a body `user_id`
+under a token with no pin, whether its scope is the whole namespace or `own_user`, and a
+user named to the transport. So is the `-` of a call under a narrowed audience, whose
+scope reads the rows of no one user. A count of distinct citers, `credit_counts`, counts a
+person's own credential (a `human:` actor) once, whatever user its rows name or bind, so a
+person who checks an item and labels it counts once. It counts a service account (a
+`process:` actor) once per user its credential vouched for (`user_bound` 1), and once for
+all the users its requests only named: one token that names five users counts once.
 
 A label credits a cited item only in a namespace the answer read that the labeler reads
 as a viewer now, and only when a read now still finds the item: a source with a live
@@ -2552,7 +2550,8 @@ removed answer answers as missing.
   rows before the reply and is refused, serving nothing, when they are not committed. A
   write is never refused for its receipts.
 - A citation credit never fails the call that cites, names the caller from its token,
-  and counts a user as a citer only where the credential vouches for the user.
+  and stores a user as vouched for (`user_bound` 1), and counts the user as a citer,
+  only where the credential vouches for the user.
 - A citation prior reorders only the hits its search serves, and only in the caller's
   org: it adds no hit, drops none, and no answer carries a count.
 
@@ -2599,8 +2598,8 @@ removed answer answers as missing.
   digest, `classify_window`) and `server/insights/store/audit_markers.py` (the seal, the recount,
   the expiry coverage): the receipts in the audit chain
 - `server/knowledge/app/citation_credits.py` (`record`, `live_items`),
-  `server/knowledge/store/citation_credits.py` (`build_rows`, `credit_counts`,
-  `uncited_for_run`) and `server/knowledge/domain/citation_credits.py` (`CreditItem`,
+  `server/knowledge/store/citation_credits.py` (`build_rows`, `credit_counts`) and
+  `server/knowledge/domain/citation_credits.py` (`CreditItem`,
   `distinct`): the citation credits, written by `server/knowledge/app/citations.py`,
   `server/assistant/app/answer_record.py` (`credit_quotes`) and
   `server/assistant/app/feedback.py` (`label_credits`)

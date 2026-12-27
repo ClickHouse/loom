@@ -689,8 +689,8 @@ async def relabel_record(
 ) -> None:
     """The derivation record of `uri` written again with the label columns given, every
     other column kept, at a version past its own and `now_ns`; nothing when it has none.
-    The record is read on every replica's writes: one a replica behind it answered would
-    write an older version past every other."""
+    The record is read on every replica's writes: a replica behind the record's newest
+    version would write an older one past every version."""
     params = {
         "org": org,
         "ns": namespace,

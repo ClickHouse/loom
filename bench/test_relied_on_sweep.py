@@ -263,6 +263,21 @@ def test_compare_runs_names_what_a_report_does_not_record(
     )
 
 
+def test_compare_runs_refuses_a_report_whose_rows_keep_no_ranks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a report whose rows keep no ranks stops the comparison with a bare key
+    name instead of the report that cannot pair and how to save one that can."""
+    base = _saved(tmp_path / "base.json", _questions("identifier", 2, 1))
+    bare = json.loads(Path(base).read_text())
+    for row in bare["arms"][0]["rows"]:
+        del row["ranks"]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(bare))
+    assert main(["--compare-runs", str(old), base]) == 2
+    assert f"{old} records no ranks in its rows: sweep again" in capsys.readouterr().err
+
+
 def test_a_saved_row_reads_back_with_the_rank_of_each_returned_key(tmp_path: Path) -> None:
     """Fails when a row read from a saved report keeps its returned keys without their
     ranks: the keys it returned within a rank could not be read from it."""

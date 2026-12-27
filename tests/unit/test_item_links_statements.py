@@ -143,7 +143,7 @@ async def test_a_record_relabel_reads_the_record_on_every_replicas_writes() -> N
         label_set_id=4,
         reach_removed=[],
         now_ns=1,
-        ch=Client(),  # type: ignore[arg-type]
+        ch=Client(),
     )
     assert sequential == [True]
 

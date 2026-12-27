@@ -300,7 +300,8 @@ class CitationDecision(BaseModel):
 
     origin: Origin = Field(
         description=(
-            "Where the decision came from: meeting, chat, email, issue, document or recorded."
+            "Where the decision's quote was said, else where the decision came from: "
+            "meeting, chat, email, issue, document or recorded."
         )
     )
     source_title: Annotated[str, CONTENT] = Field(
@@ -312,7 +313,10 @@ class CitationDecision(BaseModel):
     )
     said_at: str = Field(
         default="",
-        description="When the quote was said, else when the decision was made, ISO UTC.",
+        description=(
+            "When the quote was said, else when its decision version was, else when the "
+            "decision was made, ISO UTC."
+        ),
     )
     offset_ms: int | None = Field(
         default=None,
@@ -324,7 +328,7 @@ class CitationDecision(BaseModel):
         ge=0,
         description=(
             "The recording file `offset_ms` counts from, 1-based, when there are several; "
-            "0 for one file or none, and for file 1 when only a search hit gives the quote."
+            "0 for one file or none, for file 1 of a search hit, and for a history source."
         ),
     )
     decision_maker: Annotated[str, CONTENT] = Field(
@@ -443,14 +447,15 @@ class AssistantCitation(BaseModel):
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
     anchor: str = ""
-    # The fields below are copied from the item of the read a verified citation matched;
-    # each is '', empty or false on an unverified or help citation, and where that read
-    # carried none.
+    # The fields below are copied from the item of the read a verified citation matched,
+    # and a decision's `decision`, `title`, `link` and `modified_at`, and so its `date`,
+    # from every read that holds its version; each is '', empty or false on an unverified
+    # or help citation, and where those reads carried none.
     title: str = Field(
         default="",
         description=(
             "The cited item's title; for a decision, the title of the source its quote is "
-            "from, which a `search.query` hit serves."
+            "from, which a `memory.history` source or a `search.query` hit serves."
         ),
     )
     link: str = Field(

@@ -167,7 +167,7 @@ from server.core.table_settings import table_setting
 from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VectorClass, graph_class
+from server.core.vectors.index.classes import WHOLE_COPY_CLASSES, VectorClass, graph_class
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.settings import settings
 
@@ -442,6 +442,9 @@ class AfterPass:
     # for every later build, read at the first call when the pass read none, having no
     # namespace whose method is `hnsw`.
     flights: PassFlights
+    # The plane's `clusters` rows the turns' flight count read (`clusters_rows`), which
+    # its clusters builds read too; None when no turn ran, so none were read.
+    clusters: Sequence[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -502,8 +505,10 @@ class Pass:
     # The memory budget in bytes; None when it could not be read, which begins no build
     # from nothing and calls none ready.
     limit: int | None = None
-    # The builds in flight of the deployment's orgs that take work.
+    # The builds in flight of the deployment's orgs that take work, and the plane's
+    # `clusters` rows that counted those of its clusters builds (`clusters_rows`).
     flights: budget.Flights = field(default_factory=budget.Flights)
+    clusters: Sequence[dict[str, Any]] = ()
     # Every replica of the cluster and when it started, None when unread; the replicas
     # whose ops reads of the index table missed the vector index cache since the last
     # pass; and, as the turns record their warm-ups, how many graphs they recorded and
@@ -641,6 +646,7 @@ async def read_pass(
         spec.index_table, {(s.org, s.namespace) for s in indexed}
     )
     ttl_grace_s = await read_ttl_grace_s(spec.index_table) if any(expiry_days.values()) else 0
+    clusters = await clusters_rows(spec, states)
     return Pass(
         plane=plane,
         model=plane.hooks.model(),
@@ -650,7 +656,8 @@ async def read_pass(
         expiry_days=expiry_days,
         ready_graphs=graphs,
         limit=limit,
-        flights=await pass_flights(plane, states, others, refused),
+        flights=await pass_flights(plane, states, others, refused, clusters),
+        clusters=clusters,
         replicas=await warm.replicas(),
         evicted=await warm.evicted_replicas(spec.index_table, seconds=EVICTED_SECONDS),
         started=time.monotonic() if started is None else started,
@@ -672,13 +679,49 @@ async def pass_flights(
     states: Sequence[IndexState],
     others: Mapping[IndexSpec, Sequence[IndexState]],
     refused: list[str] | None,
+    clusters: Sequence[Mapping[str, Any]],
 ) -> budget.Flights:
     """The builds in flight of the orgs that take work: those the build rows of every
-    index hold (`states`, the plane's, and `others`)."""
+    index hold (`states`, the plane's, and `others`), and the clusters builds of their
+    namespaces whose graph is asked for (`_clusters_in_flight`), which no build row holds,
+    by the `clusters` rows of each index (`clusters_rows`): the plane's, which its
+    caller read, are `clusters`."""
     every = {**others, plane.spec: states}
-    return budget.flights(
+    found = budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )
+    for spec, held in every.items():
+        rows = clusters if spec == plane.spec else await clusters_rows(spec, held)
+        for org in _clusters_in_flight(rows, held):
+            if org_registry.takes_work(org, refused):
+                found.take(org)
+    return found
+
+
+async def clusters_rows(spec: IndexSpec, states: Sequence[IndexState]) -> list[dict[str, Any]]:
+    """The deployment's `clusters` rows of the spec's index, which keep the progress of
+    the clusters builds of its namespaces whose graph is asked for
+    (`IndexState.asks_graph`) in a class whose coded copy is clustered whole for its graph
+    (`WHOLE_COPY_CLASSES`), since the graph build holds the `build` row. Nothing is read, and
+    none returned, for a spec whose `states` hold no such namespace."""
+    cls = graph_class(spec.index_table)
+    if cls not in WHOLE_COPY_CLASSES or not any(s.asks_graph() for s in states):
+        return []
+    return await index_state.read_slots(spec, [methods.slot("clusters", cls)])
+
+
+def _clusters_in_flight(
+    rows: Sequence[Mapping[str, Any]], states: Sequence[IndexState]
+) -> list[str]:
+    """The org of each clusters build in flight (`budget.clusters_in_flight`) by its
+    `clusters` row among `rows`, of a namespace of `states` whose graph is asked for."""
+    graphs = {(s.org, s.namespace) for s in states if s.asks_graph()}
+    return [
+        str(r["org"])
+        for r in rows
+        if (str(r["org"]), str(r["namespace"])) in graphs
+        and budget.clusters_in_flight(str(r["value"]))
+    ]
 
 
 def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:
@@ -2222,7 +2265,9 @@ async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, i
     try:
         if plane.after_pass is not None:
             flights = _flights_once(plane, states, env, refused)
-            outcome.update(await plane.after_pass(AfterPass(states, begun, refused, flights)))
+            clusters = None if env is None else env.clusters
+            after = AfterPass(states, begun, refused, flights, clusters)
+            outcome.update(await plane.after_pass(after))
     finally:
         _record_levels(plane, env, outcome, disabled)
     return dict(outcome)
@@ -2238,7 +2283,9 @@ def _flights_once(
 
     async def flights() -> budget.Flights:
         if not held:
-            held.append(await pass_flights(plane, states, await _other_states(plane), refused))
+            others = await _other_states(plane)
+            clusters = await clusters_rows(plane.spec, states)
+            held.append(await pass_flights(plane, states, others, refused, clusters))
         return held[0]
 
     return flights

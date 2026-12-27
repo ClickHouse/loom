@@ -10,7 +10,7 @@ from typing import Any
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.citation_credits import CREDIT_KINDS, Basis, CreditItem
+from server.knowledge.domain.citation_credits import Basis, CreditItem
 from server.memory.domain.trust import PROCESS_PREFIX
 
 TABLE = "loom.citation_credits"
@@ -18,10 +18,6 @@ TABLE = "loom.citation_credits"
 # file). Every credit write waits until each live replica is at it: an older replica's
 # erasure has no step for the table.
 MIGRATION = 476
-# The receipts a run's uncited items are read from. A literal: a store does not import
-# another plane's store (tests/unit/test_citation_credits.py ties it to the receipts
-# store's TABLE).
-RECEIPTS_TABLE = "loom.read_receipts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,26 +111,3 @@ async def credit_counts(
         },
     )
     return {(str(r["kind"]), str(r["namespace"]), str(r["item_key"])): int(r["n"]) for r in rows}
-
-
-async def uncited_for_run(
-    org: str, namespace: str, run_id: str, *, ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
-    """The (kind, item_key) pairs of a kind a credit can name (`CREDIT_KINDS`) that the run
-    was served in `namespace` and credited none of, in order. For tests: no op calls it.
-    The run's rows are found by `run_id_bloom_idx` in both tables."""
-    rows = await (ch or _default_client()).query_all(
-        f"""
-        SELECT kind, item_key
-        FROM {RECEIPTS_TABLE}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{run:String}}
-          AND kind IN {{kinds:Array(String)}}
-        GROUP BY kind, item_key
-        HAVING (kind, item_key) NOT IN (
-            SELECT kind, item_key FROM {TABLE}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{run:String}})
-        ORDER BY kind, item_key
-        """,
-        params={"org": org, "ns": namespace, "run": run_id, "kinds": list(CREDIT_KINDS)},
-    )
-    return [(str(r["kind"]), str(r["item_key"])) for r in rows]

@@ -30,6 +30,16 @@ own, else the deployment default) is `any`, `people` or `off`, and a read the li
 refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
 answer's entry then names as `clamped` with the limit's name (`note_clamped`).
 
+An automatic read that checks items (`Items.ADMITTED`, as `true` does) by a caller that
+reads as a person carries that person's kept rows of the caller's writer actor
+(`PerItemScope.own_kept`): a write kept for its person is filed under the person's user,
+so a framework store that reads under another user, or under none, would not read its own
+save back. A kept row's label carries the items it was drawn from, so a read that checks
+none could serve no such row. `memory.get`, `memory.bulk_get` and `memory.list` read
+those rows of the namespace's derived shadow whatever user they name, and so do the reads
+built on them (`procedure.list`, a procedure's value); every other read leaves the field
+unread.
+
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
 `applied`: the items and rows it served, and how many the caller's per-item check admits
@@ -123,6 +133,16 @@ class Rows(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class OwnKept:
+    """The rows a caller's writes kept for its person leave in a target's derived shadow:
+    written by `actor`, with the person's kept entry in their label
+    (`label_scope.kept_entry`), whatever user the write named."""
+
+    person: str
+    actor: str
+
+
+@dataclass(frozen=True, slots=True)
 class RequestFacts:
     """What a request says beside its body."""
 
@@ -137,6 +157,9 @@ class RequestFacts:
     own_actor: str = ""
     # An export of the data held about one person, which no collection limit bounds.
     persons_export: bool = False
+    # The rows the caller's writes kept for the person it reads as leave; None for a caller
+    # that reads as no person or has no writer actor.
+    own_kept: OwnKept | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +173,9 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
+    # The caller's own kept rows, carried by every automatic read that checks items
+    # (`Items.ADMITTED`); None for any other read.
+    own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
     # (`checking_rows`): `source_access.prepare` marks no mirror, and
     # `namespace_labels._note_taken` notes only the sets that carry no items; the read
@@ -179,6 +205,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
+            own_kept=facts.own_kept if facts.automatic and items is Items.ADMITTED else None,
         )
 
     if cls is CensusClass.RENDERED:

@@ -13,8 +13,9 @@ namespace whose scope takes `ivf` serves the scan's page through its coded copy,
 one cluster, and a revised memory is never served at its old version: not while the copy
 holds the old version's rows, and not once its build deletes them by key. With the
 build's scan threshold at each copy's rows, a namespace of short and long memories has
-its memory copy and its chunk copy each trained into clusters and checked on every leg,
-and a search reads each copy's clusters with the scan's page.
+its memory copy and its chunk copy each trained into clusters of a band of its own and
+checked on every leg, a search reads each copy's clusters with the scan's page, and a
+memory written then is filed in each copy's fresh tier under its band.
 
 A defect these fail on: a search that does not read a ready graph, a page through the
 graph that differs from the scan's, or one cut by the candidate count, a recall check
@@ -29,8 +30,8 @@ scan's, a revised memory served at the old version a copy row of it proposed, a 
 row the copy counts wrong or keeps after its delete by key, a candidate read of the copy
 that does not select by the org and namespace of its primary key, a clustered copy that
 leaves a row in its fresh tier, whose check scores a leg below the floor or leaves one
-unscored, or whose read serves another page than the scan's, and a statement ClickHouse
-refuses.
+unscored, or whose read serves another page than the scan's, a copy row left outside
+its namespace's band or filed by a write outside it, and a statement ClickHouse refuses.
 
 At 3,000 memories the scope's rows lie in a few dozen granules of
 `loom.memory_embeddings`, and a graph's thousand candidate keys fall in nearly every one
@@ -55,7 +56,7 @@ import httpx
 import pytest
 
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index import ivf, methods
 from server.core.vectors.index import state as index_state
 from server.memory.app import vector_ivf_build as memory_ivf_build
 from server.memory.app.vector_index_build import MEMORY, MEMORY_CHUNKS
@@ -102,6 +103,15 @@ _COPY_ROW = (
     "SELECT toString(scope) AS scope, CAST(embedding AS Array(Float32)) AS v "
     f"FROM loom.memory_ivf WHERE {_OF_NS} LIMIT 1"
 )
+
+
+def _placed(table: str) -> str:
+    """The bands the namespace's rows of a copy take, the partitions they lie in and its
+    rows in the fresh tier."""
+    return (
+        "SELECT arraySort(groupUniqArray(band)) AS bands, min(part_key) AS lo, "
+        f"max(part_key) AS hi, countIf(cid = 0) AS fresh FROM {table} WHERE {_OF_NS}"
+    )
 
 
 def _key(i: int) -> str:
@@ -669,10 +679,12 @@ async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
 ) -> None:
     """Sixty short memories and six long ones, whose values are also cut into chunks, in
     a scope set to `ivf`, with the build's scan threshold at each copy's rows: each copy
-    is trained into three clusters, its rows moved into them and its recall checked on
-    each leg, every cluster probed, before its `generation` row serves. A search of a
-    memory's text then reads the memory copy's clusters, and a search of a passage the
-    chunk copy's, each with the scan's page."""
+    takes a band at its training and is trained into three clusters, its rows moved into
+    them in the band's partitions and its recall checked on each leg, every cluster
+    probed, before its `generation` row serves. A search of a memory's text then reads
+    the memory copy's clusters, and a search of a passage the chunk copy's, each with the
+    scan's page. A long memory written then is filed in the fresh tier of each copy under
+    the copy's band."""
     ns = _Memories(client, me)
     memories = KEYS + LONG
     await ns.write({_key(i): _text(i) for i in range(KEYS)})
@@ -694,6 +706,7 @@ async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
         (memory_ivf_build.FACTS, 2 * memories, _COPIED),
         (memory_ivf_build.CHUNKS, chunks, _CHUNKS_COPIED),
     )
+    bands: dict[str, int] = {}
     async with _in_process.stores() as ch:
         await _vector_index.set_method(ns.org, ns.ns, vi.IVF, spec=MEMORY_INDEX)
         for kind, rows, copied_sql in copies:
@@ -703,14 +716,20 @@ async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
             await _vector_index.memory_ivf_until_ready(ns.org, ns.ns, kind=kind)
             state = await index_state.build_state(kind.spec, ns.org, ns.ns)
             copied = await ch.query_one(copied_sql, params)
-            generation = await index_state.read_slots(
-                kind.spec, [kind.generation_slot], org=ns.org, namespace=ns.ns
-            )
+            generation, band = [
+                await index_state.read_slots(kind.spec, [slot], org=ns.org, namespace=ns.ns)
+                for slot in (kind.generation_slot, kind.band_slot)
+            ]
             assert int(copied["n"]) == rows, (kind.table_name, copied)
             assert 0 not in copied["cids"] and len(copied["cids"]) > 1, copied
             assert set(state.detail["recall"]) == set(kind.legs), state.detail
             assert min(state.detail["recall"].values()) >= vi.RECALL_FLOOR_METHOD, state.detail
             assert methods.generation_of(str(generation[0]["value"])) == state.detail["generation"]
+            # Every row in the partitions of a band past the shared buckets.
+            first = bands[kind.table_name] = int(band[0]["value"])
+            placed = await ch.query_one(_placed(kind.copy.table), params)
+            assert first >= ivf.SHARED_BUCKETS and list(placed["bands"]) == [first], placed
+            assert first <= int(placed["lo"]) <= int(placed["hi"]) < first + ivf.BAND_PARTITIONS
 
     async def served() -> bool:
         return _methods(await ns.search(_text(QUERIED[0]))) == [vi.IVF]
@@ -732,3 +751,19 @@ async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
         )
         assert _page(answer) == _page(exact), (i, _page(answer), _page(exact))
         assert "index_fallback" not in str(answer.get("degraded")), answer["degraded"]
+
+    # The server reads the `band` rows with the `build` rows that serve.
+    await ns.write({_long_key(LONG): _long_text(LONG)})
+
+    async def filed() -> dict[str, dict[str, Any]] | None:
+        async with _in_process.stores() as ch:
+            found = {
+                kind.table_name: await ch.query_one(_placed(kind.copy.table), params)
+                for kind, _rows, _sql in copies
+            }
+        return found if all(int(r["fresh"]) for r in found.values()) else None
+
+    found = await eventually(filed, max_wait=30, interval=1.0, description="the copy rows written")
+    for table, placed in found.items():
+        assert list(placed["bands"]) == [bands[table]], (table, placed)
+        assert int(placed["lo"]) == bands[table], (table, placed)

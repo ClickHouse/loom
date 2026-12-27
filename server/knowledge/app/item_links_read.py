@@ -727,13 +727,14 @@ async def resolve[K: Hashable](
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
     owners = set(owners)
-    # A record's or decision's own label columns are not read: a namespace whose rows the
-    # reader's label scope may leave out shows none of its records or decisions.
-    record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
+    # A finding's record is read under the reader's label scope. A decision's own label
+    # columns are not read: a namespace whose rows the scope may leave out shows none of
+    # its decisions.
+    decision_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
     named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
     records, decisions = await asyncio.gather(
-        findings.resolve_records(org, record_namespaces, named),
-        decision_ends.resolve(org, record_namespaces, named),
+        findings.resolve_records(org, scope.namespaces, named),
+        decision_ends.resolve(org, decision_namespaces, named),
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:

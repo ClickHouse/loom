@@ -96,6 +96,7 @@ from server.memory.app.decision_trust import (
 from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, refuse_wildcard_row
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor, hold_mark
+from server.memory.app.read_receipts import row_label
 from server.memory.app.records import RecordChange, restamp_records
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_people import (
@@ -1750,14 +1751,15 @@ async def _answer(
     `record` None: a decline, which writes none. A confirm, correct or accept also
     answers the people fields its active record holds now, once every live server keeps
     them, but of a high decision, whose people are its words. The answer serves the
-    decision's row, so its namespace is noted as the run's read, and names the row's class
-    when it was copied, so the fence reads its people as it reads them on the row."""
+    decision's row, so the row is noted as the run's read with the label columns its fetch
+    selected, and names the row's class when it was copied, so the fence reads its people
+    as it reads them on the row."""
     try:
         fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
     except store.RecordsTooMany:
         fresh, read = None, list(records)
     now = fresh or head
-    request_work.note_served(now.namespace)
+    request_work.note_served_row(now.namespace, **row_label(now))
     now_sha = served_content_sha256(now.value)
     facts = row_facts(now, current_sha256=now_sha)
     confirmation: Confirmation = derive_confirmation(

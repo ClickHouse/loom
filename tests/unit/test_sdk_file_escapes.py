@@ -11,6 +11,10 @@ _QUERY = (
     "With JSON escaping enabled, the encoder escapes Unicode leftwards and rightwards arrows. "
     "Which branch handles them?"
 )
+_TOGGLE = (
+    "I turned off JSON escaping, but the encoder still escapes the Unicode leftwards arrow "
+    "and rightwards arrow. Which branch takes care of both?"
+)
 _BODY = r"""  private void emit(String text) {
     String[] table = jsonMode ? JSON_TABLE : BASIC;
     for (int i = 0; i < text.length(); i++) {
@@ -75,6 +79,10 @@ def _local(body=_BODY, *, other="  public void emit() {\n  }", second=False, **m
     "query",
     [
         _QUERY,
+        _TOGGLE,
+        _TOGGLE.replace("I turned off", "We switched on").replace("but", "yet"),
+        _TOGGLE.replace("still ", "").replace("takes care of both", "handles them"),
+        _QUERY.replace("escapes", "still escapes").replace("them", "both characters"),
         _QUERY.replace("With JSON escaping enabled", "Even with JSON escaping disabled").replace(
             "them", "those two characters"
         ),
@@ -133,6 +141,32 @@ def test_full_character_names_also_work_without_a_shared_suffix():
 def test_unproved_targets_and_extra_requests_do_not_use_the_escape_branch(query):
     local, _ = _local()
     assert not local.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _TOGGLE.replace("JSON", "Markdown"),
+        _TOGGLE.replace("turned off", "did not turn off"),
+        _TOGGLE.replace("but", "but with JSON mode enabled,"),
+        _TOGGLE.replace("but", "but with CSV mode enabled,"),
+        _TOGGLE.replace("I turned off JSON escaping, but ", ""),
+        _TOGGLE.replace("encoder", "decoder"),
+        _TOGGLE.replace("still escapes", "no longer escapes"),
+        _TOGGLE.replace("escapes", "decodes"),
+        _TOGGLE.replace("rightwards", "leftwards"),
+        _TOGGLE.replace("rightwards", "downwards"),
+        _TOGGLE.replace(" and rightwards arrow", ""),
+        _TOGGLE.replace("both?", "both in tests?"),
+        _TOGGLE.replace("both?", "both and records the result?"),
+    ],
+)
+def test_a_mode_change_cannot_replace_evidence_for_both_characters(query):
+    local, sources = _local()
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_REV)
+    assert deferred
+    for client in (local, deferred):
+        assert not client.shortlist(query, expected_commit=_REV)
 
 
 @pytest.mark.parametrize(

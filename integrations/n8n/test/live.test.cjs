@@ -5,6 +5,7 @@ const { Agent } = require("@clickhouse/loom");
 const { HumanMessage, AIMessage } = require("@langchain/core/messages");
 const { LoomChatHistory } = require("../dist/nodes/LoomMemory/LoomChatHistory.js");
 const { LoomMemory } = require("../dist/nodes/LoomMemory/LoomMemory.node.js");
+const { workflowProtection } = require("../dist/nodes/client.js");
 
 test("conversation messages are stored, resumed and cleared in a local Loom deployment", {
   skip: !process.env.LOOM_BASE_URL,
@@ -21,7 +22,8 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
     logLevel: "off",
     headers: { "X-Loom-Read": "automatic" },
   });
-  const reads = { reader, perItem: "own", warn: (message) => assert.fail(message) };
+  const protection = workflowProtection({ getWorkflowStaticData: () => ({}) });
+  const reads = { reader, perItem: "own", warn: (message) => assert.fail(message), protection };
   const history = new LoomChatHistory(agent, "trip", "alice", reads);
   const memoryFor = async (userId) => {
     const context = {
@@ -29,6 +31,7 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
       getNodeParameter: (name) =>
         ({ org, namespace: "default", agent: "n8n", userId, sessionId: "normalized", contextWindowLength: 2 })[name],
       getWorkflow: () => ({ id: "normalization-check" }),
+      getWorkflowStaticData: () => ({}),
     };
     return (await new LoomMemory().supplyData.call(context, 0)).response;
   };

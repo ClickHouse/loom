@@ -129,6 +129,7 @@ OpName = Literal[
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
     "code.repo.set_source",
+    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -765,6 +766,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
     "code.repo.set_source",
+    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -2154,6 +2156,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "code.repo.update": OpSpec(
+        "code.repo.update",
+        "CodeRepoUpdateInput",
+        "CodeRepoUpdateBody",
+        "CodeRepoUpdateOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -10616,6 +10630,7 @@ NO_DEFAULT_NAMESPACE_OPS: frozenset[str] = frozenset(
         "code.repo.set_documents",
         "code.repo.set_pr_decisions",
         "code.repo.set_source",
+        "code.repo.update",
         "code.repo_group.delete",
         "code.repo_group.list",
         "code.repo_group.set",
@@ -15254,6 +15269,15 @@ class CodeRepoAddInput(TypedDict, total=False):
     include_contrib: NotRequired[bool]
     include_contrib_paths: NotRequired[list[str]]
     ignore_file: NotRequired[Optional[str]]
+    forge: NotRequired[Literal["", "forgejo", "git"]]
+    depends_on: NotRequired[list[str]]
+    scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    scip_ts_projects: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -15278,6 +15302,15 @@ class CodeRepoAddBody(TypedDict, total=False):
     include_contrib: NotRequired[bool]
     include_contrib_paths: NotRequired[list[str]]
     ignore_file: NotRequired[Optional[str]]
+    forge: NotRequired[Literal["", "forgejo", "git"]]
+    depends_on: NotRequired[list[str]]
+    scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    scip_ts_projects: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -15306,6 +15339,15 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     namespace: Required[str]
     branch: Required[str]
     inherits_trunk_access: NotRequired[bool]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[Optional[str]]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -15315,6 +15357,15 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     namespace: NotRequired[str]
     branch: Required[str]
     inherits_trunk_access: NotRequired[bool]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[Optional[str]]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -15691,6 +15742,67 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
     effective_within_s: Required[int]
     not_covering: NotRequired[list[str]]
     warning: NotRequired[str]
+
+
+class CodeRepoUpdateInput(TypedDict, total=False):
+    "Change what a repository added from the page (a registry entry) says about itself"
+
+    org: Required[str]
+    namespace: Required[str]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[Optional[bool]]
+    access_token: NotRequired[Optional[str]]
+    scip_producer: NotRequired[Optional[Literal["", "go", "typescript", "clang", "python", "jvm"]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    path_prefixes: NotRequired[Optional[list[str]]]
+    exclude: NotRequired[Optional[list[str]]]
+    exclude_generated: NotRequired[Optional[bool]]
+    embed_exclude: NotRequired[Optional[list[str]]]
+    include_contrib: NotRequired[Optional[bool]]
+    include_contrib_paths: NotRequired[Optional[list[str]]]
+    ignore_file: NotRequired[Optional[str]]
+
+
+class CodeRepoUpdateBody(TypedDict, total=False):
+    "Change what a repository added from the page (a registry entry) says about itself"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[Optional[bool]]
+    access_token: NotRequired[Optional[str]]
+    scip_producer: NotRequired[Optional[Literal["", "go", "typescript", "clang", "python", "jvm"]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    path_prefixes: NotRequired[Optional[list[str]]]
+    exclude: NotRequired[Optional[list[str]]]
+    exclude_generated: NotRequired[Optional[bool]]
+    embed_exclude: NotRequired[Optional[list[str]]]
+    include_contrib: NotRequired[Optional[bool]]
+    include_contrib_paths: NotRequired[Optional[list[str]]]
+    ignore_file: NotRequired[Optional[str]]
+
+
+class CodeRepoUpdateOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    repo: Required[str]
+    changed: NotRequired[list[str]]
+    applies_at_once: NotRequired[list[str]]
+    applies_next_pass: NotRequired[list[str]]
+    effective_within_s: Required[int]
+    refresh_pending: NotRequired[bool]
 
 
 class CodeRepoGroupDeleteInput(TypedDict, total=False):
@@ -18252,6 +18364,7 @@ class Turn(TypedDict, total=False):
     turn_id: Required[int]
     speaker: NotRequired[str]
     author_kind: NotRequired[Literal["", "person", "bot", "agent"]]
+    turn_kind: NotRequired[Literal["message", "event"]]
     offset_start_ms: NotRequired[Optional[int]]
     offset_end_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]
@@ -29294,6 +29407,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     archived: NotRequired[Optional[Literal["keep", "retire"]]]
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
+    issue_event_fields: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -33981,7 +34095,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
-    "Set the vector search method of one class and scope of a namespace. Setting the"
+    "Set the vector search method of one class and scope of a namespace, what a"
 
     org: Required[str]
     namespace: Required[str]
@@ -33989,12 +34103,15 @@ class KnowledgeVectorSearchSetInput(TypedDict, total=False):
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
     ]
     scope: NotRequired[str]
-    method: Required[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    method: NotRequired[
+        Optional[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    ]
+    fallback: NotRequired[Optional[Literal["copy", "exact"]]]
     dry_run: NotRequired[bool]
 
 
 class KnowledgeVectorSearchSetBody(TypedDict, total=False):
-    "Set the vector search method of one class and scope of a namespace. Setting the"
+    "Set the vector search method of one class and scope of a namespace, what a"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -34002,7 +34119,10 @@ class KnowledgeVectorSearchSetBody(TypedDict, total=False):
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
     ]
     scope: NotRequired[str]
-    method: Required[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    method: NotRequired[
+        Optional[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
+    ]
+    fallback: NotRequired[Optional[Literal["copy", "exact"]]]
     dry_run: NotRequired[bool]
 
 
@@ -34066,6 +34186,7 @@ class ScopeStatus(TypedDict, total=False):
     reason: NotRequired[str]
     detail: NotRequired[str]
     progress: NotRequired[Optional[int]]
+    fallback: NotRequired[Optional[Literal["copy", "exact"]]]
     recall: NotRequired[Optional[float]]
     clusters: NotRequired[Optional[int]]
     generation: NotRequired[Optional[int]]
@@ -34155,7 +34276,18 @@ class DryRun(TypedDict, total=False):
     org_share: NotRequired[Optional[float]]
     deployment_share: NotRequired[Optional[float]]
     clusters: NotRequired[Optional[int]]
+    fallback_cost: NotRequired[Optional["FallbackCost"]]
     warnings: NotRequired[list["DryRunWarning"]]
+
+
+class FallbackCost(TypedDict, total=False):
+    "What the searches a graph cannot serve cost through the fallback a call names."
+
+    share: Required[float]
+    searches_per_second: Required[float]
+    cpu_seconds_per_search: Required[float]
+    cpu_seconds_per_second: Required[float]
+    source: Required[Literal["measured", "estimated"]]
 
 
 class DryRunWarning(TypedDict, total=False):
@@ -36331,7 +36463,7 @@ class SuccessorRef(TypedDict, total=False):
 
 
 class KeepCall(TypedDict, total=False):
-    "A ready memory.link call that keeps the served row resting on its upstream."
+    "The memory.link operation and arguments a writer can use to reaffirm an upstream edge."
 
     op: NotRequired[Literal["memory.link"]]
     arguments: Required["KeepCallArguments"]

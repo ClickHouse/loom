@@ -9,6 +9,11 @@ synthetic vectors. A width or a method with no row answers no search time (warni
 `no_reference`), and the method is still offered: each build checks its recall on the
 scope's own vectors before a search reads it.
 
+A dry run that names a fallback also prices it (`fallback_cost`): the share of the
+namespace's searches of the last day its fallback answered, their rate, and the CPU one
+search through it takes, from the rows it ranks and their width at a provisional scan
+rate (`EXACT_ROWS_PER_CPU_SECOND`).
+
 A graph is stored once more on disk, two bytes a dimension (`Array(BFloat16)`,
 uncompressed), beside its quantized vectors and links, and takes its loaded bytes in
 memory, the allocator's block model (`server/core/vectors/index/arena.py`): ClickHouse
@@ -81,6 +86,21 @@ WARN_COLD_LOAD_SECONDS: Final = 60
 # not a setting: the 7 days `server.knowledge.store.vector_index.WRITTEN_7D` counts over
 # (`INTERVAL 7 DAY`); `dead_row_cadence` divides by them for the write rate
 _WEEK_SECONDS: Final = 7 * 86400
+# not a setting: the day `server.knowledge.store.vector_index.FALLBACK_SEARCHES` counts
+# over (`INTERVAL 1 DAY`); `fallback_cost` divides by it for the search rate
+_DAY_SECONDS: Final = 86400
+# The rows one CPU second ranks at full precision in a scan of the coded copy at
+# `EXACT_REFERENCE_DIM` dimensions; a narrower vector ranks proportionally more. A
+# provisional figure on synthetic vectors, which a benchmark of the class replaces.
+EXACT_ROWS_PER_CPU_SECOND: Final = 1_000_000
+EXACT_REFERENCE_DIM: Final = 3072
+# How many times fewer bytes a codes-first read ranks than a full-precision one: a
+# BFloat16 value is 16 bits and its RaBitQ code one; the rescoring of its candidates is
+# left out.
+CODES_SPEEDUP: Final = 16
+# not a setting: the searches of the last day below which the fallback's share is too
+# few to measure it, and `fallback_cost` calls its figures estimated
+FALLBACK_MEASURED_SEARCHES: Final = 100
 
 # The warnings' sentences; each names no method id.
 BELOW_MIN_SIZE: Final = (
@@ -129,6 +149,17 @@ class Budget(NamedTuple):
     own: int
 
 
+class FallbackCost(NamedTuple):
+    """What the searches a graph cannot serve cost through a fallback
+    (`fallback_cost`)."""
+
+    share: float
+    searches_per_second: float
+    cpu_seconds_per_search: float
+    cpu_seconds_per_second: float
+    source: str
+
+
 class DryRun(NamedTuple):
     method: Method
     partitions: int
@@ -147,6 +178,7 @@ class DryRun(NamedTuple):
     deployment_share: float | None
     clusters: int | None
     warnings: tuple[Caution, ...]
+    fallback_cost: FallbackCost | None = None
 
 
 class Scope(NamedTuple):
@@ -283,6 +315,30 @@ def dry_run(
         scan_setting=scan_setting,
     )
     return dry._replace(warnings=cautions)
+
+
+def fallback_cost(
+    fallback: str, *, rows: int, dim: int, read_rows: int, searches: int, fell_back: int
+) -> FallbackCost:
+    """What `fallback` costs the scope's searches: `exact` ranks its `rows` at full
+    precision; `copy` ranks the codes of `read_rows` of them (the whole copy, or the
+    rows its probed clusters hold), `CODES_SPEEDUP` times faster. The share is the
+    namespace's `fell_back` of its `searches` of the last day, estimated while they are
+    fewer than FALLBACK_MEASURED_SEARCHES."""
+    per_row = dim / (EXACT_ROWS_PER_CPU_SECOND * EXACT_REFERENCE_DIM)
+    if fallback == "exact":
+        cpu = rows * per_row
+    else:
+        cpu = min(rows, read_rows) * per_row / CODES_SPEEDUP
+    share = min(1.0, fell_back / searches) if searches else 0.0
+    rate = searches / _DAY_SECONDS
+    return FallbackCost(
+        share=share,
+        searches_per_second=rate,
+        cpu_seconds_per_search=cpu,
+        cpu_seconds_per_second=share * rate * cpu,
+        source="measured" if searches >= FALLBACK_MEASURED_SEARCHES else "estimated",
+    )
 
 
 def unbuilt_default(scan: DryRun, default: Method) -> DryRun:

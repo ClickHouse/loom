@@ -1,11 +1,11 @@
 """Citation credits: one row per distinct item a citing call cited and checked, against
 the citing run, written by the quote check's op, a recorded assistant answer's verified
 quotes and a person's `correct` or `partly_correct` label. A mirror's item takes none,
-nothing is written under private work or while a live replica lacks the table, a user
-counts as a citer only where the credential vouches for it, and a credit never fails its
-call. The statement cases run on clickhouse-local against the production table
-definitions and skip without the `clickhouse` binary; the rest use a fake client
-(`tests/unit/ch_fake.py`)."""
+nothing is written under private work or while a live replica lacks the table, a row
+binds its user only where the credential vouches for it, so a user counts as a citer only
+there, and a credit never fails its call. The statement cases run on clickhouse-local
+against the production table definitions and skip without the `clickhouse` binary; the
+rest use a fake client (`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,6 @@ from server.knowledge.store import pg_documents
 from server.llm.agent import CitationSpan
 from server.memory.app import handlers
 from server.memory.app import read_receipts as receipts_app
-from server.memory.store import read_receipts as receipts_store
 from server.observability import genai, metrics, run_context
 from server.operations.base import Role
 from tests.unit import bot_auth_shapes, clickhouse_local
@@ -148,7 +147,6 @@ def test_the_migration_constant_names_the_file_that_creates_the_table() -> None:
     (path,) = (ROOT / "schemas" / "migrations").glob("*_citation_credits.sql")
     assert int(path.name.split("_", 1)[0]) == store.MIGRATION
     assert f"CREATE TABLE IF NOT EXISTS {store.TABLE}" in path.read_text()
-    assert store.RECEIPTS_TABLE == receipts_store.TABLE
 
 
 def test_a_row_carries_the_identity_tuple_with_sentinel_defaults_and_is_observed() -> None:
@@ -389,33 +387,6 @@ async def test_the_citer_count_counts_a_user_only_where_the_credential_vouched()
     assert len(ch.statements()) == 1
 
 
-async def test_the_uncited_set_is_the_runs_receipts_less_its_credits() -> None:
-    ch = RecordingCH().on("FROM", [{"kind": "document", "item_key": "kb://b"}])
-    assert await store.uncited_for_run(ORG, HOME, "r1", ch=ch) == [("document", "kb://b")]
-    (read,) = ch.statements()
-    sql = " ".join(read.sql.split())
-    assert sql.startswith("SELECT kind, item_key FROM loom.read_receipts WHERE org = {org:String}")
-    assert (
-        "HAVING (kind, item_key) NOT IN ( SELECT kind, item_key FROM loom.citation_credits" in sql
-    )
-    assert sql.count("run_id = {run:String}") == 2
-    # Only the kinds a credit can name: a served list entry or skill is never uncited.
-    assert "AND kind IN {kinds:Array(String)} GROUP BY kind, item_key" in sql
-    assert read.params == {"org": ORG, "ns": HOME, "run": "r1", "kinds": ["document", "memory"]}
-
-
-class _Local:
-    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
-    (`tests/unit/clickhouse_local.py`)."""
-
-    def __init__(self, setup: list[str], path: Path) -> None:
-        self.setup, self.path = setup, path
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        setup, self.setup = self.setup, []
-        return clickhouse_local.run(setup, sql, params, path=self.path)
-
-
 def _credit_values(*rows: tuple[str, str, str, int, str]) -> str:
     """(item_key, actor, user_id, user_bound, run_id) rows of documents in HOME."""
     return ", ".join(
@@ -450,38 +421,6 @@ async def test_one_token_naming_many_users_counts_once_on_clickhouse(tmp_path: P
         ("document", HOME, "kb://acme/c.md"): 1,
     }
     assert await store.credit_counts("other", items, days=190, ch=ch) == {}  # type: ignore[arg-type]
-
-
-@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_uncited_set_on_clickhouse(tmp_path: Path) -> None:
-    served = ", ".join(
-        f"('{ORG}', '{HOME}', '{kind}', '{key}', 'knowledge.search', '{run}')"
-        for kind, key, run in (
-            ("document", "kb://acme/a.md", "r1"),
-            ("document", "kb://acme/b.md", "r1"),
-            ("document", "kb://acme/c.md", "r1"),
-            ("document", "kb://acme/b.md", "r1"),
-            ("document", "kb://acme/d.md", "r2"),
-            ("memory", "refunds/window", "r1"),
-            # Served, but of kinds no credit names.
-            ("list_entry", "kb://acme/e.md", "r1"),
-            ("skill", "triage", "r1"),
-        )
-    )
-    setup = [
-        clickhouse_local.ddl("read_receipts"),
-        clickhouse_local.ddl("citation_credits"),
-        "INSERT INTO loom.read_receipts (org, namespace, kind, item_key, operation, run_id) "
-        f"VALUES {served}",
-        f"INSERT INTO {store.TABLE} {_CREDIT_COLUMNS} VALUES "
-        + _credit_values(("kb://acme/b.md", "human:ada", "ada", 1, "r1")),
-    ]
-    ch = _Local(setup, tmp_path)
-    assert await store.uncited_for_run(ORG, HOME, "r1", ch=ch) == [  # type: ignore[arg-type]
-        ("document", "kb://acme/a.md"),
-        ("document", "kb://acme/c.md"),
-        ("memory", "refunds/window"),
-    ]
 
 
 # ------------------------------------------------------------- the quote check's op
@@ -841,6 +780,18 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
         ("document", "kb://acme/refunds.md")
     }
     assert [kind for kind, _, _ in reads] == ["documents"]
+
+
+class _Local:
+    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
+    (`tests/unit/clickhouse_local.py`)."""
+
+    def __init__(self, setup: list[str], path: Path) -> None:
+        self.setup, self.path = setup, path
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        setup, self.setup = self.setup, []
+        return clickhouse_local.run(setup, sql, params, path=self.path)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

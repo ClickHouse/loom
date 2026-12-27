@@ -28,6 +28,7 @@ from server.identity.domain.label_settings_audit import CHANGED_EVENT
 from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as handler
 from server.insights.store.audit import AuditRow
+from server.memory.domain.audit_naming import DECLASSIFIED_EVENT, MOVE_EVENT
 from server.memory.domain.copy_rules import RUN_EVENT, SOURCE_NAMING_EVENTS
 from server.observability import audit
 from server.operations.base import Role
@@ -43,6 +44,12 @@ LABEL_CHANGE = {
 }
 RUN = {"rule_id": "r1", "from_namespace": "board", "matched": 4, "applied": 2, "dry_run": False}
 EDIT = {"group": "g", "members": ["code-a", "code-b"], "added": ["code-b"], "removed": []}
+# A move's two rows: the op's own, filed where the documents were, and the row filed where
+# they went.
+LEFT = {"org": ORG, "namespace": NS, "to_namespace": "board", "source_uris": ["file:///a.md"]}
+ARRIVED = {"from_namespace": "board", "source_uris": ["file:///a.md"]}
+# A confirmed declassification's row, filed under its target.
+DROPPED = {"target": NS, "dropped": ["legal", "board"], "count": 2, "preview_sha256": "ab" * 32}
 # An erasure failure as a build before the error kind rule stored it: the driver's text.
 DRIVER_TEXT = "memory.delete: DatabaseError: Code: 60. Table loom.memory does not exist"
 
@@ -109,9 +116,60 @@ async def test_a_run_row_whose_subject_is_no_object_answers_no_hash(
     caller: dict[str, set[str]], subject: str
 ) -> None:
     """Its source cannot be read from it, so the subject is withheld whole, to a reader
-    of every namespace too."""
+    of its source too."""
     row = _stored(RUN_EVENT, RUN).model_copy(update={"subject": subject})
     caller["reads"].add("board")
+    assert await _answered(row) == (False, "")
+
+
+@pytest.mark.parametrize("subject", [LEFT, ARRIVED], ids=["left", "arrived"])
+async def test_a_move_row_answers_its_hash_only_to_a_reader_of_its_other_end(
+    caller: dict[str, set[str]], subject: dict[str, Any]
+) -> None:
+    row = _stored(MOVE_EVENT, subject)
+    assert await _answered(row) == (False, "")
+    caller["reads"].add("board")
+    assert await _answered(row) == (True, row.row_hash)
+
+
+@pytest.mark.parametrize(
+    ("reads", "whole"),
+    [((), False), (("legal",), False), (("legal", "board"), True)],
+    ids=["none", "some", "all"],
+)
+async def test_a_declassification_row_answers_its_hash_only_beside_every_dropped_name(
+    caller: dict[str, set[str]], reads: tuple[str, ...], whole: bool
+) -> None:
+    row = _stored(DECLASSIFIED_EVENT, DROPPED)
+    assert len(row.row_hash) == 64
+    caller["reads"].update(reads)
+    assert await _answered(row) == (whole, row.row_hash if whole else "")
+
+
+@pytest.mark.parametrize(
+    ("event", "subject"),
+    [
+        (MOVE_EVENT, {"org": ORG, "namespace": NS, "source_uris": ["file:///a.md"]}),
+        # A reviewed confirm rewrites nothing and drops nothing.
+        (DECLASSIFIED_EVENT, {**DROPPED, "reviewed": True, "dropped": [], "count": 0}),
+    ],
+)
+async def test_a_move_or_declassification_row_that_names_no_other_namespace_keeps_its_hash(
+    caller: dict[str, set[str]], event: str, subject: dict[str, Any]
+) -> None:
+    row = _stored(event, subject)
+    assert await _answered(row) == (True, row.row_hash)
+
+
+@pytest.mark.parametrize("event", [MOVE_EVENT, DECLASSIFIED_EVENT])
+@pytest.mark.parametrize("subject", ["not json", "[]"])
+async def test_a_move_or_declassification_row_whose_subject_is_no_object_answers_no_hash(
+    caller: dict[str, set[str]], event: str, subject: str
+) -> None:
+    """The namespaces it names cannot be read from it, so the subject is withheld whole,
+    to a reader of `legal` and `board` too."""
+    row = _stored(event, DROPPED).model_copy(update={"subject": subject})
+    caller["reads"].update(("legal", "board"))
     assert await _answered(row) == (False, "")
 
 
@@ -153,7 +211,7 @@ async def test_a_row_of_another_event_answers_the_hash_it_stores(
     caller: dict[str, set[str]],
 ) -> None:
     """The same fields under an event no reader scopes are answered as stored."""
-    for subject in (LABEL_CHANGE, RUN, EDIT):
+    for subject in (LABEL_CHANGE, RUN, EDIT, LEFT, ARRIVED, DROPPED):
         row = _stored("memory.set", subject)
         assert await _answered(row) == (True, row.row_hash)
 
