@@ -132,3 +132,47 @@ async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
     out = wait_until(kb_found, max_wait=30.0, description="the listed namespace's row")
     assert {h["memory_key"] for h in out["memory"]["results"]} == {f"note-{kb}"}
     assert out["namespaces_unread_count"] == 0
+
+
+async def test_a_named_set_names_the_namespaces_its_vector_search_ended_before(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the memory leg of a named search reads `searched` although the vector
+    search of the question ended at its first name, or names no namespace it ended
+    before."""
+    org, tag = unique_org("named-tier"), uuid.uuid4().hex[:6]
+    first, later = f"first-{tag}", f"later-{tag}"
+    token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="named-tier")
+    # The question is the row's own text, so the first name's best match is past the stop.
+    question = "The cache warm-up takes nine minutes"
+    for ns in (first, later):
+        body = {
+            "org": org,
+            "namespace": ns,
+            "agent": "a",
+            "memory_key": f"note-{ns}",
+            "value": question,
+        }
+        _post(control_plane_url, token, "memory.set", body)
+
+    def memory_leg(out: dict[str, Any]) -> dict[str, Any]:
+        return next(leg for leg in out["coverage"]["legs"] if leg["leg"] == "memory")
+
+    def ended_at_the_first() -> dict[str, Any] | None:
+        body = {
+            "org": org,
+            "namespace": first,
+            "query": question,
+            "namespaces": [first, later],
+            "coverage": "full",
+        }
+        out = dict(_post(control_plane_url, token, "search.query", body).json())
+        return out if memory_leg(out)["state"] == "partial" else None
+
+    out = wait_until(ended_at_the_first, max_wait=30.0, description="the first name's match")
+    leg = memory_leg(out)
+    assert (leg["state"], leg["reason"], leg["namespaces"]) == ("partial", "tier_stop", [later])
+    assert out["coverage"]["complete"] is False
+    assert out["memory"]["namespaces_searched"] == [first, later]
+    assert f"note-{first}" in {h["memory_key"] for h in out["memory"]["results"]}
+    assert out["namespaces_unread_count"] == 0

@@ -488,7 +488,7 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest
     if payload.get("tracker") or any(leg.reason in UNREAD_REASONS for leg in cov.legs):
-        return  # tracker evidence answered, or the fan-out stopped short
+        return  # tracker evidence answered, or a limit or a tier stop left namespaces out
     if any(leg.state in ("unavailable", "cut_off") for leg in cov.legs):
         return  # a section failed or ran out of time
     if cov.trimmed.get("archived"):

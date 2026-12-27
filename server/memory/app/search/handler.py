@@ -301,6 +301,8 @@ def _coverage(
     or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
+    The leg also names the namespaces the vector search of the question ended before at a
+    tier (`Looked.tier_stopped`), for that reason when no limit left any (`fanout_leg`).
     Every path that answers the op (a search, a parked page) passes here. The memories the
     search withheld for the audience are `tally`'s, and the namespaces the request withheld
     for their default label are counted apart (`reach.withheld_counts`). The first page of
@@ -312,7 +314,13 @@ def _coverage(
     audience cut records nothing (`audience_count`)."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
-    leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
+    leg = fanout_leg(
+        "memory",
+        out.namespaces_skipped,
+        reason=reason,
+        hits=len(out.results),
+        ended_before=out._looked.tier_stopped,
+    )
     leg.vector = vectors.vector_legs() or None
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"

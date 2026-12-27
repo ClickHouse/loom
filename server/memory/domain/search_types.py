@@ -552,6 +552,19 @@ class Looked:
     # Whether the read of a code scope's repository, which joins the search, was dropped.
     # Apart from `failed`: the search may read the repository's namespace itself.
     repo_dropped: bool = False
+    # Whether it read its namespaces one tier at a time in an authoritative order (a
+    # scoped token's, a named set's), so `unreached` are the ones a tier ended it before.
+    # False for a fan-out read private first, which ends before the public ones.
+    tiered: bool = False
+
+    @property
+    def tier_stopped(self) -> tuple[str, ...]:
+        """The namespaces the vector search of the question ended before at a tier of an
+        authoritative order, which the search's memory leg names (`fanout_leg`). The
+        search's other legs, its sub-queries, set expansion and session summaries among
+        them, read every namespace in scope, so a hit of one of those namespaces may still
+        be served."""
+        return self.unreached if self.tiered else ()
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""

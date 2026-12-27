@@ -66,7 +66,7 @@ absent) and is not listed in `coverage`. `live` is asked for by its own argument
 | State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                                                                                        |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. On the memory leg, `tier_stop` when the vector search of the question ended at a tier, before the namespaces it names ([named namespaces](#named-namespaces)). The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                         |
 | `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                                        |
 | `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                                            |
 | `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `entity_type` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
@@ -498,7 +498,8 @@ sections with hits, then a clause for anything held back. The count line counts 
 search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
 time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
 namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
-`at least N more`.
+`at least N more`. A `The vector search of the question ended before: <names>; name one to search it.` line names, the
+same way, the namespaces of a memory leg whose reason is `tier_stop` ([named namespaces](#named-namespaces)).
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -661,6 +662,18 @@ read:
   }
 }
 ```
+
+The memory section runs the vector search of the question over its names one at a time,
+in the request's order, and ends it at the first name whose best match reaches
+`LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`
+([reading several namespaces](../concepts/identities-and-namespaces.md#reading-several-namespaces)).
+Its leg is then `partial` with reason `tier_stop`, and `namespaces` holds the readable
+names that vector search ended before. The section's `namespaces_searched` still lists
+every name in its scope, and the section's other reads (its sub-queries, its
+set-expansion legs and the session digests among them) cover each of those names, so a
+hit of a name on the leg can still be served. When the section's limit also left names
+out, the leg keeps `fanout_limit` and holds both groups, the limit's first. Send one of
+the names alone to run the vector search of the question in it.
 
 ### Knowledge options
 

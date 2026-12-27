@@ -21,7 +21,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
-from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
+from server.core.read_envelope import SERVED_STATES, TIER_STOP, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import ReplyFormat
@@ -1590,16 +1590,30 @@ def _held_back(payload: dict[str, Any]) -> str:
     )
 
 
-def _not_read(payload: dict[str, Any]) -> str:
-    """The line naming the readable namespaces a limit left unread, from the coverage
-    legs; "" when none was."""
-    # Each distinct list of names a leg left unread, with the names the summary view cut
-    # from it to a count.
+def _not_read(payload: dict[str, Any]) -> list[str]:
+    """The lines naming the readable namespaces the coverage legs name: those a limit left
+    unread, then those the vector search of the question ended before (`TIER_STOP`),
+    which the search's other legs may have read; none when no leg names any."""
+    limited = _named_by_legs(payload, UNREAD_REASONS - {TIER_STOP})
+    ended = _named_by_legs(payload, {TIER_STOP})
+    lines = [f"Not read: {limited}; name one to search it."] if limited else []
+    if ended:
+        lines.append(
+            f"The vector search of the question ended before: {ended}; name one to search it."
+        )
+    return lines
+
+
+def _named_by_legs(payload: dict[str, Any], reasons: Set[str]) -> str:
+    """The readable namespaces the coverage legs name for one of `reasons`, as a line
+    lists them; "" when none does."""
+    # Each distinct list of names a leg names, with the names the summary view cut from it
+    # to a count.
     unread = list(
         dict.fromkeys(
             (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
             for leg in (payload.get("coverage") or {}).get("legs") or ()
-            if leg.get("reason") in UNREAD_REASONS
+            if leg.get("reason") in reasons
         )
     )
     names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
@@ -1612,12 +1626,10 @@ def _not_read(payload: dict[str, Any]) -> str:
     floor = "" if len(unread) == 1 or not any(cut for _, cut in unread) else "at least "
     # The summary view can count every name and name none: `coverage: "full"` names them.
     if not shown:
-        listed = f"{floor}{more} namespaces"
-    elif more:
-        listed = f"{', '.join(shown)} ({floor or '+'}{more} more)"
-    else:
-        listed = ", ".join(shown)
-    return f"Not read: {listed}; name one to search it."
+        return f"{floor}{more} namespaces"
+    if more:
+        return f"{', '.join(shown)} ({floor or '+'}{more} more)"
+    return ", ".join(shown)
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
@@ -2099,8 +2111,7 @@ def search_answer(
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):
         lines.append(applied)
-    if not_read := _not_read(payload):
-        lines.append(not_read)
+    lines.extend(_not_read(payload))
     # The memory section's `identity` block prints nothing but one line for each name a
     # person marked not an entity, with or without hits.
     lines.extend(

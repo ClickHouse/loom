@@ -32,6 +32,9 @@ the same version (`memory_search_parker`, `park_cut_hits`): the cut's `cut.next`
 as any page is read, with no retrieval, and each later cut of a page parks its own
 dropped hits again. Such a page says so (`reply_cut`): the call that answered recorded
 every hit of its answer as served, so a page of them records none again.
+
+A search whose vector search of the question ended at a tier parks the namespaces it ended
+before (`tier_stopped`), which the memory leg of every page names as the first call's did.
 """
 
 from __future__ import annotations
@@ -266,6 +269,7 @@ def encode_page(
     counted_notes: Sequence[str] = (),
     op: str = "",
     extra: Mapping[str, Any] | None = None,
+    tier_stopped: Sequence[str] = (),
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
     heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
@@ -283,7 +287,9 @@ def encode_page(
     (`MemorySearchOutput._counted_notes`), written only when there are any. `op`: the op
     other than `memory.search` whose answer the hits were cut from, which alone serves the
     page (`read_op_page`); written only then.
-    `extra`: what that op keeps beside the hits, each under its own key."""
+    `extra`: what that op keeps beside the hits, each under its own key.
+    `tier_stopped`: the namespaces the vector search of the question ended before at a tier
+    (`Looked.tier_stopped`), written only when there are any."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -315,6 +321,8 @@ def encode_page(
         page["counted_notes"] = list(counted_notes)
     if op:
         page["op"] = op
+    if tier_stopped:
+        page["tier_stopped"] = list(tier_stopped)
     for key, value in (extra or {}).items():
         page.setdefault(key, value)
     return json.dumps(
@@ -336,6 +344,7 @@ async def park_cut_hits(
     degraded: Sequence[str],
     counted_notes: Sequence[str],
     type_check: TypeCheck | None,
+    tier_stopped: Sequence[str],
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
     after the `first_page` it kept, as a page of their own under the input's identity, with
@@ -362,6 +371,7 @@ async def park_cut_hits(
         type_check=type_check,
         reply_cut=True,
         counted_notes=counted_notes,
+        tier_stopped=tier_stopped,
     )
     key = await store_page(
         get_client(),
@@ -415,6 +425,7 @@ def memory_search_parker(
             degraded=degradations.current(),
             counted_notes=result._counted_notes,
             type_check=result._pass_type_check,
+            tier_stopped=result._looked.tier_stopped,
         )
 
     return park
