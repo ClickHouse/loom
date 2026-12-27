@@ -73,6 +73,7 @@ from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
+# not a setting: one read's cap under a search's own deadline, like MARK_TIMEOUT_S
 REQUIRED_HEAD_TIMEOUT_S = 1.0
 
 

@@ -180,8 +180,7 @@ def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
         raise AuthInsufficientError(SHARE_PERSONAL_TEXT, reason="personal_collection")
     if len(revised.items) > int(settings.write_label_max_items):
         raise PerItemLabelOverLimitError(cause="share_width")
-    entries = rules.row_label(existing)[0]
-    if any(label_scope.is_person_entry(e) and not label_scope.is_kept_entry(e) for e in entries):
+    if label_scope.holds_audience_entry(rules.row_label(existing)[0]):
         raise AudiencePersonEntryError()
 
 

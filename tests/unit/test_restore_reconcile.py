@@ -276,6 +276,61 @@ def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     assert ("document_people.scrub" in ran) == (scope_type == "user_id")
 
 
+def test_a_restore_replays_no_delete_of_a_speaker_erasures_reads_in_the_other_store() -> None:
+    """Fails when a replay after a restore of one store runs the step that deletes the
+    person's read records in the other, which was not restored and holds the reads served
+    for the person after the erasure completed: after a Postgres restore `speaker.receipts`
+    (ClickHouse deletes), after a ClickHouse restore `speaker.pg_reads` (the runs' reads
+    Postgres holds)."""
+    on_postgres = _names(replay._replayed("speaker", "postgres"))
+    assert on_postgres == speaker_saga.SPEAKER_PG_STEPS
+    assert "speaker.pg_reads" in on_postgres and "speaker.receipts" not in on_postgres
+    on_clickhouse = _names(replay._replayed("speaker", "clickhouse"))
+    assert "speaker.receipts" in on_clickhouse and "speaker.pg_reads" not in on_clickhouse
+    assert on_clickhouse == set(speaker_saga.SPEAKER_STEP_NAMES) - {"speaker.pg_reads"}
+
+
+def test_later_writes_counts_a_speaker_erasures_runs_reads_until_its_step_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speaker erasure whose restored ledger row does not mark `speaker.pg_reads` counts
+    the runs' reads first read from the second after it completed that name the person:
+    the step, run again on a promoted node, would delete them. Once the step is marked it
+    counts nothing."""
+    from server.erasure.store import pg_ledger
+
+    done = _now().replace(microsecond=0, tzinfo=None)
+    entry = {
+        "id": "e1",
+        "org": "o",
+        "scope_type": "speaker",
+        "scope_value": '{"namespaces": ["n"]}',
+        "completed_at": done,
+    }
+    marked: set[str] = {"speaker.decisions"}
+    asked: list[Any] = []
+
+    async def completed_since(restored: str, point: datetime) -> list[dict[str, Any]]:
+        return [entry]
+
+    async def pg_steps(org: str, erasure_id: str) -> set[str]:
+        return marked
+
+    async def written_after(*args: Any) -> int:
+        asked.append(args)
+        return 2
+
+    monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
+    monkeypatch.setattr(speaker_saga, "pg_reads_written_after", written_after)
+    after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 2)]
+    assert asked == [("o", entry["scope_value"], after)]
+    marked.add("speaker.pg_reads")
+    asked.clear()
+    assert asyncio.run(_LATER_WRITES(_now())) == [] and asked == []
+
+
 @pytest.mark.parametrize(
     "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
 )

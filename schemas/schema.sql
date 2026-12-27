@@ -3672,7 +3672,8 @@ CREATE TABLE IF NOT EXISTS loom.entity_edge_memories
     `entity_a` LowCardinality(String),
     `entity_b` LowCardinality(String),
     `memory_key` String,
-    `seen_at` DateTime DEFAULT now()
+    `seen_at` DateTime DEFAULT now(),
+    INDEX seen_at_minmax seen_at TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(seen_at)
 PARTITION BY toYYYYMM(seen_at)
@@ -3869,7 +3870,8 @@ CREATE TABLE IF NOT EXISTS loom.entity_triple_memories
     `memory_key` String,
     `seen_at` DateTime DEFAULT now(),
     `confidence` Float32 DEFAULT 1.,
-    `adapter_name` LowCardinality(String) DEFAULT ''
+    `adapter_name` LowCardinality(String) DEFAULT '',
+    INDEX seen_at_minmax seen_at TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(seen_at)
 PARTITION BY toYYYYMM(seen_at)
@@ -4815,7 +4817,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `bot_threads_keep_channels` Array(String) DEFAULT [],
     `bot_threads_keep_authors` Array(String) DEFAULT [],
     `backfill_days` Nullable(UInt16) DEFAULT NULL,
-    `unfurl_json` String DEFAULT ''
+    `unfurl_json` String DEFAULT '',
+    `disclosure` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -5602,7 +5605,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)

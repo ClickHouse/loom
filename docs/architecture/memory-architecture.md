@@ -258,9 +258,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
-    does) runs this phase after its answer, once its search document is stored, against the
-    rows stored before it and pinned rows, and lands the verdict on its stored row
+    An ordinary new key whose call does not wait (a call over MCP does) runs this phase
+    after its answer, once its search document is stored, against the rows stored before it
+    and pinned rows, and lands the verdict on its stored row
     (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
     answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
@@ -1234,8 +1234,8 @@ reads the rows those links name from `loom.memory` by that whole sort key, where
 link's value. The rows read are the rows the links name: they do not grow with the
 sessions, agents or users that share a key name, and the test reads neither key links
 nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
-key. A link with no key names no row and supports nothing. The relink worker writes
-each link stored without a key again with its row's key
+key. A link with no key names no row and supports nothing. The first relink sweep a
+build begins writes each link stored without a key again with its row's key
 (`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
 It leaves a link whose row is gone or is stored under another user, and a pair link of a
 `high` row to a pair the row does not name. The links are not read under `FINAL`, which

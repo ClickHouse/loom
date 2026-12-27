@@ -2460,27 +2460,31 @@ namespace and address; a mirrored copy's is its home namespace and address witho
 `#<source id>` suffix, so a copy held in two mirrors counts once.
 
 A mirrored copy joins the count set only when its access list is admitted. The mirrors'
-copies are grouped by mirror, source and access-list hash, the largest groups first, at
-most `knowledge_facet_count_access_lists_max` plus one
-(`document_facets.mirror_groups`), and a group counts when it holds one list, the
-reader's plan admits that list (`ReadPlan.admits`), and, under the Postgres authority,
-the source's committed head still carries it. The admitted hashes become a term of the
-count set. The hash covers the whole stored list, the time a worker read it upstream
-(`checked_at`) included, so copies that name the same readers but were read at different
-times are separate groups. That time is part of the admission: a worker's list admits
-only while it was read within its source's bound, so two such copies can be judged
-differently, and one group for both would either admit a stale copy or leave out a fresh
-one. The cost is more groups when lists are read again often. A group past the bound, or
-one with two lists under a hash, is left out with the leg `facet_counts` `partial`
-(`access_lists`); a plan that failed or could not read
-its sources admits none (`sources_unread`). The lists are judged 256 at a time, and those
-not yet judged when the search comes within the reserve of its cut are left out with the
-leg `partial` (`deadline`). A failed counts read answers the leg
-`unavailable` and leaves the hits as they are; a failed ranked search cancels the counts
-and waits for them to end. Under a caller that cuts the search at a deadline
-(`search.query`'s sections, `cut_deadline`), counts still running a reserve before the
-cut are cancelled and answer the leg `cut_off` (`deadline`), so the hits are served
-before the section is cut.
+copies are grouped by mirror, source and access-list hash and read from one streamed
+statement, the largest groups first (`document_facets.mirror_groups`), 256 groups a check
+as they are read. A group counts when it holds one list, the reader's plan admits that
+list (`ReadPlan.admits`), and, under the Postgres authority, the source's committed head
+still carries it. The admitted hashes become a term of the count set. The hash covers the
+whole stored list, the time a worker read it upstream (`checked_at`) included, so copies
+that name the same readers but were read at different times are separate groups. That
+time is part of the admission: a worker's list admits only while it was read within its
+source's bound, so two such copies can be judged differently, and one group for both
+would either admit a stale copy or leave out a fresh one. The cost is more groups when
+lists are read again often. `knowledge_facet_count_access_lists_max` bounds the groups
+the plan admits: the bound falls after the check, so a group whose list does not admit
+the reader takes no place in it, and the read is closed at the first admitted group past
+it. That group and the ones after it, a group with two lists under a hash and a group
+whose list its committed head no longer carries are left out with the leg `facet_counts`
+`partial` (`access_lists`); a plan that failed or could not read its sources admits none
+(`sources_unread`). Groups not yet judged when the search comes within the reserve of its
+cut, or the read within the reserve of the read class's timeout, are left out with the
+leg `partial` (`deadline`). The stream holds one of the process's stream slots
+(`STREAM_SLOTS`) until it is closed. A failed counts read answers the leg `unavailable`
+and leaves the hits as they are; a failed ranked search cancels the counts and waits for
+them to end. Under a caller that cuts the search at a deadline (`search.query`'s
+sections, `cut_deadline`), counts still running a reserve before the cut are cancelled
+and answer the leg `cut_off` (`deadline`), so the hits are served before the section is
+cut.
 
 The counts add no time to the answer when they end before the hits render. With
 mirrored copies in scope, both share the request's one access plan (`ReadPlan`), which

@@ -1,0 +1,171 @@
+"""A source's disclosure option (`knowledge.source.update` with `disclosure`): a namespace
+admin's change to a mirrored source, sent alone, refused until every live replica reads
+the option, journalled before the write when it turns disclosure off and after it when it
+allows it again, a refused record of the first refusing the change and one of the second
+leaving it stored; a value the source already holds writes nothing."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from collections import Counter
+from typing import Any
+
+import pytest
+
+from server.core.errors import (
+    AuthInsufficientError,
+    GovernanceOutboxUnavailable,
+    OverloadedError,
+    ValidationError,
+)
+from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+from server.knowledge.app import sources as app
+from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION, Controls, StoredControls
+from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.observability import degradations
+from server.operations.base import Role
+from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+
+NAME = "design-decks"
+FLEET = ("fleet", str(DISCLOSURE_MIGRATION))
+
+
+def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name=NAME, **kw)
+
+
+def _send(**kw: Any) -> None:
+    asyncio.run(app.handle_knowledge_source_update(_update(**kw)))
+
+
+@pytest.fixture
+def steps(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """A mirrored source added; the fleet gate, its journal records and its controls'
+    writes logged in the order they happen."""
+    from server.knowledge.app import source_controls
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, NAME)]
+    fake.rows[(ORG, NS, NAME)] = dataclasses.replace(src, access=MIRRORED_ACCESS)
+    log: list[tuple[str, str]] = []
+    held: list[Controls] = []
+
+    async def stored(src: Any) -> StoredControls:
+        return StoredControls(held[-1] if held else Controls(src.source_id), "")
+
+    async def write(src: Any, c: Controls, **_: Any) -> None:
+        held.append(c)
+        log.append(("write", c.disclosure))
+
+    async def record(change: Any) -> list[str]:
+        log.append(("journal", change.effect))
+        return []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        log.append(("fleet", str(migration)))
+        return True
+
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    monkeypatch.setattr(app.governance_journal, "record", record)
+    monkeypatch.setattr(app.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(app.ch, "get_client", lambda: None)
+    return log
+
+
+# Fails when `off` is stored before its restrictive record, or a widening is recorded
+# before the write that makes it.
+def test_off_is_journalled_before_its_write_and_allowing_it_after(
+    steps: list[tuple[str, str]],
+) -> None:
+    _send(disclosure="off")
+    _send(disclosure="declassify_role")
+    assert steps == [
+        FLEET,
+        ("journal", "restrictive"),
+        ("write", "off"),
+        FLEET,
+        ("write", "declassify_role"),
+        ("journal", "widening"),
+    ]
+
+
+# Fails when a refused restrictive record lets `off` be stored, or a refused widening
+# record fails the call after disclosure is allowed again, which a retry would find stored
+# and never record, or leaves the missing record unsaid.
+def test_a_refused_record_refuses_off_and_leaves_allowing_it_stored(
+    steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = app.governance_journal.record
+
+    async def refused(change: Any) -> list[str]:
+        steps.append(("journal", change.effect))
+        raise GovernanceOutboxUnavailable()
+
+    async def allow() -> list[str]:
+        await app.handle_knowledge_source_update(_update(disclosure="declassify_role"))
+        return degradations.current()
+
+    monkeypatch.setattr(app.governance_journal, "record", refused)
+    monkeypatch.setattr(app.governance_journal, "FAILED", Counter())
+    with pytest.raises(GovernanceOutboxUnavailable):
+        _send(disclosure="off")
+    assert steps == [FLEET, ("journal", "restrictive")]
+    monkeypatch.setattr(app.governance_journal, "record", stored)
+    _send(disclosure="off")
+    monkeypatch.setattr(app.governance_journal, "record", refused)
+    steps.clear()
+    assert asyncio.run(allow()) == ["knowledge.source.update: journal_record_unwritten"]
+    assert steps == [FLEET, ("write", "declassify_role"), ("journal", "widening")]
+    assert app.governance_journal.FAILED["widening_after_write"] == 1
+
+
+# Fails when a value the source already holds writes or journals again.
+def test_the_value_the_source_holds_writes_nothing(steps: list[tuple[str, str]]) -> None:
+    _send(disclosure="declassify_role")
+    assert steps == [FLEET]
+
+
+# Fails when the option is stored while a live replica runs a build that drops it, which
+# would turn disclosure back on with that build's next controls write.
+def test_before_every_replica_reads_it_nothing_is_written(
+    steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def behind(ch: Any, migration: int) -> bool:
+        steps.append(("fleet", str(migration)))
+        return False
+
+    monkeypatch.setattr(app.machines, "fleet_at", behind)
+    with pytest.raises(OverloadedError) as e:
+        _send(disclosure="off")
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert steps == [FLEET]
+
+
+# Fails when the option rides along with another change, or is taken on a namespace
+# source, whose items carry no list to disclose past.
+def test_it_is_set_alone_and_on_a_mirrored_source(
+    fake: _Store, steps: list[tuple[str, str]]
+) -> None:
+    with pytest.raises(ValidationError) as e:
+        _send(disclosure="off", include=["pdf"])
+    assert e.value.extra["reason"] == "disclosure_alone"
+    src = fake.rows[(ORG, NS, NAME)]
+    fake.rows[(ORG, NS, NAME)] = dataclasses.replace(src, access="namespace")
+    with pytest.raises(ValidationError) as e:
+        _send(disclosure="off")
+    assert e.value.extra["field"] == "disclosure"
+    assert steps == []
+
+
+# Fails when a writer who is not the namespace's admin changes who may disclose.
+def test_a_writer_is_refused(steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
+    async def in_scope(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        return role != Role.ADMIN
+
+    monkeypatch.setattr(app.authz, "row_in_scope", in_scope)
+    with pytest.raises(AuthInsufficientError):
+        _send(disclosure="off")
+    assert steps == []

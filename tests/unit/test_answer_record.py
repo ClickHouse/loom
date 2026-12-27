@@ -35,6 +35,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG, HOME, READ = "acme", "support", "policies"
+MIRROR = "acl-0123456789abcdef01234567"  # a mirror's name (`naming.is_mirror_name`)
 ASKER = Labeler(key="ada@example.com", kind="person", user_id="ada@example.com", actor="human:ada")
 ANSWERED = datetime(2026, 3, 1, 12, 0, 0, 125000)
 ASKED_S = 1_772_366_000  # the wall-clock second the answer was asked
@@ -365,14 +366,69 @@ async def test_an_abandoned_erasure_leaves_the_answer_recorded(
     assert len(ch.inserted(feedback_store.TABLE)) == 1
 
 
+def _person_erasure(*namespaces: str) -> dict[str, str]:
+    """A person erasure's ledger row as a ledger read returns it, in the fence form
+    (`ledger_sql.FENCE_SCOPE_VALUE`)."""
+    fence = {"v": "speaker:fence", "namespaces": list(namespaces), "decisions_reach": "scope"}
+    return {"scope_type": "speaker", "scope_value": json.dumps({**fence, "mirrors": {}})}
+
+
+@pytest.mark.parametrize(
+    "erasure",
+    [
+        _person_erasure(HOME),
+        _person_erasure("archive", READ),
+        {"scope_type": "speaker", "scope_value": "{}"},
+    ],
+    ids=["home", "a namespace read", "unreadable"],
+)
+async def test_a_person_erasure_of_a_namespace_the_answer_read_leaves_it_unrecorded(
+    ch: RecordingCH, fleet: list[bool], ledger: Ledger, erasure: dict[str, str]
+) -> None:
+    """Fails when the fence lets a person erasure through: its receipts step deletes the
+    rows of an answer asked in or reading its namespaces that name its person by an
+    address that is no Loom account, so a row written after the step ran would outlive
+    the saga. A scope that cannot be read may cover every namespace. No user erasure is
+    open, so no directory is read."""
+    ledger.unfinished.append(erasure)
+    event = answer_record.finished_answer(_ticket(), _answer())
+    assert not await answer_record.record_answer(
+        event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S
+    )
+    assert ch.inserted(feedback_store.TABLE) == [] and ledger.spelled == []
+
+
+@pytest.mark.parametrize(
+    ("read", "recorded"),
+    [(MIRROR, False), ("archive", True)],
+    ids=["a mirror", "an ordinary namespace"],
+)
+async def test_a_person_erasure_counts_for_any_mirror_the_answer_read(
+    ch: RecordingCH, fleet: list[bool], ledger: Ledger, read: str, recorded: bool
+) -> None:
+    """Fails when the fence reads a mirror's name as its scope's alone: the receipts step
+    deletes in every mirror its namespaces have had, those removed or left out of the
+    request too (`mirrors_of`), and a mirror's name does not say whose it is. The answer
+    was asked outside the erasure's namespace and read one other namespace: a mirror
+    holds the record off, an ordinary namespace does not."""
+    ledger.unfinished.append(_person_erasure("ledgers"))
+    answer_set = AnswerSet(HOME, (HOME, read))
+    event = answer_record.finished_answer(
+        _ticket(answer_set=answer_set), _answer("Nothing cited.", answer_set=answer_set)
+    )
+    assert event.namespaces_read == (HOME, read)
+    assert (
+        await answer_record.record_answer(event, asker=ASKER, answered_at=ANSWERED, asked_s=ASKED_S)
+        is recorded
+    )
+    assert len(ch.inserted(feedback_store.TABLE)) == int(recorded) and ledger.spelled == []
+
+
 async def test_an_erasure_that_reaches_none_of_the_reads_leaves_the_record_alone(
     ch: RecordingCH, fleet: list[bool], ledger: Ledger
 ) -> None:
     ledger.unfinished.extend(
-        [
-            {"scope_type": "namespace", "scope_value": "archive"},
-            {"scope_type": "speaker", "scope_value": "{}"},
-        ]
+        [{"scope_type": "namespace", "scope_value": "archive"}, _person_erasure("archive")]
     )
     event = answer_record.finished_answer(_ticket(), _answer())
     assert await answer_record.record_answer(

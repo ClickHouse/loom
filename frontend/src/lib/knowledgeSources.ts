@@ -906,6 +906,8 @@ export interface KnowledgeSource {
    *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
    *  absent otherwise. */
   exclude_authors?: string[] | null;
+  /** Who may publish rows drawn from the source's items; absent from an older server. */
+  disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -5876,6 +5878,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier: "the environment tier",
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
+  disclosure: "the disclosure setting",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

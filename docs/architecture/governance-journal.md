@@ -264,7 +264,9 @@ by effect:
   Postgres connection the caller passes, under a savepoint so that a refused insert does not
   abort that transaction. A widening record that fails, refused by the outbox or by the body
   bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
-  record it lacks is the audit event of a widening, which a restore never replays;
+  record it lacks is the audit event of a widening, which a restore never replays
+  (`record_widening`). A widening that writes its own record after its change (a
+  disclosure, a source's `disclosure` turned back on) records it the same way;
 - a write that changes both writes both, and an ordinary change writes none.
 
 Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
