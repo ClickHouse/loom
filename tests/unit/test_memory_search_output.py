@@ -1325,6 +1325,19 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
     assert seen == (expected if skipped else ["new", *expected, "old"])
 
 
+def _timeout_first_decision(patch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import guidance
+
+    heads = guidance.guidance_heads
+
+    async def unresponsive(keys: Any) -> dict[Any, Any]:
+        if any(key[-1] == "first" for key in keys):
+            raise TimeoutError
+        return await heads(keys)
+
+    patch.setattr(guidance, "guidance_heads", unresponsive)
+
+
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("path", ["together", "ranked", "cut_again"])
 @pytest.mark.parametrize(
@@ -1349,7 +1362,6 @@ async def test_a_short_reply_can_warn_about_a_surviving_decision(
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import parked
     from server.memory.app.loom_search.handler import handle_search
-    from server.memory.app.search import guidance
 
     monkeypatch.setattr(parked, "get_client", search_pages.get_client)
     _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 2)
@@ -1384,14 +1396,7 @@ async def test_a_short_reply_can_warn_about_a_surviving_decision(
     next_input = SearchInput.model_validate(cut.arguments)
     with monkeypatch.context() as patch:
         if state == "timeout":
-            heads = guidance.guidance_heads
-
-            async def unresponsive(keys: Any) -> dict[Any, Any]:
-                if any(key[-1] == "first" for key in keys):
-                    raise TimeoutError
-                return await heads(keys)
-
-            patch.setattr(guidance, "guidance_heads", unresponsive)
+            _timeout_first_decision(patch)
         page = await handle_search(next_input)
     warning = state != "live"
     expected = [] if state == "too_weak" else [("new", warning), ("old", warning)]
@@ -1416,6 +1421,83 @@ async def test_a_short_reply_can_warn_about_a_surviving_decision(
     assert [(h["memory_key"], bool(h.get("below_threshold"))) for h in last["results"]] == (
         [] if state == "middle_gone" else expected[1:]
     )
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize(("width", "kept"), [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)])
+@pytest.mark.parametrize("explain", [False, True])
+async def test_a_mixed_page_preserves_a_warning_after_recovery(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    width: int,
+    kept: int,
+    explain: bool,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 2)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.34)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    first, middle, spare, old = world.hits_by_ns["ns"]
+    others = [spare]
+    if width == 3:
+        others.append(
+            replace(
+                spare,
+                memory_key="spare2",
+                content_excerpt="also related",
+                content_sha256="spare2",
+                distance=0.17,
+                rank_score=0.83,
+            )
+        )
+    world.hits_by_ns["ns"] = [
+        first,
+        replace(middle, distance=0.59, rank_score=0.88),
+        *others,
+        replace(old, distance=0.82, rank_score=0.18),
+    ]
+    ask = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=2,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+        explain=explain,
+    )
+    full = await handle_search(ask)
+    cut = await parked.park(op="search.query", auth=None, input=ask, result=full, kept=1, dropped=1)
+    assert cut
+    with monkeypatch.context() as patch:
+        _timeout_first_decision(patch)
+        second = await handle_search(SearchInput.model_validate(cut.arguments))
+    section = second.model_dump()["memory"]
+    assert [(row["memory_key"], row.get("below_threshold")) for row in section["results"]] == [
+        ("new", True)
+    ]
+    args = section["cut"]["next"]["arguments"]
+    resumed = SearchInput.model_validate({"org": "o", **args, "top_k": width})
+    page = await handle_search(resumed)
+    if kept:
+        rest = await parked.park(
+            op="search.query",
+            auth=None,
+            input=resumed,
+            result=page,
+            kept=kept,
+            dropped=width - kept,
+        )
+        assert rest
+        page = await handle_search(SearchInput.model_validate(rest.arguments))
+    rows = page.model_dump()["memory"]["results"]
+    expected = [(hit.memory_key, False) for hit in others[kept:]] + [("old", True)]
+    assert [(h["memory_key"], bool(h.get("below_threshold"))) for h in rows] == expected
 
 
 @pytest.mark.usefixtures("pages")

@@ -327,18 +327,17 @@ def drop_flagged_hits(
     kept = [
         h for h in hits if id(h) in named or not (isinstance(h, dict) and h.get("below_threshold"))
     ]
-    if not kept:
-        # A warned answer on the previous page can explain this page's
-        # evidence without turning it into a high-confidence match.
-        beside = tuple(h for h in beside if not h.get("history_row", {}).get("kept_warning"))
     if len(kept) == len(hits) or (not kept and not beside):
         return memory
-    replaced = replaced_facts(hits, kept, beside)
-    for h in replaced:
+    # A warned answer can support a predecessor without clearing its
+    # warning. An unrelated strong match on this page does not change that.
+    strong = tuple(h for h in beside if not h.get("history_row", {}).get("kept_warning"))
+    linked = replaced_facts(hits, kept, strong)
+    for h in linked:
         del h["below_threshold"]  # in place: `_served_models` finds a row's model by its id
     if not kept:
         return memory
-    kept += replaced
+    kept += linked if len(strong) == len(beside) else replaced_facts(hits, kept, beside)
     return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
 
@@ -1484,12 +1483,12 @@ async def cut_memory(
         # evidence. Keep warnings unless a current answer explains the hit.
         visible = {id(hit) for hit in hits}
         remaining = [hit for _, hit in served if id(hit) in visible]
+        # A recovered lookup cannot turn a decision already shown
+        # with a warning into strong evidence for a predecessor.
+        strong = [hit for hit in qualified if not hit._kept_warning]
+        unmarked = [hit for hit in hits if not hit._kept_warning]
+        linked = {id(hit) for hit in replaced_facts(unmarked, strong)}
         if remaining and all(hit.below_threshold for hit in remaining):
-            strong = [hit for hit in qualified if not hit._kept_warning]
-            # If a lookup recovers, a decision that already answered
-            # with a warning can support its history but cannot clear its warnings.
-            unmarked = [hit for hit in hits if not hit._kept_warning]
-            linked = {id(hit) for hit in replaced_facts(unmarked, strong)}
             known = {id(hit) for hit in qualified}
             for hit in remaining:
                 if hit.superseded_by and id(hit) not in linked and id(hit) not in known:
@@ -1499,8 +1498,10 @@ async def cut_memory(
         # Match the uncut reply. A predecessor included for its link
         # to an answer is history the reader asked for.
         for predecessor in replaced_facts(hits, qualified):
-            if not predecessor._kept_warning:
+            if id(predecessor) in linked:
                 predecessor.below_threshold = None
+            elif predecessor.below_threshold:
+                predecessor._kept_warning = True
             qualified.append(predecessor)
         visible = {id(hit) for hit in qualified}
         return [(at, hit) for at, hit in served if id(hit) in visible]
