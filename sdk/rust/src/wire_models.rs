@@ -95013,6 +95013,15 @@ pub struct ReplicaWarmth {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct VectorPartBudget {
+    pub table: String,
+    pub parts: Integer,
+    pub budget: Integer,
+    pub share: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VectorIvfStatus {
     #[serde(default = "default_vector_ivf_status_clusters_capped_by")]
     pub clusters_capped_by: String,
@@ -95116,6 +95125,10 @@ pub struct ScopeStatus {
     pub verified_at: Option<String>,
     #[serde(default = "default_scope_status_replicas")]
     pub replicas: Vec<ReplicaWarmth>,
+    #[serde(default = "default_scope_status_table")]
+    pub table: Option<String>,
+    #[serde(default = "default_scope_status_part_budget")]
+    pub part_budget: Option<VectorPartBudget>,
     #[serde(default = "default_scope_status_ivf")]
     pub ivf: Option<VectorIvfStatus>,
     #[serde(default = "default_scope_status_refused")]
@@ -111551,6 +111564,8 @@ pub struct LineageOut {
     pub link: String,
     #[serde(default = "default_lineage_out_offset_ms")]
     pub offset_ms: Option<Integer>,
+    #[serde(default = "default_lineage_out_recording_file")]
+    pub recording_file: Integer,
     #[serde(default = "default_lineage_out_address")]
     pub address: String,
     #[serde(default = "default_lineage_out_stance")]
@@ -185928,6 +185943,12 @@ fn default_replica_warmth_warmup_seconds() -> Option<f64> {
 fn default_scope_status_replicas() -> Vec<ReplicaWarmth> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_scope_status_table() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_part_budget() -> Option<VectorPartBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_ivf_status_clusters_capped_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -188607,6 +188628,9 @@ fn default_lineage_out_link() -> String {
 }
 fn default_lineage_out_offset_ms() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_lineage_out_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_lineage_out_address() -> String {
     serde_json::from_str("\"\"").expect("schema default")

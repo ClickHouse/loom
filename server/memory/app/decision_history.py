@@ -229,6 +229,7 @@ def _lineage_out(e: EdgeRead, v: VersionRead, docs: CitedDocs) -> LineageOut:
         said_at=e.said_at,
         link=link,
         offset_ms=quote.offset_start_ms if quote is not None else None,
+        recording_file=quote.recording_file if quote is not None else 0,
         address=_address(e.source_uri) if readable else "",
         stance=e.stance,
     )

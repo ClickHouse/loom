@@ -115,6 +115,12 @@ def _method(namespace: str) -> dict[str, Any]:
     return {"namespace": namespace, "slot": "method", "value": vi.HNSW, "detail": "{}"}
 
 
+def _built(namespace: str) -> list[dict[str, Any]]:
+    """The state of an `hnsw` namespace whose build has begun, so its writes take index
+    rows (`domain.copy_tables`)."""
+    return [_method(namespace), {**_method(namespace), "slot": "build", "value": vi.READY}]
+
+
 def _chunk(namespace: str = "docs", idx: int = 0, **over: Any) -> dict[str, Any]:
     row = {
         "org": "o",
@@ -165,7 +171,7 @@ async def test_the_copy_rows_go_in_before_the_index_rows_and_the_chunks(install:
     """A batch's copy rows are one committed insert ahead of its index rows and its
     chunks: one row for each chunk that carries a vector, a hidden one too, and none for a
     stub."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_built("docs")))
     rows = [_chunk(idx=0), _chunk(idx=1, hidden=1), _chunk(idx=2, embedding_dim=0, embedding=[])]
 
     assert await chunk_writes.insert_chunks(rows) == 3  # type: ignore[arg-type]
@@ -406,7 +412,7 @@ async def test_a_chunk_of_a_namespace_whose_vector_is_in_the_copy_is_written_wit
     shadow's keep theirs, as does a stub. The copy and index rows hold the vector, and the
     caller's rows keep theirs for a retry."""
     dropped(True)
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_built("docs")))
     mirror = "acl-" + "0" * 24
     rows = [
         _chunk(idx=0),

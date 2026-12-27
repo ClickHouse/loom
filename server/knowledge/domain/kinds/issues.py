@@ -33,6 +33,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.kinds.base import OptionSpec
 from server.knowledge.domain.sources import ISSUE_EVENTS_MIGRATION
+from server.settings import settings
 
 # Why a comment is left out of the text, each counted in `ComposedIssue.dropped`.
 DROP_REASONS = ("ignored_author", "hidden", "empty")
@@ -47,7 +48,6 @@ EVENT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 )
 DEFAULT_EVENT_FIELDS: Final = ("status", "resolution", "assignee")
 EVENT_FIELDS_KEY: Final = "issue_event_fields"  # the kinds' option
-EVENTS_MAX: Final = 500  # the default of `knowledge_issue_events_max`, which a test holds equal
 EVENT_VALUE_MAX_CHARS: Final = 1000  # not a setting: a field value as an event shows it
 HISTORY_LINE: Final = "History"
 # Alt texts that name nothing, compared case-folded after stripping: an image or tag with
@@ -356,7 +356,7 @@ def compose_issue(
     *,
     store_kind: str = "",
     max_bytes: int = DOCUMENT_MAX_BYTES,
-    events_max: int = EVENTS_MAX,
+    events_max: int | None = None,
 ) -> ComposedIssue | None:
     """The issue's document, or None when its author or one of its labels is ignored.
     Each participant carries `store_kind`: the source kind whose upstream author ids the
@@ -367,11 +367,12 @@ def compose_issue(
     as `<author> commented at <time>:` over its cleaned body, then under a `History` line
     each field change, oldest first, as `<actor> changed <field> at <time>: <from> → <to>`,
     one turn each; a change by an ignored commenter is kept, as it carries no words of
-    theirs. Past `events_max` changes the first and the latest stay and one line after the
-    first counts the others. Past `max_bytes` the head, the body and the changes stay, the
-    oldest comments leave first and one line counts them; changes that alone would pass it
-    fold more of their middle into that count, so the text stays within it whenever the
-    head and the body do. A label or an author matches whole and in its stored case."""
+    theirs. Past `events_max` changes (`knowledge_issue_events_max` when the caller passes
+    none) the first and the latest stay and one line after the first counts the others. Past
+    `max_bytes` the head, the body and the changes stay, the oldest comments leave first and
+    one line counts them; changes that alone would pass it fold more of their middle into
+    that count, so the text stays within it whenever the head and the body do. A label or an
+    author matches whole and in its stored case."""
     if record.author in ignore.issue_authors or not ignore.labels.isdisjoint(record.labels):
         return None
     dropped = dict.fromkeys(DROP_REASONS, 0)
@@ -406,6 +407,8 @@ def compose_issue(
     # line that counts the comments left out set aside.
     fixed_bytes = len("\n\n".join(t for t, _ in fixed).encode())
     counted = len(_omitted(len(said)).encode()) + 2 if said else 0
+    if events_max is None:
+        events_max = settings.knowledge_issue_events_max
     history, kept, folded = _history(record, events_max, max_bytes - fixed_bytes - 2 - counted)
     room = max_bytes - (len("\n\n".join(t for t, _ in history).encode()) + 2 if history else 0)
     fitted, cut = fit_blocks(fixed, said, _omitted, room)
@@ -576,7 +579,6 @@ def _shown(alt: str) -> str:
 __all__ = [
     "DEFAULT_EVENT_FIELDS",
     "DROP_REASONS",
-    "EVENTS_MAX",
     "EVENT_FIELDS",
     "EVENT_FIELDS_KEY",
     "HISTORY_LINE",

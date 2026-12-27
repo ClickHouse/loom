@@ -263,6 +263,22 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
         local.catalog = catalog
 
 
+def test_a_rival_declaration_leaves_the_choice_to_the_source_passage() -> None:
+    sources = {
+        "src/shipping.py": "def shipping(order):\n    return worker.compress_invoice(order)\n",
+        "src/worker.py": (
+            "def compress_invoice(shipping):\n    return encode(shipping.expired_payloads)\n"
+        ),
+    }
+    query = "Where does shipping compress expired invoice payloads?"
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -757,6 +773,18 @@ def test_an_ambiguous_list_item_stays_open():
     [
         ("Where are thumbnails rendered?", ()),
         ("Which file formats thumbnails?", ()),
+        ("Where is the lease clock deleted?", ()),
+        ("Where is the lease clock reset?", ()),
+        ("Is the lease clock deleted?", ()),
+        ("Does it delete the lease clock?", ()),
+        ("Is the lease clock reset?", ()),
+        ("Does it delete the lease clock", ()),
+        ("Is the lease clock deleted.", ()),
+        ("Can it reset the lease clock", ()),
+        ("Can it get the lease clock?", ()),
+        ("Does it use the lease clock", ()),
+        ("Does it update the lease clock", ("src/jobs.py",)),
+        ("Does it update the lease clock?", ("src/jobs.py",)),
         ("Where is the lease clock updated?", ("src/jobs.py",)),
     ],
 )
@@ -774,6 +802,76 @@ def test_a_report_cannot_supply_the_only_evidence_for_a_location(question, expec
     ):
         assert local
         assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("opening", ["Please can it", "Please could it", "Can you"])
+def test_a_polite_question_before_a_report_still_requires_evidence_for_its_action(opening):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{opening} delete the lease clock. The scheduler updates the lease clock."
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert not local.shortlist(query.replace("delete", "get"), expected_commit=_COMMIT)
+    assert local.shortlist(query.replace("delete", "update"), expected_commit=_COMMIT) == (
+        "src/jobs.py",
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "question", "body"),
+    [
+        (
+            "The reader decodes the header value.",
+            "Where is the header value encoded?",
+            "def read(): return reader.decode(header, value)\n",
+        ),
+        (
+            "The cache stores the session state.",
+            "Which file restores the session state?",
+            "def add(): return cache.store(session, state)\n",
+        ),
+    ],
+)
+def test_repeating_the_object_cannot_supply_a_different_action(report, question, body):
+    sources = {"src/jobs.py": body, "src/idle.py": "def idle(): pass\n"}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+    assert not local.shortlist(report + " " + question, expected_commit=_COMMIT)
+    assert not local.shortlist(question[:-1] + ". " + report, expected_commit=_COMMIT)
+
+
+def test_a_report_can_repeat_an_object_when_the_source_supports_both_actions():
+    sources = {
+        "src/jobs.py": (
+            "def tick(): return scheduler.update(lease, clock)\n"
+            "def stop(): return scheduler.delete(lease, clock)\n"
+        ),
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = "The scheduler updates the lease clock. Where is the lease clock deleted?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert not local.shortlist(query.replace("deleted", "reset"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "request_text", ["Find the definition", "Show the declaration", "Locate the definition"]
+)
+def test_a_repeated_subject_keeps_the_definition_check_out_of_the_source_terms(request_text):
+    sources = {
+        "src/jobs.py": "def readFrame(): return decode(binary, packets)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{request_text} of readFrame for binary packets. It decodes binary packets."
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
 
 
 def test_a_report_cannot_break_a_tie_for_the_requested_operation():
@@ -1098,6 +1196,32 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
             for path in paths
         ],
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "intro", "expected"),
+    [
+        ("Trace", "Trace how checkout works. ", _PAIR),
+        ("For", "For a pending invoice, ", _PAIR),
+        ("Explain", "Explain what checkout does. ", _PAIR),
+        ("With", "With the queue enabled, ", _PAIR),
+        ("Trace", "Trace how Trace works. ", ()),
+        ("For", "Show how For handles invoices. ", ()),
+        ("With", "With the With helper, ", ()),
+        ("Trace", "Trace records the invoice. ", ()),
+        ("Trace", "Trace.jobs records the invoice. ", ()),
+        ("Checkout", "For a Checkout invoice, ", ()),
+    ],
+)
+async def test_only_a_grammatical_opening_can_share_a_name_outside_the_pair(name, intro, expected):
+    from unittest.mock import Mock
+
+    sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
+    read = Mock(return_value=sources)
+    local = _catalog(sources).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert await local._preview_pair(intro + _TWO_STEPS, "org", "code-a", _preview()) == expected
+    assert read.call_count == int(bool(expected))
 
 
 def test_deferred_reader_checks_the_commit_before_loading_any_source() -> None:
@@ -1764,6 +1888,7 @@ _BUFFER = "Where does readFrame throw the stream buffer error?"
         "The stream buffer throws during draining. Where does readFrame enforce this check?",
         "A draining stream buffer throws. Where does readFrame check that condition?",
         "The stream buffer throws. Where does readFrame raise this exception?",
+        "The stream buffer throws an exception during draining. Where does readFrame throw this exception?",
         "Where does readFrame throw an error for a draining stream buffer?",
     ],
 )
