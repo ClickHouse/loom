@@ -5,9 +5,13 @@ ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_ro
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from dataclasses import replace
 from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -226,6 +230,48 @@ def test_two_scopes_share_a_cache_key_only_when_they_render_one_condition() -> N
     ]
     scopes = [one, *others]
     assert len({_rendered(s) for s in scopes}) == len({s.cache_key for s in scopes}) == len(scopes)
+    assert one.digest == same.digest and len({s.digest for s in scopes}) == len(scopes)
+
+
+# A scope with a set in every field that holds one, two person entries among them.
+_PRINT_DIGEST = """
+from server.core.label_scope import AdmitContext, LabelScope
+held = frozenset(f"g{i}#0" for i in range(12))
+admit = AdmitContext(allowed=held, reader="p@o.test", bot="bot", audience="user:p@o.test")
+assert len(admit.persons.exact) == 2
+print(LabelScope(
+    targets=("a", "b"),
+    shadows={"b~derived": (7,), "a~derived": (5, 6)},
+    allowed=held,
+    capped=frozenset({"a~derived", "b~derived"}),
+    org="o",
+    admit=admit,
+    per_item={"a~derived": frozenset({6, 5})},
+    own_only={"b~derived": frozenset({9, 8})},
+    own_actor="p@o.test",
+).digest)
+"""
+
+
+def test_a_scope_has_one_digest_in_every_process() -> None:
+    """Fails when the digest follows the order a process walks a set in, which moves with
+    PYTHONHASHSEED: the processes of a deployment would store one scope's read under
+    different keys and never share it."""
+    root = Path(__file__).resolve().parents[2]
+    digests = set()
+    for seed in ("1", "2", "3"):
+        result = subprocess.run(
+            [sys.executable, "-c", _PRINT_DIGEST],
+            env={**os.environ, "PYTHONHASHSEED": seed, "LOOM_ENV_FILE": ""},
+            cwd=root,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        digests.add(result.stdout.strip())
+    assert len(digests) == 1 and len(digests.pop()) == 64
 
 
 def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> None:

@@ -14,9 +14,9 @@ from server.core.errors import BackendUnavailableError
 
 # A page first reads `limit + 1` items. While the items it leaves out keep it short of
 # `limit + 1` it serves, it reads on, twice as many each time up to `_READ_MAX`, and once it
-# has read `_PAGE_SCAN_MAX` it refuses. Scale bounds, not settings.
-_READ_MAX = 4096
-_PAGE_SCAN_MAX = 50_000
+# has read `_PAGE_SCAN_MAX` it refuses.
+_READ_MAX = 4096  # not a setting: a scale bound on one read
+_PAGE_SCAN_MAX = 50_000  # not a setting: a scale bound on one page's scan
 
 
 async def filled[R, P](

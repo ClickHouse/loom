@@ -1,10 +1,10 @@
 """The assistant's per-answer options against a live server: the chat route reads them
 from the body's `loom` object and `assistant.ask` from its own fields, a refused value
 is the caller's 422 on both surfaces, a `loom` key the server does not read is named in
-`ignored_args`, `assistant.ask` applies its citation options and still names a field it
-does not have, and an answer ends with its completion, which says whether a reasoning
-effort was sent and whose prompt-cache figures the answer's own row of `cost.summary` by
-run holds. `clarify` is read, and an answer that asks nothing carries no clarification.
+`ignored_args`, `assistant.ask` takes its citation options, naming neither there, and
+still names a field it does not have, and an answer ends with its completion, which says
+whether a reasoning effort was sent and whose prompt-cache figures the answer's own row
+of `cost.summary` by run holds. `clarify` is read, and an answer that asks nothing carries no clarification.
 
 The refusals come before any model call, so they run against any server. The answer
 runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that the server's assistant
@@ -176,7 +176,7 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert done["completion"]["effort_applied"] is False
 
 
-async def test_assistant_ask_applies_its_citation_options_and_names_an_unknown_field(
+async def test_assistant_ask_takes_its_citation_options_and_names_an_unknown_field(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     _offline_only()

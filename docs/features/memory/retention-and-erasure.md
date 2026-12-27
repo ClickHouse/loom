@@ -976,12 +976,13 @@ flowchart TD
   `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
-  `LOOM_MENTOR_TTL_SECONDS`, built from its read of the agent or, under a plain label
-  scope, from the deployment's read in `loom.stored_advice`, which expires 7 days after it
-  was computed.
-  Beside it the process keeps, under the claims of each token that asked and the host its
-  request came in on, the profile as that token is told it (its repository count and its
-  `code.*` call counts), for the same time at most.
+  `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent
+  (`loom.stored_advice` under a plain label scope, `loom.scoped_advice` under any other;
+  each row expires 7 days after it was computed), or from its own read when a step of it
+  failed, the caller's scope could not be worked out, or the org is past
+  `LOOM_LABEL_REMOVALS_MAX`. Beside it the process keeps, under the claims of each token
+  that asked and the host its request came in on, the profile as that token is told it
+  (its repository count and its `code.*` call counts), for the same time at most.
   A profile holds counts, hint codes and names from the server's configuration, and the
   stored read holds counts, flags and the server's own operation and fact names; neither
   holds a memory key or a value, so no step clears them, and their counts stay until the
@@ -1847,37 +1848,36 @@ versions' texts and quotes scrubbed and its pending proposals that quote or link
 person deleted, with its names, status and said time kept. Its owner and decision maker
 name the person too, by their quoted name or by the person's keys, so a decision that
 names them only there is kept unless `include_naming_decisions` is set, and the person's
-keys leave its owner and decision maker, so no read resolves it to the person. A decision found only by its owner or
-decision maker in a mirror the erasure includes or, for an org admin, in a namespace its
-preview did not search loses the person's keys and is kept whatever
-`include_naming_decisions` asks: the preview read no owner or decision maker there, so it
-listed none of them
-([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
-It also erases, with every version, the documents, memories and shadow rows built from
-the person's items whose current text quotes the person's words from those items, or,
-for one its writer deleted,
-any version it still stores, and removes from the ones it keeps the earlier versions that
-quote them; `include_naming_decisions` extends both to
-the rows that only name the person. A derived row is judged against the person's words in
-the items it records as its sources only, so a row built from other items, from an item
-the request leaves out or only from the person's copies behind a mirror line the request
-leaves is kept, and a row written again after its judgement is judged again on its new
-text. The copies behind a mirror line the request includes count as the person's items:
-a row that quotes their words there is erased. It also purges the older versions
-of each other document in those namespaces that names the person by email, Slack member
-id or account in an older version though its current text no longer does, such as one
-edited at its source before the preview, which the preview does not list. Such a
-document deleted at its source is removed for good and can no longer be restored, unless
-its deleted text names the person by a name alone: that text stays and its older versions
-go. A document you leave out is never touched, and an older version that names the person
-by a name alone, which another person may share, is not followed. It takes the text out of
-the change-history rows the person's code-host logins wrote (each keeps its number, files
-and merge commit), with the decisions read back from those changes, and erases the
-person's words in the copies of each mirror line it includes. It keeps the person's turns
-out of every later sync, upload, turn backfill and move into those namespaces, and the
-person's change-history comments out of every later change-history pass. It does not
-remove the memories, documents or agent conversations the person wrote: a user erasure
-does. Mentions of the person by other speakers stay.
+keys leave its owner and decision maker, so no read resolves it to the person. A decision
+found only by its owner or decision maker in a mirror the erasure includes or, for an org
+admin, in a namespace its preview did not search loses the person's keys and is kept
+whatever `include_naming_decisions` asks: the preview read no owner or decision maker
+there, so it listed none of them ([decisions version by
+version](../../architecture/speaker-erasure.md#decisions-version-by-version)). It also
+erases, with every version, the documents, memories and shadow rows built from the
+person's items whose current text quotes the person's words from those items, or, for one
+its writer deleted, any version it still stores, and removes from the ones it keeps the
+earlier versions that quote them; `include_naming_decisions` extends both to the rows that
+only name the person. A derived row is judged against the person's words in the items it
+records as its sources only, so a row built from other items, from an item the request
+leaves out or only from the person's copies behind a mirror line the request leaves is
+kept, and a row written again after its judgement is judged again on its new text. The
+copies behind a mirror line the request includes count as the person's items: a row that
+quotes their words there is erased. It also purges the older versions of each other
+document in those namespaces that names the person by email, Slack member id or account in
+an older version though its current text no longer does, such as one edited at its source
+before the preview, which the preview does not list. Such a document deleted at its source
+is removed for good and can no longer be restored, unless its deleted text names the
+person by a name alone: that text stays and its older versions go. A document you leave
+out is never touched, and an older version that names the person by a name alone, which
+another person may share, is not followed. It takes the text out of the change-history
+rows the person's code-host logins wrote (each keeps its number, files and merge commit),
+with the decisions read back from those changes, and erases the person's words in the
+copies of each mirror line it includes. It keeps the person's turns out of every later
+sync, upload, turn backfill and move into those namespaces, and the person's
+change-history comments out of every later change-history pass. It does not remove the
+memories, documents or agent conversations the person wrote: a user erasure does. Mentions
+of the person by other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
