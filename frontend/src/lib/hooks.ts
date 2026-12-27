@@ -113,6 +113,19 @@ export function useVisiblePoll(fn: () => void, ms: number, enabled: boolean = tr
   }, [ms, enabled]);
 }
 
+/** The signal of the component's mount, aborted as it unmounts: a read or a confirm handed
+ *  `current` stops with the component. Made in the effect, so StrictMode's second mount
+ *  holds a live one. */
+export function useUnmountSignal(): { readonly current: AbortSignal | undefined } {
+  const signal = useRef<AbortSignal | undefined>(undefined);
+  useEffect(() => {
+    const leaving = new AbortController();
+    signal.current = leaving.signal;
+    return () => leaving.abort();
+  }, []);
+  return signal;
+}
+
 /** True while mounted: an async answer checks it before it acts for the component. */
 export function useMounted(): { readonly current: boolean } {
   const mounted = useRef(false);

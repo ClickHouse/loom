@@ -13,9 +13,11 @@
  * preview, and the status line's sentence. Prune asked again when a re-plan retires more,
  * or when it is ticked again after a failed plan without it, an earlier version removed,
  * Cancel, Close and the controls that change what Apply sends disabled and Escape waiting
- * through a running apply, and at the org scope the reach above the table, a confirm
- * before the apply with the reach of what it sends, a failed reach plan said as a read that
- * applied nothing, no confirm once the dialog has gone, and the scope named as "org acme".
+ * through a running apply, a plan that lost its connection said as a read, and at the org
+ * scope the reach above the table, a confirm before the apply with the reach of what it
+ * sends, the status line saying while that reach is read, a failed or stalled reach plan
+ * said as a read that applied nothing, no confirm once the dialog has gone, and the scope
+ * named as "org acme".
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -345,6 +347,18 @@ describe("ApplyFileDialog", () => {
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
     expect(vi.mocked(planOntology).mock.calls[3][1]).toMatchObject({ format: "json", base: undefined });
     expect(screen.getByRole("button", { name: "Compare with an earlier version of the file" })).toBeInTheDocument();
+  });
+
+  // Fails when a plan that lost its connection shows the browser's words, or says a write
+  // may have landed though only a plan ran.
+  it("words a plan that lost its connection as a read that changed nothing", async () => {
+    vi.mocked(planOntology).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    show();
+    await upload();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check the file.");
+    expect(alert).toHaveTextContent("Lost connection to Loom.");
+    expect(alert).not.toHaveTextContent(/Failed to fetch|may/);
   });
 
   it("tries a busy plan once more after the server's wait, then says so", async () => {
@@ -760,8 +774,9 @@ describe("ApplyFileDialog", () => {
     });
 
     // Fails when the confirm takes the reach of the whole plan, which counts a change kept as
-    // Loom's, when Apply is not busy while the reach is read, or when the apply sends the
-    // reach plan's `expect` rather than the table's.
+    // Loom's, when Apply is not busy while the reach is read, when the dialog's status line
+    // does not say so then or keeps saying it once the reach is read, or when the apply sends
+    // the reach plan's `expect` rather than the table's.
     it("confirms with the reach of the rows it writes, read while Apply is busy", async () => {
       const p = orgPlan();
       const kept = plan([ADD, { ...CHANGE, action: "kept" }], {
@@ -787,8 +802,12 @@ describe("ApplyFileDialog", () => {
       expect(apply).toHaveAttribute("aria-busy", "true");
       expect(apply).toHaveFocus();
       expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      const summary = screen.getByText("Checking where the changes reach…");
+      expect(summary).toHaveAttribute("role", "status");
+      expect(screen.getByRole("dialog", { name: "Apply file" })).toContainElement(summary);
       await act(async () => reached(kept));
       const confirm = await screen.findByRole("dialog", { name: "Apply 1 change for 13 namespaces?" });
+      expect(summary).toHaveTextContent(planSummary(p));
       expect(confirm).toHaveAccessibleDescription("Extraction offers it in 13 namespaces.");
       await userEvent.click(within(confirm).getByRole("button", { name: "Apply 1 change" }));
       await waitFor(() => expect(applyOntology).toHaveBeenCalled());
@@ -822,6 +841,33 @@ describe("ApplyFileDialog", () => {
       expect(applyOntology).not.toHaveBeenCalled();
       expect(apply).not.toHaveAttribute("aria-busy");
       expect(apply).toHaveFocus();
+    });
+
+    // Fails when a reach read that stalls holds the dialog, which cannot close while it runs,
+    // past the 60 s every read ends in.
+    it("ends a reach read that stalls after 60 s and says nothing was applied", async () => {
+      const p = orgPlan();
+      vi.mocked(planOntology).mockImplementation((_at, r, opts) =>
+        r.onRefusal
+          ? new Promise((_resolve, reject) =>
+              opts?.signal?.addEventListener("abort", () => reject(opts.signal?.reason)),
+            )
+          : Promise.resolve(p),
+      );
+      const deadline = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+      show(null, ORG);
+      await upload();
+      await userEvent.click(await screen.findByRole("button", { name: "Apply 2 changes" }));
+      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
+      expect(timeout).toHaveBeenCalledWith(60_000);
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      act(() => deadline.abort(new DOMException("signal timed out", "TimeoutError")));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not check where the changes reach. Nothing was applied.");
+      expect(alert).toHaveTextContent("Loom didn't answer in time.");
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+      expect(applyOntology).not.toHaveBeenCalled();
     });
 
     // Fails when a pick, Mode, Prune, Retry, Apply anyway or a choice can change what the

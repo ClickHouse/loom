@@ -79,16 +79,20 @@ describe("Modal", () => {
   });
 
   // Fails when a dialog waiting on its write offers a close button that looks pressable and
-  // does nothing.
-  it("disables its close button with closeDisabled", async () => {
+  // does nothing, or closes on Escape or an overlay press unless its caller guards them too.
+  it("disables its close button and ignores Escape and the overlay with closeDisabled", async () => {
     const onOpenChange = vi.fn();
     const { rerender } = render(<Modal open onOpenChange={onOpenChange} title="Apply" closeDisabled />);
     const close = screen.getByRole("button", { name: "Close" });
     expect(close).toBeDisabled();
     await userEvent.click(close);
+    await userEvent.keyboard("{Escape}");
+    fireEvent.pointerDown(document.body);
     expect(onOpenChange).not.toHaveBeenCalled();
     rerender(<Modal open onOpenChange={onOpenChange} title="Apply" />);
     expect(close).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   // styles.css pads the title clear of the close button by Click UI's test id; a Click UI

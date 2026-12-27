@@ -15,8 +15,9 @@
  * sentence, which under Pending counts a seed relation as accepted. Cancel, Close, the
  * pickers and the ticks are disabled and Escape waits through a running Add, and at the
  * org scope the reach stands above the table, Add confirms with the reach of the ticked
- * terms first, a failed reach plan is said as a read that added nothing, no confirm opens
- * once the dialog has gone, and every sentence names the scope as "org acme".
+ * terms first, the status line says while that reach is read, a failed reach plan is said
+ * as a read that added nothing, no confirm opens once the dialog has gone, and every
+ * sentence names the scope as "org acme".
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -37,6 +38,7 @@ import { keepFocusThroughLoading } from "../../lib/clickUiFixes";
 import { ApiError } from "../../lib/errors";
 import { wait } from "../../lib/wait";
 import { axeViolations } from "../../test/axe";
+import { planSummary } from "./ReviewTable";
 import { StarterDialog, newerLines } from "./StarterDialog";
 
 vi.mock("../../api/structure", async (importOriginal) => ({
@@ -629,8 +631,9 @@ describe("StarterDialog", () => {
   describe("at the org scope", () => {
     // Fails when an org Add writes before the admin saw where it reaches, when the confirm
     // takes the reach of the whole plan, which counts an unticked term, when Add is not busy
-    // while that reach is read, when Cancel there writes or leaves the focus off Add, or when
-    // the apply sends another plan's `expect` than the table's.
+    // and the dialog's status line does not say so while that reach is read, when the line
+    // keeps saying it once the reach is read, when Cancel there writes or leaves the focus
+    // off Add, or when the apply sends another plan's `expect` than the table's.
     it("shows the reach above the table and confirms with the reach of the ticked terms before the apply", async () => {
       vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
       const planned = plan(
@@ -665,8 +668,12 @@ describe("StarterDialog", () => {
       expect(add).toHaveAttribute("aria-busy", "true");
       expect(add).toHaveFocus();
       expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      const summary = screen.getByText("Checking where the terms reach…");
+      expect(summary).toHaveAttribute("role", "status");
+      expect(screen.getByRole("dialog", { name: "Add starter vocabulary" })).toContainElement(summary);
       await act(async () => reached(ticked));
       const confirm = await screen.findByRole("dialog", { name: "Add 1 term for 13 namespaces?" });
+      expect(summary).toHaveTextContent(planSummary(planned));
       expect(confirm).toHaveAccessibleDescription("Extraction offers it in 13 namespaces.");
       await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(add).toHaveFocus());

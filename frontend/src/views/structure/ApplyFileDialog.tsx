@@ -19,7 +19,7 @@ import { docsCount, docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
-import { useMounted } from "../../lib/hooks";
+import { useMounted, useUnmountSignal } from "../../lib/hooks";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { wait } from "../../lib/wait";
@@ -84,8 +84,9 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * file's format: a file picked in the other format drops it, and Remove plans without it.
  * A document fault shows the faulty line in the document that holds it. With Prune ticked,
  * every plan that retires more terms than the one before asks with the count, and a no
- * unticks Prune. At the org scope Apply, busy meanwhile, plans what it sends and first
- * confirms with where that reaches; a failed plan of that reach says nothing was applied.
+ * unticks Prune. At the org scope Apply, busy meanwhile, plans what it sends, the status
+ * line saying so, and first confirms with where that reaches; a failed plan of that reach
+ * says nothing was applied.
  * While an apply runs, Cancel, Close and every control that changes what it sends are
  * disabled and Escape waits for its answer, so the page always says it.
  */
@@ -115,6 +116,9 @@ export function ApplyFileDialog({
   // `reach`: the failure is the org apply's reach plan, a read, so nothing was applied.
   const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  // While the org apply's reach is read. The status line says so: a screen reader hears the
+  // dialog's status region, not the app's, which the modal hides.
+  const [checking, setChecking] = useState(false);
   const [changedSince, setChangedSince] = useState(0);
   // The retire count of the plan shown with Prune ticked, which the person agreed to.
   const agreed = useRef(0);
@@ -125,12 +129,7 @@ export function ApplyFileDialog({
   const primary = useRef<HTMLButtonElement>(null);
   const mounted = useMounted();
   // Aborted as the dialog goes, so a reach confirm never opens over another page.
-  const gone = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const leaving = new AbortController();
-    gone.current = leaving;
-    return () => leaving.abort();
-  }, []);
+  const gone = useUnmountSignal();
   const helpId = useId();
   const request = (over: Partial<PlanRequest> = {}): PlanRequest | null =>
     file && {
@@ -262,7 +261,7 @@ export function ApplyFileDialog({
       // the admin saw where the rows it writes reach. It still sends the table's `expect`, so
       // a term moved since the table's plan is refused, never written unseen. Cancel returns
       // the focus to the button that asked, which stays focusable while busy.
-      const ok = !isOrgScope(scope) || (await confirmApplyReach("file", sending, scope, r, gone.current?.signal));
+      const ok = !isOrgScope(scope) || (await confirmApplyReach("file", sending, scope, r, gone.current, setChecking));
       if (!mounted.current) return;
       if (!ok) return setBusy(false);
       sent = true;
@@ -304,7 +303,7 @@ export function ApplyFileDialog({
   return (
     <Modal
       open
-      onOpenChange={(v) => !v && !busy && onClose()}
+      onOpenChange={(v) => !v && onClose()}
       closeDisabled={busy}
       title={docsText("ui.structure.review.title")}
       className="w-full max-w-[960px]"
@@ -397,7 +396,7 @@ export function ApplyFileDialog({
           </div>
         )}
         <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
-          {status}
+          {checking ? docsText("ui.structure.review.reach_checking") : status}
           {changedSince > 0 && ` ${docsCount("ui.structure.review.changed_since", changedSince)}`}
         </p>
         {planError !== null &&
@@ -423,11 +422,7 @@ export function ApplyFileDialog({
                 role="alert"
                 state="danger"
                 title={docsText("ui.structure.review.plan_failed")}
-                text={
-                  planError instanceof ApiError
-                    ? errorLine(planError, { read: true })
-                    : String((planError as Error).message)
-                }
+                text={errorLine(planError, { read: true })}
               />
               {file && (
                 <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void replan(request())}>

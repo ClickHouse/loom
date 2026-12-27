@@ -21,7 +21,7 @@ import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
-import { useMounted } from "../../lib/hooks";
+import { useMounted, useUnmountSignal } from "../../lib/hooks";
 import { refusedField } from "../../lib/notApplied";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -118,10 +118,10 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, wh
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
  * terms' sources, with no call. At the org scope Add, busy meanwhile, plans the ticked
- * terms and first confirms with where they reach; a failed plan of that reach says nothing
- * was added. While an apply runs, Cancel, Close, the pickers and the ticks are disabled and
- * Escape waits for its answer, so the page always says it. A viewer previews: Add is
- * unavailable with the apply op's role reason.
+ * terms, the status line saying so, and first confirms with where they reach; a failed plan
+ * of that reach says nothing was added. While an apply runs, Cancel, Close, the pickers and
+ * the ticks are disabled and Escape waits for its answer, so the page always says it. A
+ * viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -151,18 +151,16 @@ export function StarterDialog({
   // `reach`: the failure is the org Add's reach plan, a read, so nothing was added.
   const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  // While the org Add's reach is read. The status line says so: a screen reader hears the
+  // dialog's status region, not the app's, which the modal hides.
+  const [checking, setChecking] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
   const mounted = useMounted();
   // Aborted as the dialog goes, so a reach confirm never opens over another page.
-  const gone = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const leaving = new AbortController();
-    gone.current = leaving;
-    return () => leaving.abort();
-  }, []);
+  const gone = useUnmountSignal();
   const focusSummary = useRef(false);
 
   // Move focus as the new plan appears. A later frame can take it back from Add or a radio.
@@ -239,7 +237,7 @@ export function StarterDialog({
       // the admin saw where the ticked terms reach. Cancel returns the focus to Add, which
       // stays focusable while busy.
       const ok =
-        !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request, gone.current?.signal));
+        !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request, gone.current, setChecking));
       if (!mounted.current) return;
       if (!ok) return setBusy(false);
       sent = true;
@@ -292,7 +290,7 @@ export function StarterDialog({
   return (
     <Modal
       open
-      onOpenChange={(v) => !v && !busy && onClose()}
+      onOpenChange={(v) => !v && onClose()}
       closeDisabled={busy}
       title={docsText("ui.structure.starter.title")}
       className="w-full max-w-[960px]"
@@ -354,7 +352,7 @@ export function StarterDialog({
           </div>
         )}
         <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
-          {status}
+          {checking ? docsText("ui.structure.starter.reach_checking") : status}
         </p>
         {planError !== null &&
           (noStarters(planError) ? (

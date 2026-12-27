@@ -152,7 +152,7 @@ _TEXT: Final = {
     "prune_create_only": (
         "Not applied: prune retires terms and create_only never changes one; send one of them."
     ),
-    "scope_mismatch": "This file was exported from {org}/{namespace}.",
+    "scope_mismatch": "This file was exported from {scope}.",
     "first_types": (
         "{namespace} has no entity types yet: after this, extraction types entities and steers "
         "verbs, within a minute."
@@ -980,9 +980,10 @@ async def _plan(
         base = {k: _entry(org, ns, t, ids, base=True) for k, t in read.base.terms.items()}
     mismatch = None
     if read.file.scope is not None and read.file.scope != (org, ns):
-        mismatch = _TEXT["scope_mismatch"].format(
-            org=read.file.scope[0], namespace=read.file.scope[1]
-        )
+        # The org layer is named as the org, never by its reserved namespace.
+        from_org, from_ns = read.file.scope
+        from_scope = f"org {from_org}" if from_ns == ORG_LAYER else f"{from_org}/{from_ns}"
+        mismatch = _TEXT["scope_mismatch"].format(scope=from_scope)
     layers = await onto.base_of(org, rows.own, rows.org, layer=_layer(input))
     opts = Options(
         mode=input.mode,

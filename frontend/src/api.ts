@@ -598,6 +598,12 @@ export function longSignal(signal?: AbortSignal): AbortSignal {
   const bound = AbortSignal.timeout(LONG_CALL_MS);
   return signal ? AbortSignal.any([signal, bound]) : bound;
 }
+/** The 60 s bound kept beside the caller's own signal, which `boundedSignal` drops: for a
+ *  read the caller cancels sooner, as its view goes, and that must still end on its own. */
+export function requestSignal(signal?: AbortSignal): AbortSignal {
+  const bound = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, bound]) : bound;
+}
 export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   if (signal) return signal;
   try {
