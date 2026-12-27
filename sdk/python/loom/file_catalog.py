@@ -11,7 +11,7 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
-from loom.file_intent import command_text
+from loom.file_intent import command_text, sentences
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders
 from loom.file_scopes import LocalFunction, read_scopes
@@ -177,12 +177,8 @@ class FileCatalog:
             owners.append(next(iter(paths)))
         return tuple(owners) if len(set(owners)) == len(owners) else ()
 
-    def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Return candidate paths or () to ask the live index. No network or model calls."""
-        query = query.strip()
-        if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
-            return ()
-        name, implementation = definition_reference(query)
+    def _definition(self, name: str, implementation: bool) -> tuple[str, ...] | None:
+        """Return None for prose and () for an exact name without a unique owner."""
         # Root packages and hyphenated modules can only match their stored spelling.
         stored = _is_package_reference(name)
         if stored or looks_named(name):
@@ -212,6 +208,40 @@ class FileCatalog:
                 return ()
             paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
+        return None
+
+    def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
+        """Return candidate paths or () to ask the live index. No network or model calls."""
+        query = query.strip()
+        if (
+            self.commit != expected_commit
+            or not query
+            or len(query) > 256
+            or not query.isascii()
+            or not query.isprintable()
+        ):
+            return ()
+        name, implementation = definition_reference(query)
+        if (exact := self._definition(name, implementation)) is not None:
+            return exact
+        if "?" in query[:-1] or ". " in query:
+            parts = sentences(query)
+            if not parts:
+                return ()
+            owners: list[str] = []
+            for part in parts:
+                target, needs_implementation = definition_reference(part.text)
+                if target == part.text:
+                    continue
+                owner = self._definition(target, needs_implementation)
+                if not owner:
+                    return ()
+                owners.extend(owner)
+            if owners:
+                # A partial list of names cannot answer the remaining requests.
+                if len(set(owners)) != len(parts):
+                    return ()
+                return _locations(query, tuple(owners))
         if anchors := _ordered_anchors(query):
             if contextual_names(query, anchors):
                 return ()

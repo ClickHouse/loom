@@ -201,6 +201,70 @@ def test_definition_questions_keep_the_qualified_name_and_case():
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
 
 
+def test_independent_definitions_keep_request_order_and_exact_spelling() -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("Resize", "img.layout::Resize")),
+        _file("img/axes.py", _symbol("Rotate", "img.axes::Rotate")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    pair = "Where is Rotate defined? Show the implementation of `Resize()`."
+    assert catalog.shortlist(pair, expected_commit=_HEAD) == ("img/axes.py", "img/layout.py")
+    triple = pair + " Which file declares PixelFilter?"
+    assert catalog.shortlist(triple, expected_commit=_HEAD) == (
+        "img/axes.py",
+        "img/layout.py",
+        "img/filters.ts",
+    )
+    assert not catalog.shortlist(triple, expected_commit="b" * 40)
+    assert not catalog.shortlist(triple.replace("Rotate", "ROtate"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "followup",
+    [
+        "Where is PixelFilter implemented?",
+        "Which file implements PixelFilter.applyMask?",
+        "Where is flip_axis defined? Which file declares Missing?",
+        "Where is flip_axis defined? Which file defines rotate?",
+        "Where is flip_axis defined? Show the declaration of Resize. Which file defines Missing?",
+        "Where is flip_axis defined for overlays?",
+        "Why does flip_axis run?",
+        "Which file declares Resize?",
+        "\nWhere is flip_axis defined?",
+    ],
+)
+def test_independent_definitions_need_a_distinct_owner_for_every_request(followup: str) -> None:
+    catalog = _catalog(
+        _file(
+            "img/layout.py",
+            _symbol("resize_image", "img.layout::resize_image"),
+            _symbol("Resize", "img.layout::Resize"),
+        ),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+        _file("img/rotate.py", _symbol("rotate", "img.rotate::rotate")),
+        _file(
+            "img/filters.ts",
+            _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface"),
+            _symbol("applyMask", "img.filters::PixelFilter::applyMask"),
+        ),
+    )
+    query = "Where is resize_image defined? " + followup
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+def test_independent_definitions_disambiguate_only_the_qualified_name() -> None:
+    catalog = _catalog(
+        _file("img/axes.py", _symbol("Rotate", "img.axes::Rotate")),
+        _file("img/scene.py", _symbol("Rotate", "img.scene::Rotate")),
+        _file("img/layout.py", _symbol("Resize", "img.layout::Resize")),
+    )
+    query = "Find the definition of img.axes::Rotate. Which file defines Resize?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/axes.py", "img/layout.py")
+    assert not catalog.shortlist(query.replace("img.axes::", ""), expected_commit=_HEAD)
+
+
 @pytest.mark.parametrize(
     "question",
     [
