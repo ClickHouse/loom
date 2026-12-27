@@ -1,8 +1,11 @@
 """Every `loom call` example in a fenced block of the pages below builds its body as `loom
-call` does (`loom.cli_fields.build_body`), and the op's input model accepts that body."""
+call` does: the command's own parser reads its options (`loom.cli.build_parser`),
+`loom.cli_fields.build_body` its fields, and the op's input model accepts that body."""
 
 from __future__ import annotations
 
+import argparse
+import functools
 import io
 import json
 import shlex
@@ -11,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 from loom.cli_fields import FieldError, build_body
 
 from server.core.paths import REPO_ROOT
@@ -22,20 +26,6 @@ PAGES = (
     "docs/features/namespaces-and-sharing.md",
     "docs/features/unified-search.md",
 )
-# The `loom call` options that take a value, and those that take none.
-VALUED = frozenset(
-    {
-        "--data",
-        "--org",
-        "--audience",
-        "--namespace",
-        "--profile",
-        "--server",
-        "--method",
-        "--run-id",
-    }
-)
-SWITCHES = frozenset({"--show-request-id", "--list"})
 # What each file an example sends with `--data @<file>` holds, as its page describes it:
 # `loom call` reads the file, and the page names it without showing it.
 DATA_FILES: dict[str, Callable[[], dict[str, Any]]] = {"composite.json": composite_decl}
@@ -99,29 +89,27 @@ def _shell_error(line: str) -> str:
     return ""
 
 
+@functools.cache
+def _parser() -> argparse.ArgumentParser:
+    return cli.build_parser()
+
+
 def body(line: str) -> tuple[str, dict[str, Any]]:
     """The op a line calls and the body it sends, with the org and namespace filled; a
-    trailing `# comment` is the shell's, not an argument. A field read from a file with no
-    stand-in in FIELD_FILES is refused by name, before `loom call` fails to open it."""
-    words = shlex.split(line, comments=True)[2:]
-    op, tokens, options = words[0], [], {}
-    rest = iter(words[1:])
-    for word in rest:
-        name, joined, value = word.partition("=")
-        if word in VALUED:
-            options[word] = next(rest)
-        elif joined and name in VALUED:
-            options[name] = value
-        elif word not in SWITCHES:
-            tokens.append(word)
-    data = _data(options["--data"]) if "--data" in options else None
+    trailing `# comment` is the shell's, not an argument. The command's parser reads the
+    words after `loom`, so an option is one where `loom call` reads one, and the words it
+    leaves over are field tokens, as `loom call` takes them. A field read from a file with
+    no stand-in in FIELD_FILES is refused by name, before `loom call` fails to open it."""
+    args, left = _parser().parse_known_args(shlex.split(line, comments=True)[1:])
+    tokens = [*args.fields, *left]
+    data = _data(args.data) if args.data else None
     for token in tokens:
         value = token.partition("=")[2]
         named = value.startswith("@") and value != "@-" and not token.startswith("-")
         if named and value[1:] not in FIELD_FILES:
             raise LookupError(f"{value[1:]}: add what its page says it holds to FIELD_FILES")
-    sent = build_body(op, tokens, data)
-    return op, {"org": "acme", "namespace": options.get("--namespace", "pub"), **sent}
+    sent = build_body(args.target, tokens, data)
+    return args.target, {"org": "acme", "namespace": args.namespace or "pub", **sent}
 
 
 def _data(raw: str) -> dict[str, Any]:
@@ -247,18 +235,22 @@ def test_a_field_read_from_standard_input_needs_no_stand_in(
     assert sent["text"] == "Rotation runs nightly."
 
 
-def test_an_option_joined_to_its_value_reads_as_the_two_words_do() -> None:
-    """`--data=@composite.json` is the option `--data @composite.json`, as `loom call`
-    parses it, and no field."""
-    joined = body("loom call knowledge.composite.set --data=@composite.json")
-    assert joined == body("loom call knowledge.composite.set --data @composite.json")
+def test_an_option_reads_as_loom_call_parses_it() -> None:
+    """Joined to its value, shortened to a prefix no other option shares, or before the
+    fields: each is the option, and no field."""
+    two_words = body("loom call knowledge.composite.set --data @composite.json")
+    assert body("loom call knowledge.composite.set --data=@composite.json") == two_words
+    plain = body("loom call knowledge.search query=x")
     assert body("loom call knowledge.search query=x --namespace=docs")[1]["namespace"] == "docs"
+    assert body("loom call knowledge.search query=x --name docs")[1]["namespace"] == "docs"
+    assert body("loom call knowledge.search --audience ops query=x --show-request-id") == plain
 
 
-def test_an_option_the_table_lacks_is_not_read_as_a_field_file() -> None:
-    """A word that starts with `-` fails as a field of that name, not for a stand-in."""
+def test_a_word_loom_call_reads_as_no_option_is_not_read_as_a_field_file() -> None:
+    """`--format` is no option of `loom call`: the word fails as a field of that name, not
+    for the stand-in its value lacks."""
     with pytest.raises(FieldError, match="--format"):
-        body("loom call knowledge.citations.check --format=@answer.md")
+        body("loom call knowledge.citations.check --format=@other.md")
 
 
 def test_a_data_file_with_no_stand_in_is_refused() -> None:
