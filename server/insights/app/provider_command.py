@@ -125,8 +125,8 @@ async def _finish_participant() -> None:
 async def _retire_stopped_participants() -> None:
     """Retire the participants of the processes on this host that stopped without
     retiring themselves, such as a killed command. Only a later process on the same
-    host and kernel boot can prove one gone, and a server that runs in a container
-    cannot prove a process outside it gone, so each command checks after its work."""
+    host and kernel boot can prove one gone, and a server in a container cannot prove a
+    process outside its PID namespace gone, so each command checks after its work."""
     try:
         with query_tag("cli.retire_dead_on_host"):
             await retire_dead_on_host(end=monotonic() + SHUTDOWN_RETIRE_S)
