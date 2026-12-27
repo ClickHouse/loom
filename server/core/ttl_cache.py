@@ -238,6 +238,7 @@ CACHE_NAMES = frozenset(
         "knowledge.cluster_skips",
         "knowledge.copy_stamps",
         "knowledge.copy_stamps_changed",
+        "knowledge.coverage_mining_queued",
         "knowledge.coverage_sources",
         "knowledge.coverage_sources_over_bound",
         "knowledge.declared_key_kinds",

@@ -448,6 +448,23 @@ class ReadPlan:
                 return []
         return await self.confirm(admitted) if live else admitted
 
+    def follow(self, earlier: Sequence[ReadPlan]) -> None:
+        """Continue `earlier`, the plans of reads of the same request whose result this
+        plan's read is filtered by (a search's link filters). Where one of them failed or
+        could not be read, a plan that reads mirrors is failed as after a failed candidate
+        read, with no marker of its own: it serves and counts no mirrored copy, and a
+        count of what the request's per-item scope leaves out names no number where the
+        scope leaves a source out. A plan that reads no mirror keeps the failed state it
+        was prepared with. The plan's asks wait what the earlier ones left of
+        `knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs. A
+        second call under the same plans changes nothing."""
+        if self.marked and any(plan.failed or plan.unread for plan in earlier):
+            self.failed = True
+            if self.left_out_sources:
+                # A plan failed before its first pass counts nothing.
+                per_item_scope.note_uncounted()
+        self._asked_s = max(self._asked_s, sum(plan._asked_s for plan in earlier))
+
     async def admits(
         self, sets: Sequence[AccessSet], *, shown: bool = True
     ) -> frozenset[AccessSet]:

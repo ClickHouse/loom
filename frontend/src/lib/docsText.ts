@@ -738,8 +738,13 @@ export const DOCS_TEXT = {
   "ui.structure.memory_facts_used": "Used for memory facts",
   "ui.structure.memory_facts_unused": "Used for links. Not used for memory facts.",
   "ui.structure.relation_inverse_shown": "inverse {inverse}",
-  "ui.structure.relation_updated": "updated",
-  "ui.structure.relation_by": "by {creator}",
+  // A row's last change, a link to the Audit log filtered to the term; on an inherited term it
+  // names the layer that made it.
+  "ui.structure.updated": "updated",
+  "ui.structure.updated_by": "by {who}",
+  "ui.structure.updated_org": "(org {org})",
+  "ui.structure.updated_own": "({namespace}'s code refs and aliases)",
+  "ui.structure.updated_named": "{updated} ({when}): Audit log of {name}",
   "ui.structure.relation_no_change": "—",
   "ui.structure.entity_kind": "Entity kind",
   "ui.structure.entity_add": "Add entity kind",
@@ -876,7 +881,7 @@ export const DOCS_TEXT = {
   "ui.structure.seed_line": "From the seed; hide it in {namespace} from the row menu.",
   "ui.structure.layer_follows": "Saves {namespace}'s own fields; {namespace} keeps following the seed.",
   "ui.structure.layer_copies": "Makes a copy for {namespace}.",
-  // A new name that a seed term applying here already holds.
+  // A new name that a seed term applying here folds as its name or alias, which a hide here frees.
   "ui.structure.taken_reason_inherited":
     "Change the name, or hide {other} in {namespace} from its row menu if {namespace} does not use it.",
   "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
@@ -1108,10 +1113,15 @@ export const DOCS_TEXT = {
   // Where a file or a starter last set a term, on its row, and the latest file applied.
   "ui.structure.source_file": "Applied from {source}",
   "ui.structure.source_file_at": "Applied from {source} at {commit}",
+  "ui.structure.source_file_at_by": "Applied from {source} at {commit} by {by}",
   "ui.structure.source_file_unnamed": "Applied from a file",
   "ui.structure.source_starter": "From starter {starter}",
   "ui.structure.file_notice": "Applied from {source} by {by}, {ago}.",
   "ui.structure.file_notice_at": "Applied from {source} at {commit} by {by}, {ago}.",
+  // The next apply compares each field with the file's earlier version: a field edited here
+  // that the file leaves alone is kept, and one both changed is a conflict.
+  "ui.structure.file_edit_note":
+    "An edit here is kept until the file changes the same field; then the next apply reports a conflict.",
   // A parent type and its subtypes, changed in one apply.
   "ui.structure.accept_parent": "Accept {parent} too",
   "ui.structure.accept_parent_named": "Accept {name} and its parent type {parent}",
@@ -1170,7 +1180,10 @@ export const DOCS_TEXT = {
   "ui.structure.scope_label": "Vocabulary of",
   "ui.structure.origin_org": "Org",
   "ui.structure.org_copy": "{namespace}'s copy: later org changes do not reach it",
+  // A followed org term the namespace sets fields of its own on: it keeps following the org.
+  "ui.structure.org_own_fields": "+ {namespace}'s code refs and aliases",
   "ui.structure.org_retired": "Retired at the org: it applies nowhere here",
+  "ui.structure.org_hidden": "Hidden at org {org}: it applies nowhere here",
   "ui.structure.org_make_own": "Make it {namespace}'s own term",
   "ui.structure.made_own": "{name} is {namespace}'s own term now.",
   "ui.structure.scope_org": "Org {org}",
@@ -1234,7 +1247,7 @@ export const DOCS_TEXT = {
   "ui.structure.org_copy_line": "{namespace}'s copy of org {org}'s {name}; hide it in {namespace} from the row menu.",
   "ui.structure.org_pending_line": "Pending at org {org}; an org admin accepts it.",
   "ui.structure.org_off_line.retired": "Retired at org {org}.",
-  "ui.structure.org_off_line.hidden": "Hidden at org {org}.",
+  "ui.structure.org_off_line.hidden": "Hidden at org {org}; an org admin shows it.",
   "ui.structure.follow_org_confirm":
     "{namespace}'s description, aliases and usage notes for {name} are replaced by the org's. {namespace}'s code refs, entity kind and added aliases stay; memory-facts use does not change.",
   "ui.structure.former_copy_line": "Copy of {name}, which org {org} retired; it keeps applying in {namespace}.",
