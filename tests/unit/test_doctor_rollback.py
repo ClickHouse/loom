@@ -364,9 +364,9 @@ def test_below_the_question_release_a_question_line_fails() -> None:
 def test_under_postgres_a_question_line_postgres_holds_fails(
     monkeypatch: pytest.MonkeyPatch, target: int
 ) -> None:
-    """Below every target: an answer kept for another identity on a question asked with no
-    line leaves no item set on the row, and its event may still wait in the outbox, so
-    neither the task lines nor ClickHouse show it; the twin's question read does."""
+    """Below the question release: an answer kept for another identity on a question asked
+    with no line leaves no item set on the row, and its event may still wait in the outbox,
+    so neither the task lines nor ClickHouse show it; the twin's question read does."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
     def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

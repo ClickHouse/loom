@@ -4314,16 +4314,6 @@ Follow its lines:
   roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
   command the line prints, which carries every setting of its registry row; a bot that
   signs in with a key also needs `--public-key` and its public key file.
-- `rollback_link_check_labels`, for a target that has link target checks (migration 381)
-  and is below the release whose checks carry removals (migration 470), fails while a
-  check row carries one, its link's or its target holders'. The older build rewrites a
-  check row without them, and its unresolved report would count links some admins may
-  not see. Roll forward instead. Its read waits up to
-  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A rollback it lets through finds no such
-  row, and once the newer build serves again it walks every namespace the older build's
-  worker checked once more ([links](../architecture/links.md#target-checks)). A target
-  without link target checks gets no such line: the table is truncated before that
-  rollback, as described above.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
@@ -4343,6 +4333,16 @@ Follow its lines:
   for its person, or labelled for the readers its items admit, and such an answer, to
   every reader of the inbox. Under the Postgres memory authority it also reads the
   questions Postgres holds. Erase those questions first, or roll forward instead.
+- `rollback_link_check_labels`, for a target that has link target checks (migration 381)
+  and is below the release whose checks carry removals (migration 470), fails while a
+  check row carries one, its link's or its target holders'. The older build rewrites a
+  check row without them, and its unresolved report would count links some admins may
+  not see. Roll forward instead. Its read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A rollback it lets through finds no such
+  row, and once the newer build serves again it walks every namespace the older build's
+  worker checked once more ([links](../architecture/links.md#target-checks)). A target
+  without link target checks gets no such line: the table is truncated before that
+  rollback, as described above.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
