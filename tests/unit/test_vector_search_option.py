@@ -19,8 +19,9 @@ parts; a set that reads the budget again for its answer, or a failed write that 
 cached state; a graph that follows the class default reported as coming; a status field
 left outside its one home; a scope listed for the memory chunk index, which no setting
 names; a reason without its sentence, or a sentence that names a method by its id; a
-status whose `serving` disagrees with what a search does; and a copy whose progress is
-another figure than the one the CLI and the dashboard print.
+status whose `serving` disagrees with what a search does; a graph that waits for its
+copy's clusters reported in another phase, progress, recall or limit than their build's;
+and a copy whose progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -1778,7 +1779,7 @@ def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
 
 
 async def test_the_copy_lives_on_its_class_ready_with_the_namespaces_rows(world: World) -> None:
-    """Every chunk vector of the namespace is in its copy: the block says `ready` and
+    """The namespace's copy is complete (`vector_copy`): the block says `ready` and
     counts the live chunk rows, with the times its row of the serving model records."""
     world.generation = [
         _copy_row(
@@ -2085,3 +2086,260 @@ async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> Non
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])
+
+
+# --- What a graph reads while it cannot serve, and the large-namespace gate ---
+
+
+async def _set_fallback(fallback: str | None, **asked: Any) -> Any:
+    """A set that names a fallback alone, or with `method` in `asked`."""
+    body = {"org": ORG, "namespace": NS, **({"fallback": fallback} if fallback else {}), **asked}
+    return await option.handle_vector_search_set(VectorSearchSetInput(**body))
+
+
+async def test_a_fallback_alone_on_a_failed_build_writes_its_row_and_queues_nothing(
+    world: World,
+) -> None:
+    """A set of the fallback alone writes the `fallback` row and no `method`, reset or
+    `build` row, so a failed build is not begun again; the same word again writes
+    nothing."""
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED, checked_recall=0.91)
+
+    answer = await _set_fallback("exact")
+
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    assert world.written[0][5] == "user:ada"
+    assert (answer.changed, answer.applied) == (True, [])
+    assert _scope(answer).fallback == "exact"
+    world.written.clear()
+    assert (await _set_fallback("exact")).changed is False and world.written == []
+
+
+async def test_a_fallback_alone_reads_the_orgs_state_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of the fallback alone reads the org's state once, with sequential
+    consistency, for its configured method, its plan and its write."""
+    world.indexed(vi.READY)
+    reads: list[str] = []
+    fresh = index_state.fresh_slot_values
+
+    async def counted(spec: Any, org: str) -> Any:
+        reads.append(org)
+        return await fresh(spec, org)
+
+    monkeypatch.setattr(index_state, "fresh_slot_values", counted)
+
+    assert (await _set_fallback("exact")).changed
+    assert reads == [ORG]
+
+
+async def test_a_fallback_alone_on_a_graph_of_the_class_default_waits_for_no_graph_gate(
+    world: World,
+) -> None:
+    """A set of the fallback alone on a namespace with no `method` row whose graph the
+    class default asks for writes the `fallback` row alone and waits only for the method
+    slots: it leaves the graph as it was, so it waits for no gate of a graph, as a
+    cleared override that keeps that graph does."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.row["method"] = ""
+    assert vi.index_state(world.row).asks_default_graph()
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+
+    answer = await _set_fallback("exact")
+
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    assert answer.changed and _scope(answer).fallback == "exact"
+
+
+async def test_a_method_with_a_fallback_writes_both(world: World) -> None:
+    world.row["method"] = "codes_first"
+    answer = await _set_fallback("exact", method=vi.HNSW)
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+        (NS, methods.FALLBACK_SLOT, "exact"),
+    ]
+    assert answer.changed and _scope(answer).fallback == "exact"
+
+
+async def test_a_set_with_neither_a_method_nor_a_fallback_has_nothing_to_set(
+    world: World,
+) -> None:
+    refused = await _refused(world, ValidationError, "nothing_to_set", method=None)
+    assert str(refused) == rules.NOTHING_TO_SET == "Name a method, a fallback or both."
+
+
+@pytest.mark.parametrize("method", [None, "codes_first"])
+async def test_a_fallback_on_another_class_is_not_offered(world: World, method: str | None) -> None:
+    refused = await _refused(
+        world,
+        ValidationError,
+        "fallback_not_offered",
+        method=method,
+        fallback="copy",
+        vector_class="memory",
+    )
+    assert str(refused) == rules.FALLBACK_NOT_OFFERED
+
+
+def _cpu(rows: int) -> float:
+    return rows * WIDTH / (reference.EXACT_ROWS_PER_CPU_SECOND * reference.EXACT_REFERENCE_DIM)
+
+
+async def test_a_fallback_dry_run_carries_the_configured_methods_figures_and_its_cost(
+    world: World,
+) -> None:
+    """A dry run of the fallback alone is the configured method's, with what the
+    fallback costs: the share of the last day's searches it answered, their rate, the CPU
+    one takes, and their product."""
+    world.indexed(vi.READY)
+    world.searches = (1_000, 250)
+    method_only = (await _set(dry_run=True)).dry_run
+
+    answer = await _set_fallback("exact", dry_run=True)
+
+    assert world.written == [] and answer.changed is False
+    cost = answer.dry_run.fallback_cost
+    assert cost is not None and method_only.fallback_cost is None
+    assert answer.dry_run.model_dump(exclude={"fallback_cost"}) == method_only.model_dump(
+        exclude={"fallback_cost"}
+    )
+    assert (cost.share, cost.source) == (0.25, "measured")
+    assert cost.searches_per_second == pytest.approx(1_000 / 86_400)
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(world.chunks))
+    assert cost.cpu_seconds_per_second == pytest.approx(
+        cost.share * cost.searches_per_second * cost.cpu_seconds_per_search
+    )
+
+
+async def test_a_fallback_cost_of_fewer_than_a_hundred_searches_is_estimated(
+    world: World,
+) -> None:
+    world.indexed(vi.READY)
+    world.searches = (99, 9)
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None and cost.source == "estimated"
+    assert cost.share == pytest.approx(9 / 99)
+    # An unread count leaves the cost out and refuses nothing.
+    world.searches = OverloadedError("busy")
+    assert (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost is None
+
+
+async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.indexed(vi.READY)
+    world.chunks = 5_000_000
+    world.searches = (500, 500)
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    assert cost.cpu_seconds_per_search == pytest.approx(
+        _cpu(world.chunks) / reference.CODES_SPEEDUP
+    )
+    world.slots[(NS, methods.GENERATION_SLOT)] = methods.generation_value(2, "ab12cd34")
+    probed = settings.vector_ivf_probes * settings.vector_ivf_target_cluster_rows
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(probed) / reference.CODES_SPEEDUP)
+    # The probes the build's recall check raised, and the rows of no cluster, which every
+    # clustered read probes: the upkeep's count once it counted since the training.
+    raised = settings.vector_ivf_probes + 8
+    served = {"probes": raised, "fresh_rows": 1_000, "trained_at": "2026-05-01 00:00:00.000"}
+    counted = {"fresh_rows": 3_000, "counted_at": "2026-05-01 01:00:00.000"}
+    world.generation = [
+        {"slot": methods.GENERATION_SLOT, "value": "2:ab12cd34", "detail": served},
+        {"slot": methods.MAINTENANCE_SLOT, "value": "", "detail": counted},
+    ]
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    probed = raised * settings.vector_ivf_target_cluster_rows + 3_000
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(probed) / reference.CODES_SPEEDUP)
+
+
+async def test_a_documents_scope_reports_its_fallback_and_no_other_class_does(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.indexed(vi.READY)
+    world.present = frozenset({"documents", "memory"})
+    answer = await _status()
+    assert _scope(answer).fallback == "copy"
+    assert _scope(answer, "memory").fallback is None
+    monkeypatch.setattr(settings, "vector_graph_fallback", "exact")
+    assert _scope(await _status()).fallback == "exact"
+    world.slots[(NS, methods.FALLBACK_SLOT)] = "copy"
+    assert _scope(await _status()).fallback == "copy"
+
+
+def _clusters_row(world: World, value: str, detail: dict[str, Any]) -> None:
+    """The documents namespace's `clusters` row, in its state and in what a read of its
+    slots returns, with no mark that keeps its graph serving."""
+    world.slots[(NS, methods.CLUSTERS_SLOT)] = value
+    world.generation = [r for r in world.generation if r["slot"] != methods.CLUSTERS_SLOT]
+    world.generation.append({"slot": methods.CLUSTERS_SLOT, "value": value, "detail": detail})
+
+
+async def test_a_large_graph_whose_copy_is_not_clustered_says_so(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ready graph whose copy counts the scan threshold's rows, whose clusters build was
+    queued while it did not serve, serves the scan until its clusters are verified, in
+    that build's phase and with its progress, with the sentence that says so."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 1_000)
+    world.indexed(vi.READY)
+    world.totals[(NS, methods.COPY_SLOT)] = 1_000
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 250}
+    _clusters_row(world, vi.CLUSTERING, rewriting)
+
+    scope = _scope(await _status())
+
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "hnsw",
+        "codes_first",
+        "clustering",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (scope.progress, scope.recall, scope.budget_limit) == (25, None, "")
+    assert scope.detail == (
+        "The namespace holds at least 1,000 rows (vector_method_threshold_documents): its "
+        "graph serves once its coded copy is clustered and passes its recall check, so a "
+        "search the graph cannot serve reads the nearest clusters; compressed scan serves "
+        "until then."
+    )
+    world.slots[(NS, methods.GENERATION_SLOT)] = methods.generation_value(1, "ab12cd34")
+    scope = _scope(await _status())
+    assert (scope.serving, scope.reason) == ("hnsw", "")
+
+
+async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ready graph past the scan threshold serves while no clusters build was queued.
+    Once one waits for a slot, the graph's scope reports it queued, with the setting that
+    holds it; once it failed, failed, with the recall its check found."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 1_000)
+    world.indexed(vi.READY)
+    world.totals[(NS, methods.COPY_SLOT)] = 5_000
+    assert (_scope(await _status()).serving, _scope(await _status()).reason) == ("hnsw", "")
+
+    limit = "vector_index_builds_in_flight_per_org"
+    _clusters_row(world, vi.QUEUED, {"method": vi.IVF, vi.LIMIT: limit})
+    queued = _scope(await _status())
+    assert (queued.serving, queued.phase, queued.reason) == (
+        "codes_first",
+        "queued",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (queued.progress, queued.recall, queued.budget_limit) == (None, None, limit)
+
+    checked = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED, "recall": 0.91, "rows": 5_000}
+    _clusters_row(world, vi.FAILED, checked)
+    failed = _scope(await _status())
+    assert (failed.serving, failed.phase, failed.reason) == (
+        "codes_first",
+        "failed",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")

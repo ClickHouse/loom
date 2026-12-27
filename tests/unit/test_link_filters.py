@@ -479,7 +479,7 @@ async def test_a_finding_whose_records_cannot_be_read_holds_no_link_and_says_so(
     finding owns while the finding records cannot be read, or answers without naming
     `knowledge: finding_records_unread` in `degraded`."""
     stored = Records()
-    monkeypatch.setattr(records, "key_heads", stored.key_heads)
+    monkeypatch.setattr(records, "target_records", stored.target_records)
     monkeypatch.setattr(records, "schema_row", stored.schema_row)
     monkeypatch.setattr(findings, "request_narrowed", lambda: False)
     finding = stored.put("pub", "k1", {"item": ISSUE, "summary": "the fix"})

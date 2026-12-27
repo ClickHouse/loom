@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import sentences
 from loom.file_selection import _locations, _ordered_anchors
 from loom.pointers import DOC_WORDS, TEST_WORDS
 
@@ -20,70 +21,174 @@ _OMIT = (
     | DOC_WORDS
     | frozenset(
         """
-    and or not no without never except exclude excluding before after other calls caller callers
+    or not no without never except exclude excluding before after other calls caller callers
     tests methods implementations first last files docs instead neither only separate examples
     why define defined documentation definitions references declared handlers
     ignore skip replace disable remove disabled skips ignores discard
 """.split()
     )
 )
-_GLUE = frozenset(
-    """
-    a an the to of its it from for is passed passing into on in at which that how
-    choice choose chooses choosing select selects selected selection time use uses used
-""".split()
+_TRANSFER = re.compile(r" (?:through|via|into|to|reach) ")
+_FORWARD = r"(?:passed|sent|given|forwarded|supplied)"
+_RECIPIENT = r"(?:(?:an?|the) )?([a-z]+) ([a-z]+)"
+_OPTIONS = re.compile(rf"(?:the )?options (?:(?:{_FORWARD} )?(?:to|into)|for) ")
+_EFFECT = re.compile(
+    r"^(?:(?:(?:how|where) does (?:it|that|this) )?(?:affect|change|determine|influence)"
+    r"|what effect does (?:it|that|this) have on) "
 )
 _BUDGET = 128 * 1024
 
 
 class _Route(NamedTuple):
     name: str
-    start: frozenset[str]
-    via: frozenset[str]
-    end: frozenset[str]
+    owner: str
+    prop: str
+    consumer: str
+    operand: str
+    verb: str
 
 
-def _request(query: str) -> _Route | None:
-    if (
-        len(query) > 256
-        or not re.fullmatch(r"[a-zA-Z0-9_ ,?.']+", query)
-        or _OMIT.intersection(re.findall("[a-z]+", query.lower()))
+def _origin(start: str, key: str) -> str:
+    """The owner may supply the setting directly or be the source of a transfer."""
+    intro = re.match(r"(?:trace|follow|track|(?:how|where)(?: does| is|'s)) ", start)
+    if not intro:
+        return ""
+    subject, directed, owner = start[intro.end() :].partition(" from ")
+    trace = intro[0] in ("trace ", "follow ", "track ")
+    if directed:
+        if not trace:
+            subject = re.sub(
+                rf" (?:get|flow|travel|go|carried|read|taken|{_FORWARD}|get (?:read|taken))$",
+                "",
+                subject,
+            )
+        if subject != key:
+            return ""
+    elif trace:
+        owner = subject.removesuffix(" " + key)
+        if not owner.endswith(" setting"):
+            return ""
+    else:
+        # An active sender takes the flag as its object. Do not mistake a
+        # different verb (e.g. removing the setting) for a transfer.
+        owner = re.sub(rf" (?:pass|send|forward|supply) {key}$", "", subject)
+        if owner == subject:
+            owner = subject.removesuffix(f" {key} setting")
+            if owner == subject:
+                return ""
+    found = re.fullmatch(r"(?:(?:an?|the) )?([a-z]+)(?:'s)?(?: setting)?", owner)
+    return found[1] if found else ""
+
+
+def _transfer(text: str, key: str) -> tuple[str, str, str, str] | None:
+    parts = _TRANSFER.split(text, maxsplit=1)
+    if len(parts) != 2:
+        return None
+    origin = re.sub(rf" and {_FORWARD}$", "", parts[0])
+    if not (owner := _origin(origin, key)):
+        return None
+    dest = parts[1]
+    if options := _OPTIONS.match(dest):
+        dest = dest[options.end() :]
+        recipient = re.match(_RECIPIENT, dest)
+    else:
+        recipient = re.match(rf"{_RECIPIENT}(?:'s)? options\b", dest) or re.match(
+            rf"(?:the )?options (?:that )?{_RECIPIENT} (?:receives|gets)\b", dest
+        )
+    if not recipient:
+        return None
+    tail = dest[recipient.end() :]
+    if tail and not tail.startswith(" to "):
+        return None
+    return owner, recipient[1], recipient[2], tail.removeprefix(" to ")
+
+
+def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
+    """The selected property must belong to the named input at the requested stage."""
+    stage = re.search(r" (?:at ([a-z]+) time|when ([a-z]+)ing)$", text)
+    if not stage:
+        return None
+    subject = text[: stage.start()]
+    picks = (
+        rf"(?:it|the {consumer})(?: (?:chooses|selects|uses)"
+        rf"|(?: is|'s) (?:choosing|selecting|using))"
+    )
+    subject = re.sub(
+        rf"^(?:(?:(?:the|its) )?(?:choice|selection) of|choosing|selecting|using"
+        rf"|which|what|how(?: is|'s| {picks})) ",
+        "",
+        _EFFECT.sub("", subject),
+    )
+    subject = re.sub(
+        rf" (?:(?:that )?{picks}|does it (?:choose|select|use)"
+        r"|(?:(?:is|gets) )?(?:chosen|selected|used))$",
+        "",
+        subject,
+    )
+    obj = re.fullmatch(rf"(?:the )?([a-z]+) {prop}", subject)
+    return (obj[1], stage[1] or stage[2]) if obj else None
+
+
+def _preservation(report: str, key: str, prop: str) -> str:
+    """Keep the modifier of the item being preserved, never an unrelated mention."""
+    if key in report.split() and not report.startswith(f"how does {key} "):
+        return ""
+    item = r"(?:(?:an?|the) )?([a-z]+) [a-z]+"
+    if contains := re.fullmatch(
+        rf"(?:a|an|the|my|our) {prop} (?:can )?(?:contains?|includes?) {item}", report
     ):
+        return contains[1]
+    pieces = re.split(r" (?:in|inside|within|part of) ", report)
+    if len(pieces) != 2 or not re.fullmatch(
+        rf"(?:a|one|the|a single|the same) {prop}(?: variable)?", pieces[1]
+    ):
+        return ""
+    need = re.match(rf"(?:how does {key}|(?:i|we) (?:need|want|expect)) ", pieces[0])
+    body = pieces[0][need.end() :] if need else pieces[0]
+    if need and (active := re.fullmatch(rf"(?:to )?(?:keep|retain|preserve|allow) {item}", body)):
+        return active[1]
+    if key in report.split():
+        return ""
+    passive = (
+        r"(?:to stay|to remain|kept|preserved)"
+        if need
+        else r"(?:must|should|needs? to) (?:stay|remain)"
+    )
+    kept = re.fullmatch(rf"{item} {passive}", body)
+    return kept[1] if kept else ""
+
+
+def _request(query: str) -> tuple[_Route, str] | None:
+    parts = sentences(query)
+    if not parts or _OMIT.intersection(re.findall("[a-z]+", query.lower())):
         return None
     anchors = _ordered_anchors(query)
     if len(anchors) != 1 or not anchors[0].isidentifier() or query.count(anchors[0]) != 1:
         return None
-    name = anchors[0]
-    # The setter can appear in the symptom or the trace. Keep the direction
-    # and the requested choice separate from the destination of the options.
-    parts = re.split(r"\b(?:trace|follow) ", query.rstrip(".?"), flags=re.I)
-    if len(parts) != 2:
+    name, key = anchors[0], anchors[0].lower()
+    clauses = [
+        clause
+        for sentence in parts
+        for clause in re.split(rf",? and (?!{_FORWARD} )", sentence.action.lower())
+    ]
+    if len(clauses) > 3:
         return None
-    report, trace = parts
-    if report and (
-        not re.fullmatch(r"[a-zA-Z0-9_ ,]+[?.] ", report)
-        or ("?" in report and not report.lower().startswith("how does " + name.lower() + " "))
-        or (name in report and "?" not in report)
-    ):
-        return None
-    if name not in report and not trace.startswith(name + " "):
-        return None
-    start, through, rest = trace.replace(name, "").lower().partition(" through ")
-    middle, to, end = rest.rpartition(" to ")
-    if not through or not to or not re.fullmatch(r"[a-z ']+", start + middle + end):
-        return None
-
-    def terms(fragment: str) -> frozenset[str]:
-        return frozenset(fragment.replace("'s ", " ").split()) - _GLUE
-
-    first, via, last = terms(start), terms(middle), terms(end)
-    if "setting" not in first or "options" not in via or not last:
-        return None
-    if report and not (
-        via & last & set(report.lower().replace(name.lower(), "").rstrip(".? ").split())
-    ):
-        return None
-    return _Route(name, first - {"setting"}, via - {"options"}, last)
+    for i, clause in enumerate(clauses):
+        if not (flow := _transfer(clause, key)):
+            continue
+        owner, prop, consumer, end = flow
+        choice = _selection(end, prop, consumer) if end else None
+        if end and not choice:
+            return None
+        modifier = ""
+        for other in clauses[:i] + clauses[i + 1 :]:
+            if not choice and (selected := _selection(other, prop, consumer)):
+                choice = selected
+            elif modifier or not (modifier := _preservation(other, key, prop)):
+                return None
+        if choice:
+            return _Route(name, owner, prop, consumer, *choice), modifier
+    return None
 
 
 def _candidate(catalog: FileCatalog) -> bool:
@@ -112,13 +217,13 @@ def can_follow(catalog: FileCatalog, query: str) -> bool:
     return bool(
         (req := _request(query))
         and _candidate(catalog)
-        and len(catalog._owners.get(req.name, ())) == 1
+        and len(catalog._owners.get(req[0].name, ())) == 1
         and _parser() is not None
     )
 
 
 def _key(route: _Route, digest: Callable[[str], bytes]) -> bytes:
-    return digest("|".join((route.name, *(" ".join(sorted(part)) for part in route[1:]))))
+    return digest("|".join(route))
 
 
 class OptionProof(NamedTuple):
@@ -129,10 +234,9 @@ class OptionProof(NamedTuple):
 def option_paths(
     query: str, proofs: Mapping[bytes, OptionProof], digest: Callable[[str], bytes]
 ) -> tuple[str, ...]:
-    if not (req := _request(query)) or not (proof := proofs.get(_key(req, digest))):
+    if not (req := _request(query)) or not (proof := proofs.get(_key(req[0], digest))):
         return ()
-    report = re.split(r"\b(?:trace|follow) ", query, maxsplit=1, flags=re.I)[0]
-    if report and proof.modifier not in {digest(w) for w in re.findall(r"[a-z]+", report.lower())}:
+    if req[1] and proof.modifier != digest(req[1]):
         return ()
     return _locations(query, proof.paths)
 
@@ -724,10 +828,7 @@ def option_routes(
             if found := _route(decls, inherit, call, host, field):
                 verb, operand, prop, modifier = found
                 req = _Route(
-                    setter.row.name,
-                    frozenset((host.row.name.lower(),)),
-                    frozenset((prop, verb + "er")),
-                    frozenset((operand, prop, verb)),
+                    setter.row.name, host.row.name.lower(), prop, verb + "er", operand, verb
                 )
                 key = _key(req, digest)
                 paths = host.row.path, call.caller.path, call.target.path

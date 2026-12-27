@@ -34,15 +34,16 @@ import {
 const CONNECTION_STATE = "mcp-run";
 const PERSON_WRITES = "label_person_writes";
 
-/** Why a write cites no run, as the notice ends. A session a /clear opens keeps the
- *  connection and the run it reads under, so only a restart of Claude Code gives a new one. */
+/** Why a write cites no run, as the notice ends, `{why}` standing for the server's reason
+ *  where it gave one. A session a /clear opens keeps the connection and the run it reads
+ *  under, so only a restart of Claude Code gives a new one. */
 const NO_RUN_TEXT = {
   no_run_client: "this client sends none. A namespace admin turns the setting off in Namespace settings → Governance.",
   ledger_off: "the run ledger is off. Turn it back on (unset LOOM_RUN_LEDGER=off) and restart Claude Code.",
   connection_run:
     "Claude Code's Loom connection reads under no run this session can cite. Restart Claude Code so its connection opens for the session.",
   run_not_begun: "the session's run has not begun yet. What the session writes once it has is stored.",
-  run_refused: "the server refused to open the session's run. Restart Claude Code once that is fixed.",
+  run_refused: "the server refused to open the session's run{why}. Restart Claude Code once that is fixed.",
   run_unknown: "the server has no record of the session's run that this token may cite. Restart Claude Code.",
 };
 
@@ -291,7 +292,7 @@ export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), 
   for (const [key, { namespace, cause, why, words }] of due) {
     const text =
       `Loom did not store this session's ${spoken([...words])} in ${namespace}: its ${PERSON_WRITES} setting ` +
-      `labels each write from the run it cites, and ${NO_RUN_TEXT[cause]}${why ? ` The server's reason: ${why}` : ""}`;
+      `labels each write from the run it cites, and ${NO_RUN_TEXT[cause].replace("{why}", () => (why ? ` (${why})` : ""))}`;
     const shown = onceNotice({ key, text, once: true, machine: true }, { systemMessage, tmp, durable });
     if (shown) return shown;
   }

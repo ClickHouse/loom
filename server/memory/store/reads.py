@@ -596,7 +596,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     if label.reads_labels or own_actor:
         # A capped shadow's head is judged by its entries too (`label_scope.admits`).
         entries = "argMax(input_namespaces, version) AS input_namespaces"
-        columns = f", {label_scope.NEWEST_LABEL}, {entries}"
+        columns = f", {label_scope.newest_label()}, {entries}"
     if own_actor or label.own_only:
         columns += ", argMax(actor, version) AS actor"
     return f"""

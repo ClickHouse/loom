@@ -8,7 +8,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _incidental_file, _needs_context, _parts, _root, _spelling
+from loom.file_intent import sentences
+from loom.file_selection import (
+    _QUESTION_START,
+    _incidental_file,
+    _needs_context,
+    _parts,
+    _root,
+    _spelling,
+)
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -145,8 +153,32 @@ def _declared(
     return len(overlaps) >= 2 and len(set().union(*overlaps)) >= 3
 
 
-def _sibling(modules: tuple[Topic, ...], words: set[str]) -> tuple[str, ...]:
-    """A method and a more specific version on the same type, such as send and _do_send."""
+# Only count "to" when it introduces a noun phrase. In "which method is
+# used to register" it introduces the requested operation.
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:and|or|then|plus|from|into|with|between|versus|vs"
+    r"|to\s+(?:an?|the|this|that|these|those|my|our|your|its|their))\b",
+    re.I,
+)
+
+
+def _sibling(modules: tuple[Topic, ...], words: set[str], query: str) -> tuple[str, ...]:
+    """A method and its variant support just one subject."""
+    # A report can describe several events before a single request. A
+    # conjunction in the request itself needs evidence for both sides.
+    parts = sentences(query)
+    if not parts:
+        return ()
+    for i, part in enumerate(parts):
+        if (
+            i < len(parts) - 1
+            and not part.asked
+            and not _QUESTION_START.match(part.action)
+            and _QUESTION_START.match(parts[-1].action)
+        ):
+            continue
+        if _OTHER_SUBJECT.search(part.action):
+            return ()
     matches = [m for m in modules if m.simple & words]
     if len(matches) != 1:
         return ()
@@ -267,5 +299,5 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         return (path,)
     hits = methods or {m.path for m in modules if _declared(m, terms, phrases, competing)}
     if not (hits or competing) and len(terms) >= 2:
-        return _sibling(modules, {w.removesuffix("s") for w in words})
+        return _sibling(modules, {w.removesuffix("s") for w in words}, query)
     return tuple(hits) if len(hits) == 1 and competing <= hits else ()

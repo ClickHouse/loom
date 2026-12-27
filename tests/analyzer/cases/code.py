@@ -615,8 +615,17 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The precomputed risk row's point read and the two reads
     # its builder adds (every tested path, keyed or namespace-wide; chunk spans)
     await repo.unit_risk_rows(ORG, NS, ["u1"])
-    # The weekly leg's resume read and the two index_status fields
-    await repo.unit_risk_path_stamps(ORG, NS)
+    # The weekly leg's resume read, its check of the paths without a row for a unit, its
+    # carry of rows whose inputs held, and the two index_status fields
+    await repo.unit_risk_paths(ORG, NS)
+    await repo.unit_paths(ORG, NS, MODEL, ["src/a.py"])
+    await repo.carry_unit_risk(
+        ORG,
+        NS,
+        since=datetime(2026, 1, 1),
+        before=datetime(2026, 1, 5),
+        at=datetime(2026, 1, 8),
+    )
     await repo.unit_risk_summary(ORG, NS)
     await repo.tested_paths(ORG, NS, ["src/a.py"] if tests_flag else None)
     await repo.chunk_units_for_paths(ORG, NS, MODEL, ["src/a.py"])

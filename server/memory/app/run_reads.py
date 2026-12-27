@@ -914,13 +914,14 @@ async def _entries(org: str, names: Iterable[str], *, bot: str = "") -> list[Ser
 
 
 async def label_state(
-    org: str, served: Iterable[str], *, also: Iterable[str] = ()
+    org: str, names: Iterable[str], *, without_defaults: Iterable[str] = ()
 ) -> dict[str, NamespaceLabelFacts]:
-    """The label state of each of `served` and of each namespace its default label names,
-    with that of `also` in the same read: one read of their incarnations, and one more
-    only when a default label names a namespace outside them; nothing for no name. Raises
+    """The label state of each of `names` and of each namespace its default label names,
+    with that of each of `without_defaults` alone, whose default labels are not followed,
+    in the same read: one read of their incarnations, and one more only when a default
+    label of `names` names a namespace outside them; nothing for no name. Raises
     `LabelStateUnavailable`."""
-    names, others = list(served), list(also)
+    names, others = list(names), list(without_defaults)
     if not names and not others:
         return {}
     known = dict(await namespace_labels.facts(org, [*names, *others]))
@@ -1262,6 +1263,8 @@ class _Store(Protocol):
         self, org: str, keys: Sequence[str], limit: int, since: datetime
     ) -> set[tuple[str, str]]: ...
 
+    async def item_lost_at(self, org: str, key: str, since: datetime) -> datetime | None: ...
+
     async def parents_of(self, org: str, keys: Sequence[str], limit: int) -> list[str]: ...
 
 
@@ -1374,10 +1377,12 @@ async def label_reads(
     keys that lost item reads. `extra_keys` (the MCP session's run, the writer identity
     key) join the first level's statement: their namespace rows join the entries and their
     item entries and item markers count. An extra key a `parent` row names is a run of the
-    chain, read once; the others beside the chain neither mark the run incomplete, so a
-    write from a new run is not held for them, nor make it recorded, so a bot whose chain
-    read nothing is labelled from its token run. A writer identity key's rows count only
-    within `labels_token_run_window_s`, which the statements bind. Raises
+    chain, read once; the namespace reads the others lost beside the chain do not mark the
+    run incomplete, so a write from a new run is not held for them, but their item markers
+    count (`labels.item_evidence`): one under the MCP session's run holds every write of
+    that session until a new MCP session. Nor do they make the run recorded, so a bot whose
+    chain read nothing is labelled from its token run. A writer identity key's rows count
+    only within `labels_token_run_window_s`, which the statements bind. Raises
     `RunReadsUnavailable`."""
     reads = _reads()
     since = window_start()
@@ -1451,6 +1456,13 @@ def _extra(key: str, extra_keys: Sequence[str]) -> list[str]:
 def window_start() -> datetime:
     """When the window a writer identity key's rows and markers count in starts."""
     return naive_utc_now_ms() - timedelta(seconds=int(settings.labels_token_run_window_s))
+
+
+async def identity_lost_at(org: str, key: str) -> datetime | None:
+    """When the writer identity `key` last marked lost item reads within
+    `labels_token_run_window_s`: the newest such marker's time in naive UTC, None for none.
+    Raises `RunReadsUnavailable`."""
+    return await _reads().item_lost_at(org, key, window_start())
 
 
 def _item_entry(r: Mapping[str, Any]) -> ItemEntry:

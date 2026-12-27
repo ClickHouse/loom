@@ -853,10 +853,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
 Each report records `questions_sha256`, the digest of every question's query, gold keys
 and kind in dataset order, with the `--top-k`, `--op` and `--namespace-scope` it read.
 `--compare-runs` exits 2 when the two digests differ, when the reports read another
-`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them; the path
-the dataset was read from is not compared. A report records no setting value, so nothing
-refuses a pair the change never reached: two sweeps under one value give deltas of 0,
-which pass a negative `--min-lb`.
+`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them or a
+baseline row lacks its `ranks`; the path the dataset was read from is not compared. A
+report records no setting value, so nothing refuses a pair the change never reached: two
+sweeps under one value give deltas of 0, which pass a negative `--min-lb`.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
@@ -1799,6 +1799,21 @@ each row is judged, to `bench/out/documents_scale/load-mix-<size>.json` unless `
 names another file. The loader writes no link graph, facet items or live source, so
 the entries that read them answer as not built against any build, which withholds the
 run.
+
+To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
+shell command that restarts one replica and exits 0 once it answers again, with
+`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
+`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
+the 10 minutes after it in the `restart` row. A command still running after those 10
+minutes is stopped, with every process it started, and withholds the row. A restart
+whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
+operator's: the harness only runs it.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
+    --tokens tokens.json --spend-cap-usd 150 \
+    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+```
 
 ### Documents scale ladder
 

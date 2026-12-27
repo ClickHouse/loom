@@ -46,6 +46,26 @@ _PREFACE = re.compile(
 )
 
 
+_COMMAND = re.compile(
+    r"(?:find|locate|identify|show|point|trace|follow|walk|tell|explain|describe|give) ",
+    re.ASCII | re.I,
+)
+
+
+def command_text(query: str) -> str:
+    """Drop one request preface before an explicit command, keeping its arguments intact."""
+    if len(query) > 256 or not query.isprintable():
+        return query
+    # The apostrophe in a contraction can be typographic. Never fold an identifier.
+    normalized = query.replace("’", "'")
+    if not normalized.isascii():
+        return query
+    opening = _PREFACE.match(normalized)
+    if opening and _COMMAND.match(query, opening.end()):
+        return query[opening.end() :]
+    return query
+
+
 class Sentence(NamedTuple):
     """Retain spelling and word order, including the object of a negation."""
 
