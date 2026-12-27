@@ -90,7 +90,8 @@ def _shell_error(line: str) -> str:
 
 def body(line: str) -> tuple[str, dict[str, Any]]:
     """The op a line calls and the body it sends, with the org and namespace filled; a
-    trailing `# comment` is the shell's, not an argument."""
+    trailing `# comment` is the shell's, not an argument. A field read from a file with no
+    stand-in in FIELD_FILES is refused by name, before `loom call` fails to open it."""
     words = shlex.split(line, comments=True)[2:]
     op, tokens, options = words[0], [], {}
     rest = iter(words[1:])
@@ -100,6 +101,10 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
         elif word not in SWITCHES:
             tokens.append(word)
     data = _data(options["--data"]) if "--data" in options else None
+    for token in tokens:
+        name, _, value = token.partition("=")
+        if not name.endswith(":") and value.startswith("@") and value[1:] not in FIELD_FILES:
+            raise LookupError(f"{value[1:]}: add what its page says it holds to FIELD_FILES")
     sent = build_body(op, tokens, data)
     return op, {"org": "acme", "namespace": options.get("--namespace", "pub"), **sent}
 
@@ -132,7 +137,7 @@ def test_the_pages_hold_the_links_examples() -> None:
 def field_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A working directory that holds FIELD_FILES and nothing else."""
     for name, text in FIELD_FILES.items():
-        (tmp_path / name).write_text(text)
+        (tmp_path / name).write_text(text, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
 
@@ -213,9 +218,8 @@ def test_a_field_file_sends_what_its_stand_in_holds() -> None:
     assert sent["text"] == FIELD_FILES["answer.md"].removesuffix("\n")
 
 
-@pytest.mark.usefixtures("field_files")
 def test_a_field_file_with_no_stand_in_is_refused() -> None:
-    with pytest.raises(FieldError, match="cannot read other.md"):
+    with pytest.raises(LookupError, match="other.md: add what its page says it holds"):
         body("loom call knowledge.citations.check text=@other.md")
 
 
