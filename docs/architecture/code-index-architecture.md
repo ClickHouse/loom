@@ -656,6 +656,31 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `go_receivers.py`) bind member calls. Edge kinds are `calls`, `includes`, `inherits`,
 `overrides`, `uses_type`, `fixture_use`, `reads` and `writes`.
 
+For a TypeScript function or method with overloads, the syntax parser keeps the
+implementation under the declared name, even when a signature repeats its exact
+parameters and return type. Only adjacent overloads in the same declaration list
+and on the same side of a class (static or instance) share that body. Calls and
+source locations then point to the implementation. Each namespace has its own
+declaration list, whether or not the enclosing module exports it.
+In the absence of a body, the parser retains the declarations. Repeated signatures
+in a declaration file and separate bindings in a script keep distinct symbol ids.
+
+For TypeScript and JavaScript, ingest and the pull request overlay check
+repository-wide guesses and unresolved calls against the syntax at each call
+site. A callback parameter, a nested function or a known built-in method
+can rule out a name match. An import, an alias or a shadowed global can
+leave the target uncertain. The check preserves stronger edges and keeps
+a mixed group of unresolved calls together for a fresh parse. When the
+receiver walk recognizes a local callback, it also rejects the return
+type of a namesake in another file. Each walk checks assignments for up
+to 32 names and inspects up to 128 occurrences per name. Beyond those
+limits a name match or an inferred type can still be wrong.
+
+The script call check belongs to the edge stage. A change to it also
+refreshes chunks and guards. With recorded language stamps, that work
+covers the TypeScript family, including JavaScript. A namespace without
+language stamps can require a wider pass.
+
 For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
 owner's source at the indexed commit. A public static method with one matching fixed
 argument count gets 0.9 and the matching overload's symbol id. The check requires an
@@ -2605,7 +2630,12 @@ word for how sure it is:
   rely on its units, make no call. Neither does a reply whose page carries no pick with
   text among its first three, with or without time left: a short deadline does not mark
   it `partial`.
-  A second call of the pick model then reads the
+  A caller that needs only the ranking and confidence can set `omit_pick_cause: true`.
+  This skips the second call before the deadline check, including on a report.
+  `retrieval_work.pick_cause_omitted` is 1 when a confident pick has text to explain
+  and the caller declined the explanation. The reply stays eligible for the memo under
+  a separate key. The cursor identifies the same ranking either way.
+  With the default `false`, a second call of the pick model reads the
   report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
   symptom, or the word `NONE` when the code shown does not let it tell. The instruction

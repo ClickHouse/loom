@@ -355,7 +355,7 @@ test("a stub asks with the recall, and without it asks namespace.try_ontology", 
   assert.ok(text.includes(`${HEAD}\n- customer — from try &lt;raw&gt;\n`), text);
   assert.deepEqual(box.requests.at(-1), {
     url: "/v1/namespace.try_ontology",
-    body: { org: "o", namespace: "n", prompt: "and the customer total?", seen: [] },
+    body: { org: "o", namespace: "n", prompt: "and the customer total?", seen: [], include_per_item: "own" },
   });
   assert.deepEqual(box.seen(), [CUSTOMER_ID]);
 });
@@ -474,7 +474,7 @@ test("a subagent with the recall off asks namespace.try_ontology, and only where
   assert.deepEqual(box.requests, [
     {
       url: "/v1/namespace.try_ontology",
-      body: { org: "o", namespace: "n", prompt: "Fix the customer export", seen: [] },
+      body: { org: "o", namespace: "n", prompt: "Fix the customer export", seen: [], include_per_item: "own" },
     },
   ]);
 });

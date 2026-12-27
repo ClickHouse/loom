@@ -21,7 +21,6 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import names_replaced, read_receipts
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
-    PEOPLE_WIRE,
     TrustFields,
     apply_trust,
     declared_trust_fields,
@@ -412,20 +411,20 @@ async def _hit_trust(
     """hit index -> the trust fields of each decision hit served, under `timeout_s`. Under
     the input's `_serve_quotes` each one's quote too, with the facts of the documents they
     quote, kept on the hit (`_quote`): search.query's memory section serves where the
-    quote was said from it. A parked page reads no quote: its hits' `memory.get` does.
-    Without the input's `_hit_people` the people fields are not read."""
+    quote was said from it. A parked page reads no quote: its hits' `memory.get` does."""
     rows = {
         i: row
         for i, hit in enumerate(hits)
         if i not in denied and (row := hit_trust_row(hit, input.namespace, i))
     }
     quotes = input._serve_quotes and not parked
-    want = _QUOTED_HIT_TRUST if quotes else _HIT_TRUST
+    # The people fields always: their records read also finds the active records a mined
+    # decision's edges speak by, beside the edge read rather than after it.
     trust = await trust_fields(
         input.org,
         list(rows.values()),
         with_links=quotes,
-        want=want if input._hit_people else want - PEOPLE_WIRE,
+        want=_QUOTED_HIT_TRUST if quotes else _HIT_TRUST,
         timeout_s=timeout_s,
     )
     by_hit = {i: trust[mid] for i, r in rows.items() if (mid := str(r["memory_id"])) in trust}

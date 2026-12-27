@@ -111,7 +111,9 @@ async def mined_on_items(
     """The extractor's decisions of `namespaces` with a live edge on one of `items`
     (doc_namespace, source_uri, revision) at that revision, each with those edges' located
     quotes and the people fields its active record states under a stated basis. A quote
-    with no offsets is left out, and so is a decision with no located quote."""
+    with no offsets is left out, and so is a decision with no located quote, or with no
+    active record the request's label condition keeps: as a draw leaves it out of its
+    sample, a report counts no decision its caller's read hides."""
     quotes: dict[_Ref, list[tuple[str, str, int, int]]] = defaultdict(list)
     for r in await edges_on_items(org, namespaces, items):
         for q in quotes_from_json(str(r["quotes"])):
@@ -122,7 +124,8 @@ async def mined_on_items(
     people = await _people(org, quotes)
     out: list[MinedOn] = []
     for (namespace, key), located in quotes.items():
-        p = people.get((namespace, key), People())
+        if (p := people.get((namespace, key))) is None:
+            continue
         out.append(
             MinedOn(
                 namespace,

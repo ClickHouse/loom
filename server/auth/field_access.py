@@ -11,7 +11,8 @@ role. A token's claim never adds a class. A grant map that cannot be read raises
 read refuses rather than serve a classed value, and so does a party's role on a collection,
 which is read from the grant maps. Off a collection a role that cannot be read, the
 caller's or another party's, is no admin's: the read shows the classes the grants list and
-never every class.
+never every class, and the failed read stays noted for `field_masking.masking_for`, which
+marks the namespace for a read that refuses.
 """
 
 from __future__ import annotations

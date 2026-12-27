@@ -76,10 +76,11 @@ STAGING_USER_NAMESPACES = (
 # A summary or a shared copy built from the user's memories is a search document of
 # another identity in the namespace of those memories, so the namespaces of the user's
 # memory rows are dropped too.
-_OF_USER_MEMORIES = (
+_USER_MEMORIES = (
     "WHERE org = {org:String} AND (user_id = {uid:String} OR namespace IN "
-    f"(SELECT namespace FROM loom.memory WHERE {ORG_UID})) ORDER BY namespace"
+    f"(SELECT namespace FROM loom.memory WHERE {ORG_UID}))"
 )
+_OF_USER_MEMORIES = f"{_USER_MEMORIES} ORDER BY namespace"
 MEMORY_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.memory_vectors {_OF_USER_MEMORIES}"
 MEMORY_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_vectors_staging {_OF_USER_MEMORIES}"
@@ -92,6 +93,13 @@ MEMORY_CHUNK_USER_NAMESPACES = (
 )
 MEMORY_CHUNK_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_chunk_vectors_staging {_OF_USER_MEMORIES}"
+)
+# The coded copies of memory's `ivf` scopes hold the same rows as the memory and chunk
+# indexes, so the same namespaces: both copies' in one read.
+MEMORY_COPY_USER_NAMESPACES = (
+    f"SELECT namespace FROM (SELECT DISTINCT namespace FROM loom.memory_ivf {_USER_MEMORIES} "
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_chunk_ivf {_USER_MEMORIES}) "
+    "ORDER BY namespace"
 )
 # The classes whose rows carry a user. An index row of a turn names the user its turn
 # named when it was copied: a turn written unowned and saved by the user later names
@@ -328,6 +336,20 @@ async def holds_session_turns(
         if await client.query_all(sql, params=params, settings=decision_settings()):
             return True
     return False
+
+
+async def memory_copy_namespaces_of_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Every namespace of the org whose memory copies hold a row of the user, or that
+    holds a memory row of the user (`_USER_MEMORIES`): the namespaces whose copies a
+    user erasure deletes, so a decision read."""
+    rows = await (ch or _default_client()).query_all(
+        MEMORY_COPY_USER_NAMESPACES,
+        params={"org": org, "uid": user_id},
+        settings=decision_settings(),
+    )
+    return [str(row["namespace"]) for row in rows]
 
 
 async def namespaces_of_user(

@@ -22,9 +22,11 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   it waits `queued`;
 - 503 `rollout_incomplete` until every server reads the method slots, for a write, and
   for one that queues a graph until every server runs its index's migration
-  (`IndexSpec.migration`): a memory graph holds key rows. A cleared override that queues
-  the class default's graph, or keeps the one an `hnsw` override asked for, and a set of
-  another method over the class default's graph, also wait for that graph's gate
+  (`IndexSpec.migration`): a memory graph holds key rows. Memory's `ivf` waits for the
+  migration of its coded copies too (`vector_copy.MEMORY_COPY_MIGRATION`), which a
+  process below it does not write. A cleared override that queues the class default's
+  graph, or keeps the one an `hnsw` override asked for, and a set of another method over
+  the class default's graph, also wait for that graph's gate
   (`vi.DEFAULT_GRAPH_MIGRATION`, `methods.Switch.default_graph_gated`): a server below
   it reads a graph with no override as none, copies no index row into it and turns it
   off.
@@ -116,7 +118,16 @@ from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
 from server.core.read_envelope import Applied
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, ivf, methods, placement, thresholds, warm
+from server.core.vectors.index import (
+    budget,
+    classes,
+    ivf,
+    methods,
+    placement,
+    thresholds,
+    vector_centroids,
+    warm,
+)
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.build import read_ttl_grace_s
@@ -152,12 +163,12 @@ from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import INDEX_SPECS, state_spec
 from server.observability import degradations
 from server.operations.base import Role
@@ -998,11 +1009,12 @@ async def _dry_run(
     it in or would place it in (`_kept_table`, `_budget_table`) when its rows expire; the
     parts of a table the placement counted are not read again. A memory graph is priced
     by the rows its build copies, a value row of each head and a key row of each key
-    vector of the build's width (`vector_index_build.graph_rows`), and a graph of another
-    class by the live rows of the build's width of its base tables, every agent's of a
-    conversation (`class_index_build.graph_rows`); a scan reads none, as it costs nothing
-    more. A cleared override whose class default is a graph or clusters costs the class's
-    scan, which reads the scope (`reference.unbuilt_default`), but where it leaves the
+    vector of the build's width (`vector_index_build.graph_rows`), as are memory's
+    clusters, whose copies take the same rows, and a graph of another class by the live
+    rows of the build's width of its base tables, every agent's of a conversation
+    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
+    cleared override whose class default is a graph or clusters costs the class's scan,
+    which reads the scope (`reference.unbuilt_default`), but where it leaves the
     documents default's graph asked for, or the namespace's graph that fills the scope's
     partition (`methods.Switch.unbuilt_default`): no build reads the word `default` as
     clusters, or as a graph but those, and a namespace that follows that default with
@@ -1014,7 +1026,7 @@ async def _dry_run(
     dims = docs.dims if docs is not None else get_embedder().dim
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
-    if method == vi.HNSW and cls == "memory":
+    if method in _INDEXED and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(org, namespace)
     elif method == vi.HNSW and cls in CLASS_INDEXES:
         rows = await class_index_build.graph_rows(cls, org, namespace)
@@ -1148,6 +1160,10 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         needed = methods.METHOD_SLOTS_MIGRATION
         if change.asks_index:
             needed = max(needed, spec.migration)
+            if cls == "memory" and change.value == vi.IVF:
+                # Memory's clusters are of its coded copies, which a process below their
+                # migration does not write.
+                needed = max(needed, MEMORY_COPY_MIGRATION)
         if change.default_graph_gated:
             needed = max(needed, vi.DEFAULT_GRAPH_MIGRATION)
         await machines.require_fleet(get_client(), needed)

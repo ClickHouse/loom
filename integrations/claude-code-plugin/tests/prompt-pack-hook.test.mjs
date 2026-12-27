@@ -227,6 +227,19 @@ for (const client of ["claude-code", "codex"]) {
     assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   });
 
+  test(`auto: an unspecified bug has no search or pick until the prompt describes it (${client})`, async (t) => {
+    const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    assert.deepEqual(await ask(env, "Find the bug and fix it."), SILENT);
+    assert.deepEqual(await ask(env, "Run the tests again."), SILENT);
+    assert.deepEqual(seen, []);
+    const report = "Find the bug and fix it. The parser leaks memory on empty input.";
+    await ask(env, report);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+    assert.equal(JSON.parse(bodies[2]).query, report);
+    assert.equal(JSON.parse(bodies[2]).rerank, "builtin:pick");
+  });
+
   test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
     const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
     const env = { LOOM_CLIENT: client };
@@ -517,11 +530,16 @@ test("auto renews a lapsed entry that said indexed, and searches when the reposi
   assert.match(sent(await still.ask({})), /src\/parser\.py:10-14 combine/);
   assert.deepEqual(still.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   // The lookup names the checkout's remote and the hook, and carries none of the prompt.
-  assert.deepEqual(JSON.parse(still.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["github.com/x/y"] });
+  assert.deepEqual(JSON.parse(still.bodies[0]), {
+    consumer: "claude-code-prompt-pack",
+    repos: ["github.com/x/y"],
+    include_per_item: "own",
+  });
   assert.deepEqual(JSON.parse(still.bodies[1]), {
     org: "o",
     namespace: "code-x",
     consumer: "claude-code-prompt-pack",
+    include_per_item: "own",
   });
   assert.deepEqual(still.withPrompt(), ["/v1/code.search"]);
 
@@ -559,7 +577,11 @@ for (const [name, fixture] of UNANSWERED) {
     assert.match(sent(await indexed.ask({})), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(indexed.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
     // The lookup names the checkout's remote and the hook: only the search holds the prompt.
-    assert.deepEqual(JSON.parse(indexed.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["github.com/x/y"] });
+    assert.deepEqual(JSON.parse(indexed.bodies[0]), {
+      consumer: "claude-code-prompt-pack",
+      repos: ["github.com/x/y"],
+      include_per_item: "own",
+    });
     assert.deepEqual(indexed.withPrompt(), ["/v1/code.search"]);
 
     // A server that holds no index of the repository: the one lookup, and nothing with the prompt.
@@ -1204,6 +1226,25 @@ test("a picked answer carries the test line as any other does, and an unsure one
   }
 });
 
+test("a ranking without a cause keeps the pointers and test line on either server", async (t) => {
+  const report = "parse_record crashes on a nested record prefix that ends with a dot";
+  for (const ignored of [true, false]) {
+    const replies = structuredClone(REPLIES);
+    replies["code.search"].pick_confidence = "high";
+    // A server that ignores the field can still send a diagnosis.
+    if (ignored) replies["code.search"].pick_cause = "The parser trips on the empty last part.";
+    const { ask, seen, dir } = await contractFixture(t, replies, { LOOM_PROMPT_PACK_CAUSE: "off" });
+    parserCheckout(dir);
+    assert.equal(context(await ask(report)), [POINTERS, testLine(dir)].join("\n"));
+    assert.equal(seen[0].body.rerank, "builtin:pick");
+    assert.equal(seen[0].body.omit_pick_cause, true);
+  }
+  const plain = await contractFixture(t, REPLIES, { LOOM_PROMPT_PACK_CAUSE: "off" });
+  await plain.ask("How are nested record prefixes combined before validation?");
+  assert.equal(plain.seen[0].body.rerank, "none");
+  assert.equal("omit_pick_cause" in plain.seen[0].body, false);
+});
+
 test("a sure pick's cause sentence goes under its pointers, above the test line", async (t) => {
   const report = "parse_record crashes on a nested record prefix that ends with a dot";
   const cause = "parse_record joins the prefix parts with an empty last one, so a prefix that ends with a dot crashes.";
@@ -1215,12 +1256,13 @@ test("a sure pick's cause sentence goes under its pointers, above the test line"
     const replies = structuredClone(REPLIES);
     replies["code.search"].pick_cause = cause;
     if (word) replies["code.search"].pick_confidence = word;
-    const { ask, dir } = await contractFixture(t, replies);
+    const { ask, dir, seen } = await contractFixture(t, replies);
     parserCheckout(dir);
     const block = printed
       ? `${POINTERS}\nCause (a candidate a model wrote from the indexed code, not checked): ${cause}`
       : POINTERS;
     assert.equal(context(await ask(report)), `${block}\n${testLine(dir)}`, word);
+    assert.equal("omit_pick_cause" in seen[0].body, false);
   }
 });
 

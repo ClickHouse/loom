@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import pairwise
 from math import log
+from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -249,11 +253,15 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
+def _can_use_single(query: str, paths: tuple[str, ...]) -> bool:
+    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
+
+
 def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
         return True
-    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
+    return _can_use_single(query, paths)
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -419,6 +427,130 @@ class _Match:
     supported: bool
 
 
+class _Pair(NamedTuple):
+    paths: tuple[str, ...]
+    stages: tuple[set[bytes], set[bytes]]
+    anchors: set[str]
+
+
+def _pair_request(
+    catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+) -> _Pair | None:
+    """Reject a pair using only the declarations and the existing live reply."""
+    if org != catalog.org or namespace != catalog.namespace or not (stages := _stage_terms(query)):
+        return None
+    files = _checked_files(namespace, preview)
+    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+        return None
+    paths = _locations(query, tuple(files)[:2])
+    if not paths:
+        return None
+    if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
+        return None
+    if files.keys() - {module.path for module in catalog._modules}:
+        return None
+    anchors = set(_ordered_anchors(query))
+    anchors.update(name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners)
+    for name in anchors:
+        # A declaration outside the pair can own a named operation.
+        owners = catalog._matches(name)
+        if ("." in name and not owners) or any(d.path not in paths for d in owners):
+            return None
+    return _Pair(paths, stages, anchors)
+
+
+class _SourceRead(NamedTuple):
+    # Async futures cannot carry StopIteration. Deliver errors to callers directly
+    # so a cancelled waiter also leaves no unobserved exception on its loop.
+    local: SourceCatalog | None = None
+    error: BaseException | None = None
+
+    def unwrap(self) -> SourceCatalog | None:
+        if self.error is not None:
+            raise self.error
+        return self.local
+
+
+class DeferredSources:
+    """Build one complete source catalog when the first eligible lookup needs it."""
+
+    def __init__(
+        self,
+        catalog: FileCatalog,
+        paths: tuple[str, ...],
+        read: Callable[[str, tuple[str, ...]], Mapping[str, str]],
+    ) -> None:
+        self._catalog = catalog
+        self._paths = paths
+        self._read = read
+        self._lock = Lock()
+        self._local: SourceCatalog | None = None
+        self._pending: Future[_SourceRead] | None = None
+
+    def _load(self, loop: asyncio.AbstractEventLoop | None = None) -> Future[_SourceRead]:
+        # Synchronous callers and different event loops can share one read.
+        with self._lock:
+            if self._pending is not None:
+                return self._pending
+            pending: Future[_SourceRead] = Future()
+            if self._local is not None:
+                pending.set_result(_SourceRead(self._local))
+                return pending
+            self._pending = pending
+        if loop is None:
+            self._build(pending)
+        else:
+            try:
+                loop.run_in_executor(None, copy_context().run, self._build, pending)
+            except BaseException as error:  # noqa: BLE001 — release waiters if submission fails
+                self._finish(pending, _SourceRead(error=error))
+        return pending
+
+    def _build(self, pending: Future[_SourceRead]) -> None:
+        commit = self._catalog.commit
+        try:
+            texts = self._read(commit, self._paths)
+            local = self._catalog.with_sources(texts, expected_commit=commit)
+        except BaseException as error:  # noqa: BLE001 — deliver the reader failure to every waiter
+            self._finish(pending, _SourceRead(error=error))
+        else:
+            self._finish(pending, _SourceRead(local))
+
+    def _finish(self, pending: Future[_SourceRead], result: _SourceRead) -> None:
+        with self._lock:
+            self._local = result.local
+            self._pending = None
+        pending.set_result(result)
+
+    def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
+        """Read locally for a single file. A pair must first pass the live checks."""
+        if self._local is not None:
+            return self._local.shortlist(query, expected_commit=expected_commit)
+        if type(query) is not str or expected_commit != self._catalog.commit:
+            return ()
+        query = query.strip()
+        if not query or len(query) > 256:
+            return ()
+        paths = self._catalog.shortlist(query, expected_commit=expected_commit)
+        if paths or not _can_use_single(query, self._paths):
+            return paths
+        local = self._load().result().unwrap()
+        return local.shortlist(query, expected_commit=expected_commit) if local else ()
+
+    async def _preview_pair(
+        self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+    ) -> tuple[str, ...]:
+        request = _pair_request(self._catalog, query, org, namespace, preview)
+        if not request:
+            return ()
+        local = self._local
+        if local is None:
+            pending = asyncio.wrap_future(self._load(asyncio.get_running_loop()))
+            result = await asyncio.shield(pending)
+            local = result.unwrap()
+        return local._confirm_pair(query, request) if local else ()
+
+
 @dataclass(frozen=True, slots=True)
 class SourceCatalog:
     """Caller-owned word positions for one FileCatalog. Discard both together."""
@@ -501,7 +633,12 @@ class SourceCatalog:
             target = _DEFINITION_TARGET.match(query)
             if len(definition) != 1 or target is None:
                 return False
-            names.add(target[1] or target[2])
+            name = target[1] or target[2]
+            if definition[0].lower().startswith("implement") and self.catalog._contract_at(
+                winner.path, name
+            ):
+                return False
+            names.add(name)
         for name in names:
             rows = self.catalog._matches(name)
             if (definition and not rows) or any(d.path != winner.path for d in rows):
@@ -582,23 +719,11 @@ class SourceCatalog:
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
-        catalog = self.catalog
-        if (
-            org != catalog.org
-            or namespace != catalog.namespace
-            or not (stages := _stage_terms(query))
-        ):
-            return ()
-        files = _checked_files(namespace, preview)
-        if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
-            return ()
-        paths = _locations(query, tuple(files)[:2])
-        if not paths:
-            return ()
-        if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
-            return ()
-        if files.keys() - {doc.path for doc in self._documents}:
-            return ()
+        request = _pair_request(self.catalog, query, org, namespace, preview)
+        return self._confirm_pair(query, request) if request else ()
+
+    def _confirm_pair(self, query: str, request: _Pair) -> tuple[str, ...]:
+        paths, stages, anchors = request
         words = tuple(_terms(query))
         terms = sorted(set(words))
         adjacent = {(a, b) for a, b in pairwise(words) if a != b}
@@ -611,15 +736,7 @@ class SourceCatalog:
         pair = ranked[0].doc, ranked[1].doc
         if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
             return ()
-        anchors = set(_ordered_anchors(query))
-        anchors.update(
-            name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners
-        )
         for name in anchors:
-            # A declaration outside the pair can own a named operation.
-            owners = catalog._matches(name)
-            if ("." in name and not owners) or any(d.path not in paths for d in owners):
-                return ()
             for part in name.split("."):
                 if _SPELLED.search(part) and all(
                     _digest("@" + part) not in d.positions for d in pair

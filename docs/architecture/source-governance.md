@@ -119,10 +119,11 @@ lists and fetches on its own host, so retention applies in three places:
 - **The floor.** `knowledge.source.worker.claim` answers the turn `item_floor`: the later
   of the retention cut-off and the window's start (`created_at` less `backfill_days`), as
   an ISO 8601 UTC time, or `""` when neither applies. The worker skips a listed item
-  changed before the floor that has no copy, without fetching it, and keeps it in what
-  it has seen, so it is not reported gone; its turn log counts it as `kept_out`. A
-  worker that does not know the field fetches every item, and the put keeps the item
-  out.
+  changed before the floor that has no copy, without fetching it, and one whose fetched
+  time is before the floor without sending it (a listing may give no time, or another
+  time than the upload's), and keeps it in what it has seen, so it is not reported gone;
+  its turn log counts it as `kept_out`. A worker that does not know the field fetches
+  every item, and the put keeps the item out.
 - **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
   nothing, for an upload whose item time is past retention, or before the window with no
   copy at its address, nor at the listed id a moved document's upload names

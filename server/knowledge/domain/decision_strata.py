@@ -34,7 +34,6 @@ import hashlib
 import json
 import re
 import unicodedata
-from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
@@ -733,7 +732,11 @@ def same_person(a: str, b: str) -> bool:
 
 # --- a deployment stratum's draw ------------------------------------------------------------
 
-# not a setting: a measurement task's lifetime; the owner draws a new task after it
+# not a setting: a measurement task's lifetime; the owner draws a new task after it. A
+# task's rows store only their expiry, its draw time plus this lifetime, and a reply
+# reads the draw time back through it: a new value would change the `drawn_at` of every
+# stored task, and builds N-1 and N would answer one task apart, so it changes only with
+# the stored form.
 TASK_DAYS: Final = 180
 # not a setting: the documents linked to one sampled document that join its set
 LINKED_MAX: Final = 3
@@ -1395,19 +1398,20 @@ def settled_set(
     return out
 
 
-def revision_span(turns: Sequence[Turn] | None, char_start: int, char_end: int) -> Span | None:
+def revision_span(turn_map: TurnMap | None, char_start: int, char_end: int) -> Span | None:
     """A lineage quote's offsets, which count in the whole text of its revision, as a span
-    of the item's own turns: within the turn holding `char_start`, clipped at that turn's
-    end, or of the whole text for an item with no turn map (turn 0). None for an empty
-    range or a start no turn holds."""
+    of the item's own turns: within the turn holding `char_start`, found as the miner
+    found it (`quote_turns.locate_quotes`), clipped at that turn's end, or of the whole
+    text for an item with no turn map (turn 0). None for an empty range or a start no turn
+    holds."""
     if not 0 <= char_start < char_end:
         return None
-    if not turns:
+    if turn_map is None or not turn_map.turns:
         return Span(0, char_start, char_end)
-    i = bisect_right(turns, char_start, key=lambda t: t.char_start) - 1
-    if i < 0 or char_start >= turns[i].char_end:
+    holding = turn_map.overlapping(char_start, char_start + 1)
+    if not holding:
         return None
-    turn = turns[i]
+    turn = holding[0]
     return Span(
         turn.turn_id, char_start - turn.char_start, min(char_end, turn.char_end) - turn.char_start
     )

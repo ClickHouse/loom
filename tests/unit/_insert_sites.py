@@ -165,6 +165,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
         frozenset({"loom.search_trace_log", "loom.query_nodes"}),
         "a search's trace and query nodes",
     ),
+    ("server/memory/store/copy_writes.py", "insert_copy_rows"): (
+        frozenset({"loom.memory_ivf", "loom.memory_chunk_ivf"}),
+        "a batch's rows in a memory coded copy, of a namespace whose method is `ivf`",
+    ),
     ("server/memory/store/entity_repair.py", "insert_rederived"): (
         frozenset(
             {

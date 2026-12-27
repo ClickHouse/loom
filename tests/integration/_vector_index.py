@@ -10,8 +10,12 @@ build's turns until the index is `ready`, `build_until` until the state is as a 
 needs it, and `turn` runs one. `audit_due` makes the ready index's hourly audit due at
 its next turn, and `restarted` makes its graphs read as every replica reads them after a
 restart.
-`ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
-cluster below the scan threshold, past it once its clusters pass their recall check.
+`memory_ivf_until_ready` runs the memory `ivf` build's turns for a namespace's memories
+or chunks until it is `ready`, `memory_ivf_audited` runs one with its hourly audit due,
+and `memory_dead_deleted` deletes the copy rows of versions a revision replaced, by key,
+as the build does. `ivf_until_ready` runs the `ivf` build's turns for a namespace until
+it is `ready`: as one cluster below the scan threshold, past it once its clusters pass
+their recall check.
 `ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours
 old, so an erasure waits out none. `copy_counted` writes a namespace's `copy/documents`
 row as the daily count does. `delete_user_copies` deletes a user's copy rows as the user
@@ -27,18 +31,22 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import get_client
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.embedding import get_embedder
 from server.erasure.store import steps_memory
 from server.knowledge.app import vector_copy_state, vector_ivf_build, vector_ivf_maintenance
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
+from server.memory.app import vector_ivf_build as memory_ivf_build
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import vector_copy as memory_copy
 from server.settings import settings
 
 _SLOTS = (vi.METHOD, vi.RESET, vi.BUILD, vi.PURGE, vi.PURGE_DUE, TERMS, TERMS_RESET)
@@ -195,6 +203,73 @@ async def audit_due(org: str, namespace: str) -> None:
         detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
         actor="test",
     )
+
+
+async def memory_ivf_until_ready(
+    org: str,
+    namespace: str,
+    *,
+    kind: memory_ivf_build.Kind = memory_ivf_build.FACTS,
+    turns: int = 8,
+) -> list[str]:
+    """The memory `ivf` build's turns for a namespace's copy of `kind` (`loom.memory_ivf`
+    for its memories, `loom.memory_chunk_ivf` for their chunks), each in a pass of its
+    own, until it is `ready`: below the scan threshold its fill copies every head and it
+    is `ready` as one cluster; past it a training, the rewrite into the clusters and the
+    recall check first. Neither the begin nor a fill waits (`_no_waits`)."""
+    outcomes: list[str] = []
+    with _no_waits():
+        while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+            outcomes.append(await _memory_ivf_turn(org, namespace, kind))
+    assert outcomes[-1] == vi.READY, outcomes
+    return outcomes
+
+
+async def memory_ivf_audited(org: str, namespace: str) -> str:
+    """One turn of the namespace's ready memory `ivf` build, its build row written again
+    as its last audit ran two hours ago: the audit copies every head a write left out and
+    deletes the dead rows once they pass their share. What it left the build as."""
+    state = await index_state.build_state(MEMORY_INDEX, org, namespace)
+    assert (state.build, state.detail.get("method")) == (vi.READY, vi.IVF), state.detail
+    old = stamp(await store_now_ms() - 2 * 3600 * 1000)
+    await index_state.write_build(
+        MEMORY_INDEX,
+        org,
+        namespace,
+        vi.READY,
+        detail=json.dumps({**state.detail, vi.AUDITED_AT: old}),
+        actor="test",
+    )
+    return await _memory_ivf_turn(org, namespace, memory_ivf_build.FACTS)
+
+
+async def _memory_ivf_turn(org: str, namespace: str, kind: memory_ivf_build.Kind) -> str:
+    """One turn of the memory `ivf` build of the namespace's copy of `kind`, in a pass of
+    its own that holds no other build's slot."""
+    embedder = get_embedder()
+    env = memory_ivf_build.Pass(
+        kind, model=embedder.model_name, dim=int(embedder.dim), flights=budget.Flights()
+    )
+    state = await index_state.build_state(kind.spec, org, namespace)
+    return await memory_ivf_build.turn(state, env)
+
+
+async def memory_dead_deleted(org: str, namespace: str) -> int:
+    """Delete the dead rows of the namespace's `loom.memory_ivf` by key, a scope at a time,
+    each delete applied before it returns, as the build's fill does
+    (`memory_ivf_build.delete_dead`): the rows of versions that are no longer their key's
+    servable head. The keys deleted."""
+    model, deleted = get_embedder().model_name, 0
+    for scope in ("private", "shared"):
+        keys = await memory_copy.dead_keys(
+            memory_copy.FACTS, org, namespace, model=model, scope=scope
+        )
+        with governance_journal.not_journalled("vector_index.ivf_build"):
+            await memory_copy.delete_dead(
+                memory_copy.FACTS, org, namespace, model=model, scope=scope, keys=keys, wait=True
+            )
+        deleted += len(keys)
+    return deleted
 
 
 # How long the helper waits for ClickHouse to apply the deletes of a rewrite's moved rows.

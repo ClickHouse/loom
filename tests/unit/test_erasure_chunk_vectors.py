@@ -30,7 +30,7 @@ import pytest
 
 from server.core import leases
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index import methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
@@ -41,8 +41,8 @@ from server.erasure.store.predicates import UID
 from server.erasure.workers.recovery import RecoveryConfig
 from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
+from server.knowledge.store import vector_recentre
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.workers import registry
 

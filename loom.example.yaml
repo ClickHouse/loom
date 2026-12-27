@@ -921,6 +921,21 @@ settings:
   # after the IdP deactivates someone (only a refresh asks it). [restart]
   # oauth_access_token_ttl_seconds: 3600
 
+  # Longest a fetched public client's metadata document is kept, in seconds: its
+  # Cache-Control max-age is cut to this, and an answer with none is kept a minute.
+  # [live]
+  # oauth_client_metadata_max_age_s: 3600
+
+  # Seconds a fetch of a public client's metadata document may take, its whole answer
+  # read included; past it the registration or the authorization is refused. [live]
+  # oauth_client_metadata_fetch_timeout_s: 5.0
+
+  # Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either
+  # spelling) whose public client metadata documents may be fetched although they
+  # resolve to a private, loopback or link-local address; each must be in
+  # outbound_hosts_allowlist too. "" = none. [restart]
+  # oauth_client_metadata_private_hosts: ""
+
   # Seconds a password set-up link stays valid, at most a week (it sets a password
   # once). [restart]
   # password_link_ttl_seconds: 86400
@@ -1378,9 +1393,10 @@ settings:
   # [live]
   # admission_share_background: 0.8
 
-  # Held calls in flight: task.watch, assistant answers, knowledge.download and
-  # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
-  # limit. [live]
+  # Held calls in flight: task.watch, assistant answers, knowledge.download, task.pull /
+  # task.updates long-polls and MCP subscriptions/listen streams, which hold one until
+  # their last frame (up to 10 minutes). Past it a long-poll waits as a request and a
+  # listen stream gets 429. 0 = no limit. [live]
   # max_in_flight_held: 1024
 
   # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
@@ -4029,11 +4045,11 @@ settings:
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact`, `codes_first` (exact on a
-  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
-  # memory search and the write-time conflict check's candidate read rank a scope with
-  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
-  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
-  # `exact`. [live]
+  # table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process
+  # serves them). A memory search and the write-time conflict check's candidate read
+  # rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or
+  # clusters are built only for a namespace whose `method` row names them. The main fact
+  # leg reads codes first unless it is `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks and file cards: `exact`,
@@ -4698,6 +4714,16 @@ settings:
   # it widens. [live]
   # knowledge_source_permission_lag_max_seconds: 21600
 
+  # Per-item content recall and automatic reads serve agents, bots, tokens and CLI
+  # logins where a collection's recall_per_item is '': any caller, people (a person's
+  # own calls) or off (none). [live]
+  # knowledge_recall_per_item_default: "any"
+
+  # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+  # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is
+  # ''. [live]
+  # knowledge_bulk_per_item_default: "any"
+
   # Most aliases (extra email addresses an org admin enters for a person) one person
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
@@ -5030,10 +5056,6 @@ settings:
   # giving no key and counted in a dry run's totals (`key_capped`). [live]
   # knowledge_extractor_matches_per_item_max: 500
 
-  # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
-  # rest are dropped and counted under their rule (`cap`). [live]
-  # knowledge_facets_per_item_max: 64
-
   # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
   # 100 past the first 100 costs one more GraphQL query, and the rest count as
   # `commits_omitted`. A change derives no stored pull request again: each takes the new
@@ -5044,6 +5066,10 @@ settings:
   # items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past
   # the room selection leaves are counted, not listed. [live]
   # knowledge_boards_per_source_max: 50
+
+  # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+  # rest are dropped and counted under their rule (`cap`). [live]
+  # knowledge_facets_per_item_max: 64
 
   # The facet rules one source profile declares, 1 to 2,048; a profile past it is
   # refused with 422 `facet_rules_max`. [live]
@@ -5267,9 +5293,9 @@ settings:
   # MCP transport auth mode (the endpoint exposes one tool per wire op, so an anonymous
   # prober could otherwise enumerate every tool): "required"        — every JSON-RPC
   # method requires a bearer. "discovery_only"  — initialize/tools/list/ping open;
-  # tools/call needs auth. "open"            — no auth on any method; a non-loopback
-  # bind refuses it. Any other value fails at load: a mistyped mode must not boot as
-  # some mode. [restart]
+  # tools/call and subscriptions/listen need auth. "open"            — no auth on any
+  # method; a non-loopback bind refuses it. Any other value fails at load: a mistyped
+  # mode must not boot as some mode. [restart]
   # mcp_auth_mode: "required"
 
   # Which tools `tools/list` shows when a connection names no `?toolset=` (a request
@@ -5294,9 +5320,14 @@ settings:
   # request naming another toolset gets it, and the token is the boundary. "all"       —
   # the stable ops plus the experimental ops the core or atomic roster lists; the other
   # experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the
-  # two upload ops under mcp_code_upload_tools aside. An unknown value is "core".
-  # [restart]
+  # two upload ops under mcp_code_upload_tools aside. An unknown value is "core". A
+  # 2026-07-28 connection's listen stream says when the change reaches its listing.
+  # [live]
   # mcp_toolset: "core"
+
+  # MCP revisions served, comma-separated; empty serves all this build speaks. Leaving
+  # out 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper. [live]
+  # mcp_protocol_versions: ""
 
   # tools/list schema profile: "standard" (curated prose + inputSchema), "full" (+
   # outputSchema) or "compact" (first paragraph, argument tree). Per request:
@@ -7727,11 +7758,12 @@ settings:
   # (/v1/admin/tenant_inflight.set) may be lower. [live]
   # tenant_min_in_flight_per_process: 16
 
-  # Held calls (task.watch, knowledge.download, assistant answers and moved task.pull /
-  # task.updates long-polls) one org may have in flight at once, deployment-wide; each
-  # process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse
-  # every 2 s while held. Past it a long-poll waits as a request and a stream gets 429
-  # RATE_LIMITED. 0 = no cap. [live]
+  # Held calls one org may have in flight at once, deployment-wide: task.watch,
+  # knowledge.download, assistant answers, moved task.pull / task.updates long-polls and
+  # MCP subscriptions/listen streams, which hold one until their last frame (up to 10
+  # minutes). Each process holds its share, at least 1. A long-poll or a watch re-reads
+  # ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream
+  # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap. [live]
   # tenant_max_concurrent_held: 256
 
   # Share of each per-process pool (request and held slots, body bytes, uploads,
@@ -7768,9 +7800,8 @@ settings:
   # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
 
-  # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
-  # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
-  # said there. [restart]
+  # The deployment's IANA time zone, such as Europe/Berlin: a relative due date in a
+  # mined conversation ("by Friday") counts from the day it was said there. [restart]
   # deployment_time_zone: "UTC"
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility

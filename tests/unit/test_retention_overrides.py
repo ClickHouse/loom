@@ -126,7 +126,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 16
+    assert len(out) == 17
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -246,6 +246,7 @@ def test_namespace_retention_preserves_audit_rows() -> None:
         "loom.documents",
         "loom.memory",
         "loom.memory_embeddings",
+        "loom.memory_ivf",
         "loom.memory_vectors",
         "loom.memory_vectors_staging",
         "loom.memory_versions",
@@ -328,7 +329,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to sixteen tables and leaves audit rows alone."""
+    """Namespace retention applies to seventeen tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -338,7 +339,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 16
+    assert n == 17
 
 
 @pytest.mark.asyncio
@@ -697,6 +698,7 @@ _UNTIERED = (
     "loom.memory_versions",
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
+    "loom.memory_ivf",
     "loom.chunk_ivf",
     "loom.chunk_vectors",
     "loom.chunk_vectors_2",
@@ -710,9 +712,9 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
     """Each setting pair reaches exactly its managed physical tables; both event
     streams share the agent-events retention and tiering settings, both receipt stores
     the receipts' window, a key's version history follows the memory window, the memory
-    vector index the search documents' window, and the chunks' coded copy and the
-    document vector index the chunks' window, none with a warm tier. By default only the
-    receipts expire."""
+    vector index and its coded copy the search documents' window, and the chunks' coded
+    copy and the document vector index the chunks' window, none with a warm tier. By
+    default only the receipts expire."""
     from server.settings import Settings
 
     assert [t.table for t, _, _ in retention_overrides.compute_alters(Settings())] == [
@@ -724,6 +726,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         "memory_versions": "memory",
         "memory_vectors": "memory_embeddings",
         "memory_vectors_staging": "memory_embeddings",
+        "memory_ivf": "memory_embeddings",
         "chunk_vectors": "chunks",
         "chunk_vectors_2": "chunks",
         "chunk_vectors_3": "chunks",
@@ -745,6 +748,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
                 "loom.memory_embeddings",
                 "loom.memory_vectors",
                 "loom.memory_vectors_staging",
+                "loom.memory_ivf",
             ],
             "read_receipts": ["loom.read_receipts", "loom.read_receipts_private"],
             "chunks": [

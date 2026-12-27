@@ -134,13 +134,17 @@ def fold(edges: Sequence[LineageEdge], cap: int) -> tuple[list[LineageEdge], lis
     return [e for e in unfolded if id(e) not in gone], folded
 
 
+def tagged(edge: LineageEdge) -> set[str]:
+    """The versions `edge` names, in its record ids or on a quote; none for an edge written
+    before versions were tagged, which supports whichever version is active."""
+    return {*edge.record_ids, *(q.record_id for q in edge.quotes if q.record_id)}
+
+
 def supports(edge: LineageEdge, record_id: str, *, active_id: str | None) -> bool:
-    """Whether `edge` supports the version `record_id`: it names it in its record ids or on
-    a quote, or names none at all (an edge written before versions were tagged) and the
-    version is the key's active one."""
-    tagged = {*edge.record_ids, *(q.record_id for q in edge.quotes if q.record_id)}
-    if tagged:
-        return record_id in tagged
+    """Whether `edge` supports the version `record_id`: it names it (`tagged`), or names
+    none at all and the version is the key's active one."""
+    if names := tagged(edge):
+        return record_id in names
     return record_id == active_id
 
 
@@ -183,8 +187,12 @@ class VersionRead:
     texts: Mapping[str, str]  # scenario, reasoning, outcome, alternatives
     people: People
     edges: tuple[EdgeRead, ...]
-    # The memory row versions that hold its text; () for a version no row stated.
+    # The memory row versions that hold its text, ascending; () for a version no row stated.
     memory_versions: tuple[int, ...]
+    # The actor of its first memory version; '' for a version no row stated.
+    changed_by: str = ""
+    # The version as its memory row states it (`stated_value`); '' for a pending proposal.
+    statement: str = ""
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions

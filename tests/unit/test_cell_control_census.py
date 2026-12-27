@@ -702,7 +702,16 @@ GENERIC_SQL_EXCLUSIONS = {
     # those below the serving one, and for a re-centre every other one or the one it
     # replaced.
     "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 3},
-    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
+    "server/core/vectors/index/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
+    # The memory coded copies' build (`COPY_TABLE`, loom.memory_ivf; `CHUNK_COPY_TABLE`,
+    # loom.memory_chunk_ivf): each copy's back-fill insert, and its deletes of the rows a
+    # rewrite moved, of dead rows by key and of a namespace that left `ivf`.
+    "server/memory/store/vector_copy.py": {
+        ("", "DELETE FROM", "{CHUNK_COPY_TABLE}"): 3,
+        ("", "DELETE FROM", "{COPY_TABLE}"): 3,
+        ("", "INSERT INTO", "{CHUNK_COPY_TABLE}"): 1,
+        ("", "INSERT INTO", "{COPY_TABLE}"): 1,
+    },
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {

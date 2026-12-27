@@ -30,6 +30,7 @@ STAMPED_TABLES: frozenset[str] = frozenset(
         "loom.memory_embeddings",
         "loom.memory_vectors",
         "loom.memory_vectors_staging",
+        "loom.memory_ivf",
         "loom.conversations",
         "loom.chunks",
         "loom.chunk_ivf",

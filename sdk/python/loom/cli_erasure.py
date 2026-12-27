@@ -20,7 +20,8 @@ Lists, per namespace, the documents and turns that match the person (by email, S
 member id, account or name) in meetings, chats and written threads, each account matched
 with how it was found, a repository's change-history rows by the person's login, the
 mirrors of per-item sources, what could not be checked and why, names the person may
-appear under, titles that name them, documents on legal hold, and the decisions that
+appear under, titles that name them, documents on legal hold, the decisions that quote
+or name them, and the documents, memories and shadow rows built from their items that
 quote or name them. Nothing is changed: the server keeps a record of what it listed
 (hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;
 the matched accounts are printed for you and stored nowhere. A Slack member id found from
@@ -524,14 +525,17 @@ def _summary(block: Mapping[str, Any], fate: str) -> list[str]:
     if naming:
         linked = sum(1 for d in naming if d.get("by_field"))
         always = sum(1 for d in naming if d.get("kept"))
+        # A decision another writer holds is kept whatever the naming option asks.
+        direct = "recorded directly and kept whatever is asked"
+        kept_how = direct if always == len(naming) else "kept unless asked to delete them too"
         notes = (
             f", {linked:,} unlinked from the person as owner or decision maker" if linked else ""
         )
-        notes += f", {always:,} recorded directly and kept whatever is asked" if always else ""
+        notes += f", {always:,} {direct}" if 0 < always < len(naming) else ""
         parts.append(
             f"{_plural(len(naming), 'decision names', 'decisions name')} the person without "
-            "quoting them (kept unless asked to delete them too, the person's words removed "
-            f"from earlier versions and pending proposals{notes})"
+            f"quoting them ({kept_how}, the person's words removed from earlier versions and "
+            f"pending proposals{notes})"
         )
     if mentions := int(block.get("mentions") or 0):
         parts.append(

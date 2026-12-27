@@ -120,9 +120,13 @@ def test_each_class_lists_the_table_of_every_column_it_maps_as_a_base_or_a_copy(
         mapped = [t for t, _ in classes.columns_of(cls) if f"loom.{t}" not in copies]
         assert bases == list(dict.fromkeys(mapped)), cls
     assert {t.base: t.copy for ts in classes.CLASS_TABLES.values() for t in ts if t.copy} == {
-        "loom.chunks": "loom.chunk_ivf"
+        "loom.chunks": "loom.chunk_ivf",
+        "loom.memory_embeddings": "loom.memory_ivf",
+        "loom.memory_chunks": "loom.memory_chunk_ivf",
     }
     assert classes.class_of("loom.chunk_ivf") == "documents"
+    assert classes.class_of("loom.memory_ivf") == "memory"
+    assert classes.class_of("loom.memory_chunk_ivf") == "memory"
 
 
 def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> None:

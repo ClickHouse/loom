@@ -42,10 +42,11 @@ def write_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from server.memory.app import ops as _memory_ops
     from server.memory.app import write as write_mod
 
-    spy: dict[str, Any] = {"set": [], "links": []}
+    spy: dict[str, Any] = {"set": [], "links": [], "labelled": []}
 
-    async def fake_set(inp: Any) -> Any:
+    async def fake_set(inp: Any, *, labelled: bool = False) -> Any:
         spy["set"].append(inp)
+        spy["labelled"].append(labelled)
         return None
 
     async def fake_link(inp: Any) -> Any:
@@ -90,6 +91,8 @@ async def test_reflection_memory_records_evidence_expiry_and_edges(
     assert set_input.memory_type == "reflection"
     assert set_input.value["evidence"] == ["api_429_log", "retry_policy"]  # deduped, ordered
     assert set_input.ttl_seconds == 90 * 86400
+    # Labelled as a memory.set over the wire is: a lesson drawn from restricted items.
+    assert write_spy["labelled"] == [True]
     # one derived_from edge per evidence key, from the reflection to what it rests on
     edges = [(e.from_key, e.to_key, e.relation) for e in write_spy["links"]]
     assert edges == [

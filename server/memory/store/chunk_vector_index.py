@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.vectors.index import staging
@@ -38,8 +38,9 @@ from server.core.vectors.index.domain import (
     count_columns,
 )
 from server.memory.domain.chunk_vector_index import COPIED_COLUMNS, Key, index_rows, partition
+from server.memory.domain.vector_copy import CHUNK_COPY_TABLE, chunk_copy_rows
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
-from server.memory.store import index_store
+from server.memory.store import copy_writes, index_store
 
 _INDEX = MEMORY_CHUNK_INDEX.index_table
 _STAGING = MEMORY_CHUNK_INDEX.staging_table
@@ -59,7 +60,8 @@ _KEY_TYPE = "Tuple(String, UInt32, String, UInt32)"
 _CURSOR = "(session_id, chunk_index, toString(content_sha256))"
 _CURSOR_TYPE = "Tuple(String, UInt32, String)"
 _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
-_RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
+# A batch's range of the walk, which the chunk copy's back-fill walks too (`vector_copy`).
+RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
 # A chunk row the index serves: no tombstone, of the build's model; and one it takes a row
 # of, whose vector has the build's width too.
 _SERVABLE = "tombstoned_at IS NULL AND embedding_model = {model:String}"
@@ -82,8 +84,8 @@ def _missing_rows(table: str) -> str:
     """The rows of a range's servable chunks that `table` lacks: one read of the source
     under FINAL, one row per chunk, and one set of the rows `table` holds."""
     return (
-        f"FROM {_SOURCE} AND {_RANGE} AND {_INDEXABLE} "
-        f"AND ({_ROW}) NOT IN (SELECT {_ROW} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
+        f"FROM {_SOURCE} AND {RANGE} AND {_INDEXABLE} "
+        f"AND ({_ROW}) NOT IN (SELECT {_ROW} FROM {table} WHERE {_OF_INDEX} AND {RANGE})"
     )
 
 
@@ -115,7 +117,7 @@ def _counts(span: str) -> str:
 
 
 # A walk's count of one batch of the cursor, and of every cursor past the last.
-COUNTS, COUNTS_TAIL = _counts(_RANGE), _counts(_AFTER)
+COUNTS, COUNTS_TAIL = _counts(RANGE), _counts(_AFTER)
 
 
 def _partition_ids(table: str) -> str:
@@ -273,18 +275,32 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
     await index_store.insert(_INDEX, rows, partition, ch)
 
 
-# The model and width each namespace of an org takes index rows of, by org.
-Targets = dict[str, dict[str, tuple[str, int]]]
+class Targets(NamedTuple):
+    """Where a batch's index rows go: the model and width each namespace of an org takes
+    index rows of, by org, and the (org, namespace) pairs whose `chunks` scope takes
+    `ivf`, whose rows the coded copy `loom.memory_chunk_ivf` holds (`copies`)."""
+
+    orgs: dict[str, dict[str, tuple[str, int]]]
+    copies: frozenset[tuple[str, str]] = frozenset()
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
-    """The index targets of the orgs of a batch of `loom.memory_chunks` rows, from each
-    org's cached state (`index_state.index_targets`), the orgs read concurrently. An org
-    whose state cannot be read takes none: the build's walk copies its rows. With the
-    index turned off for the deployment no statement is sent."""
+    """The index and copy targets of the orgs of a batch of `loom.memory_chunks` rows,
+    from each org's cached state of the chunk index (`index_state.index_targets`) and of
+    the memory index (`copy_writes.ivf_namespaces`: the chunk copy follows the
+    namespace's memory method), every read concurrent. An org whose state cannot be read
+    takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
+    index turned off for the deployment the copies' targets alone are read."""
+    orgs = sorted({str(r["org"]) for r in rows})
+    copies, targets = await asyncio.gather(copy_writes.ivf_namespaces(rows), _index_targets(orgs))
+    return Targets(targets, copies)
+
+
+async def _index_targets(orgs: Sequence[str]) -> dict[str, dict[str, tuple[str, int]]]:
+    """The chunk index's targets of each of `orgs` that takes rows; none, and no read,
+    with the index turned off for the deployment."""
     if switched_off():
         return {}
-    orgs = sorted({str(r["org"]) for r in rows})
     found = await asyncio.gather(
         *(index_state.index_targets(MEMORY_CHUNK_INDEX, org) for org in orgs)
     )
@@ -294,11 +310,16 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
 async def write_index_rows(
     rows: Sequence[Mapping[str, Any]], targets: Targets, *, ch: _CHClient | None = None
 ) -> None:
-    """The index rows of a batch of `loom.memory_chunks` rows, sent before the batch
-    itself: one for every row with no tombstone, of a namespace `targets` names, whose
-    vector is of the model and width it names (`chunk_vector_index.index_rows`)."""
+    """The copy and index rows of a batch of `loom.memory_chunks` rows, sent before the
+    batch itself: one for every row with no tombstone, of a namespace `targets` names,
+    whose vector is of the model and width it names (`chunk_vector_index.index_rows`),
+    and one in the fresh tier of its copy for every such row with a vector of a
+    namespace whose `chunks` scope is `ivf` (`vector_copy.chunk_copy_rows`)."""
+    if targets.copies:
+        copies = chunk_copy_rows(rows, namespaces=targets.copies)
+        await copy_writes.insert_copy_rows(CHUNK_COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
-    for org, of_org in targets.items():
+    for org, of_org in targets.orgs.items():
         out += index_rows((r for r in rows if r["org"] == org), targets=of_org)
     if out:
         await insert_index_rows(out, ch=ch)
@@ -307,7 +328,7 @@ async def write_index_rows(
 # --- The index build ---
 
 
-def _cursor(raw: str) -> tuple[str, int, str]:
+def parse_cursor(raw: str) -> tuple[str, int, str]:
     """A walk's cursor as the statements bind it; the start for ''."""
     if not raw:
         return ("", 0, "")
@@ -320,7 +341,7 @@ async def batch_end(
 ) -> tuple[str, bool]:
     """The cursor a batch of about `rows` chunk rows after `after` ends at, and whether
     it is the namespace's last. ('', True) when no row follows `after`."""
-    params = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params = {"org": org, "ns": namespace, "model": model, "after": parse_cursor(after)}
     return await index_store.batch_end(BATCH_END, params, rows, ch)
 
 
@@ -332,8 +353,8 @@ def _range_params(
         "ns": namespace,
         "model": model,
         "dim": dim,
-        "after": _cursor(after),
-        "upto": _cursor(upto),
+        "after": parse_cursor(after),
+        "upto": parse_cursor(upto),
     }
 
 
@@ -390,9 +411,14 @@ async def counts(
     """The rows of the index table `table` of the cursors after `after` up to `upto`,
     or of every cursor after `after` for None: how many (`n`), their distinct keys
     (`keys`) and the dead rows among them (`dead`). None expires (`expired` is 0)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "after": parse_cursor(after),
+    }
     if upto is not None:
-        params["upto"] = _cursor(upto)
+        params["upto"] = parse_cursor(upto)
     MEMORY_CHUNK_INDEX.checked_table(table)
     return await index_store.walk_counts(COUNTS_TAIL if upto is None else COUNTS, params, ch)
 

@@ -53,6 +53,8 @@ run_begin = Operation(
 run_complete = Operation(
     name="run.complete",
     session_content=True,
+    # `final_response` and `summary` are the run's closing line.
+    stores_lines=True,
     input_model=RunCompleteInput,
     output_model=RunCompleteOutput,
     handler=handle_run_complete,
@@ -72,6 +74,8 @@ run_progress = Operation(
     maturity="experimental",
     # Hooks send the reply's first sentence and the commands they chose, as run.begin does.
     session_content=True,
+    # `doing` and `last_action` are the run board's line.
+    stores_lines=True,
     input_model=RunProgressInput,
     output_model=RunProgressOutput,
     handler=handle_run_progress,
@@ -87,6 +91,8 @@ run_intent = Operation(
     # A declared intent carries the run's one-sentence summary, and paths and symbols
     # name what a session is working on.
     session_content=True,
+    # A declared `summary` is a line, which overlaps serve to other runs' callers.
+    stores_lines=True,
     input_model=RunIntentInput,
     output_model=RunIntentOutput,
     handler=handle_run_intent,

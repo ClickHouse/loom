@@ -65,13 +65,18 @@ class ClassTables:
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
     # The narrow coded copy of the base table's vectors, one row per base row version;
-    # '' for a class with none.
+    # '' for a class with none. The documents' copy holds every namespace's rows
+    # (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
     copy: str = ""
 
 
 # The documents class's graph tables, without the database, the first first: every index
 # with no graph slot row is in it.
 _DOCUMENT_GRAPHS: Final = ("chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4")
+
+# The classes whose copy holds the vectors of every namespace, which their scans read.
+WHOLE_COPY_CLASSES: Final[frozenset[VectorClass]] = frozenset({"documents"})
+
 
 # The classes whose indexed base tables share one graph table and one state table of
 # their own; documents and memory have their planes' indexes.
@@ -115,6 +120,8 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("memory_embeddings", "embedding"): "memory",
         ("memory_embeddings", "memory_key_embedding"): "memory",
         ("memory_chunks", "embedding"): "memory",
+        ("memory_ivf", "embedding"): "memory",
+        ("memory_chunk_ivf", "embedding"): "memory",
         ("code_chunks", "embedding"): "code",
         ("code_chunks_prefix", "embedding"): "code",
         ("code_summaries", "embedding"): "code",
@@ -484,8 +491,18 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
             ),
         ),
         "memory": (
-            ClassTables("loom.memory_embeddings", _MEMORY_STATE, ("loom.memory_vectors",)),
-            ClassTables("loom.memory_chunks", _MEMORY_STATE, ("loom.memory_chunk_vectors",)),
+            ClassTables(
+                "loom.memory_embeddings",
+                _MEMORY_STATE,
+                ("loom.memory_vectors",),
+                copy="loom.memory_ivf",
+            ),
+            ClassTables(
+                "loom.memory_chunks",
+                _MEMORY_STATE,
+                ("loom.memory_chunk_vectors",),
+                copy="loom.memory_chunk_ivf",
+            ),
         ),
         "code": _shared(
             "code", "code_chunks", "code_chunks_prefix", "code_summaries", "code_answers"
@@ -591,8 +608,12 @@ def codes_first_multiplier(cls: VectorClass) -> float:
 
 def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
     """The (table, column) pairs a scan of the class reads, the first of which decides its
-    scan method: the copy of a class whose vectors are copied (the documents'
-    `chunk_ivf`), whose base table keeps the vectors only of the namespaces the copy
-    leaves out; else every column of the class."""
-    copies = [(t.copy.removeprefix("loom."), "embedding") for t in CLASS_TABLES[cls] if t.copy]
-    return copies or columns_of(cls)
+    scan method: the copy of a class whose copy holds every namespace's vectors
+    (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table keeps the vectors
+    only of the namespaces the copy leaves out; else every column of the class but its
+    copies, which hold the rows of `ivf` scopes alone."""
+    tables = CLASS_TABLES[cls]
+    if cls in WHOLE_COPY_CLASSES:
+        return [(t.copy.removeprefix("loom."), "embedding") for t in tables if t.copy]
+    copies = {(t.copy.removeprefix("loom."), "embedding") for t in tables if t.copy}
+    return [key for key in columns_of(cls) if key not in copies]
