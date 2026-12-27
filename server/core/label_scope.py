@@ -1073,9 +1073,8 @@ class LabelScope:
         bind it, beside `own_only` sets or `per_item` sets under `own`, so readers who hold
         the same sets under `admitted` share a key. A caller that caches by the key and
         reads under a narrower `per_item` keys on that as well, and under `own` on
-        `own_actor` too. It holds no set, only
-        tuples, strings, numbers, booleans and None, so its JSON is the same in every
-        process."""
+        `own_actor` too. It holds no set, only tuples, strings, numbers, booleans and None,
+        so its JSON is the same in every process."""
         mode = request_mode() if self.per_item or self.own_only else None
         return (
             self.targets,
