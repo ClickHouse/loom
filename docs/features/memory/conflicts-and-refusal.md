@@ -318,25 +318,28 @@ another value or made `high` meanwhile is owed neither.
 A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
 document is stored, or a process that stops first, leaves the row to the embedding worker,
-which embeds it with no verdict; a later write close to it is judged against it. After a
-hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes it once
-it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
-`memory.get` reads it and `memory.search` does not find it. A step that fails records a
+which embeds it with no verdict, and for a write over a key's live value with no check of
+the rows that restate the value it replaced; a later write close to it is judged against it.
+After a hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes
+it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default);
+until then `memory.get` reads it and `memory.search` does not find it. A write over a key's
+live value holds its stub from the worker for as long, so the worker does not embed the row
+beside its step, and a step that fails ends the hold. A step that fails records a
 `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
 (`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
 against the earlier once the earlier's search document is stored, which its write does right
-after its embed. When the earlier's embed ends after the later's check, neither flags the
-other, as with two writes sent at once, and `memory.consolidate` finds the pair as it finds
-other near-duplicates ([duplicates](#duplicates)). A row counts as stored when its key was
-first written, so when the later write revises a key, the earlier is judged against it too.
-A write that waits for its verdict is judged against the search documents stored when its
-check runs, those of later writes that answered first included. A write never retires the
-row that retired its own since its check, nor is marked a duplicate of a row marked a
-duplicate of it, so two writes that each refine or duplicate the other leave one of them
-served.
+after its embed, and the earlier is never judged against the later. A row counts as stored
+when its value was written, so a revision of a key is later than a row written before it,
+however long ago its key was first written. When the earlier's embed ends after the later's
+check, neither flags the other, as with two writes sent at once, and `memory.consolidate`
+finds the pair as it finds other near-duplicates ([duplicates](#duplicates)). A write that
+waits for its verdict is judged against the search documents stored when its check runs,
+those of later writes that answered first included. A write never retires the row that
+retired its own since its check, nor is marked a duplicate of a row marked a duplicate of
+it, so two writes that each refine or duplicate the other leave one of them served.
 
 ### Namespace conflict policy
 

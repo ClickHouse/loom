@@ -677,7 +677,7 @@ def test_a_renamed_key_is_excluded_by_every_peer_statement_and_only_when_named()
 
 def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> None:
     """Stage B of a check made once its row is in keeps pinned rows and rows stored before
-    it, by `created_at` and then `version`; any other check adds nothing. Stage A, whose
+    it, by `updated_at` and then `version`; any other check adds nothing. Stage A, whose
     vector rows a status mirror re-emits at later versions, is left as it is. The filter
     of the rows a search serves holds either way, so a row past its end is no peer."""
     inserted = {**_BASE, "before_s": 1_800_000_000, "before_version": 42}
@@ -693,14 +693,15 @@ def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> Non
         assert ("{before_version:UInt64}" in stage_b) is filtered
         if filtered:
             assert (sent["before_s"], sent["before_version"]) == (1_800_000_000, 42)
-            assert "pinned OR (toUnixTimestamp(created_at), version)" in clause
+            assert "pinned OR (toUnixTimestamp(updated_at), version)" in clause
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_stage_b_after_its_own_insert_keeps_pinned_rows_and_rows_stored_before_it() -> None:
     """Fails when the comparison or its pinned arm is wrong: in the check's own second only
     a lower version was stored before it, an earlier second was whatever its version, and a
-    later row is a peer only when pinned. Run on clickhouse-local, as the server sends it."""
+    later row is a peer only when pinned, however long before its key was first written. Run
+    on clickhouse-local, as the server sends it."""
     before_s, before_version = 1_800_000_000, 42
     rows = {
         "same_second_lower": (0, 41, 0),
@@ -715,12 +716,12 @@ def test_stage_b_after_its_own_insert_keeps_pinned_rows_and_rows_stored_before_i
     [(stage_b, sent)] = [(sql, p) for sql, p in ch.calls if "ids" in p]
     values = ", ".join(
         f"('o', 'n', 'a', '-', '-', '{k}', 'semantic', 'v {k}', {pinned}, 'active', "
-        f"toDateTime({before_s + ds}, 'UTC'), {version})"
+        f"toDateTime({before_s - 60}, 'UTC'), toDateTime({before_s + ds}, 'UTC'), {version})"
         for k, (ds, version, pinned) in rows.items()
     )
     insert = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_type, value, pinned, status, created_at, version) VALUES {values}"
+        f" memory_type, value, pinned, status, created_at, updated_at, version) VALUES {values}"
     )
     got = clickhouse_local.run([clickhouse_local.ddl("memory"), insert], stage_b, sent)
     assert sorted(r["memory_key"] for r in got) == [

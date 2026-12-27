@@ -810,11 +810,11 @@ async def check_on_commit(
     lookups are skipped.
 
     `inserted`: the write's own row and search document are in already, under ClickHouse
-    alone: the `created_at` second and `version` it was stored at. Only rows written before
-    it are scoped peers (`written_before`), so of two close writes that both answer before
-    their verdict, the later judges the earlier and not the reverse. A write that waits
-    checks before its own insert and reads every stored row. A pinned row is weighed
-    whenever it was written.
+    alone: the `updated_at` second and `version` it was stored at. Only rows whose value was
+    written before it are scoped peers (`written_before`), so of two close writes that both
+    answer before their verdict, the later judges the earlier and not the reverse. A write
+    that waits checks before its own insert and reads every stored row. A pinned row is
+    weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
     verdict was reached on."""

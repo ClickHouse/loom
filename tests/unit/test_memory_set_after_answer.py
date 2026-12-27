@@ -8,6 +8,7 @@ import asyncio
 import calendar
 import json
 import time
+from datetime import timedelta
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -16,6 +17,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import audit_label
+from server.core.datetimes import utc_now
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
 from server.memory.app import after_write, embed_queue, learnings, set_after_answer
@@ -1314,49 +1316,154 @@ def _live_head(monkeypatch, **update: Any) -> MemoryRow:
 
 @pytest.mark.asyncio
 async def test_a_keys_next_value_answers_pending_over_a_stub_of_its_document(monkeypatch) -> None:
-    """Fails when a write over a live key waits for its verdict, when the replaced value's
-    document stays the key's newest until the step (a search would serve the replaced text),
-    when the insert retires the replaced value's vectors (a tombstone at the row's version
-    would hide the stub from the embedding worker), when the step skips the restate probe of
-    the replaced value, or when the check dates the write by its key's first write, which
-    would leave out every row written since."""
+    """Fails when a write over a live key waits for its verdict; when the replaced value's
+    document stays the key's newest until the step, or past the supersession and the
+    announce, whose status mirrors would copy it above the stub; when the stub is below the
+    row, where a copy of the replaced document can tie it, or due for the embedding worker
+    before the step is lost (the worker would race the step); when the insert retires the
+    replaced value's vectors; when the step skips the restate probe of the replaced value;
+    or when the check dates the write by its key's first write, which would leave out every
+    row written since."""
+    from server.memory.app import set_commit
+
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     outcomes = _counted(monkeypatch)
     probed: list[tuple[str, str]] = []
+    retired: list[Any] = []
+    seen: dict[str, list[str]] = {}
 
     async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
         probed.append((w.existing.value, result.verdict))
-
-    retired: list[Any] = []
 
     async def tombstone_vectors_of(previous: Any, **_: Any) -> int:
         retired.append(previous)
         return 0
 
+    def seeing(name: str, step: Any) -> Any:
+        async def step_after_the_stub(*args: Any) -> Any:
+            seen[name] = _tables(ch)
+            return await step(*args)
+
+        return step_after_the_stub
+
     monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
     monkeypatch.setattr(memory_repo, "tombstone_vectors_of", tombstone_vectors_of)
+    for module, name in ((set_after_answer, "supersede_same_key"), (set_commit, "_announce_set")):
+        monkeypatch.setattr(module, name, seeing(name, getattr(module, name)))
     head = _live_head(monkeypatch)
+    held_from = utc_now() + timedelta(seconds=settings.orphan_vector_reconcile_grace_seconds)
     out = await write_mod.handle_memory_set(_new())
     assert (out.conflict_verdict, out.memory_id, out.peers) == ("pending", head.memory_id, [])
     assert out.version > head.version and calls.check == [] and outcomes == []
     assert retired == []
     [(_, [row]), (table, [stub])] = ch.inserts
     assert table == "loom.memory_embeddings"
+    in_by_then = ["loom.memory", "loom.memory_embeddings"]
+    assert seen == {"supersede_same_key": in_by_then, "_announce_set": in_by_then}
     assert (stub["memory_key"], stub["version"], stub["embedding_dim"]) == (
         "release_day",
-        out.version - 1,
+        out.version,
         0,
     )
     assert stub["content_sha256"] == out.content_sha256
+    assert stub["embed_retry_at"] >= held_from
     await _steps_ran()
     assert outcomes == ["updated"] and probed == [(head.value, "clear")]
     [_, _, (_, [document])] = ch.inserts
     assert (document["version"], document["embedding_dim"]) == (out.version, 4)
     assert stub["content_excerpt"] == document["content_excerpt"]
+    assert document["embed_retry_at"] is None
     [check] = calls.check
     assert row["created_at"] == head.created_at.replace(tzinfo=None)
     written_s = calendar.timegm(row["updated_at"].utctimetuple())
     assert check["inserted"] == (written_s, out.version)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["failed", "cancelled"])
+async def test_a_keys_next_value_whose_step_ends_before_its_document_frees_its_stub(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a step that ends before its document leaves the stub held: no search would
+    serve the key until the hold ends. The stub is written again as it was, at the row's
+    version and due; a queue of the row would find the held stub and write nothing."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    drops = _drops(monkeypatch)
+
+    async def embed(*_: Any, **__: Any) -> None:
+        if ends == "failed":
+            raise ProviderUnavailableError("the embedder did not answer")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", embed)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await after_write.drain(timeout_s=0.05 if ends == "cancelled" else 2.0)
+    reason = "step_failed" if ends == "failed" else "cancelled"
+    assert queued == [] and drops == [("test", "personal", "set.verdict", reason)]
+    [_, (_, [held]), (table, [freed])] = ch.inserts
+    assert table == "loom.memory_embeddings"
+    assert held["embed_retry_at"] is not None and freed["embed_retry_at"] is None
+    assert freed["version"] == out.version
+    for column in ("content_sha256", "content_excerpt", "embedding_model", "embedding_dim"):
+        assert freed[column] == held[column]
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_whose_stub_fails_answers_and_runs_its_graph_work(
+    monkeypatch,
+) -> None:
+    """Fails when a stub that is not written fails the stored write, or keeps the revision's
+    graph work from starting: the stub only hides the replaced value early, and the answer
+    names what it lost."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _live_head(monkeypatch)
+    insert = memory_repo.insert_embedding_rows
+    beside: list[str] = []
+
+    async def no_stub(rows: list[dict[str, Any]], **kw: Any) -> Any:
+        if rows[0]["embedding_dim"] == 0:
+            raise RuntimeError("the insert failed")
+        return await insert(rows, **kw)
+
+    async def graph_beside(w: Any, _ch: Any) -> None:
+        beside.append(w.memory_id)
+
+    monkeypatch.setattr("server.memory.store.insert_embedding_rows", no_stub)
+    monkeypatch.setattr(set_after_answer, "_revision_graph_beside", graph_beside)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and beside == [out.memory_id]
+    assert [d.split(" (")[0] for d in out.degraded] == ["memory.set: replaced_value_served"]
+    await _steps_ran()
+
+
+def test_a_stub_covers_the_head_under_the_rows_name_whoever_may_read_it() -> None:
+    """Fails when the stub is decided on the version the caller is served rather than on the
+    head the row replaces: a head the caller's label scope hides (no version served) would
+    keep its document over the row until the step, served to its readers. A deleted head,
+    and one with no document, need none."""
+    head = _existing_row().model_copy(update={"memory_key": "release_day"})
+    new = _new()
+    row = build_memory_version_row(
+        head,
+        value=json.dumps(new.value),
+        content_sha256=sha256_value(new.value),
+        version=head.version + 2,
+    )
+    write = NS(
+        head=head,
+        existing=None,
+        restated=False,
+        input=new,
+        serialized_value=row["value"],
+        memory_row=row,
+    )
+    stub = set_after_answer._document_stub(write, "model")
+    assert stub is not None and (stub["version"], stub["embedding_dim"]) == (row["version"], 0)
+    for gone in ({"tombstoned_at": _NOW}, {"sensitivity": "high"}):
+        write.head = head.model_copy(update=gone)
+        assert set_after_answer._document_stub(write, "model") is None
 
 
 @pytest.mark.asyncio

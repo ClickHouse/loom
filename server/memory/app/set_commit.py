@@ -882,12 +882,14 @@ def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
 
 
 async def _land_plain_clickhouse(
-    w: _SetWrite, ch: Any, *, high: bool, verdict: str = "", document_follows: bool = False
+    w: _SetWrite, ch: Any, *, high: bool, verdict: str = "", stub: dict[str, Any] | None = None
 ) -> int:
-    """`_land_plain_row` on ClickHouse, which also retires the vectors of the version the
-    row replaces, unless the writer inserts the row's own search document after the answer
-    (`document_follows`, `set_after_answer`)."""
+    """`_land_plain_row` on ClickHouse. A row with no search document retires the vectors of
+    the version it replaces; one whose document follows the answer (`set_after_answer`)
+    inserts the `stub` of that document right after it, as a write that waits inserts the
+    document itself, and the fence lifts the stub with the row."""
     import server.memory.store as memory_repo
+    from server.memory.domain.memory_types import is_embedded
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -904,10 +906,10 @@ async def _land_plain_clickhouse(
     async def safety() -> None:
         nonlocal version
         try:
-            version = await _lift_after_insert(w, ch)
+            version = await _lift_after_insert(w, ch, [stub] if stub else None)
         finally:
             await _announce_set(w)
-        if not document_follows:
+        if not is_embedded(memory_row["memory_type"], memory_row["sensitivity"]):
             await memory_repo.tombstone_vectors_of(w.existing, version=memory_row["version"], ch=ch)
 
     try:
@@ -921,6 +923,8 @@ async def _land_plain_clickhouse(
                     on_send=mark_sent,
                     on_inserted=mark_inserted,
                 )
+            if stub:
+                await _insert_stub(stub, ch)
         finally:
             if w.inserted:
                 await finish_followups(
@@ -931,6 +935,24 @@ async def _land_plain_clickhouse(
     finally:
         if high and sent:
             await fence_high([(identity_key(memory_row), int(memory_row["version"]))], ch=ch)
+
+
+async def _insert_stub(stub: dict[str, Any], ch: Any) -> None:
+    """Insert the stub of a row's search document. Never raises: the row is stored, and a
+    search serves the value it replaced until its document is in."""
+    import server.memory.store as memory_repo
+    from server.observability.otel import traced
+
+    try:
+        with traced("ch.insert.memory_embeddings", table="loom.memory_embeddings", embedding_dim=0):
+            await memory_repo.insert_embedding_rows([stub], ch=ch)
+    except Exception as e:  # noqa: BLE001 — the row is stored; only the stub is lost
+        degradations.partial("memory.set", "replaced_value_served", e)
+        log.warning(
+            "memory.set %s: its document's stub was not written: %s",
+            stub["memory_key"],
+            error_summary(e),
+        )
 
 
 async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
