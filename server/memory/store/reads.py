@@ -2438,13 +2438,15 @@ async def evidence_marks(
 
 
 # The rows of some keys under the plain filter of a namespace and its derived shadow, one per
-# key, set of the label columns `label_scope.admits` tests, writer actor and state, live or
-# deleted: a key answers as many rows as it has label sets and writers, however many users
-# and sessions hold it. Each carries its newest version (`newest`: an aggregate aliased to
-# its own column is refused) and, when deleted, its newest deletion (`deleted_at`, NULL for
-# the live rows).
+# key, set of the label columns `label_scope.admits` tests, shadow writer and state, live or
+# deleted: a key answers as many rows as it has label sets, and in the shadow writers,
+# however many users and sessions hold it. `admits` reads the writer (`actor`) of a shadow
+# row alone, so a row of the namespace answers none, and its writers fold into one row.
+# Each carries its newest version (`newest`: an aggregate aliased to its own column is
+# refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the live rows).
 _KEY_LABELS_SQL = """
-        SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces, actor,
+        SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+               if(namespace = {shadow:String}, actor, '') AS actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
@@ -2455,11 +2457,12 @@ _KEY_LABELS_SQL = """
         LIMIT {lim:UInt32}
         """
 # The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
-# writer, key, label set, writer actor and state, however many sessions hold it, no user
+# writer, key, label set, shadow writer and state, however many sessions hold it, no user
 # answered as '-' (`uid`).
 _WRITER_LABELS_SQL = """
         SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
-               label_set_id, reach_removed, input_namespaces, actor,
+               label_set_id, reach_removed, input_namespaces,
+               if(namespace = {shadow:String}, actor, '') AS actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
@@ -2469,8 +2472,9 @@ _WRITER_LABELS_SQL = """
                  input_namespaces, actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The label sets read for one slice of keys. More than these raise, since a set left out
-# could hide a key the caller reads, or show one it does not.
+# The rows read for one slice of keys, one per label set and shadow writer of each. More
+# than these raise, since a row left out could hide a key the caller reads, or show one it
+# does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
 
 
@@ -2579,8 +2583,10 @@ async def _judged[K](
     memory.export_evidence and memory.backlinks, refuse a request bound below the
     namespace, as the transports do first. Each row is judged under the rows the request
     serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
-    own rows. Raises past `_KEY_LABELS_MAX` label sets in a slice."""
-    every = label_scope.every_row(namespace, shadow_of(namespace))
+    own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    shadow = shadow_of(namespace)
+    params["shadow"] = shadow
+    every = label_scope.every_row(namespace, shadow)
     sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(

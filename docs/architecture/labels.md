@@ -754,22 +754,24 @@ its parent key's row at the chunk's writer `(agent, user_id)`, in a session the 
 not always name, so it is left out when the caller reads no row of that key, or does not
 read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
 row of those keys in the namespace and its shadow under the plain filter, a deleted one
-included, one per label set and writer, and judge a key, or a writer's key, by its live
-rows, else by its newest deleted one (`label_scope.judged_rows`), each tested with
-`admits` on the memory table under the rows the request serves: `own` admits a row the
-caller wrote. The chunk table names no writer, so under `own` the chunk statement serves
-none of the caller's own chunks of a set that carries items. An export counts the
+included, one per label set and, in the shadow, per writer, and judge a key, or a writer's
+key, by its live rows, else by its newest deleted one (`label_scope.judged_rows`), each
+tested with `admits` on the memory table under the rows the request serves: `own` admits a
+row the caller wrote. The chunk table names no writer, so under `own` the chunk statement
+serves none of the caller's own chunks of a set that carries items. An export counts the
 documents of the rows its label scopes leave out in its `include_per_item` entry
-([access lists](access-lists.md#which-reads-serve-per-item-content)). A tombstone carries the label
-of the row it replaced, so a link or a chunk that names a deleted row stays hidden from a
-caller who could not read it, and a key no row holds hides nothing. A link with an end at
-a session's digest key (`summary:<session>`) that no live row holds is also left out
-unless the session's latest digest is proved from rows the caller reads, since the link
-names the session and its place in the chain of digests (`link_ends.unserved_ends`). The
-`high` guard judges a chunk by every row it is linked to before those links are dropped,
-and the audit row of a chunk it would have held back names only the keys it serves.
-`memory.backlinks` checks the asked key before any other read, and when the caller is not
-served it, answers as for a key nothing names: `found` false, and nothing listed or counted.
+([access lists](access-lists.md#which-reads-serve-per-item-content)), and takes the scope
+before it reads a page, so the entry is the same whether or not a link matched. A
+tombstone carries the label of the row it replaced, so a link or a chunk that names a
+deleted row stays hidden from a caller who could not read it, and a key no row holds hides
+nothing. A link with an end at a session's digest key (`summary:<session>`) that no live
+row holds is also left out unless the session's latest digest is proved from rows the
+caller reads, since the link names the session and its place in the chain of digests
+(`link_ends.unserved_ends`). The `high` guard judges a chunk by every row it is linked to
+before those links are dropped, and the audit row of a chunk it would have held back names
+only the keys it serves. `memory.backlinks` checks the asked key before any other read,
+and when the caller is not served it, answers as for a key nothing names: `found` false,
+and nothing listed or counted.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,

@@ -891,13 +891,13 @@ class ItemsChecked(NamedTuple):
 
 class ItemCheck(Protocol):
     """The check of a request's reader against each item's current list (`ItemsChecked`),
-    or None when it could not be verified, which admits none. `rows` for the check of a
-    label set's items, whose rows the request's rows mode then serves. The knowledge plane
-    installs it at boot (`install_item_check`); without one every per-item label set is
-    refused."""
+    or None when it could not be verified, which admits none. `as_count` reads each list
+    as a count does, for the check of a label set's items under a request that serves no
+    item, whose rows the request's rows mode then serves. The knowledge plane installs it
+    at boot (`install_item_check`); without one every per-item label set is refused."""
 
     def __call__(
-        self, org: str, items: Sequence[ItemRef], *, rows: bool = False
+        self, org: str, items: Sequence[ItemRef], *, as_count: bool = False
     ) -> Awaitable[ItemsChecked | None]: ...
 
 

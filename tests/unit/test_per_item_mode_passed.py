@@ -2,7 +2,7 @@
 
 A read names no per-item mode: each render of `label_scope` that takes one (`per_item`,
 typed `per_item_scope.Rows`) renders under at most the rows its request's per-item scope
-reads (`per_item_scope.rows_read`), so a call that passes none reads what the request
+reads (`per_item_scope.rows_served`), so a call that passes none reads what the request
 serves. A render added with a `per_item` of its own fails the census below until it is
 checked here too.
 """

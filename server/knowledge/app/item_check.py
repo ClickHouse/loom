@@ -15,8 +15,8 @@ collection limit: of the items it admits, those whose collection sets a limit th
 request's clamp refuses are answered apart with the limit's name
 (`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
 read and the answer counts them and names the limit. The check of a label set's items
-(`rows`) decides only which rows a read may let in, which its rows mode then serves
-(`per_item_scope.Rows`): under a request that serves no item it reads each item's list as
+under a request that serves no item (`as_count`) decides only which rows a read may let
+in, which its rows mode then serves (`per_item_scope.Rows`): it reads each item's list as
 a count does, serving and marking no copy. The check is installed by `server.wiring` and
 run by `namespace_labels.items_admitted`, once per distinct item per request.
 
@@ -76,15 +76,18 @@ CHECK_BATCH: Final = 500
 REACH_CHECKS_AT_ONCE: Final = 16
 
 
-async def check(org: str, items: Sequence[ItemRef], *, rows: bool = False) -> ItemsChecked | None:
+async def check(
+    org: str, items: Sequence[ItemRef], *, as_count: bool = False
+) -> ItemsChecked | None:
     """The items of `items` whose current list admits the current request, those of them
     whose collection, the namespace their mirror mirrors, sets a limit the request's
     clamp refuses answered as `clamped`, each with that limit's name
     (`source_access.refused_collections`); None when an answer could not be verified (a
-    namespace's reach unverified, a plan unread or a failed read), which admits none. A
-    failed read of the limits raises, which admits none too. Under a request that serves
-    no item only the check of a label set's items (`rows`) reads the lists (`_listed`);
-    any other admits none."""
+    namespace's reach unverified, a plan unread or one that could not read what it would
+    count, or a failed read), which admits none. A failed read of the limits raises, which
+    admits none too. `as_count` reads the lists as a count reads them (`_listed`): the
+    caller passes it for the check of a label set's items under a request that serves no
+    item (`namespace_labels._checked`), where any other check admits none."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
@@ -99,16 +102,17 @@ async def check(org: str, items: Sequence[ItemRef], *, rows: bool = False) -> It
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
         return ItemsChecked(frozenset())
-    listed = rows and per_item_scope.current().items is per_item_scope.Items.NONE
-    plan = await source_access.prepare(org, sorted(readable), clamps=False, counts_left_out=listed)
+    plan = await source_access.prepare(
+        org, sorted(readable), clamps=False, counts_left_out=as_count
+    )
     admitted: set[ItemRef] = set()
     for start in range(0, len(wanted), CHECK_BATCH):
         batch = [
             {"namespace": i.mirror, "source_uri": i.source_uri, "revision": 0}
             for i in wanted[start : start + CHECK_BATCH]
         ]
-        found = await (_listed(plan, batch) if listed else plan.check(batch, chunks=False))
-        if plan.failed or plan.unread:
+        found = await (_listed(plan, batch) if as_count else plan.check(batch, chunks=False))
+        if plan.failed or plan.unread or plan.uncounted:
             return None
         admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
     refused = await source_access.refused_collections(

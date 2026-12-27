@@ -5,8 +5,9 @@ In this process over HTTP (`per_item_writes`, `per_item_questions`): x read the 
 whose list names x and l, and wrote `kept-note`, kept in x's own scope; bot w's
 `pricing` and `roadmap` carry `P`'s item set; r reads `eng` and `P`'s list leaves r out.
 A bulk read (`memory.list`, `memory.keys`, `memory.bulk_get`, `memory.export_evidence`)
-serves x's kept row and not w's, from a client of any release, and the bulk reads that
-answer `applied` count `P` once; `false` serves none of them and `true` all. x's `memory.get`
+serves x's kept row and not w's, from a client of any release over HTTP and as an MCP tool
+call, and the bulk reads that answer `applied` count `P` once; `false` serves none of them
+and `true` all. x's `memory.get`
 and `memory.search` from the previous release's SDK, or from a request that names no
 build, serve x's kept row and not w's; this release's SDKs are served both. r's read of
 w's row answers as one of a key that holds nothing. A pack serves neither the copy nor a
@@ -21,6 +22,7 @@ is answered as for a missing document.
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -51,42 +53,65 @@ QUESTION = "Do we hold the list price next quarter?"
 
 
 def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`; None when it has none."""
+    """The answer's `include_per_item` entry of `applied`, less the values it leaves
+    unset, which an MCP reply drops; None when it has none."""
     found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
     assert len(found) <= 1, found
-    return found[0] if found else None
+    return {k: v for k, v in found[0].items() if v is not None} if found else None
 
 
 def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
-    return {
+    entry = {
         "field": "include_per_item",
         "requested": requested,
         "served": {"items": items, "rows": rows},
-        "setting": None,
         "reason": "left_out",
         "left_out": left_out,
     }
+    return {k: v for k, v in entry.items() if v is not None}
 
 
 class _Bulk:
     """x's bulk reads of `eng`, each sending `include_per_item` as `asked` (None: left
-    out) with `headers`."""
+    out) with `headers`, over HTTP, or with `mcp` as `loom_op` tool calls."""
 
-    def __init__(self, w: PerItemWorld, asked: Any, headers: dict[str, str]) -> None:
-        self.w, self.asked, self.headers = w, asked, headers
+    def __init__(
+        self, w: PerItemWorld, asked: Any, headers: dict[str, str], *, mcp: bool = False
+    ) -> None:
+        self.w, self.asked, self.headers, self.mcp = w, asked, headers, mcp
 
     async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         sent = body if self.asked is None else {**body, "include_per_item": self.asked}
-        return dict(await self.w.ok("xw", op, {"namespace": ENG, **sent}, **self.headers))
+        if not self.mcp:
+            return dict(await self.w.ok("xw", op, {"namespace": ENG, **sent}, **self.headers))
+        call = {"op": op, "arguments": {"org": self.w.org, "namespace": ENG, **sent}}
+        rpc = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "loom_op", "arguments": call},
+        }
+        headers = {
+            "Authorization": f"Bearer {self.w.tokens['xw']}",
+            "Mcp-Session-Id": uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+            **self.headers,
+        }
+        r = await self.w.http.post("/mcp", json=rpc, headers=headers)
+        assert r.status_code == 200, r.text[:400]
+        result = r.json()["result"]
+        assert result.get("isError") is not True, result
+        return dict(result["structuredContent"])
 
     async def listed(self) -> set[str]:
         """The keys `memory.list` serves with every identity at `*`."""
         body = {"agent": "*", "user_id": "*", "session_id": "*"}
-        entries = (await self.ok("memory.list", body))["entries"]
+        entries = (await self.ok("memory.list", body)).get("entries", [])
         return {e["memory_key"] for e in entries} & set(KEYS)
 
     async def keyed(self) -> set[str]:
-        return {k["memory_key"] for k in (await self.ok("memory.keys", {}))["keys"]} & set(KEYS)
+        keys = (await self.ok("memory.keys", {})).get("keys", [])
+        return {k["memory_key"] for k in keys} & set(KEYS)
 
     async def bulk(self) -> tuple[set[str], set[str], list[Any]]:
         """The keys `memory.bulk_get` serves and answers missing, one call for the keys of
@@ -98,14 +123,15 @@ class _Bulk:
             keys = [k for k, u in KEYS.items() if u == user]
             body = {"agent": AGENT, "user_id": user, "memory_keys": keys}
             answer = await self.ok("memory.bulk_get", body)
-            found |= set(answer["results"])
-            missing |= set(answer["missing"])
+            found |= set(answer.get("results", {}))
+            missing |= set(answer.get("missing", []))
             entries.append(_per_item(answer))
         return found, missing, entries
 
     async def edges(self) -> tuple[set[tuple[str, str]], dict[str, Any] | None]:
         answer = await self.ok("memory.export_evidence", {"kind": "edges"})
-        return {(e["from_key"], e["to_key"]) for e in answer["edges"]}, _per_item(answer)
+        edges = answer.get("edges", [])
+        return {(e["from_key"], e["to_key"]) for e in edges}, _per_item(answer)
 
 
 async def _linked(w: PerItemWorld) -> None:
@@ -122,25 +148,27 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
     """Fails when a bulk read that does not ask serves w's rows, or not x's own, or does
     not count `P` once where it answers `applied`, the same whether or not a row of it was
     asked for; or when `false` serves x's own row, or `true` leaves w's out. The bulk
-    default holds for every client build."""
+    default holds for every client build, over HTTP and as an MCP tool call."""
     w = writes.w
     await writes.read(w.item_p)
     await writes.ok("kept-note", NOTE)
     await _linked(w)
-    for headers in (
-        {},
-        {"X-Loom-SDK": previous_build("loom-py")},
-        {"X-Loom-SDK": release_build("loom-py")},
+    for read in (
+        _Bulk(w, None, {}),
+        _Bulk(w, None, {"X-Loom-SDK": previous_build("loom-py")}),
+        _Bulk(w, None, {"X-Loom-SDK": release_build("loom-py")}),
+        _Bulk(w, None, {}, mcp=True),
     ):
-        read = _Bulk(w, None, headers)
-        assert await read.listed() == {"kept-note"}, headers
-        assert await read.keyed() == {"kept-note"}, headers
+        how = (read.headers, read.mcp)
+        assert await read.listed() == {"kept-note"}, how
+        assert await read.keyed() == {"kept-note"}, how
         found, missing, entries = await read.bulk()
-        assert (found, missing) == ({"kept-note"}, {"pricing", "roadmap"}), headers
+        assert (found, missing) == ({"kept-note"}, {"pricing", "roadmap"}), how
         # One call per user, each counting the one document of the rows left out.
-        assert entries == [_entry(None, "none", "own", 1)] * 2, headers
+        assert entries == [_entry(None, "none", "own", 1)] * 2, how
         edges, entry = await read.edges()
-        assert edges == {("kept-note", "anchor")} and entry == _entry(None, "none", "own", 1)
+        assert edges == {("kept-note", "anchor")}, how
+        assert entry == _entry(None, "none", "own", 1), how
 
     refused = _Bulk(w, False, {})
     assert await refused.listed() == set() and await refused.keyed() == set()

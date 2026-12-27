@@ -36,6 +36,7 @@ def _stored(
     label_set_id: int = 0,
     gone: bool = False,
     version: int = 1,
+    actor: str = "",
 ) -> dict[str, Any]:
     return {
         "org": "acme",
@@ -51,6 +52,7 @@ def _stored(
         "tombstoned_at": _AT if gone else None,
         "label_set_id": label_set_id,
         "reach_removed": list(removed),
+        "actor": actor,
     }
 
 
@@ -58,9 +60,9 @@ _ROWS = [
     # Two users at `prefs`: u2's row carries the removal.
     _stored("u1", "s1", "prefs"),
     _stored("u2", "s1", "prefs", removed=(_LAPSED,)),
-    # Two users at `shared` under one label set.
-    _stored("u1", "s1", "shared"),
-    _stored("u2", "s2", "shared"),
+    # Two users at `shared` under one label set, each its own writer.
+    _stored("u1", "s1", "shared", actor="sa:one"),
+    _stored("u2", "s2", "shared", actor="sa:two"),
     # One writer's rows of `plan` in two sessions.
     _stored("u1", "s1", "plan"),
     _stored("u1", "s2", "plan"),
@@ -128,7 +130,8 @@ async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(local: _Answe
     # all deleted is hidden by the newest of them, and a live row outranks a deleted one.
     live = set(_KEYS) - {"gone", "secret", "redone", "summary:s1"}
     assert found == HiddenKeys({"lapsed", "labelled", "secret", "redone"}, live)
-    # `shared`'s rows of two users, under one label set, answer as one row.
+    # `shared`'s rows of two users and writers, under one label set, answer as one row:
+    # only a shadow row is judged by its writer.
     (answer,) = local.answers[-1:]
     assert [r["memory_key"] for r in answer].count("shared") == 1
 

@@ -12,6 +12,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
 from server.core import per_item_scope, request_work
+from server.core.label_scope import ItemRef, ItemsChecked
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -844,7 +845,8 @@ async def test_a_failed_left_out_check_raises_and_leaves_the_plan_as_it_was(worl
 
 
 async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(world):
-    """Nothing was to be served, so no mirror reads as unread, as a catalog would say."""
+    """Nothing was to be served, so no mirror reads as unread, as a catalog would say; the
+    plan says it could not read what it would count."""
     world["mirrors"].side_effect = RuntimeError("private row")
     with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
         plan = await app.prepare("acme", ["docs"], counts_left_out=True)
@@ -853,7 +855,61 @@ async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(w
         entry = per_item_scope.applied_entry()
     assert (plan.sources, plan.left_out_sources) == ({}, {})
     assert not (plan.failed or plan.unread or plan.marked or world["bag"].mirror_marked)
+    assert plan.uncounted
     assert entry is not None and entry.left_out is None
+
+
+ITEM = ItemRef(MIRROR, URI)
+
+
+@pytest.fixture
+def label_items(world, monkeypatch):
+    """`item_check.check` of `ITEM`, read as a count, as the check of a label set's items
+    runs under a bulk read's default, which serves no item: its mirror copies `docs`, which
+    the reader reaches, and the plan is the world's."""
+    from server.auth import authz
+    from server.knowledge.app import item_check
+
+    monkeypatch.setattr(
+        item_check.mirrors_repo,
+        "owners_of",
+        AsyncMock(return_value={("acme", MIRROR): "docs"}),
+    )
+    monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=True))
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.OWN, own_actor="lee", counts=True
+    )
+
+    async def check():
+        with per_item_scope.bound(scope):
+            return await item_check.check("acme", [ITEM], as_count=True)
+
+    return check
+
+
+async def test_a_label_sets_item_past_its_recheck_age_is_not_admitted_as_a_count(
+    world, label_items
+):
+    """Fails when the refresh a count reads under drops the recheck ages of the sources it
+    counts: the check would admit a copy past its source's age on stored evidence alone,
+    which only a live recheck of a served read admits."""
+    world["sources"].return_value = _bound(recheck_after_s=600)
+    assert await label_items() == ItemsChecked(frozenset({ITEM}))
+    started = NOW - timedelta(minutes=20)
+    world["listings"].return_value = [
+        {"namespace": MIRROR, "source_id": SID, "started_at": started}
+    ]
+    assert await label_items() == ItemsChecked(frozenset())
+    assert not world["bag"].mirror_marked
+
+
+async def test_a_count_plan_that_could_not_be_prepared_leaves_the_items_unverified(
+    world, label_items
+):
+    """Fails when the check answers its items as refused, a verified answer, though it
+    read none of their lists: the request would not be marked unverified."""
+    world["mirrors"].side_effect = RuntimeError("private row")
+    assert await label_items() is None
 
 
 async def test_only_a_plan_prepared_to_count_marks_the_request_counted(world):

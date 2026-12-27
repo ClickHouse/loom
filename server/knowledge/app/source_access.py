@@ -245,6 +245,10 @@ class ReadPlan:
     # Prepared for a read that counts what the request's per-item scope leaves out
     # (`prepare`'s `counts_left_out`): only its reads mark the request counted (`counting`).
     counts_left_out: bool = False
+    # A plan prepared to count under a scope that serves no item whose read of the sources
+    # it would count failed (`prepare`): it binds none, so its count names no number, and
+    # a check that reads each copy's list as a count (`item_check.check`) verifies none.
+    uncounted: bool = False
     # The (mirror, source id) of each bound source that sets `discover_org_wide`, whose
     # admitted copies search and listing show whatever their class (`discoverable`).
     opted_in: frozenset[tuple[str, str]] = frozenset()
@@ -613,9 +617,9 @@ class ReadPlan:
             if self.stale_sources.get(key) == original
         }
         self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
-        self.recheck_ages = {
-            key: age for key, age in snapshot.recheck_ages.items() if key in self.sources
-        }
+        # A copy a count reads (`left_out_sources`) is judged by its source's age too
+        # (`past_age`), though no count asks its source.
+        self.recheck_ages = {key: age for key, age in snapshot.recheck_ages.items() if key in held}
         self.reader, self.mappings = snapshot.reader, snapshot.mappings
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
@@ -1177,16 +1181,16 @@ async def prepare(
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
     counts when the scope counts, binds the sources it would serve to `left_out_sources`
     without marking the request, which it serves nothing from. A failed read then binds
-    none, and the answer names no count. Under a scope a collection limit clamps, the
-    sources of each collection whose limit refuses the caller are served to no one: a
-    read that counts binds them to `left_out_sources` the same way, and a failed read
-    serves no copy and names no count; any other read drops them (`_clamp`). A scope
-    bound only to check the items of rows (`PerItemScope.checks_rows`) binds the sources
-    as one that serves them, and its checks read the copies' lists alone, so it does not
-    mark the request; a read that fails marks it, as any does. A request
-    cut to an audience gets the plain plan: a mirrored copy is checked for one reader,
-    never for an audience, so none is read (`note_audience_mirrors`), and the per-item
-    scope leaves none out."""
+    none, the plan says so (`uncounted`), and the answer names no count. Under a scope a
+    collection limit clamps, the sources of each collection whose limit refuses the caller
+    are served to no one: a read that counts binds them to `left_out_sources` the same
+    way, and a failed read serves no copy and names no count; any other read drops them
+    (`_clamp`). A scope bound only to check the items of rows
+    (`PerItemScope.checks_rows`) binds the sources as one that serves them, and its checks
+    read the copies' lists alone, so it does not mark the request; a read that fails marks
+    it, as any does. A request cut to an audience gets the plain plan: a mirrored copy is
+    checked for one reader, never for an audience, so none is read
+    (`note_audience_mirrors`), and the per-item scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -1231,7 +1235,7 @@ async def prepare(
             # Nothing was to be served, so the plan binds no source and no mirror goes
             # unread; the answer names no count of what the scope left out.
             per_item_scope.note_uncounted()
-            return ReadPlan(org, counts_left_out=counts_left_out)
+            return ReadPlan(org, counts_left_out=counts_left_out, uncounted=True)
         degradations.partial("knowledge", "mirror_unread")
         plan.marked = plan.unread = True
         request_work.mark_mirrored()

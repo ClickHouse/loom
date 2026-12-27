@@ -346,9 +346,9 @@ sending `include_per_item: true` is served from the collection:
   document, so this limit binds the memories derived from the collection's documents
   ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
   `true` serves only the caller's own of those memories, and one that sends `false`
-  none. A snapshot sent `true` holds another writer's
-  memory that carries a document of the collection only when this limit admits the
-  caller; the caller's own are held either way
+  none. A snapshot sent `true` holds another writer's memory that carries a document of
+  the collection only when this limit admits the caller; the caller's own are held
+  either way
   ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
 
 Each takes `any`, every caller; `people`, a call with a person behind its credential: a
@@ -374,17 +374,18 @@ and the memories derived from them, except the memories the caller wrote, on the
 above; a search serves none of them. The reads that count what they leave out, the
 document searches (`knowledge.search`, `search.query`) and the knowledge of
 `context.pack`, then answer the `include_per_item` entry of `applied` with
-`reason: "clamped"` and the limit's name in `setting` ([the read
-envelope](../reference/read-envelope.md)), and so do `memory.list`, `memory.bulk_get`,
-`memory.export_evidence`, the memories of `context.pack`, `profile.render` and
-`namespace.snapshot` when a label set they read carries a document the limit refuses. A search's entry counts the memories its memory
-legs leave out with its documents. Any other read, such as `knowledge.get`,
-`knowledge.list` or `memory.get`, leaves the collection's content out and answers no
-entry. The entry names the limit whether or not any of the collection's documents or
-memories matched, and counts in `left_out` only what the caller's own access admits:
-each such document once, whether the document, a memory or a profile section carrying it
-was left out. A failed read of the limits serves no per-item content and answers
-`left_out: null`; a document read notes `mirror_unread` in `degraded`.
+`reason: "clamped"` and the limit's name in `setting`
+([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
+`memory.bulk_get`, `memory.export_evidence`, the memories of `context.pack`,
+`profile.render` and `namespace.snapshot` when a label set they read carries a document
+the limit refuses. A search's entry counts the memories its memory legs leave out with its
+documents. Any other read, such as `knowledge.get`, `knowledge.list` or `memory.get`,
+leaves the collection's content out and answers no entry. The entry names the limit
+whether or not any of the collection's documents or memories matched, and counts in
+`left_out` only what the caller's own access admits: each such document once, whether the
+document, a memory or a profile section carrying it was left out. A failed read of the
+limits serves no per-item content and answers `left_out: null`; a document read notes
+`mirror_unread` in `degraded`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes

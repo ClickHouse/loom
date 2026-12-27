@@ -1534,12 +1534,13 @@ async def _per_item_sets(
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
-    items, by org and the per-item scope the check ran under (`item_view`): whether each
-    item's list admits it, and the items a collection limit refuses it though their lists
-    admit it, each with the limit's name (`clamped`). `loaded` counts the item rows the
-    request charged to `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's
-    bound, load and check, so tasks of the request that build scopes at once load and
-    check each item once, within one bound."""
+    items, by org, the per-item scope the check ran under (`item_view`) and whether it
+    read the lists as a count (`_checked`'s `as_count`): whether each item's list admits
+    it, and the items a collection limit refuses it though their lists admit it, each with
+    the limit's name (`clamped`). `loaded` counts the item rows the request charged to
+    `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's bound, load and check,
+    so tasks of the request that build scopes at once load and check each item once,
+    within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[tuple[str, Hashable], dict[ItemRef, bool]] = field(default_factory=dict)
@@ -1636,7 +1637,7 @@ async def _readable_item_sets(
         loaded = await _load_item_sets(org, memo, sets)
         whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         admitted, clamped = await _checked(
-            org, {i for items in whole.values() for i in items}, rows=True
+            org, {i for items in whole.values() for i in items}, label_sets=True
         )
         listed = admitted.union(clamped)
         read = frozenset(i for i, items in whole.items() if admitted.issuperset(items))
@@ -1758,7 +1759,7 @@ async def items_admitted(
 
 
 async def _checked(
-    org: str, items: Iterable[ItemRef], *, read: bool = True, rows: bool = False
+    org: str, items: Iterable[ItemRef], *, read: bool = True, label_sets: bool = False
 ) -> tuple[frozenset[ItemRef], dict[ItemRef, str]]:
     """The items of `items` whose current list admits the current request, and those
     whose list admits it but a collection limit refuses it, each with the limit's name
@@ -1767,15 +1768,16 @@ async def _checked(
     yet, and its answer holds for the rest of the request. No installed check, a check
     that could not verify and one that fails (a failed read of the limits among them)
     admit none, and the request's per-item count then names no number
-    (`per_item_scope.note_uncounted`). `read` as `items_admitted` takes it. `rows` for
-    the check of a label set's items, which a request that serves no item still runs, so
-    its rows mode decides which of those rows it serves and counts (`item_check.check`):
-    its answer is kept apart from the other checks of the request."""
+    (`per_item_scope.note_uncounted`). `read` as `items_admitted` takes it.
+    `label_sets` for the check of a label set's items: under a request that serves no
+    item it reads the lists as a count does (`as_count`), so the request's rows mode
+    decides which of those rows it serves and counts, and its answer is kept apart from
+    the request's other checks, which admit none there."""
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
-    rows = rows and per_item_scope.current().items is per_item_scope.Items.NONE
-    memo, view = _memo(), (org, (item_view(), rows))
+    as_count = label_sets and per_item_scope.current().items is per_item_scope.Items.NONE
+    memo, view = _memo(), (org, (item_view(), as_count))
     known = memo.items.setdefault(view, {})
     clamped = memo.clamped.setdefault(view, {})
     if new := sorted(wanted - known.keys()):
@@ -1785,7 +1787,7 @@ async def _checked(
                 # No read the check makes loads items again: it would wait on the lock
                 # `_readable_item_sets` holds around this call.
                 with label_scope.per_item_ceiling(Rows.NONE):
-                    found = await check(org, new, rows=rows)
+                    found = await check(org, new, as_count=as_count)
             except Exception as e:  # noqa: BLE001 — an item no check verified is read by no one
                 log.warning("item check of org %s failed: %s", log_value(org), error_summary(e))
         if found is None and not read:

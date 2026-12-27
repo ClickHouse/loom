@@ -4,8 +4,9 @@
 the caller's own rows that carry per-item entries, by the writer each row names, and `none`
 serves none. A bulk key whose row is left out answers as missing. `memory.bulk_get` and an
 export answer the count their label scopes take of the rows they leave out
-(`per_item_scope.counting_rows`); an export's chunk statement, on a table that names no
-writer, serves no chunk of a per-item set under `own`."""
+(`per_item_scope.counting_rows`), an edge page the same whether or not it read a link; an
+export's chunk statement, on a table that names no writer, serves no chunk of a per-item
+set under `own`."""
 
 from __future__ import annotations
 
@@ -106,8 +107,15 @@ async def test_a_key_read_judges_each_row_under_the_requests_rows(
         found = await reads.hidden_keys("acme", "team", _ASKED, ch=ch)  # type: ignore[arg-type]
     assert found == HiddenKeys(hidden, set(_ASKED) - {"gone"})
     (read,) = ch.statements()
+    _assert_shadow_writer(read)
+
+
+def _assert_shadow_writer(read: Any) -> None:
+    """Fails when a key read groups a row of the namespace by its writer, which `admits`
+    reads of a shadow row alone: each writer of a plain key would answer a row of its own."""
     select, grouped = read.sql.split("GROUP BY")
-    assert "actor" in select and "actor" in grouped
+    assert "if(namespace = {shadow:String}, actor, '') AS actor" in select
+    assert "actor" in grouped and read.params["shadow"] == SHADOW
 
 
 async def test_a_writers_key_is_judged_by_the_writer_its_rows_name() -> None:
@@ -125,8 +133,7 @@ async def test_a_writers_key_is_judged_by_the_writer_its_rows_name() -> None:
         withheld = await reads.withheld_writer_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
     assert withheld == {("a", "u2", "prefs")}
     (read,) = ch.statements()
-    select, grouped = read.sql.split("GROUP BY")
-    assert "actor" in select and "actor" in grouped
+    _assert_shadow_writer(read)
 
 
 async def test_a_key_read_outside_a_request_hides_no_per_item_row() -> None:
@@ -302,3 +309,36 @@ async def test_an_export_counts_what_its_label_scope_leaves_out(
     assert [c.chunk_index for c in page.chunks] == [0]
     assert (entry.left_out if entry else None) == left_out
     assert any(isinstance(v, list) and 9 in v for v in read[0].values()) is reads_nine
+
+
+# --- the export's edges ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bound", [OWN, NONE], ids=["own", "none"])
+async def test_an_edge_page_counts_alike_whether_or_not_it_read_a_hidden_link(
+    monkeypatch: pytest.MonkeyPatch, bound: PerItemScope
+) -> None:
+    """Fails when an edge page takes its label scope only once it reads a link: a namespace
+    whose only link is hidden would answer the count, and one with no link none, so the
+    entry would tell them apart."""
+    from server.memory.store import operator_edges
+
+    links: list[dict[str, Any]] = []
+
+    async def list_live(_org: str, _ns: str, **_k: Any) -> list[dict[str, Any]]:
+        return list(links)
+
+    async def every_end_hidden(_org: str, _ns: str, keys: Any) -> set[str]:
+        return set(keys)
+
+    monkeypatch.setattr(operator_edges, "list_live", list_live)
+    monkeypatch.setattr(evidence_transfer, "unserved_ends", every_end_hidden)
+    answers = []
+    for held in ([], [{"from_key": "theirs", "to_key": "anchor", "relation": "related_to"}]):
+        links[:] = held
+        with per_item_scope.bound(bound):
+            page = await evidence_transfer.handle_memory_export_evidence(
+                MemoryExportEvidenceInput(org="acme", namespace="team", kind="edges", limit=5)
+            )
+            answers.append((page.edges, _left_out()))
+    assert answers == [([], 1), ([], 1)]

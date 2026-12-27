@@ -132,6 +132,9 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     from server.memory.store import operator_edges as operator_edges_repo
 
     author = edge_author() if input.own else None
+    # The label scope the ends are judged under (`unserved_ends`), taken before any link is
+    # read: what it counts as left out is then the same whether or not a page holds a link.
+    await label_scope.scope(input.org, [input.namespace])
 
     async def read(after: tuple[str, str, str] | None, size: int) -> list[dict[str, Any]]:
         return await operator_edges_repo.list_live(

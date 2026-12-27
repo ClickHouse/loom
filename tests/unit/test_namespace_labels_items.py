@@ -51,16 +51,17 @@ class _Check:
         self.clamps: set[ItemRef] = set()
         self.asked: list[list[ItemRef]] = []
         self.lets_in: list[bool] = []
-        # Whether each check was of a label set's items, whose rows a read serves.
-        self.rows: list[bool] = []
+        # Whether each check read the lists as a count: a label set's items under a
+        # request that serves no item.
+        self.as_count: list[bool] = []
         self.fail = False
 
     async def __call__(
-        self, org: str, items: Sequence[ItemRef], *, rows: bool = False
+        self, org: str, items: Sequence[ItemRef], *, as_count: bool = False
     ) -> ItemsChecked | None:
         self.asked.append(list(items))
         self.lets_in.append(label_scope.lets_in_per_item())
-        self.rows.append(rows)
+        self.as_count.append(as_count)
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
         if self.fail:
             raise RuntimeError("source unreachable")
@@ -520,7 +521,7 @@ async def test_a_scope_serving_no_item_checks_its_label_sets_items_apart(world: 
         await _read()
         await namespace_labels.items_admitted(ORG, [A])
     assert world.check.asked == [[A, B, C], [A], [A, B, C]]
-    assert world.check.rows == [True, False, False]
+    assert world.check.as_count == [True, False, False]
 
 
 async def test_the_item_sets_load_once_per_request(world: Any) -> None:

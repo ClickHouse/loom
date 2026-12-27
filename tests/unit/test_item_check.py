@@ -6,7 +6,9 @@ the items left are checked by one read plan, in bounded batches, as a fetch of a
 copy by its address checks it. The plan takes no collection limit: under a clamped scope,
 the admitted items of a collection whose limit refuses the caller are answered apart, as
 clamped, and a failed read of the limits fails the check. What a disclosure reads of the
-items (`sources_of`) reads their documents in statements that each fit one form field."""
+items (`sources_of`) reads their documents in statements that each fit one form field. A
+check asked to read the lists as a count (a label set's items under a scope that serves
+no item) reads them as a count does, serving no copy."""
 
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ def admitted(*items: ItemRef) -> ItemsChecked:
 class _Plan:
     def __init__(self, admitted: set[ItemRef]) -> None:
         self.admitted, self.batches = admitted, []
-        self.failed = self.unread = False
+        self.failed = self.unread = self.uncounted = False
         # Copies search and listing would not show this reader: shared org-wide or by link.
         self.undiscoverable: set[ItemRef] = set()
         self.asked_discoverable: list[Any] = []
@@ -159,7 +161,7 @@ async def test_the_gate_is_asked_about_every_namespace_at_once(
     assert sorted(asked) == ["eng", "ops"]
 
 
-@pytest.mark.parametrize("state", ["failed", "unread"])
+@pytest.mark.parametrize("state", ["failed", "unread", "uncounted"])
 async def test_a_plan_that_failed_answers_unverified(world: Any, state: str) -> None:
     setattr(world.plan, state, True)
     assert await item_check.check(ORG, [E1]) is None
@@ -313,7 +315,7 @@ async def test_a_label_sets_items_are_read_as_a_count_under_a_scope_serving_no_i
     recheck admits, is not admitted."""
     world.plan.aged = {E2}
     with per_item_scope.bound(_OWN):
-        got = await item_check.check(ORG, [E1, E2], rows=True)
+        got = await item_check.check(ORG, [E1, E2], as_count=True)
     assert got == admitted(E1)
     assert world.counts == [True]
     assert len(world.plan.left_out_batches) == 1 and len(world.plan.batches) == 1
@@ -326,11 +328,4 @@ async def test_another_check_under_a_scope_serving_no_item_reads_no_count(world:
     world.plan.admitted = set()
     with per_item_scope.bound(_OWN):
         assert await item_check.check(ORG, [E1]) == admitted()
-    assert world.counts == [False] and world.plan.left_out_batches == []
-
-
-async def test_a_scope_serving_items_checks_a_label_sets_items_as_a_fetch(world: Any) -> None:
-    every = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED)
-    with per_item_scope.bound(every):
-        assert await item_check.check(ORG, [E1], rows=True) == admitted(E1)
     assert world.counts == [False] and world.plan.left_out_batches == []
