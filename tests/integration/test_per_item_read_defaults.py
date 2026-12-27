@@ -29,7 +29,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.integration.fixtures.access import previous_build, release_build
+from tests.integration.fixtures.access import owned_copy, previous_build, release_build
 from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -42,7 +42,6 @@ from tests.integration.per_item_questions import (  # noqa: F401 — fixture reu
 )
 from tests.integration.per_item_world import ROWS, PerItemWorld
 from tests.integration.per_item_writes import Writes, labelled_reads  # noqa: F401
-from tests.integration.test_sdk_per_item_recall import _mirrored_copy
 
 pytestmark = pytest.mark.asyncio
 
@@ -324,7 +323,7 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
     whole, or when the reader the copy's list leaves out is answered otherwise than for a
     missing document."""
     sent = {"X-Loom-SDK": previous_build("loom-py")}
-    async with _mirrored_copy("per-item-next") as copy:
+    async with owned_copy("per-item-next") as copy:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
 
             async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:

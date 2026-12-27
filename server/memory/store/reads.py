@@ -2563,6 +2563,34 @@ async def withheld_writer_keys(
     return {w for w, j in judged.items() if not all(j.admitted)}
 
 
+# Every chunk but those of the shadow's label sets `own_sets` not cut from a live row of
+# their set that `own_actor` wrote. A chunk names its row's agent, user and key, and not
+# always its session; '' and '-' are both no user. Like the label condition beside it, it
+# needs no decision settings: a stale condition cache entry hides a chunk, never serves one.
+_OWN_CHUNKS_SQL = """(
+    NOT (namespace = {own_shadow:String} AND label_set_id IN {own_sets:Array(UInt64)})
+    OR (agent, if(user_id = '', '-', user_id), parent_memory_key, label_set_id) IN (
+        SELECT agent, if(user_id = '', '-', user_id), memory_key, label_set_id
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {own_shadow:String}
+          AND actor = {own_actor:String} AND label_set_id IN {own_sets:Array(UInt64)}
+          AND tombstoned_at IS NULL
+    )
+)"""
+
+
+def own_chunks_sql(
+    params: dict[str, Any], *, shadow: str, sets: Collection[int], actor: str
+) -> str:
+    """A term of a statement over `loom.memory_chunks` that keeps, of the chunks of
+    `shadow`'s label sets `sets`, those cut from a live row of their set that `actor`
+    wrote, and every other chunk: what an evidence export under `own` reads of the sets
+    that carry items, beside a label condition that reads every row of them. Binds its
+    values in `params`, beside the statement's `org`."""
+    params.update(own_shadow=shadow, own_sets=sorted(sets), own_actor=actor)
+    return _OWN_CHUNKS_SQL
+
+
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 

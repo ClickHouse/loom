@@ -1637,7 +1637,7 @@ async def _readable_item_sets(
         loaded = await _load_item_sets(org, memo, sets)
         whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         admitted, clamped = await _checked(
-            org, {i for items in whole.values() for i in items}, label_sets=True
+            org, {i for items in whole.values() for i in items}, of_label_sets=True
         )
         listed = admitted.union(clamped)
         read = frozenset(i for i, items in whole.items() if admitted.issuperset(items))
@@ -1759,7 +1759,7 @@ async def items_admitted(
 
 
 async def _checked(
-    org: str, items: Iterable[ItemRef], *, read: bool = True, label_sets: bool = False
+    org: str, items: Iterable[ItemRef], *, read: bool = True, of_label_sets: bool = False
 ) -> tuple[frozenset[ItemRef], dict[ItemRef, str]]:
     """The items of `items` whose current list admits the current request, and those
     whose list admits it but a collection limit refuses it, each with the limit's name
@@ -1769,14 +1769,14 @@ async def _checked(
     that could not verify and one that fails (a failed read of the limits among them)
     admit none, and the request's per-item count then names no number
     (`per_item_scope.note_uncounted`). `read` as `items_admitted` takes it.
-    `label_sets` for the check of a label set's items: under a request that serves no
+    `of_label_sets` for the check of a label set's items: under a request that serves no
     item it reads the lists as a count does (`as_count`), so the request's rows mode
     decides which of those rows it serves and counts, and its answer is kept apart from
     the request's other checks, which admit none there."""
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
-    as_count = label_sets and per_item_scope.current().items is per_item_scope.Items.NONE
+    as_count = of_label_sets and per_item_scope.current().items is per_item_scope.Items.NONE
     memo, view = _memo(), (org, (item_view(), as_count))
     known = memo.items.setdefault(view, {})
     clamped = memo.clamped.setdefault(view, {})

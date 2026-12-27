@@ -37,7 +37,7 @@ from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import AuthInsufficientError
-from server.core.naming import named
+from server.core.naming import named, shadow_of
 from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
@@ -206,7 +206,7 @@ async def _export_evidence(input: MemoryExportEvidenceInput) -> MemoryExportEvid
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
     if input.kind == "chunks":
-        return await _export_chunks(input, where, params)
+        return await _export_chunks(input, [await _chunk_names(input, params), *where], params)
 
     from server.memory.store.summary_pages import verified_summary_page
 
@@ -245,35 +245,46 @@ def _chunk_at(row: dict[str, Any]) -> tuple[str, int]:
     return str(row["session_id"]), int(row["chunk_index"])
 
 
+async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
+    """The label condition of an export's chunk page under the rows the request serves,
+    taken before any page is read, so the count of what they leave out does not depend on
+    whether a page holds a chunk. The chunk table names no writer, so `own` renders there
+    as `none`, which reads none of the caller's own chunks of a set that carries items:
+    under `own` the condition reads every set the caller's check admits, and of those sets
+    only the chunks of the caller's own live rows (`own_chunks_sql`), so no other writer's
+    chunk of one is read to be left out."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    shadow = shadow_of(input.namespace)
+    sets = label.per_item.get(shadow)
+    if per_item_scope.rows_served() is not Rows.OWN or not sets or not label.own_actor:
+        return label_scope.namespaces_sql(label, params)
+    # The scope reads those sets under `own` too: only the render's mode moves.
+    with per_item_scope.bound(replace(per_item_scope.current(), rows=Rows.ADMITTED)):
+        names = label_scope.namespaces_sql(label, params)
+    own = memory_repo.own_chunks_sql(params, shadow=shadow, sets=sets, actor=label.own_actor)
+    return f"{names} AND {own}"
+
+
 async def _export_chunks(
     input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
 ) -> MemoryExportEvidenceOutput:
-    """`kind: chunks`: the live chunks `where` admits of the rows the request serves, paged
-    by `(session_id, chunk_index)`, each with its links to the keys the caller reads a row
-    of. The chunk table names no writer, so the statement reads the chunks of every row the
-    caller's per-item check admits, and `serve` keeps those of the rows the key reads serve
-    under the request's rows: under `own`, the caller's own."""
+    """`kind: chunks`: the live chunks `where` admits, paged by `(session_id, chunk_index)`,
+    each with its links to the keys the caller reads a row of."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
     links: dict[tuple[str, int], list[str]] = {}
     hidden: set[str] = set()
-    # Taken under the request's rows before any page is read: it counts what they leave
-    # out whether or not a page holds a chunk, and judges a chunk no live row stands for.
-    label = await label_scope.scope(input.org, [input.namespace])
-    with per_item_scope.bound(replace(per_item_scope.current(), rows=Rows.ADMITTED)):
-        names = await label_scope.where(params, org=input.org, targets=[input.namespace])
 
     async def read_chunks(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
-        clauses, bound = [names, *where], {**params, "lim": size}
+        clauses, bound = list(where), {**params, "lim": size}
         if after is not None:
             clauses.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
             bound["c_sid"], bound["c_idx"] = after
         return await ch.query_all(
             f"""
             SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
-                   parent_memory_key, line_start, line_end, created_at, source_url,
-                   embedding_dim, namespace, label_set_id, reach_removed
+                   parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim
             FROM loom.memory_chunks FINAL
             WHERE {" AND ".join(clauses)}
             ORDER BY session_id ASC, chunk_index ASC
@@ -285,9 +296,7 @@ async def _export_chunks(
     async def serve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # A chunk follows the row it was cut from, its parent key at its writer: it is left
         # out when the caller reads no row of that key or does not read one of its writer's
-        # rows of it, and its link to a key the caller reads no row of is dropped. One of a
-        # label set that names no live row is kept only where the request's own scope keeps
-        # it: the statement read it under every row the check admits.
+        # rows of it, and its link to a key the caller reads no row of is dropped.
         found = await chunk_memory_keys(
             ch, org=input.org, namespace=input.namespace, chunks=[_chunk_at(r) for r in rows]
         )
@@ -308,13 +317,7 @@ async def _export_chunks(
         return [
             r
             for r, parent in zip(rows, parents, strict=True)
-            if parent.memory_key not in keys.hidden
-            and parent not in withheld
-            and (
-                not r.get("label_set_id")
-                or parent.memory_key in keys.live
-                or label_scope.admits(r, label)
-            )
+            if parent.memory_key not in keys.hidden and parent not in withheld
         ]
 
     shown, last = await filled(

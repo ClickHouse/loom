@@ -5,12 +5,14 @@ the caller's own rows that carry per-item entries, by the writer each row names,
 serves none. A bulk key whose row is left out answers as missing. `memory.bulk_get`,
 `memory.keys` and an export answer the count their label scopes take of the rows they leave
 out (`per_item_scope.counting_rows`), an edge page the same whether or not it read a link.
-An export's chunk statement, on a table that names no writer, reads the chunks of every row
-the caller's check admits, and the page keeps those of the rows the request serves."""
+An export's chunk statement, on a table that names no writer, binds a set that carries
+items only where the request serves rows of it, under `own` with its chunks kept to the
+caller's own rows."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -22,7 +24,7 @@ from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryKeysInput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
-from server.memory.app import chunk_links, evidence_transfer, query
+from server.memory.app import evidence_transfer, query
 from server.memory.store import HiddenKeys, reads
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.observability import audit
@@ -37,6 +39,9 @@ SCOPE = LabelScope(
     per_item={SHADOW: frozenset({9})},
     own_actor=ME,
 )
+# The scope the loader takes under `none`, whose rows hold no set that carries items: set 9
+# is no readable set, and no writer is bound.
+NONE_SCOPE = replace(SCOPE, shadows={SHADOW: (7,)}, per_item={}, own_actor="")
 # The address of set 9's document, which a scope taken under rows other than `admitted`
 # counts as left out (`namespace_labels._note_taken`).
 DOC = per_item_scope.copy_address("acl-" + "a" * 24, "https://docs.example.com/p")
@@ -48,14 +53,19 @@ EVERY = PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME, counts=True)
 
 @pytest.fixture(autouse=True)
 def scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request's scope of `team` is `SCOPE`; taking it under rows that leave set 9's
-    other rows out counts its document, as the loader's scope does."""
+    """The request's scope of `team` is `SCOPE`, or `NONE_SCOPE` under `none`. As the
+    loader's scope does (`namespace_labels._note_taken`), taking it notes the sets it
+    admits for the run's record, and taking it under rows that leave set 9's other rows
+    out counts its document."""
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == ["team"]
-        if label_scope.request_mode() is not Rows.ADMITTED:
+        mode = label_scope.request_mode()
+        held = NONE_SCOPE if mode is Rows.NONE else SCOPE
+        request_work.note_admitted(held.readable_sets, {})
+        if mode is not Rows.ADMITTED:
             per_item_scope.note_rows_left_out([DOC])
-        return SCOPE
+        return held
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
 
@@ -270,85 +280,71 @@ async def test_memory_keys_answers_the_count_its_label_scope_took(
 # --- the export's chunks --------------------------------------------------------------
 
 
-def _chunk(index: int, parent: str = "", namespace: str = "team", label: int = 0) -> dict[str, Any]:
-    return {
-        "session_id": "s",
-        "chunk_index": index,
-        "content": f"chunk {index}",
-        "agent": "a",
-        "user_id": "-",
-        "parent_memory_key": parent,
-        "embedding_dim": 2,
-        "namespace": namespace,
-        "label_set_id": label,
-        "reach_removed": [],
-    }
-
-
-# Chunks of set 9 cut from the caller's own row and from another writer's, one of the
-# namespace that names no row, and one of set 9 that names none.
-_CHUNKS = [
-    _chunk(0, "mine", SHADOW, 9),
-    _chunk(1, "theirs", SHADOW, 9),
-    _chunk(2),
-    _chunk(3, "", SHADOW, 9),
-]
-
-
-@pytest.mark.parametrize(
-    ("bound", "served", "left_out"),
-    [(OWN, [0, 2], 1), (NONE, [2], 1), (EVERY, [0, 1, 2, 3], None)],
-    ids=["own", "none", "admitted"],
-)
-async def test_an_export_serves_the_chunks_of_the_rows_the_request_serves(
-    monkeypatch: pytest.MonkeyPatch,
-    no_blacklisted_values: None,
-    bound: PerItemScope,
-    served: list[int],
-    left_out: int | None,
-) -> None:
-    """Fails when the chunk statement leaves a per-item set's chunks out because the chunk
-    table names no writer, so `own` serves none of the caller's own; when the page serves a
-    chunk of a row the request's rows leave out, or one of such a set that names no row; or
-    when an export does not answer the count its label scope took."""
-    read: list[dict[str, Any]] = []
+async def _chunk_statement(bound: PerItemScope, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The parameters and statement of a chunk page under `bound`, which reads no chunk,
+    with what the request noted for the run's record and the count it answered."""
+    read: list[tuple[str, dict[str, Any]]] = []
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             assert "loom.memory_chunks" in sql
-            read.append(params)
-            return [dict(c) for c in _CHUNKS]
-
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
-        return {}
-
-    async def judged(_org: str, _ns: str, keys: Any) -> HiddenKeys:
-        """The key read's answer under the request's rows, as
-        `test_a_key_read_judges_each_row_under_the_requests_rows` holds it."""
-        rows = per_item_scope.rows_served()
-        hidden = {Rows.OWN: {"theirs"}, Rows.NONE: {"mine", "theirs"}}.get(rows, set())
-        return HiddenKeys(hidden & set(keys), {"mine", "theirs"} & set(keys))
-
-    async def nothing_withheld(_org: str, _ns: str, _keys: Any) -> set[Any]:
-        return set()
-
-    async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
-        return memory_repo.EvidenceMarks(set(), set(keys))
+            read.append((sql, params))
+            return []
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
-    monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
-    monkeypatch.setattr(memory_repo, "hidden_keys", judged)
-    monkeypatch.setattr(memory_repo, "withheld_writer_keys", nothing_withheld)
-    monkeypatch.setattr(memory_repo, "evidence_marks", marks)
-    with per_item_scope.bound(bound):
+    with per_item_scope.bound(bound), request_work.collect_served() as served:
         page = await evidence_transfer.handle_memory_export_evidence(
             MemoryExportEvidenceInput(org="acme", namespace="team", kind="chunks", limit=5)
         )
         entry = per_item_scope.applied_entry()
-    assert [c.chunk_index for c in page.chunks] == served
-    assert (entry.left_out if entry else None) == left_out
-    # Set 9 is bound whatever the request's rows: the page judges its chunks by their rows.
-    assert any(isinstance(v, list) and 9 in v for v in read[0].values())
+    assert page.chunks == []
+    ((sql, params),) = read
+    return sql, params, served, entry.left_out if entry else None
+
+
+def _sets(params: dict[str, Any]) -> set[int]:
+    """The label set ids a statement binds."""
+    return {i for v in params.values() if isinstance(v, list) for i in v if isinstance(i, int)}
+
+
+@pytest.mark.parametrize(
+    ("bound", "sets", "own", "left_out"),
+    [(OWN, {7, 9}, True, 1), (NONE, {7}, False, 1), (EVERY, {7, 9}, False, None)],
+    ids=["own", "none", "admitted"],
+)
+async def test_an_export_reads_a_per_item_sets_chunks_only_where_it_serves_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    bound: PerItemScope,
+    sets: set[int],
+    own: bool,
+    left_out: int | None,
+) -> None:
+    """Fails when the chunk statement binds set 9 under `none`, which serves no row of it:
+    a page would read every chunk of the set only to leave each out. Fails too when under
+    `own` it binds none of set 9, as a render on the chunk table, which names no writer,
+    does, or binds it without keeping its chunks to those of the caller's own live rows;
+    or when an export does not answer the count its label scope took."""
+    sql, params, _, counted = await _chunk_statement(bound, monkeypatch)
+    assert _sets(params) == sets
+    assert ("own_sets" in params) is own
+    if own:
+        assert "FROM loom.memory FINAL" in sql
+        assert (params["own_shadow"], params["own_sets"], params["own_actor"]) == (
+            SHADOW,
+            [9],
+            ME,
+        )
+    assert counted == left_out
+
+
+async def test_a_false_export_notes_no_per_item_set_for_the_runs_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an export under `none` takes a label scope that admits set 9: the run's
+    record of the read would name the set and its documents, though no row of it can be
+    served (`run_reads._record_served`)."""
+    _, _, served, _ = await _chunk_statement(NONE, monkeypatch)
+    assert served.admitted == {SHADOW: {7}}
 
 
 # --- the export's edges ---------------------------------------------------------------

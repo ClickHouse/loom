@@ -41,28 +41,29 @@ ROWS = [
 ]
 
 
+def _mode(per_item: Rows | None) -> dict[str, Rows]:
+    """The keyword a render is called with: none for None, else `per_item`."""
+    return {} if per_item is None else {"per_item": per_item}
+
+
 def _admits(per_item: Rows | None) -> Any:
-    mode = {} if per_item is None else {"per_item": per_item}
-    return [label_scope.admits(r, SCOPE, table=TABLE, **mode) for r in ROWS]
+    return [label_scope.admits(r, SCOPE, table=TABLE, **_mode(per_item)) for r in ROWS]
 
 
 def _namespaces_sql(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
-    mode = {} if per_item is None else {"per_item": per_item}
-    return label_scope.namespaces_sql(SCOPE, params, table=TABLE, **mode), params
+    return label_scope.namespaces_sql(SCOPE, params, table=TABLE, **_mode(per_item)), params
 
 
 def _key_sql(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
-    mode = {} if per_item is None else {"per_item": per_item}
-    return label_scope.key_sql(SCOPE, params, table=TABLE, **mode), params
+    return label_scope.key_sql(SCOPE, params, table=TABLE, **_mode(per_item)), params
 
 
 def _fill(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
-    mode = {} if per_item is None else {"per_item": per_item}
     sql = "SELECT 1 WHERE /*label*/ AND x IN (SELECT 1 WHERE /*key*/)"
-    return label_scope.fill(sql, SCOPE, params, table=TABLE, **mode), params
+    return label_scope.fill(sql, SCOPE, params, table=TABLE, **_mode(per_item)), params
 
 
 def _pg(render: Callable[..., str]) -> Callable[[Rows | None], Any]:
@@ -73,45 +74,40 @@ def _pg(render: Callable[..., str]) -> Callable[[Rows | None], Any]:
             args.append(value)
             return f"${len(args)}"
 
-        mode = {} if per_item is None else {"per_item": per_item}
-        return render(SCOPE, bind, table=TABLE, **mode), args
+        return render(SCOPE, bind, table=TABLE, **_mode(per_item)), args
 
     return rendered
 
 
 def _read_names(per_item: Rows | None) -> Any:
-    mode = {} if per_item is None else {"per_item": per_item}
-    return label_scope.read_names(SCOPE, **mode)
+    return label_scope.read_names(SCOPE, **_mode(per_item))
 
 
 def _reads_shadows(per_item: Rows | None) -> Any:
-    mode = {} if per_item is None else {"per_item": per_item}
-    return label_scope.reads_shadows(SCOPE, ["n"], table=TABLE, **mode)
+    return label_scope.reads_shadows(SCOPE, ["n"], table=TABLE, **_mode(per_item))
 
 
 async def _where(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
-    mode = {} if per_item is None else {"per_item": per_item}
-    return await label_scope.where(params, org="o", targets=["n"], table=TABLE, **mode), params
+    sql = await label_scope.where(params, org="o", targets=["n"], table=TABLE, **_mode(per_item))
+    return sql, params
 
 
 async def _where_pg(per_item: Rows | None) -> Any:
     args: list[Any] = []
-    mode = {} if per_item is None else {"per_item": per_item}
-    return await label_scope.where_pg(args, org="o", targets=["n"], table=TABLE, **mode), args
+    sql = await label_scope.where_pg(args, org="o", targets=["n"], table=TABLE, **_mode(per_item))
+    return sql, args
 
 
 async def _terms(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
-    mode = {} if per_item is None else {"per_item": per_item}
-    return await label_scope.terms(params, org="o", targets=["n"], **mode), params
+    return await label_scope.terms(params, org="o", targets=["n"], **_mode(per_item)), params
 
 
 async def _filled(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
-    mode = {} if per_item is None else {"per_item": per_item}
     sql = "SELECT 1 WHERE /*label*/"
-    return await label_scope.filled(sql, params, org="o", targets=["n"], **mode), params
+    return await label_scope.filled(sql, params, org="o", targets=["n"], **_mode(per_item)), params
 
 
 # Each render that takes a mode, called with none (None) or with the one given.

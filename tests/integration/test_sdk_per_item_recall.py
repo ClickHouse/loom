@@ -13,32 +13,13 @@ stored for every reader of the namespace."""
 
 from __future__ import annotations
 
-import os
 import warnings
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Any
-from uuid import uuid4
 
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
-from tests.integration.fixtures.access import previous_build
-
-
-@dataclass(frozen=True)
-class _Copy:
-    """A namespace holding one mirrored copy whose list names `owner` alone, and tokens
-    of `owner` and of `outsider`, who reads the namespace and not the copy."""
-
-    base: str
-    org: str
-    namespace: str
-    secret: str
-    owner: str
-    outsider: str
+from tests.integration.fixtures.access import owned_copy, previous_build
 
 
 def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
@@ -59,47 +40,6 @@ def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, An
     }
 
 
-@asynccontextmanager
-async def _mirrored_copy(label: str) -> AsyncIterator[_Copy]:
-    base = os.environ.get("LOOM_BASE_URL") or pytest.skip("LOOM_BASE_URL not set")
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from server.auth.jwt import mint_token
-    from server.core import pg
-    from server.core.ch import get_client, set_query_tag
-    from server.knowledge.domain.access_list import AccessList
-    from server.settings import settings
-    from tests.integration import _mirrored_copy as mirrored
-
-    assert settings.auth_actually_required(), "Run signed mirror HTTP cases in the auth-on profile"
-    org, namespace = unique_org(label), "team"
-    secret = f"the vault code {uuid4().hex} opens the east archive"
-
-    def person(subject: str) -> str:
-        return mint_token(
-            subject,
-            org,
-            [namespace],
-            ["viewer"],
-            ttl_seconds=600,
-            is_service_account=False,
-            session_id=str(uuid4()),
-        )
-
-    ch = get_client()
-    set_query_tag("test.sdk_per_item_recall")
-    try:
-        await ch.connect()
-        await mirrored.install(
-            org, namespace, secret, AccessList(owner="source-owner"), embed=secret
-        )
-        yield _Copy(base, org, namespace, secret, person("source-owner"), person("outsider"))
-    finally:
-        try:
-            await ch.disconnect()
-        finally:
-            await pg.close_pool()
-
-
 class _Reader:
     """A knowledge reader of the SDK's integrations, as `per_item.warn_left_out` sees it."""
 
@@ -110,7 +50,7 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
     from loom import Agent, LoomPerItemWarning, per_item
 
     monkeypatch.setattr(per_item, "_WARNED", set())
-    async with _mirrored_copy("sdk-per-item-recall") as copy:
+    async with owned_copy("sdk-per-item-recall") as copy:
         answers: list[dict[str, Any]] = []
 
         async def search(token: str, **options: Any) -> tuple[list[str], dict[str, Any] | None]:
@@ -183,7 +123,7 @@ async def _earlier_search(
 async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
     """A previous release's SDK sends no `include_per_item` and no mark: its knowledge
     search is an earlier client's read, served every copy the caller's list admits."""
-    async with _mirrored_copy("sdk-per-item-earlier") as copy:
+    async with owned_copy("sdk-per-item-earlier") as copy:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
             found, entry = await _earlier_search(client, copy, copy.owner)
         assert copy.secret in found
@@ -320,7 +260,7 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
     from loom.integrations.langchain import LoomKnowledgeRetriever
 
     monkeypatch.setattr(per_item, "_WARNED", set())
-    async with _mirrored_copy("sdk-per-item-retriever") as copy:
+    async with owned_copy("sdk-per-item-retriever") as copy:
 
         async def retrieved(**options: Any) -> tuple[list[str], str]:
             async with Agent(

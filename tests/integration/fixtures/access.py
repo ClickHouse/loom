@@ -12,6 +12,8 @@ identical org that holds no copy, but for the memory search's time-bound notes
 (`_TIMED_OUT`); an ask whose model inputs alone differ is asked again (`_ASKS`) and its last
 pair compared.
 
+`owned_copy` installs a namespace holding one mirrored copy whose list names its owner
+alone, with tokens of the owner and of a reader of the namespace the list leaves out.
 `sso_account` and `sso_group` store a person and a group as single sign-on provisions
 them, on the stores of the server in this process; `bot_exchange_token` mints a token as
 the bot exchange mints one."""
@@ -20,9 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -30,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.integration._resources import register_rows, seed_namespaces, unique_org
 from tests.integration.test_source_worker_turn_ch import (
@@ -69,6 +74,62 @@ def previous_build(client: str) -> str:
     send, which read as an earlier client's."""
     fixture = Path(__file__).resolve().parents[2] / "fixtures" / "previous_release.json"
     return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
+
+
+@dataclass(frozen=True)
+class OwnedCopy:
+    """A namespace holding one mirrored copy whose list names `owner` alone, and tokens
+    of `owner` and of `outsider`, who reads the namespace and not the copy."""
+
+    base: str
+    org: str
+    namespace: str
+    secret: str
+    owner: str
+    outsider: str
+
+
+@asynccontextmanager
+async def owned_copy(label: str) -> AsyncIterator[OwnedCopy]:
+    """`OwnedCopy` in a fresh org named after `label`, against the server at
+    `LOOM_BASE_URL`, which must require sign-in."""
+    base = os.environ.get("LOOM_BASE_URL") or pytest.skip("LOOM_BASE_URL not set")
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.auth.jwt import mint_token
+    from server.core import pg
+    from server.core.ch import get_client, set_query_tag
+    from server.knowledge.domain.access_list import AccessList
+    from server.settings import settings
+    from tests.integration import _mirrored_copy as mirrored
+
+    assert settings.auth_actually_required(), "Run signed mirror HTTP cases in the auth-on profile"
+    org, namespace = unique_org(label), "team"
+    secret = f"the vault code {uuid.uuid4().hex} opens the east archive"
+
+    def person(subject: str) -> str:
+        return mint_token(
+            subject,
+            org,
+            [namespace],
+            ["viewer"],
+            ttl_seconds=600,
+            is_service_account=False,
+            session_id=str(uuid.uuid4()),
+        )
+
+    ch = get_client()
+    set_query_tag("test.owned_copy")
+    try:
+        await ch.connect()
+        await mirrored.install(
+            org, namespace, secret, AccessList(owner="source-owner"), embed=secret
+        )
+        yield OwnedCopy(base, org, namespace, secret, person("source-owner"), person("outsider"))
+    finally:
+        try:
+            await ch.disconnect()
+        finally:
+            await pg.close_pool()
 
 
 def release_build(client: str) -> str:
