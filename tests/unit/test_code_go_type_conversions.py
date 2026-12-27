@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -12,6 +12,7 @@ from server.code.app.index import ingest_edges, pr_overlay
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 from server.code.domain.extract.lang_go import go_type_uses, parse_go
+from server.code.domain.index.overlay_merge import FileMerge
 from tests.unit.lane_walks import NameRepo, name_table
 
 
@@ -124,3 +125,63 @@ def test_another_file_in_the_same_package_is_out_of_scope() -> None:
     pf = parse_go("value.go", b"package p\nfunc sum(x int) Value { return Value(x) }")
     edges, _ = extract_edges_and_misses(pf, name_table(pf, other))
     assert edges and go_type_uses(pf, edges) == edges
+
+
+def _merged(old: bytes, source: bytes, *, old_parser: bool = False) -> FileMerge:
+    path = "size.go"
+    prior = parse_go(path, old)
+    rows, _ = extract_edges_and_misses(prior, name_table(prior))
+    if not old_parser:
+        rows = go_type_uses(prior, rows)
+    index = pr_overlay._IndexRows(
+        {path: []},
+        {path: [dict(asdict(e), tier="treesitter") for e in rows]},
+        {},
+        {path: [dict(asdict(s), symbol_id=s.id) for s in prior.symbols]},
+        {},
+    )
+    parsed = pr_overlay._parsed_facts(path, source)
+    assert parsed is not None
+    pf, facts = parsed
+    edges = pr_overlay._file_edges(pf, pr_overlay._Names(name_table(pf)))
+    sent = pr_overlay._Sent(source, "", pf, facts, edges)
+    ov = pr_overlay.PrOverlay(0, replaced=frozenset({path}))
+    return pr_overlay._merged_files(index, {}, {path: sent}, {}, ov)[path]
+
+
+@pytest.mark.parametrize("before", ["callback", "old_parser", "conversion"])
+def test_overlay_does_not_restore_a_call_from_a_conversion(before: str) -> None:
+    source = b"""package p
+type Size int
+func use(n int) Size {
+    return Size(keep(n))
+}
+func other(Size func(int) int) int { return Size(2) }
+func keep(n int) int { return n }
+"""
+    old = source
+    if before == "callback":
+        old = source.replace(
+            b"    return", b"    Size := func(v int) Size { return 1 }\n    return"
+        )
+    merged = _merged(old, source, old_parser=before == "old_parser")
+    assert [(e.from_qualified_name, e.to_qualified_name, e.line) for e in merged.edges] == [
+        ("/.p::use", "/.p::keep", 4),
+        ("/.p::other", "/.p::Size", 6),
+    ]
+    removed = [(c.caller, c.callee) for c in merged.changes if c.change == "removed"]
+    assert removed == ([] if before == "conversion" else [("/.p::use", "/.p::Size")])
+
+
+def test_another_init_can_still_call_a_callback_of_that_name() -> None:
+    source = b"""package p
+type Size int
+func init() {
+    Size := func(v int) Size { return 1 }
+    _ = Size(3)
+}
+func init() { _ = Size(4) }
+"""
+    merged = _merged(source, source)
+    assert [e.line for e in merged.edges] == [5]
+    assert not merged.changes

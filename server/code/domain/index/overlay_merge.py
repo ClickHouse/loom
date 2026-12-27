@@ -565,8 +565,12 @@ class _Merge:
         return group
 
     def add_rows(
-        self, rows: Iterable[Mapping[str, Any]], twins: Iterable[Mapping[str, Any]]
+        self,
+        rows: Iterable[Mapping[str, Any]],
+        twins: Iterable[Mapping[str, Any]],
+        conversions: Iterable[tuple[str, str, int]],
     ) -> None:
+        converted = {(self.now.unit(c, line), t) for c, t, line in conversions}
         stood_for: dict[tuple[str, str, str, int], set[str]] = {}
         for t in map(self._followed, twins):
             stood_for.setdefault(_twin_key(t), set()).add(str(t["to_qualified_name"]))
@@ -577,7 +581,11 @@ class _Merge:
             line, callee = int(r["line"]), str(r["to_qualified_name"])
             was = self.was.caller_of(r)
             now = self._now_of(was, line)
-            if now is None:
+            # A Go conversion still writes T(x). Neither the site nor the word T
+            # can restore a call to that local type in this unshadowed function.
+            if now is None or (
+                converted and r["edge_kind"] == "calls" and (now, callee) in converted
+            ):
                 self._remove(r)
                 continue
             kind = f"{_SQL if _reference(r) in in_sql else ''}{r['edge_kind']}"
@@ -938,6 +946,7 @@ def merge_file(
     text: SentText,
     lost: frozenset[str] = frozenset(),
     was_path: str = "",
+    conversions: Iterable[tuple[str, str, int]] = (),
 ) -> FileMerge:
     """The edges of one changed file as its sent text has them, and what changed.
 
@@ -957,7 +966,7 @@ def merge_file(
         declined=declined,
         lost=lost,
     )
-    merge.add_rows(rows, twins)
+    merge.add_rows(rows, twins, conversions)
     merge.add_parsed(parsed)
     merge.settle()
     merge.misses += [m for m in missed if (m.name, m.line) not in merge.bound]

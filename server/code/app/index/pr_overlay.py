@@ -978,6 +978,7 @@ class _Edges(NamedTuple):
     found: tuple[OverlayEdge, ...] = ()
     misses: tuple[CallSite, ...] = ()
     failed: bool = False  # their extraction raised, which the same file and rows do again
+    conversions: tuple[tuple[str, str, int], ...] = ()  # qualified caller, local type, line
 
 
 @dataclass(slots=True)
@@ -1245,10 +1246,16 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
             from server.code.domain.extract.ts_call_sites import script_calls
 
             edges, misses = script_calls(pf, edges, misses)
+        conversions: tuple[tuple[str, str, int], ...] = ()
         if pf.lang == "go":
             from server.code.domain.extract.lang_go import go_type_uses
 
             edges = go_type_uses(pf, edges)
+            conversions = tuple(
+                (norm(e.from_qualified_name), e.to_qualified_name, e.line)
+                for e in edges
+                if e.edge_kind == "uses_type"
+            )
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
@@ -1268,7 +1275,7 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
         for ed in edges
         if ed.edge_kind in ("calls", "inherits")
     )
-    return _Edges(found, declined)
+    return _Edges(found, declined, conversions=conversions)
 
 
 async def _parse_post_image(
@@ -1672,6 +1679,7 @@ def _merged_files(
                 rows=prefer_scip_edges([*compiler, *parser]),
                 twins=parser,
                 parsed=f.edges.found if f else (),
+                conversions=f.edges.conversions if f else (),
                 sites=(f.facts.sites or ()) if f else (),
                 missed=f.edges.misses if f else (),
                 declined=declined.get(at, ()),
