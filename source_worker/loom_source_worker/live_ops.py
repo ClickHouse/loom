@@ -25,7 +25,7 @@ import json
 import math
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 from urllib.parse import quote
@@ -48,9 +48,10 @@ from .mapping import (
     PathSpec,
     ToolCall,
     definition_digest,
-    fill_typed,
+    fill,
 )
 from .mapping_read import (
+    answer_content,
     at,
     found,
     placeholder_text,
@@ -195,24 +196,16 @@ def _request(op: LiveOp, params: Mapping[str, Any]) -> _Request:
     in as it was sent, and only an absent or None one is left out."""
     call = op.call
     if isinstance(call, ToolCall):
-        return _Request(arguments=fill_typed(call.arguments, params))
+        return _Request(arguments=fill(call.arguments, params, PARAM))
     for part in call.path:
         if not isinstance(part, str):
             _check_segment(params, part[PARAM])
-    target = request_target(call, params, PARAM, keep_empty=True)
+    target = request_target(call, params, PARAM)
     if not is_path(target):
         # Each segment passed: only the whole request is past the bound of a path.
         raise _ParamInvalid(None)
-    body = None if call.body is None else fill_typed(call.body, params)
+    body = None if call.body is None else fill(call.body, params, PARAM)
     return _Request(target=target, body=body)
-
-
-def _json(text: str) -> Any:
-    """`text` as JSON, None for text that is none."""
-    try:
-        return json.loads(text)
-    except (ValueError, RecursionError):
-        return None
 
 
 def _json_text(value: Any) -> str | None:
@@ -315,15 +308,7 @@ def _fitted(answer: LiveOpAnswer, rows: list[tuple[Scalar, ...]], limit: int) ->
         if left < 0:
             break
         kept += 1
-    truncated = answer.truncated or kept < len(rows)
-    return LiveOpAnswer(
-        answer.request_id,
-        answer.status,
-        columns=answer.columns,
-        rows=tuple(rows[:kept]),
-        truncated=truncated,
-        rate=answer.rate,
-    )
+    return replace(answer, rows=tuple(rows[:kept]), truncated=answer.truncated or kept < len(rows))
 
 
 def _retry_after(headers: Mapping[str, str]) -> float | None:
@@ -540,7 +525,8 @@ class LiveOpService:
         deadline: float,
     ) -> tuple[Any, Mapping[str, str]]:
         """The operation's one request to the profile's origin, which follows no
-        redirect, and the value its answer holds with that answer's rate headers."""
+        redirect, and the value its answer holds, read as a read mapping reads it
+        (`answer_content`), with that answer's rate headers."""
         call = op.call
         assert isinstance(call, HttpCall)  # parse_live_profile
         answer = await origin.request(
@@ -554,11 +540,7 @@ class LiveOpService:
         )
         if (refusal := classify(answer)) is not None:
             raise refusal
-        try:
-            text = answer.body.decode("utf-8")
-        except UnicodeDecodeError:
-            raise ReaderError("protocol") from None
-        structured = _json(text) if call.result == "json" else None
+        structured, text = answer_content(answer, call.result)
         value = result_value(structured, [text], op.result)
         rate = dict(budget.observation(answer.status, answer.headers).headers)
         return (value if op.result_path is None else at(value, op.result_path)), rate

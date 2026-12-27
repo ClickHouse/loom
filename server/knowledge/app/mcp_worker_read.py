@@ -480,6 +480,15 @@ class WorkerLiveOpColumn(BaseModel):
     type: Literal["string", "integer", "number", "boolean", "datetime", "json"]
 
 
+# The column types a non-null cell of each JSON type fits: a boolean is no number, and
+# a `datetime` or `json` cell is a string.
+_LIVE_OP_CELL_FITS: dict[type, frozenset[str]] = {
+    str: frozenset({"string", "datetime", "json"}),
+    int: frozenset({"integer", "number"}),
+    float: frozenset({"number"}),
+    bool: frozenset({"boolean"}),
+}
+
 # The reason each status of a mapped live operation may carry.
 _LIVE_OP_REASONS: dict[str, frozenset[str | None]] = {
     "ok": frozenset({None}),
@@ -522,10 +531,17 @@ class WorkerLiveOpReply(BaseModel):
             or (self.parameter is not None and self.reason != "param_invalid")
             or (self.retry_after_s is not None and self.status != "rate_limited")
             or (self.rows and self.status != "ok")
-            or any(len(row) != len(self.columns) for row in self.rows)
+            or not all(map(self._row_fits, self.rows))
         ):
             raise ValueError("a live operation's reply holds together")
         return self
+
+    def _row_fits(self, row: list[str | int | float | bool | None]) -> bool:
+        """Whether `row` holds one cell for each column, each null or of its column's type."""
+        return len(row) == len(self.columns) and all(
+            cell is None or column.type in _LIVE_OP_CELL_FITS[type(cell)]
+            for cell, column in zip(row, self.columns, strict=True)
+        )
 
 
 def _live_op_reply(payload: bytearray, issued: _Issued) -> WorkerLiveOpReply:

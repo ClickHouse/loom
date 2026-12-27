@@ -304,6 +304,24 @@ async def test_an_operation_header_replaces_the_default_accept_in_any_spelling()
     assert request.headers.get_list("accept") == ["application/vnd.acme+json"]
 
 
+@pytest.mark.parametrize(
+    ("declared", "body"), [("iso-8859-1", b"Caf\xe9"), ("utf-8", "Caf\u00e9".encode())]
+)
+async def test_a_text_answer_is_read_in_the_character_set_it_declares(
+    declared: str, body: bytes
+) -> None:
+    """Fails when the route reads a text answer as UTF-8 whatever it declares, as a
+    conformance run of the operation does not: the run would pass on an upstream the
+    route answers `unavailable`."""
+    headers = {"content-type": f"text/plain; charset={declared}"}
+    origin = Origin(lambda request: httpx.Response(200, content=body, headers=headers))
+    call = {"path": ["v1", "motd"], "result": "text"}
+    op = http_op("motd", kind="status", call=call, result="text", columns=[])
+    op |= {"parameters": _NO_PARAMETERS, "golden": {}}
+    _, answer = await Live(origin, [op]).call("motd", {})
+    assert (answer["status"], answer["rows"]) == ("ok", [['"Caf\u00e9"']])
+
+
 async def test_a_redirect_is_not_followed() -> None:
     origin = Origin(
         lambda request: httpx.Response(302, headers={"location": "https://elsewhere.example.com/"})

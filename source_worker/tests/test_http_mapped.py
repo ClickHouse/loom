@@ -865,6 +865,34 @@ async def test_a_live_operation_posts_only_where_the_mapping_marks_a_read(read_p
     )
 
 
+async def test_a_live_operation_sends_and_reads_as_the_live_route_does() -> None:
+    """Fails when a live operation's conformance run drops a parameter sent as "", or
+    reads a text answer in another character set than it declares: the live route sends
+    the one and reads the other so, and a run that passes on another request proves
+    nothing of it."""
+    headers = {"content-type": "text/plain; charset=iso-8859-1"}
+    site = Origin(lambda request: httpx.Response(200, content=b"Caf\xe9", headers=headers))
+    mapping = load(json.dumps(HTTP_MAPPING).encode())
+    call = {
+        "method": "POST",
+        "path": ["v1", "count"],
+        "query": {"space": {"$param": "space"}},
+        "body": {"space": {"$param": "space"}},
+        "read_post": True,
+        "result": "text",
+    }
+    raw = {**_PAGE_COUNT, "call": call, "result": "text", "result_schema": {"type": "string"}}
+    del raw["result_path"]
+    op = LiveOp.model_validate_json(json.dumps(raw))
+    origin = PinnedOrigin(ORIGIN, site, site.resolve, site.sleep)
+    operation = MappedOperation(
+        op, mapping, lambda upstream: HttpBinder(mapping, origin, token=None), spacing=Spacing()
+    )
+    assert await operation.run({"space": ""}, upstream=None, deadline=_soon()) == "Caf\u00e9"
+    (sent,) = site.requests
+    assert (site.targets(), json.loads(sent.content)) == (["/v1/count?space="], {"space": ""})
+
+
 async def test_a_stalled_call_ends_inside_the_call_timeout() -> None:
     """Fails when an origin that never answers holds a call past its own deadline, which
     comes long before the step's."""
