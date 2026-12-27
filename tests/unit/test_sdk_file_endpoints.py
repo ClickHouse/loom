@@ -251,6 +251,11 @@ def test_no_pair_without_an_unambiguous_forwarded_input_and_direct_return(
     "query",
     [
         _QUERY.replace("offset", "currency"),
+        _QUERY.replace("InputBuffer.", "InputBuffer. Include the cipher."),
+        _QUERY.replace("offset saved", "offset saved in the database"),
+        _QUERY.replace("offset saved", "offset saved after writing the body"),
+        _QUERY.replace("blank message", "blank message with compression"),
+        _QUERY.replace("helper handles", "helper logs errors. It handles"),
         _QUERY.replace("blank", "encrypted"),
         _QUERY.replace("returning", "never returning"),
         _QUERY.replace("InputBuffer", "UnknownBuffer"),
@@ -335,8 +340,15 @@ def test_a_restoration_and_an_exception_contrast_have_separate_evidence() -> Non
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local
     assert local.shortlist(_CONTRAST, expected_commit=_HEAD) == (_CALLER, _HELPER)
+    assert local.shortlist(
+        _CONTRAST.replace("read timeout", "socket timeout"), expected_commit=_HEAD
+    ) == (_CALLER, _HELPER)
     for question in (
         _CONTRAST.replace("timeout", "failure"),
+        _CONTRAST.replace("read timeout", "socket corruption"),
+        _CONTRAST.replace("read timeout", "socket disconnection"),
+        _CONTRAST.replace("read timeout", "socket timeout during a write"),
+        _CONTRAST.replace("read timeout", "timeout recovery"),
         _CONTRAST.replace("blank", "corrupt"),
         _CONTRAST.replace("limit", "position"),
         _CONTRAST.replace("separates", "returns"),

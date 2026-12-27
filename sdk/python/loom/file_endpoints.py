@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_links import _OTHER_INTENT, _terms
-from loom.file_selection import _locations, _ordered_anchors, _parts
+from loom.file_selection import _locations, _ordered_anchors, _parts, _spelling
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
@@ -97,6 +97,18 @@ def _type(catalog: FileCatalog, name: str) -> _Declaration | None:
     return row if row.qualified == owner and row.tier == "treesitter" else None
 
 
+def _failure(tail: str) -> set[str]:
+    """A qualifier such as socket cannot identify the kind of failure."""
+    if re.fullmatch(
+        r"from (?:(?:an?|the) )?(?:unexpected |premature )?end"
+        r"(?: of (?:file|input|stream)| (?:partway|halfway) through (?:an?|the) [a-z]+)?",
+        tail,
+    ):
+        return {"end"}
+    match = re.fullmatch(r"from (?:(?:an?|the) )?(?:[a-z]+ )?([a-z]{3,})", tail)
+    return _parts(match[1]) if match else set()
+
+
 def trace_request(catalog: FileCatalog, query: str) -> Trace | None:
     if len(query) > 256 or not query.isascii() or not (start := _TRACE.match(query)):
         return None
@@ -114,9 +126,13 @@ def trace_request(catalog: FileCatalog, query: str) -> Trace | None:
     action = query[helper.end() : result.start()].strip()
     tail = query[result.end() :].strip(" .?")
     contrast = re.match(r"(?:distinguish(?:es)?|separates?|differentiates?) ", action, re.I)
-    state = re.search(
-        r"\b(\w+) (restored|reinstated|reset|saved|stored|captured|recorded)\b", caller, re.I
+    state = re.fullmatch(
+        r"[.,] where (?:is|was) (?:the )?(?:original )?"
+        r"(\w+) (restored|reinstated|reset|saved|stored|captured|recorded),? and ",
+        caller,
+        re.I,
     )
+    failure = _failure(tail)
     if (
         _OTHER_INTENT.search(query)
         or _OTHER.search(query)
@@ -128,12 +144,19 @@ def trace_request(catalog: FileCatalog, query: str) -> Trace | None:
         or len(_HELPER.findall(query)) != 1
         or len(_ARG.findall(query)) != 1
         or len(_RESULT.findall(query)) != 1
-        or len(re.findall(r"\bwhere\b", query, re.I)) > 1
         or not re.fullmatch(r"[\w ,.]+\??", query)
         or bool(tail) != bool(contrast)
-        or (tail and not re.fullmatch(r"from (?:[a-z]+ ){0,10}[a-z]+", tail))
-        or re.search(r"\b(?:only|with|on|using|for|at|by|under|while)\b", tail)
-        or (not state and _terms(caller))
+        or (tail and not failure)
+        or (not state and caller.strip() not in {".", ",", "and", ", and"})
+        or (
+            action
+            and not re.fullmatch(
+                r"(?:handles?|detects?|checks?|recognizes?|distinguish(?:es)?|separates?|differentiates?)"
+                r" (?:(?:an?|the) )?[a-z]+(?: [a-z]+)?(?: by)?",
+                action,
+                re.I,
+            )
+        )
         or (state and not _parts(state[1]))
         or not set(_ordered_anchors(query)) <= set(key)
         or not all(_type(catalog, n) for n in (start[1].split(".")[0], arg[1], result[1]))
@@ -147,7 +170,7 @@ def trace_request(catalog: FileCatalog, query: str) -> Trace | None:
     ):
         return None
     restore = bool(state and state[2].lower() in {"restored", "reinstated", "reset"})
-    return Trace(key, _parts(state[1]) if state else set(), _terms(action), restore, _parts(tail))
+    return Trace(key, _parts(state[1]) if state else set(), _terms(action), restore, failure)
 
 
 def can_trace(catalog: FileCatalog, query: str, paths: tuple[str, ...]) -> bool:
@@ -321,7 +344,8 @@ def _condition(block: Node, statement: Node, param: str) -> tuple[str, str] | No
     ):
         return None
     exception = failure[1].rsplit(".", 1)[-1].removesuffix("Exception")
-    return flag[1], "EndOfFile" if exception == "EOF" else exception
+    parts = _spelling(exception)
+    return flag[1], "end" if exception == "EOF" else (parts[-1] if parts else "")
 
 
 def _matches_span(node: Node, row: _Declaration) -> bool:
