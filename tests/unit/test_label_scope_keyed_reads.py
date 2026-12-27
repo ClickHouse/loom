@@ -519,10 +519,11 @@ def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> Rec
         "user_id": user_id,
         "revision": 1,
         "deleted": 0,
+        "reach_removed": [ENTRY],
     }
     labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
     ch = RecordingCH().on("content_sha256, user_id", [head])
-    ch.on("reach_removed", lambda _sql, params: [labels] if params["ns"] == NS else [])
+    ch.on("label_set_id", lambda _sql, params: [labels] if params["ns"] == NS else [])
     ch.install(monkeypatch)
 
     async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:
@@ -550,13 +551,13 @@ async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
     ch = _hashed_heads(monkeypatch)
     found = await proposal_sources._documents(ORG, NS, [URI], WHOLE_NAMESPACE)
     assert set(await document_reads.document_heads(ORG, NS, [URI])) == found
-    assert len(ch.statements("reach_removed")) == (2 if unheld else 0)
+    assert len(ch.statements("label_set_id")) == (2 if unheld else 0)
     heads = await stewardship._document_heads(ORG, NS, [URI])
     if unheld:
         assert heads == {} and found == set()
     else:
         assert heads[URI].revision == 1 and found == {URI}
-    names = [s.params["ns"] for s in ch.statements("reach_removed")]
+    names = [s.params["ns"] for s in ch.statements("label_set_id")]
     assert names[-2:] == [NS, naming.shadow_of(NS)]
 
 
@@ -603,7 +604,7 @@ async def test_a_shared_write_citing_one_users_hidden_head_is_refused(
     ch = _hashed_heads(monkeypatch, user_id="alice")
     cited = Citation.model_validate({"ref": {"key": URI, "version": 1}, "quote": "plan"})
     assert await citations.first_unshared(ORG, NS, [cited]) == 0
-    assert not ch.statements("reach_removed")
+    assert not ch.statements("label_set_id")
 
 
 _MODEL = "acme-embed"
