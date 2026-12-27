@@ -132,6 +132,10 @@ _LOOKAHEAD = 10
 # The rules left out for their items a plan reads, the newest first, to name at most
 # `RESTRICTED_MAX` of those the caller is admitted to.
 RESTRICTED_READ = 1_000  # not a setting: a statement bound
+# The sets that carry items, in shadow and id order, a failed read of those rules checks
+# the caller against before it says so: the note is advisory, so a caller only a set past
+# them admits goes without it, and a failure that repeats on every call checks no more.
+UNREAD_NOTE_SETS = 20  # not a setting: bounds the item check of a failed read
 # The passes a plan takes: a pass that read in full a head the label scope leaves out is
 # void, and the plan reads once more from the locate (`_plan`).
 _PASSES = 2
@@ -563,10 +567,12 @@ class _Planner:
         located live or was named is not named again: a kept row's disclosure copies it
         into the target and leaves the kept row as it was. The names are advisory, since
         the plan adds no such rule either way: a read past the locate ceiling or one that
-        fails names none, and notes it only to a caller some list admits, as a reader no
-        list admits would learn that such rules exist."""
+        fails names none, and notes it only to a caller the list of every item of one of
+        the first `UNREAD_NOTE_SETS` sets it bound admits, as a reader no list admits would
+        learn that such rules exist."""
         if self.input.count_only:
             return
+        carrying: dict[str, frozenset[int]] = {}
         try:
             carrying = await namespace_labels.sets_with_items(self.org, self.namespaces)
             if not carrying:
@@ -581,7 +587,12 @@ class _Planner:
                     cap=RESTRICTED_READ,
                 )
         except Exception as e:  # noqa: BLE001 — advisory names; the plan stands without them
-            if (await namespace_labels.scope_with_items(self.org, self.namespaces)).per_item:
+            first = sorted((s, i) for s, ids in carrying.items() for i in ids)[:UNREAD_NOTE_SETS]
+            if not first:  # unread label state admits no caller
+                return
+            sets = frozenset(first)
+            label = await namespace_labels.scope_with_items(self.org, self.namespaces, sets=sets)
+            if label.per_item:
                 broad = isinstance(e, LocateTooBroad)
                 degradations.partial(
                     _PLAN, "restricted_too_broad" if broad else "restricted_unread", e

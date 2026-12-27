@@ -5233,7 +5233,6 @@ a9835af6264c	SELECT count() AS n FROM loom.chunk_terms WHERE org = {org:String} 
 a986a8edeb8f	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 a98d68a7b8da	SELECT DISTINCT namespace, memory_key FROM (SELECT namespace, memory_key FROM loom.memory WHERE org = {org:String} AND user_id = {uid:String})
 a9994570444b	SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit, version FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String} AN
-a9b80422cf51	SELECT toString(record_id) AS rec, memory_key, label_set_id, reach_removed FROM loom.memory_records FINAL PREWHERE org = {org:String} AND namespace = {shadow:String} AND schema_name = {schema:String}
 a9bb0fdf1b4e	SELECT toString(memory_id) AS id, count() AS n FROM loom.entity_edge_rows WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} GROUP BY memory_id
 a9bfd8d3a6d7	SELECT * FROM ( SELECT j.*, ifNull(d.doc_live, ?) AS has_document, j.open_jobs = ? AND ifNull(d.doc_written_at, toDateTime(?)) > toDateTime(j.latest_updated_at) AS replaced FROM ( SELECT source_uri, c
 a9c4f738b5ef	SELECT namespace, key, value FROM loom.speaker_erasure_items FINAL WHERE org = {org:String} AND erasure_id = {id:UUID} AND kind = {kind:String} AND namespace = {ns:String} ORDER BY namespace, key LIMI
@@ -5708,7 +5707,6 @@ b9bb777e8329	ALTER TABLE loom.conversations UPDATE tombstoned_at = {now:DateTime
 b9bbb1628ae4	SELECT org, namespace, agent, user_id, session_id, memory_key, version, embedding_model FROM loom.memory_embeddings WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} AND (org, nam
 b9bd29434cc3	SELECT scope_path AS path, summary, pagerank, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.code_summaries FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embeddin
 b9bf16500150	SELECT object, numeric_value, unit, occurred_at FROM loom.derived_facts WHERE org = {org:String} AND namespace = {ns:String} AND subject = {subject:String} AND (category = {category:String} OR hasAny(
-b9c5f3d24b6e	SELECT toString(record_id) AS rec, memory_key, label_set_id, reach_removed FROM loom.memory_records FINAL PREWHERE org = {org:String} AND namespace = {shadow:String} AND schema_name = {schema:String}
 b9c7e146a043	SELECT count() AS n FROM loom.memory_record_conflicts WHERE org = {org:String} AND (prior_record_id IN {ids:Array(UUID)} OR incoming_record_id IN {ids:Array(UUID)})
 b9c9a966876b	INSERT INTO loom.entity_triple_rows (org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred, agent, session_id, memory_key) WITH owed AS ( SELECT memory_id, user_id, c
 b9cac8694ad6	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND ((has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(verified_by, ?, ?))) AND verified_at < {cut:DateTime}) OR (has({spellings:

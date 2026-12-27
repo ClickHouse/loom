@@ -26015,10 +26015,9 @@ type PrBlockRemoved struct {
 
 // PrBlockWithheld is a model used by Loom operations.
 type PrBlockWithheld struct {
-	Private     *int64          `json:"private,omitempty"`
-	Sensitive   *int64          `json:"sensitive,omitempty"`
-	Restricted  Optional[int64] `json:"restricted,omitempty"`
-	PrivateKeys *[]PrBlockKey   `json:"private_keys,omitempty"`
+	Private     *int64        `json:"private,omitempty"`
+	Sensitive   *int64        `json:"sensitive,omitempty"`
+	PrivateKeys *[]PrBlockKey `json:"private_keys,omitempty"`
 }
 
 // Precision is a model used by Loom operations.

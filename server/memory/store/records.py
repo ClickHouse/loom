@@ -283,34 +283,6 @@ ORDER BY created_at DESC
 LIMIT {RUN_RECORDS_MAX} BY rid
 LIMIT {{lim:UInt32}}"""
 
-# The ids, keys and label columns of the current decision records the named runs wrote in
-# one derived shadow under one of the label sets bound: the rows a pull request's block,
-# which reads under a `none` per-item ceiling, leaves out and counts for its caller alone,
-# judged by their set and removals after the read. The run-id field rows name the records,
-# each run's share as `_RUN_FIELD_ROWS` reads it; the PREWHERE names sort-key columns only,
-# so FINAL merges every version of a record before its state and label columns are tested.
-# No record text is read. `AS rec`, never `AS record_id`: the alias would shadow the column.
-_PER_ITEM_RUN_ROWS = f"""
-SELECT toString(record_id) AS rec, memory_key, label_set_id, reach_removed
-FROM loom.memory_records FINAL
-PREWHERE org = {{org:String}}
-  AND namespace = {{shadow:String}}
-  AND schema_name = {{schema:String}}
-  AND record_id IN (
-    SELECT record_id
-    FROM loom.memory_record_fields
-    WHERE org = {{org:String}}
-      AND namespace = {{shadow:String}}
-      AND schema_name = {{schema:String}}
-      AND field_name = 'run_id'
-      AND value_string IN {{rids:Array(String)}}
-    ORDER BY created_at DESC
-    LIMIT {RUN_RECORDS_MAX} BY value_string)
-WHERE status = 'active'
-  AND tombstoned_at IS NULL
-  AND label_set_id IN {{sets:Array(UInt64)}}/*scope*/
-LIMIT {{lim:UInt32}}"""
-
 # Those records' keys, when each was made (`DecisionRecord.made_at`: the stated time, else
 # the write time) and whether it is current. The PREWHERE names sort-key columns only, so
 # FINAL still merges every version of a record and the state is its newest; it reads the
@@ -1150,55 +1122,6 @@ async def run_decision_keys(
     current = _keys_by_run(fields, states, current=True, per_run=per_run)
     departed = _keys_by_run(fields, states, current=False, per_run=per_run)
     return [(run, key) for run, key, _ in current], [(run, key) for run, key, _ in departed]
-
-
-class LeftOut(NamedTuple):
-    """A current decision record a pull request's block left out for the items its label
-    carries: its key, its label set and the removal entries it carries."""
-
-    key: str
-    label_set_id: int
-    reach_removed: tuple[str, ...]
-
-
-async def per_item_run_rows(
-    org: str,
-    shadow: str,
-    run_ids: Sequence[str],
-    sets: Collection[int],
-    *,
-    scope: ReadFilters,
-    per_run: int,
-    ch: _CHClient | None = None,
-) -> list[LeftOut]:
-    """The current decision records `run_ids` wrote in the derived shadow `shadow` under one
-    of the label sets `sets`, inside `scope`, at most `per_run` a run on average: what a
-    pull request's block left out because their label carries items, which its caller's
-    count judges by their set and removals. Keys and label columns only. Under Postgres a
-    record counts only while a head holds it, as the block judges its own records
-    (`_run_records`): the projection can lag a record the heads already retired."""
-    if not run_ids or not sets:
-        return []
-    params: dict[str, Any] = {
-        "org": org,
-        "shadow": shadow,
-        "schema": SCHEMA_NAME,
-        "rids": list(run_ids),
-        "sets": sorted(sets),
-        "lim": per_run * len(run_ids),
-    }
-    sql = _PER_ITEM_RUN_ROWS.replace("/*scope*/", scope_and(scope, params))
-    rows = await (ch or _default_client()).query_all(sql, params)
-    if pg.enabled() and rows:
-        held = await pg_records.current_records(
-            org, shadow, SCHEMA_NAME, [str(r["rec"]) for r in rows]
-        )
-        current = {str(r["rec"]) for r in held}
-        rows = [r for r in rows if str(r["rec"]) in current]
-    return [
-        LeftOut(str(r["memory_key"]), int(r["label_set_id"]), tuple(r["reach_removed"] or ()))
-        for r in rows
-    ]
 
 
 async def _run_records(

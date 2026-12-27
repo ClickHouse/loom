@@ -245,9 +245,8 @@ function offerText(a, { repo, n, visibility, first, platform, root }) {
   return out.join("\n");
 }
 
-/** The offer's first line: how many decisions, whose PR, the repository's visibility,
- *  how many more are kept private, and why, and how many more drew on items only some
- *  readers may open. */
+/** The offer's first line: how many decisions, whose PR, the repository's visibility and
+ *  how many more are kept private, and why. */
 function offerHead(a, decisions, { repoName, n, visibility }) {
   const L = PR_TEXT.lines;
   const priv = Number(a.withheld?.private) || 0;
@@ -255,14 +254,12 @@ function offerHead(a, decisions, { repoName, n, visibility }) {
   const count = priv + sensitive;
   const why = priv && sensitive ? L.why_both : priv ? L.why_private : L.why_sensitive;
   const kept = count ? fill(L[count === 1 ? "offer_kept_one" : "offer_kept_many"], { count, why }) : "";
-  const restricted = Number(a.withheld?.restricted) || 0;
-  const tail = restricted ? fill(L.offer_restricted, { count: restricted }) : "";
   return fill(L.offer_head, {
     decisions: countNoun(decisions.length, "decision"),
     repo_name: repoName,
     n,
     visibility: L[`visibility_${visibility}`],
-    kept: kept + tail,
+    kept,
   });
 }
 

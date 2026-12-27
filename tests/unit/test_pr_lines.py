@@ -32,21 +32,6 @@ PRODUCT: list[tuple[str, dict[str, Any], str]] = [
         "session or branch, 0 sensitive)",
     ),
     (
-        "dry_header",
-        {
-            "decisions": count_noun(1, "decision"),
-            "runs": PR_LINES["run_group"].format(ids=RUN, found_by=FOUND_BY["linked"]),
-            "kept": PR_LINES["restricted_tail"].format(count=2),
-        },
-        f"1 decision from run {RUN} (linked to the PR); 2 drew on items only some readers may open",
-    ),
-    (
-        "all_restricted",
-        {"decisions": count_noun(2, "decision")},
-        "2 decisions drew on items only some readers may open; nothing added.",
-    ),
-    ("also_restricted", {"count": 1}, "1 more drew on items only some readers may open."),
-    (
         "decision_line",
         {"namespace": "code-shop", "key": KEY, "line": LINE},
         f"  code-shop/{KEY}  {LINE}",
@@ -238,20 +223,6 @@ PRODUCT: list[tuple[str, dict[str, Any], str]] = [
         },
         "Loom has 1 decision to show for acme/shop#4182 from the runs behind it (visibility "
         "unknown); 2 more are kept private (for a person, session or branch, or sensitive):",
-    ),
-    (
-        "offer_head",
-        {
-            "decisions": count_noun(1, "decision"),
-            "repo_name": "acme/shop",
-            "n": 4182,
-            "visibility": PR_LINES["visibility_private"],
-            "kept": PR_LINES["offer_kept_one"].format(count=1, why=PR_LINES["why_private"])
-            + PR_LINES["offer_restricted"].format(count=2),
-        },
-        "Loom has 1 decision to show for acme/shop#4182 from the runs behind it (private "
-        "repository); 1 more is kept private (for a person, session or branch); 2 more drew on "
-        "items only some readers may open:",
     ),
     (
         "offer_item",

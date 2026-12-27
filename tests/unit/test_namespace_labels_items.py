@@ -460,7 +460,7 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
     assert world.check.asked == [[A, B, C]]
 
 
-_FACTS = per_item_scope.RequestFacts(op="decision.pr_block", transport="http")
+_FACTS = per_item_scope.RequestFacts(op="memory.instructions_plan", transport="http")
 
 
 def _removals(monkeypatch: pytest.MonkeyPatch, removals: tuple[Removal, ...] | None) -> None:
@@ -477,8 +477,8 @@ async def test_scope_with_items_answers_under_a_none_ceiling_and_notes_no_read(
 ) -> None:
     """A surface that reads under a `none` ceiling counts, for its caller alone, the rows
     it left out: the sets every item's list admits the caller to, none noted on the read.
-    The items' lists are read for the caller although the op serves no per-item content (a
-    rendered block), as a count that serves none reads them; a read that serves rows
+    The items' lists are read for the caller although the op serves no per-item content (an
+    instructions plan), as a count that serves none reads them; a read that serves rows
     checks the items again, by no count's answer."""
     _removals(monkeypatch, ())
     noted: list[Any] = []

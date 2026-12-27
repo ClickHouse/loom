@@ -20172,7 +20172,6 @@ class PrBlockElsewhere(TypedDict, total=False):
 class PrBlockWithheld(TypedDict, total=False):
     private: NotRequired[int]
     sensitive: NotRequired[int]
-    restricted: NotRequired[Optional[int]]
     private_keys: NotRequired[list["PrBlockKey"]]
 
 

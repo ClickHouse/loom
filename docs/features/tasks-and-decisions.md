@@ -1690,22 +1690,6 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   private decision that belongs to another PR of its run counts in `elsewhere`, so it is counted in one block only. The
   block names no namespace and no host. A namespace the caller cannot read is not read, so its decisions are counted
   nowhere.
-- **Decisions on items only some readers may open.** The block reaches every reader of the PR, whom no item's list was
-  checked for, so it never reads a decision whose current record is stored under a label that carries items, whoever
-  calls. `withheld.restricted` counts the runs' decisions left out so, but only for a caller every item's list admits,
-  and none whose record carries a removal the caller does not hold; for any other caller, a namespace token included, it
-  is 0. The count covers the decisions of every PR of the runs, unlike `private`, which counts a decision in the block
-  of the PR it belongs to alone; a key the block reads, keeps word for word from the sent block or lists in `removed` is
-  counted there and not again. The left-out records are read first, key-only, so a call whose runs stored no decision
-  under such a label checks no item's list. The lists are checked as a count checks them, which reads no item and asks
-  no source live: the answer is never marked `mirrored: true` for it, and an item past its source's recheck age admits
-  no caller. Such a decision is never named, never in `private_keys` or `elsewhere`, and never in the block's last line,
-  which counts `private` and `sensitive` only, so the block is the same text for every caller. A disclosure
-  (`memory.update_by_id` with `disclosure`) stores the decision's row again without its items and leaves its record as
-  it was written, so the block leaves the decision out and counts it in `restricted` until the decision is recorded
-  again. A failed read of the left-out decisions answers `null` to a caller some item's list admits, and the block is
-  served as usual: the count never changes it. Label or item list state that cannot be read counts none, so a 0 can also
-  mean the count was not taken.
 - **Later calls.** A decision the sent block shows is never cut, wherever it belongs. One that left is listed in
   `removed` with `why`: `superseded` (with its successor's line in `successor_line`, when the block may show it),
   `retired`, `expired`, or `private` once its row turns private. `added` lists the entries new to the block. The start

@@ -827,7 +827,7 @@ async def test_a_counting_scope_binds_what_it_would_serve_and_serves_none_of_it(
 async def test_an_item_check_for_a_count_admits_by_the_list_and_marks_no_mirror_read(
     world, monkeypatch
 ):
-    """`item_check.check` for a count (`label_scope.counting_items`, a rendered block's)
+    """`item_check.check` for a count (`label_scope.counting_items`, a rendered plan's)
     admits an item its list admits through a plan that serves no copy, and leaves the
     request unmarked; the same check for a read that serves items marks it. Fails when a
     count flags the answer and the session of a caller who read no mirror."""

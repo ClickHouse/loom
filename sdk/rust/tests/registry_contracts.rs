@@ -13050,7 +13050,7 @@ fn decision_pr_block() {
     assert_eq!(
         encoded["withheld"],
         serde_json::from_str::<serde_json::Value>(
-            "{\"private\":0,\"sensitive\":0,\"restricted\":0,\"private_keys\":[]}"
+            "{\"private\":0,\"sensitive\":0,\"private_keys\":[]}"
         )
         .unwrap(),
         "decision.pr_block:withheld"

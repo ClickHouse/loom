@@ -48874,8 +48874,6 @@ pub struct PrBlockWithheld {
     pub private: Integer,
     #[serde(default = "default_pr_block_withheld_sensitive")]
     pub sensitive: Integer,
-    #[serde(default = "default_pr_block_withheld_restricted")]
-    pub restricted: Option<Integer>,
     #[serde(default = "default_pr_block_withheld_private_keys")]
     pub private_keys: Vec<PrBlockKey>,
 }
@@ -178074,14 +178072,11 @@ fn default_pr_block_withheld_private() -> Integer {
 fn default_pr_block_withheld_sensitive() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_pr_block_withheld_restricted() -> Option<Integer> {
-    serde_json::from_str("0").expect("schema default")
-}
 fn default_pr_block_withheld_private_keys() -> Vec<PrBlockKey> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_pr_block_output_withheld() -> PrBlockWithheld {
-    serde_json::from_str("{\"private\":0,\"sensitive\":0,\"restricted\":0,\"private_keys\":[]}")
+    serde_json::from_str("{\"private\":0,\"sensitive\":0,\"private_keys\":[]}")
         .expect("schema default")
 }
 fn default_pr_block_not_current_superseded() -> Integer {

@@ -1491,7 +1491,7 @@ async def scope_with_items(
     checked. For a surface that reads under a `none` ceiling and counts, for its caller
     alone, the rows it left out, judged by those sets and the removal part
     (`label_scope.removals_admit`). The items' lists are checked for the caller even where
-    the op serves no per-item content (a rendered block), as a count that serves none
+    the op serves no per-item content (an instructions plan), as a count that serves none
     checks them (`label_scope.counting_items`): the request is not marked as one that read
     a mirror, and nothing is noted on the running read, so the count records no read of an
     item. `per_item` is empty for a request with no caller, and when the label state or a

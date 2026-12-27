@@ -564,47 +564,6 @@ def test_all_private_names_each_keys_namespace(monkeypatch, tmp_path, checkout, 
     assert out.splitlines()[1].endswith(f"{a} --namespace code-shop --org acme")
 
 
-def test_decisions_on_items_are_counted_apart_and_never_named(
-    monkeypatch, tmp_path, checkout, capsys
-) -> None:
-    """`withheld.restricted` counts decisions that drew on items only some readers may
-    open: alone it is the nothing-to-show line, beside private ones a line after their
-    commands, and in a dry run's header a tail after the private count. A count the server
-    could not read (null) prints nothing and refuses nothing."""
-    a = "decision:aaaaaaaaaaaaaaaa"
-    items = "drew on items only some readers may open"
-    alone = {"private": 0, "sensitive": 0, "restricted": 2, "private_keys": []}
-    both = {
-        "private": 1,
-        "sensitive": 0,
-        "restricted": 1,
-        "private_keys": [{"key": a, "namespace": "coding"}],
-    }
-    _wire(monkeypatch, tmp_path, _Server(_answer(decisions=[], withheld=alone)))
-    assert _pr(capsys, "42") == (0, f"{_head()}2 decisions {items}; nothing added.\n", "")
-    _wire(monkeypatch, tmp_path, _Server(_answer(decisions=[], withheld=both)))
-    code, out, _ = _pr(capsys, "42")
-    lines = out.splitlines()
-    assert code == 0 and lines[0].startswith(f"{_head()}1 decision, all kept private")
-    assert lines[1:] == [
-        f"  loom memory apply-everywhere {a} --namespace coding",
-        f"1 more {items}.",
-    ]
-    _wire(monkeypatch, tmp_path, _Server(_answer(withheld=both | {"restricted": 2})))
-    _, out, _ = _pr(capsys, "42")
-    assert out.splitlines()[0] == (
-        f"{_head()}2 decisions from run {RUN} (linked to the PR); 1 kept private (1 for a "
-        f"person, session or branch, 0 sensitive); 2 {items}"
-    )
-    assert a not in out
-    _wire(monkeypatch, tmp_path, _Server(_answer(withheld=both | {"restricted": None})))
-    code, out, _ = _pr(capsys, "42")
-    assert code == 0 and out.splitlines()[0] == (
-        f"{_head()}2 decisions from run {RUN} (linked to the PR); 1 kept private (1 for a "
-        "person, session or branch, 0 sensitive)"
-    )
-
-
 def test_paste_flow_prints_state_rows_first(monkeypatch, tmp_path, outside, capsys) -> None:
     key = "decision:aaaaaaaaaaaaaaaa"
     held = {"private": 1, "sensitive": 0, "private_keys": [{"key": key, "namespace": "coding"}]}

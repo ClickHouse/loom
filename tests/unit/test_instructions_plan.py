@@ -702,10 +702,14 @@ async def test_a_restricted_read_that_cannot_answer_names_none_and_says_so(
 ) -> None:
     """Past `memory_instructions_locate_max_rows_to_read`, or when it fails, the read of the
     rules left out for their items names none and the answer notes restricted_too_broad or
-    restricted_unread to a caller some list admits; the plan goes on, since it adds no such
-    rule either way. A caller no list admits learns nothing from the failure."""
+    restricted_unread to a caller some list of the sets it bound admits; the plan goes on,
+    since it adds no such rule either way. A caller no list admits learns nothing from the
+    failure. The check reads the first `UNREAD_NOTE_SETS` of those sets alone. Fails when a
+    failure checks every set's items, a cost it repeats on every call."""
+    monkeypatch.setattr(instructions_plan, "UNREAD_NOTE_SETS", 2)
     _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
-    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})} if admitted else {})
+    found = {SHADOW: frozenset({2})} if admitted else {}
+    asked = _admitted(monkeypatch, found, frozenset({5, 2, 9}))
     world.memory(1)
     world.memory(2, ns=SHADOW, label_set_id=2, located=False)
 
@@ -714,9 +718,28 @@ async def test_a_restricted_read_that_cannot_answer_names_none_and_says_so(
 
     monkeypatch.setattr(world, "locate_per_item_keys", fails)
     out = await plan()
-    assert (out.restricted, added_ids(out), asked) == ([], [mid(1)], [(["P"], None)])
+    assert (out.restricted, added_ids(out)) == ([], [mid(1)])
+    assert asked == [(["P"], [(SHADOW, 2), (SHADOW, 5)])]
     notes = [note for note in degradations.current() if "restricted_" in note]
     assert [f"restricted_{noted}" in note for note in notes] == ([True] if admitted else [])
+
+
+async def test_unread_label_sets_check_no_item_and_say_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Label state that cannot be read admits no caller, so the plan checks no item's list
+    and notes nothing. Fails when a failure to read the sets is told to a caller no list
+    was checked for."""
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})})
+
+    async def unread(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        raise TimeoutError("label sets unread")
+
+    monkeypatch.setattr(namespace_labels, "sets_with_items", unread)
+    world.memory(1)
+    out = await plan()
+    assert (out.restricted, added_ids(out), asked, world.restricted_reads) == ([], [mid(1)], [], [])
+    assert not [note for note in degradations.current() if "restricted_" in note]
 
 
 @pytest.mark.parametrize(

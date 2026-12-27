@@ -303,7 +303,7 @@ async def test_a_wide_read_of_the_items_documents_is_cut_to_fit_a_field(
 
 
 async def test_a_check_for_a_count_serves_no_copy_and_marks_no_read(world: Any) -> None:
-    """Under `label_scope.counting_items` (a rendered block's count), the plan is prepared
+    """Under `label_scope.counting_items` (a rendered plan's names), the plan is prepared
     under a scope that serves no item and counts, so it binds the sources it would serve
     without marking the request as one that read a mirror, and the items are checked as
     a count checks them. Fails when a count's check serves the plan, which flags the

@@ -1327,10 +1327,15 @@ def removals_and(
 
 def removals_admit(scope: LabelScope, target: str, removed: Collection[str]) -> bool:
     """Whether `scope` keeps a row of `target` or its shadow that carries the removal
-    entries `removed`, as `removals_and` judges it in SQL: for rows read by another key and
-    judged after the read."""
-    if any(e in scope.unheld.get(target, ()) for e in removed):
-        return False
+    entries `removed`, as `removals_and` judges it in SQL: for a fetched row (`admits`), or
+    rows read by another key and judged after the read."""
+    unheld = scope.unheld.get(target, ())
+    return _held_while_unread(scope, removed) and not any(e in unheld for e in removed)
+
+
+def _held_while_unread(scope: LabelScope, removed: Collection[str]) -> bool:
+    """While the removals are unread, whether every entry of `removed` is one the request
+    holds (`allowed`), as `_unread_sql` judges it."""
     return not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
 
 
@@ -1683,7 +1688,6 @@ def admits(
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)
     removed = [str(e) for e in get("reach_removed", ()) or ()]
-    held = not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
     if scope.targets is None:
         if naming.is_reserved_name(namespace):
             return False
@@ -1694,7 +1698,9 @@ def admits(
         render = _render(scope, per_item, own_actor, table)
         mine = bool(render.writer) and str(get(render.writer, "") or "") == render.actor
         if render.write and mine:
-            return held  # the writer's own row, whatever label set it carries
+            # The writer's own row, whatever label set it carries: as in the statement's
+            # own-row term, only the unread removals' part applies to it.
+            return _held_while_unread(scope, removed)
         label = int(get("label_set_id", 0) or 0)
         own_only = render.mode != Rows.NONE and label in scope.own_only.get(namespace, ())
         if not ((mine and own_only) or _shadow_admits(get, namespace, scope)):
@@ -1702,8 +1708,7 @@ def admits(
         if render.mode != Rows.ADMITTED and label in scope.per_item.get(namespace, ()):
             if not (render.mode == Rows.OWN and mine):
                 return False
-    unheld = scope.unheld.get(target, ())
-    return held and not any(e in unheld for e in removed)
+    return removals_admit(scope, target, removed)
 
 
 def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> bool:

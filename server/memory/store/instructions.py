@@ -18,7 +18,7 @@ from typing import Any
 from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, one_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -230,8 +230,11 @@ async def locate_per_item_keys(
     }
     terms = []
     for i, shadow in enumerate(shadows):
-        params[f"s{i}"], params[f"i{i}"] = shadow, sorted(sets[shadow])
-        terms.append(f"(namespace = {{s{i}:String}} AND label_set_id IN {{i{i}:Array(UInt64)}})")
+        # A shadow can hold more sets than one form field carries (`ch_params.one_of`).
+        ids, bound = one_of("label_set_id", sorted(sets[shadow]), f"i{i}", of="UInt64")
+        params[f"s{i}"] = shadow
+        params |= bound
+        terms.append(f"(namespace = {{s{i}:String}} AND {ids})")
     sql = _LOCATE_PER_ITEM_SQL.replace("/*scope*/", scope_and(scope, params)).replace(
         "/*sets*/", " OR ".join(terms)
     )

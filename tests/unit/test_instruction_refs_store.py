@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as core_ch
+from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
@@ -240,6 +241,30 @@ async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate(
         await locate(RecordingCH().on("FROM", too_many))
     with pytest.raises(Exception, match="does not exist"):
         await locate(RecordingCH().on("FROM", other))
+
+
+async def test_locate_per_item_keys_splits_a_shadows_sets_over_fields_that_fit() -> None:
+    """A shadow can hold more label sets that carry items than one form field carries: its
+    ids are bound in as many parameters as fit, each a term, and a short list in one. Fails
+    when the ids are bound whole, which ClickHouse refuses as "Field value too long"."""
+    many = frozenset(range(2**63, 2**63 + 10_000))
+    ch = RecordingCH().on("FROM loom.memory", [])
+    await store.locate_per_item_keys(
+        ORG,
+        {"P~derived": many, "Q~derived": frozenset({21})},
+        TAG,
+        user_id="-",
+        scope=WHOLE_NAMESPACE,
+        cap=20,
+        ch=ch,
+    )
+    (stmt,) = ch.statements()
+    parts = [v for k, v in stmt.params.items() if k == "i0" or k.startswith("i0_")]
+    assert len(parts) > 1 and all(ch_params.fits(p) for p in parts)
+    assert sorted(i for p in parts for i in p) == sorted(many)
+    assert "label_set_id IN {i0_1:Array(UInt64)}" in stmt.sql
+    assert "(namespace = {s1:String} AND label_set_id IN {i1:Array(UInt64)})" in stmt.sql
+    assert stmt.params["i1"] == [21]
 
 
 # ---- a memory's refs on memory.get and memory.get_by_id

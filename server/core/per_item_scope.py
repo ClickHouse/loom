@@ -420,12 +420,6 @@ def own_sections() -> list[str]:
     return sorted(held.own_sections) if held is not None else []
 
 
-def uncounted() -> bool:
-    """Whether a count of this request failed (`note_uncounted`)."""
-    held = _bound.get()
-    return held is not None and held.uncounted
-
-
 def applied_entry() -> Applied | None:
     """The answer's `include_per_item` entry: the items and rows the scope served, with
     the caller's own profile sections it served that carry per-item entries
