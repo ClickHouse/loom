@@ -15,12 +15,14 @@ handlers' ``_in_scope`` rule): the owner side (``inbox=``) needs writer on
 the inbox's owner namespace; the poster side (``posted_by_me=1``) streams
 the events of tasks the caller's subject posted. The stream is bounded
 (``max_seconds``, ≤ 600) so the proxy's read timeout never cuts it mid
-frame, and it writes no ledger row (it is not a registered operation; the
-pulls it wakes are). A watch draws the ``task.updates`` rate buckets once
-per stream and holds one of its org's held slots until its last frame. An
-admitted watch of an inbox in a restricted namespace leaves a
-``namespace.restricted_access`` audit row for the inbox's owner namespace,
-as the op gate does for the namespace a request names.
+frame, and it writes no ledger row and records no read (it is not a registered
+operation; the pulls it wakes are), so an event whose line carries items is
+framed without the line's texts (`per_item.events_streamed`). A watch draws
+the ``task.updates`` rate buckets once per stream and holds one of its org's
+held slots until its last frame. An admitted watch of an inbox in a
+restricted namespace leaves a ``namespace.restricted_access`` audit row for
+the inbox's owner namespace, as the op gate does for the namespace a request
+names.
 """
 
 from __future__ import annotations
@@ -291,7 +293,7 @@ async def task_watch(
             from_subject=subject,
             warning_scope=warning_scope,
             limit=READ_LIMIT,
-            keep=functools.partial(per_item.events_served, org),
+            keep=functools.partial(per_item.events_streamed, org),
         )
 
     frames = event_stream(

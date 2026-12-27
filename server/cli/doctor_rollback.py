@@ -54,6 +54,7 @@ from server.core.label_scope import (
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
     LINE_PER_ITEM_MIGRATION,
+    LINE_TABLES,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
@@ -226,18 +227,11 @@ _ITEM_READS = "SELECT 1 FROM loom.run_reads WHERE kind = 'item' AND expires_at >
 # The same, in the Postgres twin.
 _PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
 
-# The tables whose rows carry a task or run board line, and whether one of them carries a
-# line with items: row metadata alone. No index holds `item_set_id`, so the read stops at
-# the first row with a line and otherwise scans the column. Any version counts, since an
-# older build would serve the text of each.
-_LINE_TABLES = (
-    "loom.tasks",
-    "loom.task_events",
-    "loom.run_state",
-    "loom.agent_runs",
-    "loom.run_intents",
-    "loom.run_checks",
-)
+# Whether a table whose rows carry a task or run line (`LINE_TABLES`, read in this order)
+# holds one with items: row metadata alone. No index holds `item_set_id`, so the read stops
+# at the first row with a line and otherwise scans the column. Any version counts, since
+# an older build would serve the text of each.
+_LINE_TABLES = tuple(sorted(LINE_TABLES))
 _TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
@@ -329,8 +323,9 @@ def _target_line(target_schema: int) -> Line:
         f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
         f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
         f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
-        f"from {PER_ITEM_LABEL_MIGRATION}, and per-item reads are recorded from "
-        f"{PER_ITEM_MIGRATION}",
+        f"from {PER_ITEM_LABEL_MIGRATION}, per-item reads are recorded from "
+        f"{PER_ITEM_MIGRATION}, and task and run board lines carry items from "
+        f"{LINE_PER_ITEM_MIGRATION}",
     )
 
 

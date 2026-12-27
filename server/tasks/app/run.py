@@ -61,7 +61,7 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.invocation import call_transport
 from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
-from server.operations.read_projection import project_rows
+from server.operations.read_projection import project_rows, resolve
 from server.settings import settings
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
@@ -2454,6 +2454,10 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
     )
 
 
+# The field a `run.list` row carries whatever `fields` names.
+_RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
+
+
 async def handle_run_list(input: RunListInput) -> RunListOutput:
     """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
 
@@ -2525,11 +2529,12 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         elif len(rows) < limit:
             total = offset + len(rows)
 
-    runs = [
-        _row_to_model(r) for r in await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT)
-    ]
+    # The fields the reply carries: a text `fields` leaves out notes no read of its line.
+    shown = resolve(RunRow, input.fields, always=_RUN_LIST_ALWAYS)
+    read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
+    runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
-    project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
+    project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)
     return out

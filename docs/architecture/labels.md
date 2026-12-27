@@ -2308,25 +2308,33 @@ whose receiver is checked against no list, drops every labelled event and every 
 task whose line is labelled. The cursors of `task.updates`, `task.watch` and the webhook
 delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
 delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
-no data past them, so a reconnect's `Last-Event-ID` resumes there. One cursor read takes
-at most `repo.EVENT_PAGES_MAX` (5) pages past such events: a long poll or a stream whose
-read moved past only such events reads on at once rather than wait for a wake, and the
-next delivery pass goes on from where the last stopped. Each read of a long poll
-(`task.updates`, `task.pull`) or a stream checks the items' lists anew
-(`namespace_labels.renew_items_memo`), so a reader taken off a list is not served the
-line's events on what an earlier read of the request found. A create retry answers the
-poster its own task whose labelled line its check refuses with its reason and outcome
-blank. The session judge reads no final response whose run carries a line with items. Each
-statement that reads `loom.tasks` or `loom.task_events` takes the filter or has an
-exemption with its reason (`tests/unit/test_task_per_item_reads.py`).
+no data past them, so a reconnect's `Last-Event-ID` resumes there. A cursor read whose
+item sets cannot be read fails instead (`task.updates` answers 503
+`label_state_unavailable`, and a `task.watch` stream ends), since the events it would drop
+for that reason could be served a moment later: `next_seq` and the stream's last `id` stay
+where they were. One cursor read takes at most `repo.EVENT_PAGES_MAX` (5) pages past such
+events: a long poll or a stream whose read moved past only such events reads on at once
+rather than wait for a wake, and the next delivery pass goes on from where the last
+stopped. Each read of a long poll (`task.updates`, `task.pull`) or a stream checks the
+items' lists anew (`namespace_labels.renew_items_memo`), so a reader taken off a list is
+not served the line's events on what an earlier read of the request found. A create retry
+answers the poster its own task whose labelled line its check refuses with its reason and
+outcome blank. The session judge reads no final response whose run carries a line with
+items. Each statement that reads `loom.tasks` or `loom.task_events` takes the filter or
+has an exemption with its reason (`tests/unit/test_task_per_item_reads.py`).
 
 A request served the text of a line that carries items, a labelled line its check admits
 or a kept line it holds, notes the line's item set (`request_work.note_served_item_set`),
 and the run's record stores its items as item reads, as it stores a served memory row's
 (`run_reads.record_reply`): a later write of the reader that copies the text is labelled
-or kept by those items. A line read as the placeholder or as '' notes nothing, and the
-`task.watch` stream, which is no registered operation and records no read of any kind,
-notes nothing either.
+or kept by those items. A line read as the placeholder or as '' notes nothing, nor does a
+text the reply leaves out: one a `run.list` call's `fields` do not name, a summary of an
+overlap `run.intent` shows as presence or hidden or past its cut, a linked run's summary
+when the call asks for none. The `task.watch` stream is no registered operation and
+records no read of any kind, so it frames an event whose line carries items, a labelled
+line the reader's check admits or a kept line the reader holds, with the line's reason,
+note and patch empty (`per_item.events_streamed`): the event still wakes the reader, and
+`task.updates` serves the texts and records them.
 
 A user erasure takes the rows each table's user predicate names
 (`server/erasure/store/census.py`), and a namespace erasure the rest of the namespace's
@@ -2337,11 +2345,14 @@ them, as a memory kept for them does: the step that owns each line table in the 
 holder is one of the user's spellings and clears the line (`predicates.KEPT_LINE`,
 `steps_ledgers.scrub_kept_lines`). The row stays, with its state and every other text, so
 a task another principal posted keeps its title, brief and history, and every reader then
-reads the line's fields empty. The user census of each line table counts those lines;
-under the Postgres memory authority `pg:loom.tasks` also counts the events kept for the
-user that the outbox has not sent, for which `pg_tasks.delete` waits the insert bound, so
-that `tasks.delete` blanks them in `loom.task_events`. A line withheld for a bot's or a
-token's writer identity names no person, and goes with its namespace.
+reads the line's fields empty. The user census of each line table counts those lines
+stored up to the second the erasure was recorded in (a task's by its last update, an
+event's by its time, a run's by its close or, while it is open, its start), since a
+person who keeps working stores new ones behind the step; under the Postgres memory
+authority `pg:loom.tasks` also counts the events kept for the user that the outbox has
+not sent, for which `pg_tasks.delete` waits the insert bound, so that `tasks.delete`
+blanks them in `loom.task_events`. A line withheld for a bot's or a token's writer
+identity names no person, and goes with its namespace.
 
 ## One current version per key
 

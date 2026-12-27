@@ -2,7 +2,8 @@
 table in the user scope blanks the texts a line kept for one of the user's spellings
 covers, and its holder, and the row stays with its state; a line kept for another person,
 a labelled line and a row with no line stay as they were. The census of each table counts
-those lines until the step ran. The statements run as real SQL on clickhouse-local."""
+those lines stored up to the second the erasure was recorded in, until the step ran. The
+statements run as real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import label_scope
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store.census import _CENSUS
@@ -24,14 +26,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 sql = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ERIN = ("erin.jones", "erin@example.com")
-LINE_TABLES = (
-    "loom.tasks",
-    "loom.task_events",
-    "loom.agent_runs",
-    "loom.run_state",
-    "loom.run_checks",
-    "loom.run_intents",
-)
+LINE_TABLES = tuple(sorted(label_scope.LINE_TABLES))
 # Each line table's row of one line: its key, its texts, and its line.
 _ROWS = {
     "loom.tasks": (
@@ -81,17 +76,23 @@ def _insert(table: str) -> str:
     )
 
 
-def _user_params() -> dict[str, Any]:
+def _user_params(recorded_at: datetime = datetime(2099, 1, 1)) -> dict[str, Any]:
     """What a user census of erin binds, as `predicates.user_params` does, the erasure
-    recorded after every row."""
+    recorded at `recorded_at`: by default after every row."""
     spellings = sorted(ERIN)
     return {
         "org": "o",
         "uid": "erin-id",
         "spellings": spellings,
         "label_actors": label_actors(spellings),
-        "recorded_at": datetime(2099, 1, 1),
+        "recorded_at": recorded_at,
     }
+
+
+def test_each_line_table_names_the_texts_a_user_erasure_blanks() -> None:
+    """Fails when a table that carries a line has no texts for the scrub to blank, or the
+    scrub names a table that carries none."""
+    assert set(ledger_steps._KEPT_LINE_TEXTS) == label_scope.LINE_TABLES
 
 
 @sql
@@ -101,20 +102,23 @@ async def test_the_scrub_blanks_each_line_kept_for_the_user_and_the_census_count
     """Fails when a line kept for the user under either spelling keeps a text or its
     holder, when another person's line, a labelled line or a row with no line changes, or
     when a table's user census does not count the kept lines before the scrub and none
-    after it."""
+    after it, or counts those stored after the erasure was recorded: a person who keeps
+    working stores more behind the step, and those are not the erasure's."""
     ch = KeptCH(tmp_path, *(ddl(t.removeprefix("loom.")) for t in LINE_TABLES))
     for table in LINE_TABLES:
         await ch.execute(_insert(table))
     census = {s.table: s.predicate("user_id") for s in _CENSUS if s.table in LINE_TABLES}
 
-    async def counted(table: str) -> int:
+    async def counted(table: str, recorded_at: datetime = datetime(2099, 1, 1)) -> int:
         row = await ch.query_one(
             f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {census[table]}",
-            _user_params(),
+            _user_params(recorded_at),
         )
         return int(row["n"])
 
     assert {t: await counted(t) for t in LINE_TABLES} == dict.fromkeys(LINE_TABLES, 2)
+    before = datetime(2000, 1, 1)
+    assert {t: await counted(t, before) for t in LINE_TABLES} == dict.fromkeys(LINE_TABLES, 0)
 
     assert await ledger_steps.scrub_kept_lines(LINE_TABLES, "o", ERIN, ch) == 12
 

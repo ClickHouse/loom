@@ -29,6 +29,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.errors import BACKEND_NOT_NOW, EgressRefused
+from server.core.label_scope import LINE_TABLES
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import HeldScope
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE, BucketReach
@@ -94,7 +95,8 @@ from server.erasure.store.predicates import (
     SUGGESTION_ERASED,
     SUGGESTION_PERSON,
     UID,
-    UID_OR_KEPT_LINE,
+    UID_OR_KEPT_EVENT_LINE,
+    UID_OR_KEPT_RUN_LINE,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
@@ -967,10 +969,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # reminder task, whose brief names the accounts that should act, and the question,
     # addressed to a person or posted by their token. In the user scope each task and run
     # table also counts the rows that hold a line kept for the user (`KEPT_LINE`), which
-    # its step blanks.
+    # its step blanks, up to the second the erasure was recorded in.
     Substrate("loom.tasks", PERSON_TASK_ROWS, "tasks.delete", "tasks.person_delete"),
-    Substrate("loom.task_events", UID_OR_KEPT_LINE, "tasks.delete", "tasks.delete"),
-    Substrate("loom.agent_runs", UID_OR_KEPT_LINE, "agent_runs.delete", "agent_runs.delete"),
+    Substrate("loom.task_events", UID_OR_KEPT_EVENT_LINE, "tasks.delete", "tasks.delete"),
+    Substrate("loom.agent_runs", UID_OR_KEPT_RUN_LINE, "agent_runs.delete", "agent_runs.delete"),
     # A run's live state: in the user scope the rows of the user's runs, by user id or by
     # the run's person, up to the second the erasure was recorded in.
     Substrate(
@@ -2043,16 +2045,8 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "by which a user erasure deletes the row; a person erasure takes a reader's identity "
         "only from the receipts, the op ledger and its spend rollups (`speaker.receipts`)"
     ),
-    **dict.fromkeys(
-        (
-            "loom.agent_runs",
-            "loom.run_checks",
-            "loom.run_intents",
-            "loom.run_state",
-            "loom.task_events",
-        ),
-        _LINE_HOLDER,
-    ),
+    # `loom.tasks`, which also holds a question's addressee, is named below.
+    **dict.fromkeys(sorted(LINE_TABLES - {"loom.tasks"}), _LINE_HOLDER),
     "loom.scim_users": _PRINCIPALS,
     "loom.session_brief_revisions": _PRINCIPALS,
     "loom.session_briefs": _PRINCIPALS,

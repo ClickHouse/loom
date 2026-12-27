@@ -9,13 +9,15 @@ import json
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
 from server.auth import context as auth_context
 from server.auth import namespace_labels
-from server.core import instances, label_scope, request_work
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import instances, label_scope, pg, request_work
 from server.core.errors import (
     DerivationPendingError,
     OverloadedError,
@@ -32,15 +34,25 @@ from server.memory.domain.run_reads import BeginRow
 from server.settings import settings
 from server.tasks.api import models_task as wire
 from server.tasks.api.models_run import RunCompleteInput, RunGetInput, RunReflection, RunSummary
-from server.tasks.app import common, per_item, run, run_intent, run_progress, transitions
+from server.tasks.app import (
+    common,
+    per_item,
+    reads,
+    run,
+    run_intent,
+    run_progress,
+    transitions,
+)
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.store import repo, rows
 from server.tasks.store.rows import LeftOut
 from tests.unit import clickhouse_local
 from tests.unit import test_per_item_write as written
 from tests.unit import test_run_ledger as run_ledger
+from tests.unit import test_run_list_paging as run_list
 from tests.unit import test_run_writers_carry_columns as run_writers
 from tests.unit import test_task_inbox as inbox_tests
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_per_item_write import (
     BOT,
     MIRROR,
@@ -561,6 +573,69 @@ async def test_an_unreadable_set_refuses_its_lines(
     assert await per_item.refused_sets(ORG, [_row(ADMITTED)]) == {ADMITTED}
 
 
+def _cursor_event(seq: int, task: int, set_id: int = 0) -> dict[str, Any]:
+    return _event(task, set_id, seq=seq, event="status", ts=datetime(2026, 1, 1))
+
+
+async def test_a_cursor_read_whose_item_sets_cannot_be_read_keeps_its_cursor(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cursor never reads again what it moved past, so `task.updates` over a page whose
+    item sets cannot be read answers 503 rather than drop the events and move `next_seq`
+    past them: resent from the same cursor once the sets read, it serves them. That holds
+    for a labelled event and for an event with no line of a task whose row's line is
+    labelled."""
+    task_lines[_event(2)["task_id"]] = ADMITTED
+    page: list[dict[str, Any]] = []
+    ch = RecordingCH()
+    ch.on("FROM loom.task_events", lambda sql, params: page)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo, "_default_client", lambda: ch)
+    inbox = {"org": ORG, "inbox": "ops", "owner_namespace": "team"}
+    monkeypatch.setattr(repo, "fetch_inbox_row", AsyncMock(return_value=inbox))
+    monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+    stored = labels.namespace_labels.item_sets
+
+    async def down(org: str, ids: Any) -> Any:
+        raise ConnectionError("store down")
+
+    updates = wire.TaskUpdatesInput(org=ORG, namespace="team", inbox="ops", since_seq=2)
+    for unread in (_cursor_event(4, 1, ADMITTED), _cursor_event(4, 2)):
+        page[:] = [_cursor_event(3, 1), unread]
+        monkeypatch.setattr(labels.namespace_labels, "item_sets", down)
+        with pytest.raises(LabelStateUnavailable):
+            await reads.handle_task_updates(updates)
+        monkeypatch.setattr(labels.namespace_labels, "item_sets", stored)
+        out = await reads.handle_task_updates(updates)
+        assert [e.seq for e in out.events] == [3, 4] and out.next_seq == 4
+
+
+async def test_the_watch_stream_frames_a_line_with_items_without_its_texts(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream records no read, so an event whose line's text it would serve with items,
+    a labelled line the check admits or a kept line the reader holds, comes with the
+    line's texts empty; an event with no line keeps its texts, a line kept for another
+    identity keeps its own, which read as the placeholder, and a refused line is left
+    out."""
+    monkeypatch.setattr(labels, "holds_line", lambda kept: kept == "me@example.com")
+    texts = {"reason": "r", "note": "n", "patch": '{"outcome_keys": ["pr"]}'}
+    blank = {"reason": "", "note": "", "patch": ""}
+    events = [
+        _event(1, **texts),
+        _event(1, ADMITTED, **texts),
+        _event(1, REFUSED, **texts),
+        _event(1, 7, "me@example.com", **texts),
+        _event(1, 7, "other@example.com", **texts),
+    ]
+    assert await per_item.events_streamed(ORG, events) == [
+        _event(1, **texts),
+        _event(1, ADMITTED, **blank),
+        _event(1, 7, "me@example.com", **blank),
+        _event(1, 7, "other@example.com", **texts),
+    ]
+
+
 async def test_a_list_is_read_again_without_its_refused_lines(checked: Any) -> None:
     reads: list[LeftOut] = []
     pages = {(): [_row(ADMITTED), _row(REFUSED)], (REFUSED,): [_row(ADMITTED), _row(0)]}
@@ -727,7 +802,9 @@ def test_a_served_lines_item_set_is_noted_for_the_runs_record(
 ) -> None:
     """A line whose text the request reads notes its item set, so the run's record takes
     its items as reads; a line read as the placeholder or as '', one whose texts hold
-    nothing, and one with no items note none."""
+    nothing, one whose texts the reply leaves out (`shown`), and one with no items note
+    none. A line read with none of its texts shown notes its set once the reply carries
+    its text (`note_read`), unless it is kept for another identity."""
     monkeypatch.setattr(labels, "holds_line", lambda kept: kept == "me@example.com")
     with request_work.collect_served() as served:
         per_item.task_text(_row(5, "other@example.com", reason="kept"), {"pr": 7})
@@ -739,10 +816,31 @@ def test_a_served_lines_item_set_is_noted_for_the_runs_record(
         per_item.board_row(_row(10, doing="reading"), frozenset())
         per_item.board_row(_row(11, doing="reading"), frozenset({11}))
         per_item.as_read(_row(12, final_response="", summary=""), frozenset(), per_item.RUN_TEXT)
-    assert served.item_sets == {7, 8, 10}
+        answer = _row(14, final_response="the answer")
+        per_item.as_read(answer, frozenset(), per_item.RUN_TEXT, shown={"run_id"})
+        per_item.as_read({**answer, "item_set_id": 15}, frozenset(), per_item.RUN_TEXT, shown=())
+        per_item.as_read(
+            {**answer, "item_set_id": 16}, frozenset(), per_item.RUN_TEXT, shown=answer
+        )
+        per_item.note_read(_row(17), "plan A")
+        per_item.note_read(_row(18, "other@example.com"), KEPT_PRIVATE_TEXT)
+    assert served.item_sets == {7, 8, 10, 16, 17}
     # Outside a content read nothing is noted.
     per_item.task_text(_row(13, reason="r"), {})
-    assert served.item_sets == {7, 8, 10}
+    assert served.item_sets == {7, 8, 10, 16, 17}
+
+
+def test_a_run_list_notes_a_line_only_for_a_text_its_fields_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `run.list` row's final response is read only when the reply carries it: `fields`
+    that leave it out note no read of its line."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    listed = [{**run_list._row("r1"), "final_response": "the answer", "item_set_id": 7}]
+    for fields, noted in ((["run_id", "goal"], set()), (["final_response"], {7}), (None, {7})):
+        with request_work.collect_served() as served:
+            run_list._list(run_list.StubCH(rows=listed, count=1), fields=fields)
+        assert served.item_sets == noted, fields
 
 
 async def test_a_create_retry_answers_a_refused_labelled_line_with_its_text_blank(
@@ -1445,6 +1543,13 @@ async def test_an_intents_declared_summary_reads_as_its_line_allows(checked: Any
             "o_kept_person": "other@example.com",
         },
     ]
-    got = await run_intent._summaries_as_read(ORG, rows)
-    assert [r["o_summary"] for r in got] == ["plan A", "", KEPT_PRIVATE_TEXT]
-    assert run_intent._summaries(got) == {("team", "a"): "plan A", ("team", "c"): KEPT_PRIVATE_TEXT}
+    with request_work.collect_served() as served:
+        got = await run_intent._summaries_as_read(ORG, rows)
+    assert [r["summary"] for r in got] == ["plan A", "", KEPT_PRIVATE_TEXT]
+    newest = run_intent._summaries(got)
+    assert {run: line["summary"] for run, line in newest.items()} == {
+        ("team", "a"): "plan A",
+        ("team", "c"): KEPT_PRIVATE_TEXT,
+    }
+    # No summary is read until an overlap shows it (`per_item.note_read`).
+    assert served.item_sets == set()

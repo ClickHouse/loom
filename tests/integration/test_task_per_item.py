@@ -9,8 +9,10 @@ x's outcome sent `labelled` is stored for the readers `P`'s list admits: l gets,
 counts the task; r, the bot b and an admin of every namespace, whom the list does not name,
 do none of these, nor does l once taken off the list; and the answer counts the one reader
 it leaves out. x's run board line sent `labelled` reads as '' to r and b. A webhook notice,
-whose receiver no check runs for, leaves the labelled event out; a reader's cursor read
-serves it to l and not to r, and reads on past it. Every op that stores a line has a case.
+whose receiver no check runs for, leaves out every event of the task whose outcome is
+labelled; a reader's cursor read serves them to l and none of them to r, not even the
+claim, which carries no line, and reads on past them. Every op that stores a line has a
+case.
 """
 
 from __future__ import annotations
@@ -211,36 +213,47 @@ async def test_a_labelled_run_board_line_reads_only_for_the_readers_its_items_ad
         assert got["state"]["doing"] == doing, who
 
 
-async def test_a_labelled_event_reaches_no_notice_and_a_cursor_reads_past_it(
+async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_events(
     board: Board,
 ) -> None:
     w = board.writes.w
+    kept_id, kept_fence = await board.task()
+    kept = {"agent": AGENT, "task_id": kept_id, "fence": kept_fence}
+    await board.call("xw", "task.progress", {**kept, "note": NOTE})
     task_id, fence = await board.task()
     owned = {"agent": AGENT, "task_id": task_id, "fence": fence}
-    await board.call("xw", "task.progress", {**owned, "note": NOTE})
     await board.call(
         "xw", "task.complete", {**owned, "outcome": {"n": 1}, "per_item_outcome": "labelled"}
     )
 
-    async def read(keep: Any) -> tuple[dict[str, str], int]:
+    async def read(keep: Any) -> tuple[dict[str, set[str]], int]:
+        """The events `keep` serves, by task, and where the cursor read to."""
         rows, read_to = await repo.events_since(
             w.org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox=INBOX, keep=keep
         )
-        return {str(e["event"]): str(e["task_id"]) for e in rows}, read_to
+        events: dict[str, set[str]] = {}
+        for e in rows:
+            events.setdefault(str(e["task_id"]), set()).add(str(e["event"]))
+        return events, read_to
 
-    # A webhook's receiver: no check runs for it, so no labelled event reaches it; the kept
-    # note's event does, with no text in a notice.
+    # A webhook's receiver: no check runs for it, so no event of the task whose outcome is
+    # labelled reaches it, not even its claim; the kept note's event does, with no text in a
+    # notice.
     notice, notice_to = await read(lines.unlabelled)
-    assert "done" not in notice and notice.get("progress") == task_id
-    pages: dict[str, tuple[dict[str, str], int]] = {}
+    assert task_id not in notice and "progress" in notice[kept_id]
+    pages: dict[str, tuple[dict[str, set[str]], int]] = {}
     try:
         for who in ("l", "r"):
             set_current_auth(await verify_bearer_header(f"Bearer {w.tokens[who]}"))
-            pages[who] = await read(functools.partial(lines.served, w.org))
+            pages[who] = await read(functools.partial(lines.events_served, w.org))
     finally:
         set_current_auth(None)
-    assert pages["l"][0].get("done") == task_id and "done" not in pages["r"][0]
-    # Each cursor reads on past the event its reader is not served.
+    # The filter of the cursor reads of task.updates and task.watch: l, whom the outcome's
+    # items admit, is served the task's events; r none of them, not even the claim, which
+    # carries no line, since r's reads answer the task as missing.
+    assert {"claimed", "done"} <= pages["l"][0][task_id]
+    assert task_id not in pages["r"][0] and "progress" in pages["r"][0][kept_id]
+    # Each cursor reads on past the events its reader is not served.
     assert notice_to == pages["r"][1] == pages["l"][1]
 
 

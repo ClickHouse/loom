@@ -95,6 +95,18 @@ PER_ITEM_WRITE_MIGRATION: Final = 463
 LINE_PER_ITEM_MIGRATION: Final = 464
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
+# The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
+# rollback check reads and what a user erasure blanks of a line kept for the user.
+LINE_TABLES: Final = frozenset(
+    {
+        "loom.tasks",
+        "loom.task_events",
+        "loom.agent_runs",
+        "loom.run_state",
+        "loom.run_checks",
+        "loom.run_intents",
+    }
+)
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(

@@ -1768,8 +1768,9 @@ async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[N
         yield
 
 
-# The texts of a task or run line kept for a user (`KEPT_LINE`), by table, each with the
-# column's default: a user erasure sets them and clears the line, and the row stays.
+# The texts of a task or run line kept for a user (`KEPT_LINE`), by table of
+# `label_scope.LINE_TABLES`, each with the column's default: a user erasure sets them and
+# clears the line, and the row stays.
 _KEPT_LINE_TEXTS: dict[str, dict[str, str]] = {
     "loom.tasks": {"reason": "''", "outcome": "'{}'"},
     "loom.task_events": {"reason": "''", "note": "''", "patch": "'{}'"},

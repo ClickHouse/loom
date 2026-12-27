@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.code.app.symbol.radius import Radius
+from server.core import request_work
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError, RunNotYoursError, RunRequiredError
@@ -833,6 +834,33 @@ async def test_an_overlap_carries_the_summary_its_run_reported_last(world: _Worl
         ("same_symbol", "switch to v2"),
         ("same_path", "switch to v2"),
     }
+
+
+@pytest.mark.asyncio
+async def test_an_overlap_notes_the_line_of_the_summary_it_shows_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's newest summary, shown on its overlaps, is read: its line's item set is noted
+    for the caller's run record. Its older summary and the summary of a run shown as
+    presence reach no reply, and note nothing. With auth off no check refuses a line."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(settings, "run_presence_scope", "maintainers")
+    world.admin = {CODE_NS}
+    older = naive_utc_now_ms() - timedelta(minutes=5)
+    world.other(
+        "r2",
+        _hit("r2", "src/b.py", o_summary="rework b", o_item_set_id=9, seen_last=older),
+        _hit("r2", "src/a.py", o_summary="move the parser", o_item_set_id=7),
+    )
+    hit = _hit("r3", "src/a.py", namespace="secret", o_summary="rewrite billing", o_item_set_id=8)
+    world.other("r3", hit, ns="secret", presence="on")
+    with request_work.collect_served() as served:
+        out = await _call(paths=["src/a.py", "src/b.py"])
+    assert {(o.run_id, o.summary) for o in out.overlaps} == {
+        ("r2", "move the parser"),
+        ("r3", None),
+    }
+    assert served.item_sets == {7}
 
 
 @pytest.mark.asyncio

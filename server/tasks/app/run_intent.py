@@ -383,10 +383,16 @@ async def _overlaps(
     # The people of the runs an overlap names: which of them is the caller.
     named = {str(states[o].get("actor") or "") for o, t in tiers.items() if t in _NAMED}
     own = {actor for actor in named if await caller.owns(actor)}
-    summaries = _summaries(await _summaries_as_read(org, found))
+    lines = _summaries(await _summaries_as_read(org, found))
+    summaries = {run: str(line["summary"]) for run, line in lines.items()}
     overlaps: list[Overlap] = []
     for shown in run_visibility.seen_overlaps(kept, states, tiers, own=own, summaries=summaries):
         overlap = Overlap.model_validate(shown)
+        if overlap.summary:
+            # A summary the answer shows: its line's items are read.
+            per_item.note_read(
+                lines[(str(overlap.namespace), str(overlap.run_id))], overlap.summary
+            )
         overlaps.append(overlap)
         tier = "hidden" if overlap.hidden else "presence" if overlap.presence_only else "full"
         metrics.record_run_intent_overlap(kind=overlap.kind, tier=tier)
@@ -419,11 +425,15 @@ def _quiet_twin(state: RunStateRow, actor: str, branch: str, started: datetime |
 
 
 async def _summaries_as_read(org: str, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`rows` with each declared summary as the caller reads its line
-    (`per_item.INTENT_TEXT`): the placeholder for one kept for another identity, '' for a
-    labelled one its check refuses."""
+    """The declared summary line of each of `rows`: its run, when it was seen, and its
+    `summary` as the caller reads the line (`per_item.INTENT_TEXT`), the placeholder for
+    one kept for another identity, '' for a labelled one its check refuses. No item set is
+    noted here: an overlap that shows a summary notes its line (`per_item.note_read`)."""
     lines = [
         {
+            "namespace": r["namespace"],
+            "run_id": r["run_id"],
+            "seen_last": r["seen_last"],
             "summary": r.get("o_summary") or "",
             "item_set_id": r.get("o_item_set_id") or 0,
             "kept_person": r.get("o_kept_person") or "",
@@ -431,21 +441,18 @@ async def _summaries_as_read(org: str, rows: Sequence[dict[str, Any]]) -> list[d
         for r in rows
     ]
     refused = await per_item.refused_sets(org, lines)
-    return [
-        {**r, "o_summary": per_item.as_read(line, refused, per_item.INTENT_TEXT)["summary"]}
-        for r, line in zip(rows, lines, strict=True)
-    ]
+    return [per_item.as_read(line, refused, per_item.INTENT_TEXT, shown=()) for line in lines]
 
 
-def _summaries(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
-    """Each other run's declared summary: that of its most recently seen key that has one.
-    The rows come from two statements, each read a slice at a time, so their order is
-    not that of `seen_last`."""
-    newest: dict[tuple[str, str], tuple[datetime, str]] = {}
-    for r in rows:
-        if not (text := str(r.get("o_summary") or "")):
+def _summaries(lines: Iterable[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Each other run's declared summary line: that of its most recently seen key that has
+    a summary. The rows come from two statements, each read a slice at a time, so their
+    order is not that of `seen_last`."""
+    newest: dict[tuple[str, str], tuple[datetime, dict[str, Any]]] = {}
+    for line in lines:
+        if not line["summary"]:
             continue
-        run, seen = (str(r["namespace"]), str(r["run_id"])), to_naive_utc(r["seen_last"])
+        run, seen = (str(line["namespace"]), str(line["run_id"])), to_naive_utc(line["seen_last"])
         if run not in newest or seen > newest[run][0]:
-            newest[run] = (seen, text)
-    return {run: text for run, (_, text) in newest.items()}
+            newest[run] = (seen, line)
+    return {run: line for run, (_, line) in newest.items()}

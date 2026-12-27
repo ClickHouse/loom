@@ -95,7 +95,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, NamedTuple
 from urllib.parse import quote
@@ -4190,10 +4190,18 @@ def _kept_needles(spellings: Sequence[str]) -> list[str]:
 
 
 async def _count_kept_tasks(conn: Any, org: str, spellings: Sequence[str]) -> int:
-    """The tasks that hold a line kept for one of the user's `spellings`, and the events kept
-    for one of them that the outbox has not sent yet."""
+    """The tasks that hold a line kept for one of the user's `spellings`, updated up to the
+    second the erasure was recorded in (`predicates.TASK_KEPT_LINE_UP_TO`), and the events
+    kept for one of them that the outbox has not sent yet."""
+    from server.erasure.store import mutations
+
     names = [s for s in spellings if not pg.unstorable(s)]
-    tasks = await conn.fetchval(f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK}", org, names)
+    tasks = await conn.fetchval(
+        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3",
+        org,
+        names,
+        mutations.recorded() + timedelta(seconds=1),
+    )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
     return int(tasks or 0) + int(unsent or 0)
 

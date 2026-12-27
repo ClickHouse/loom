@@ -16,14 +16,15 @@ record takes its items as reads, as a served memory row's are.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Container, Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final, cast
 
 from server.auth import namespace_labels
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import request_work
 from server.core.error_summary import error_summary
-from server.core.label_scope import KEPT_PRIVATE_TEXT
+from server.core.label_scope import KEPT_PRIVATE_TEXT, ItemRef
 from server.core.logging_config import log_value
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
@@ -77,13 +78,17 @@ def private(row: Mapping[str, Any]) -> bool:
     return bool(holder) and bool(_set_of(row)) and not labels.holds_line(holder)
 
 
+def _labelled_sets(rows: Iterable[Mapping[str, Any]]) -> set[int]:
+    return {_set_of(r) for r in rows if labelled(r)}
+
+
 async def refused_sets(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[int]:
     """The item sets of `rows`' labelled lines that the current request's check refuses:
     those with an item whose list does not admit it, those that lost an item (an erasure
     of a mirror emptied the set or cut it short, or a whole purge retired it:
     `labels.whole_item_sets`), and those that cannot be read. With auth off, none is
     refused."""
-    ids = {_set_of(r) for r in rows if labelled(r)}
+    ids = _labelled_sets(rows)
     if not ids or not settings.auth_actually_required():
         return frozenset()
     try:
@@ -91,6 +96,15 @@ async def refused_sets(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset
     except Exception as e:  # noqa: BLE001 — a line whose items cannot be read is served to no one
         log.warning("task line item sets of org %s not read: %s", log_value(org), error_summary(e))
         return frozenset(ids)
+    return await _refused_of(org, ids, whole)
+
+
+async def _refused_of(
+    org: str, ids: set[int], whole: Mapping[int, tuple[ItemRef, ...]]
+) -> frozenset[int]:
+    """The sets of `ids` the current request's check refuses, over those of them that are
+    `whole` (`labels.whole_item_sets`): a set that is not, and one with an item whose list
+    does not admit the request."""
     items = {i for found in whole.values() for i in found}
     admitted = await namespace_labels.items_admitted(org, items) if items else frozenset()
     return frozenset(i for i in ids if i not in whole or not admitted.issuperset(whole[i]))
@@ -112,17 +126,42 @@ async def every_event[R: Mapping[str, Any]](events: list[R]) -> list[R]:
 async def events_served[R: Mapping[str, Any]](org: str, events: Sequence[R]) -> list[R]:
     """A cursor read's `events`, of many tasks, that the current request is served:
     `served`, less those of a task whose row's labelled line its check refuses, a task
-    its reads answer as missing, whatever line the event carries. With auth off, every
-    event."""
+    its reads answer as missing, whatever line the event carries. A cursor moves past
+    what its read leaves out and never reads it again, so item sets that cannot be read
+    refuse the read, 503 `LabelStateUnavailable`, rather than their lines: the cursor stays
+    where it was. With auth off, every event."""
     if not events or not settings.auth_actually_required():
         return list(events)
     tasks = await repo.task_line_sets(org, _task_keys(events))
-    refused = await refused_sets(org, [*events, *({"item_set_id": i} for i in tasks.values())])
+    refused: frozenset[int] = frozenset()
+    if ids := _labelled_sets(events) | set(tasks.values()):
+        try:
+            whole = await labels.whole_item_sets(org, ids)
+        except Exception as e:  # any failure: unread sets refuse the read, not their lines
+            raise LabelStateUnavailable() from e
+        refused = await _refused_of(org, ids, whole)
     return [
         e
         for e in events
         if not (labelled(e) and _set_of(e) in refused)
         and tasks.get(canonical_task_id(e["task_id"])) not in refused
+    ]
+
+
+# What an event the `task.watch` stream frames without its line's texts carries in their
+# place: each column's empty value.
+_NO_EVENT_TEXT: Final[Mapping[str, str]] = MappingProxyType({"reason": "", "note": "", "patch": ""})
+
+
+async def events_streamed[R: Mapping[str, Any]](org: str, events: Sequence[R]) -> list[R]:
+    """`events_served` for the `task.watch` stream, which records no read: an event whose
+    line's text the request would be served with items (a labelled line its check admits,
+    a kept line it holds) comes with that line's texts empty, so no text drawn from an
+    item leaves unrecorded, while the event still wakes the reader. `task.updates` and
+    `task.history` serve the texts, and record them."""
+    return [
+        cast(R, {**e, **_NO_EVENT_TEXT}) if _set_of(e) and not private(e) else e
+        for e in await events_served(org, events)
     ]
 
 
@@ -255,20 +294,25 @@ def event_text(row: Mapping[str, Any], patch: Any) -> tuple[str, str, Any]:
 
 
 def as_read(
-    row: Mapping[str, Any], refused: frozenset[int], texts: Mapping[str, str]
+    row: Mapping[str, Any],
+    refused: frozenset[int],
+    texts: Mapping[str, str],
+    *,
+    shown: Container[str] | None = None,
 ) -> dict[str, Any]:
     """`row` with its line's `texts` (`BOARD_TEXT`, `RUN_TEXT`, `INTENT_TEXT`,
     `CHECK_TEXT`) as the request reads them, over the item sets its check `refused`: each
     text's placeholder for a line kept for another identity, '' for a labelled line its
     check refuses. A text with nothing in it stays empty. A line whose text is served
-    notes its item set (`_note_served`)."""
+    notes its item set (`_note_served`) for the texts the reply carries, `shown` (every
+    one when None): a text the reply leaves out is no read."""
     out = dict(row)
     if private(row):
         kept = True
     elif labelled(row) and _set_of(row) in refused:
         kept = False
     else:
-        _note_served(row, *(out.get(f) for f in texts))
+        _note_served(row, *(out.get(f) for f in texts if shown is None or f in shown))
         return out
     for field, placeholder in texts.items():
         if out.get(field):
@@ -281,12 +325,21 @@ def board_row(row: Mapping[str, Any], refused: frozenset[int]) -> dict[str, Any]
     return as_read(row, refused, BOARD_TEXT)
 
 
+def note_read(row: Mapping[str, Any], text: Any) -> None:
+    """Note the item set of `row`'s line, read by `as_read` with none of its texts
+    `shown`, once the reply carries its `text`: none for a line kept for another identity,
+    whose text reads as the placeholder."""
+    if not private(row):
+        _note_served(row, text)
+
+
 async def lines_as_read[R: Mapping[str, Any]](
-    org: str, rows: Sequence[R], texts: Mapping[str, str]
+    org: str, rows: Sequence[R], texts: Mapping[str, str], *, shown: Container[str] | None = None
 ) -> list[R]:
-    """`rows`, each with its line's `texts` as the request reads them (`as_read`)."""
+    """`rows`, each with its line's `texts` as the request reads them (`as_read`, over the
+    texts the reply carries, `shown`)."""
     refused = await refused_sets(org, rows)
-    return [cast(R, as_read(r, refused, texts)) for r in rows]
+    return [cast(R, as_read(r, refused, texts, shown=shown)) for r in rows]
 
 
 # --- the line a write stores ----------------------------------------------------------------

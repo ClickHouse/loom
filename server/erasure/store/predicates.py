@@ -709,12 +709,23 @@ QUESTION_PEOPLE = (
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
+# A line kept for the user on a task row version, a task event or a run's row, up to the
+# second the erasure was recorded in, as for `RUN_STATE_CALLER_UP_TO`: a person who keeps
+# closing tasks and runs stores more behind it. A run's row is timed by its close, or by
+# its start while it is open: a later version that carries its line on keeps both.
+TASK_KEPT_LINE_UP_TO = f"({KEPT_LINE} AND updated_at <= {{recorded_at:DateTime}})"
+EVENT_KEPT_LINE_UP_TO = f"({KEPT_LINE} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+RUN_KEPT_LINE_UP_TO = (
+    f"({KEPT_LINE} AND toStartOfSecond(ifNull(completed_at, started_at))"
+    " <= {recorded_at:DateTime})"
+)
 # What a user census counts of `loom.tasks`: those tasks, and the row versions that hold a
 # line kept for the user, which the same step blanks.
-PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {KEPT_LINE})"
+PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {TASK_KEPT_LINE_UP_TO})"
 # The same of `loom.task_events` and `loom.agent_runs`: the rows filed under the user id,
 # which the step deletes, and those that hold a line kept for the user, which it blanks.
-UID_OR_KEPT_LINE = f"({UID} OR {KEPT_LINE})"
+UID_OR_KEPT_EVENT_LINE = f"({UID} OR {EVENT_KEPT_LINE_UP_TO})"
+UID_OR_KEPT_RUN_LINE = f"({UID} OR {RUN_KEPT_LINE_UP_TO})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:
