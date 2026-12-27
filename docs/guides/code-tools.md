@@ -356,6 +356,16 @@ locations. The client checks the import, insertion at index zero, literal
 exception and guarded pattern match. Inspect both files to confirm how
 the application uses the check.
 
+For a Java trace, the input and result types can describe a call
+without naming either file to inspect. With the Python SDK's `scip`
+extra, the source catalog can suggest a caller and a static helper.
+It checks the imports, declaration spans and parameter types. The
+caller must return the call with its argument unchanged. The helper
+must return a constant of the named class under a matching condition.
+A question about restoring a setting needs a matching getter and a
+setter in `finally`. Inspect both files to check the runtime behavior.
+Missing syntax support or ambiguous calls leave the choice to live search.
+
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided

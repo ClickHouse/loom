@@ -21,6 +21,7 @@ from loom.file_annotations import bound_request, field_bounds
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_defaults import Interface, default_paths, default_request, read_interfaces
 from loom.file_delegation import Evidence, delegated_error, error_operations
+from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -376,6 +377,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         _can_use_single(query, paths, catalog)
         or delegated_error(catalog, query) is not None
         or bool(validation_paths(catalog, query))
+        or can_trace(catalog, query, paths)
     )
 
 
@@ -550,6 +552,7 @@ def source_catalog(
         sites[site.path].append(site)
     orders: dict[OrderSite, frozenset[bytes]] = {}
     scripts: dict[str, str] = {}
+    java: dict[str, str] = {}
     for module in catalog._modules:
         source = sources[module.path]
         doc = _document(module, source, names[module.path], _TOTAL_TERMS - total, memo)
@@ -562,6 +565,8 @@ def source_catalog(
         verified[module.path] = source
         if catalog._links and module.path.endswith(".go"):
             scripts[module.path] = source
+        if module.path.endswith(".java"):
+            java[module.path] = source
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
@@ -596,6 +601,7 @@ def source_catalog(
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _validators=MappingProxyType(validators),
         _slices=_slice_terms(catalog, verified, unique),
+        _traces=MappingProxyType(java_routes(catalog, java, _digest)),
     )
 
 
@@ -744,7 +750,7 @@ class DeferredSources:
         pending.set_result(result)
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Read for a local match. A pair inferred from search needs a live preview."""
+        """Read locally for a single file or a supported handoff."""
         if self._local is not None:
             return self._local.shortlist(query, expected_commit=expected_commit)
         if type(query) is not str or expected_commit != self._catalog.commit:
@@ -793,6 +799,7 @@ class SourceCatalog:
     _copies: Mapping[bytes, str] = field(repr=False)
     _slices: Mapping[bytes, str] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
+    _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
@@ -1080,6 +1087,8 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if self._traces and (trace := trace_request(self.catalog, query)):
+            return _locations(query, trace.paths(self._traces, _digest))
         if self._copies and (key := copy_setting(query)) is not None:
             chosen = self._copies.get(key)
             return _locations(query, (chosen,)) if chosen else ()
