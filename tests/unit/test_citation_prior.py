@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 from server.knowledge.domain.citation_prior import Key, reorder
 
+K = 60.0  # fusion's k by default (`search_fusion_rrf_k`)
+
 
 @dataclass(frozen=True)
 class Hit:
@@ -31,6 +33,7 @@ def _ranked(hits: list[Hit], credits: dict[str, int], prior: float = 0.5) -> lis
         level=lambda h: h.level,
         pinned=lambda h: h.pinned,
         literal=lambda h: h.literal,
+        k=K,
     )
     return [(h.uri, credited) for h, credited in ranked]
 
@@ -45,6 +48,7 @@ def test_a_prior_of_zero_keeps_the_very_hits_and_marks_none() -> None:
         level=lambda h: h.level,
         pinned=lambda h: h.pinned,
         literal=lambda h: h.literal,
+        k=K,
     )
     assert [h for h, _ in ranked] == hits and all(
         h is o for (h, _), o in zip(ranked, hits, strict=True)

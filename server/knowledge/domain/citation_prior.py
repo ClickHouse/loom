@@ -2,12 +2,13 @@
 people and agents cited and checked each hit's document.
 
 The prior reorders only the hits a reader already receives, after every step that drops
-hits, and never changes which hits. A pinned hit, one another step placed (a glossary
-passage, a noise section, a hit an open mark ranked lower or a live document replaces),
-keeps its exact slot. The free hits move only within their run: consecutive free hits,
-with no pinned hit between them, that agree on whether they matched the literal. So no
-hit crosses a pinned one, and a literal-first page stays literal first. Pure: the app
-layer reads the counts (docs/features/knowledge.md, "Citation prior").
+hits, and never changes which hits. A pinned hit keeps its exact slot: one another step
+placed (a glossary passage, a hit an open mark ranked lower or a live document replaces),
+and a noise section, whether the noise filter moved it or not. The free hits move only
+within their run: consecutive free hits, with no pinned hit between them, that agree on
+whether they matched the literal. So no hit crosses a pinned one, and a literal-first
+page stays literal first. Pure: the app layer reads the counts
+(docs/features/knowledge.md, "Citation prior").
 """
 
 from __future__ import annotations
@@ -23,9 +24,6 @@ Key = tuple[str, str, str]
 # The match kind a hit the prior raised carries.
 REASON: Final[MatchedBy] = "citation_prior"
 
-# A free hit's place is weighed as fusion weighs a leg's rank: 1 / (RRF_K + place).
-RRF_K: Final = 60.0
-
 
 def reorder[H](
     hits: Sequence[H],
@@ -36,6 +34,7 @@ def reorder[H](
     level: Callable[[H], Hashable | None],
     pinned: Callable[[H], bool],
     literal: Callable[[H], bool],
+    k: float,
 ) -> list[tuple[H, bool]]:
     """`hits` in their new order, each with whether it carries the prior's match reason:
     a free hit whose document has a credit. A pinned hit carries none: the prior does not
@@ -43,10 +42,11 @@ def reorder[H](
 
     Only free hits move, and only within their run: consecutive free hits, with no pinned
     hit between them, that agree on `literal`. A free hit is weighed by its place in its
-    run, from 1: 1 / (RRF_K + place), which falls down the served order whatever scale
-    ordered it, a reranker's that gives no score or a negative one included. Consecutive
-    hits of equal `level` (the value that ordered them; None ties none) share the first
-    one's place. Each moves by
+    run, from 1, as reciprocal-rank fusion with `k` weighs a rank (`search.fuse_rrf`):
+    1 / (k + place), which falls down the served order whatever scale ordered it, a
+    reranker's that gives no score or a negative one included. Consecutive hits of equal
+    `level` (the value that ordered them; None ties none) share the first one's place.
+    Each moves by
     (run, -weight * (1 + prior * credits / most credits of a free hit), -credits, position):
     stable, and a tie goes to the more credited hit."""
     ranked = [(h, False) for h in hits]
@@ -69,7 +69,7 @@ def reorder[H](
         if at is None or at != above:
             place = seen
         above = at
-        weight = (1 + prior * credits[i] / most) / (RRF_K + place)
+        weight = (1 + prior * credits[i] / most) / (k + place)
         rank[i] = (run, -weight, -credits[i], i)
     for slot, i in zip(free, sorted(free, key=rank.__getitem__), strict=True):
         ranked[slot] = (hits[i], credits[i] > 0)
