@@ -875,6 +875,59 @@ async def test_a_compiler_row_cannot_hide_a_second_owner_of_a_parser_id(connecte
     repo.edges_for_symbols.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("listed", "age", "budget_ms", "edge_ms", "owner_ms", "keep"),
+    [
+        (20, 0, 400, 65, 65, True),
+        (150, 0, 400, 75, 70, True),
+        (150, 0, 400, 75, 80, False),
+        (0, 150, 400, 75, 80, False),
+        (20, 0, 240, 65, 65, False),
+        (20, 0, 0, 45, 45, True),
+        (20, 0, 0, 55, 55, False),
+        (0, 0, 4000, 95, 110, False),
+    ],
+)
+async def test_file_links_share_spare_listing_time(
+    connected, monkeypatch, listed, age, budget_ms, edge_ms, owner_ms, keep
+):
+    from server.core import ch, request_work
+    from server.observability import budgets
+    from tests.unit.clock_fake import ManualClock
+
+    repo, edge = connected
+    clock = ManualClock()
+    monkeypatch.setattr(files, "time", clock)
+    monkeypatch.setattr(file_links, "time", clock)
+    monkeypatch.setattr(request_work, "age_s", lambda: age / 1000)
+    monkeypatch.setattr(budgets, "effective_budget_ms", lambda *_: budget_ms)
+
+    async def paths(*args, **kwargs):
+        clock.advance(listed / 1000)
+        return repo.list_files.return_value
+
+    async def edges(*args, **kwargs):
+        clock.advance(edge_ms / 1000)
+        return [edge]
+
+    limits = []
+
+    async def owners(*args, **kwargs):
+        limits.append(ch.statement_settings("SELECT 1")["max_execution_time"])
+        clock.advance(owner_ms / 1000)
+        return repo.chunk_tag_owners.return_value
+
+    repo.list_files.side_effect = paths
+    repo.edges_for_symbols.side_effect = edges
+    repo.chunk_tag_owners.side_effect = owners
+    out = await _call(include_declarations=True, include_links=True)
+    assert limits == [0.1]
+    if keep:
+        assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
+    else:
+        assert all("links" not in f and f["declarations"] for f in out.files)
+
+
 async def test_an_incomplete_edge_read_cannot_supply_links_or_spoil_the_listing(connected):
     from server.core import ch
     from server.observability import degradations
