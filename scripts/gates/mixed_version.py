@@ -1081,7 +1081,12 @@ class Server:
         return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
 
     def call(
-        self, token: str, op: str, body: dict[str, Any], headers: dict[str, str] | None = None
+        self,
+        token: str,
+        op: str,
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        timeout_s: float = CALL_TIMEOUT_S,
     ) -> dict[str, Any]:
         """The op's answer; `headers` are sent beside the token (`X-Loom-Run-Id`). A
         build that answers 5xx or not at all fails the call with what it logged for the
@@ -1089,10 +1094,10 @@ class Server:
         request_id = uuid.uuid4().hex
         sent = {**(headers or {}), "Authorization": f"Bearer {token}", "X-Request-Id": request_id}
         try:
-            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=CALL_TIMEOUT_S)
+            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=timeout_s)
         except httpx.TimeoutException as e:
             raise AssertionError(
-                f"{self.name} {op}: no answer in {CALL_TIMEOUT_S:.0f} s\n{self.logged(request_id)}"
+                f"{self.name} {op}: no answer in {timeout_s:.0f} s\n{self.logged(request_id)}"
             ) from e
         if r.status_code >= 500:
             raise AssertionError(
