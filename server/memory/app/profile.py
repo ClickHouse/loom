@@ -339,7 +339,8 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     check admits (`_checked_scope`), under a scope bound for it that serves every such row
     with no collection limit (its label scope loaded under it too), the scope's rows mode
     and its clamp decide which of them are served (`_left_out`, `_refused_sets`), and those
-    it leaves out are counted by the documents their label sets carry (`_left_out_keys`).
+    it leaves out are counted by the documents their label sets carry, under a limit those
+    it refuses (`_left_out_keys`).
     The caller's own served sections that carry per-item entries are noted by label
     (`note_own_sections`), and each served row for the run's record of its reads
     (`request_work.note_served_row`).
@@ -434,7 +435,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                     params=params,
                 )
         # Under the request's own clamp, which `every_row` drops.
-        refused = await _refused_sets(input.org, label)
+        refused, refused_mirrors = await _refused_sets(input.org, label)
 
     served: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
@@ -452,7 +453,9 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     else:
         served.sort(key=lambda r: str(r["memory_key"]))
     if left_out and scope.counts:
-        per_item_scope.note_left_out(await _left_out_keys(input.org, left_out))
+        # Under `admitted` a section is left out for the documents a limit refuses alone.
+        counted = refused_mirrors if scope.rows is Rows.ADMITTED else None
+        per_item_scope.note_left_out(await _left_out_keys(input.org, left_out, counted))
     per_item_scope.note_own_sections(
         str(r["memory_key"])
         for r in served
@@ -547,15 +550,18 @@ async def _section_sets(
     return frozenset((shadow, i) for r in rows if (i := int(r.get("label_set_id") or 0)))
 
 
-async def _refused_sets(org: str, label: LabelScope) -> frozenset[tuple[str, int]]:
+async def _refused_sets(
+    org: str, label: LabelScope
+) -> tuple[frozenset[tuple[str, int]], frozenset[str]]:
     """The (shadow, label set) of the scope's `per_item` sets that carry an item whose
-    collection's limit the request's clamp refuses the caller, the limits that refuse them
-    named on the request's answer (`note_clamped`): decided by the sets the caller reads,
-    never by the sections found. Reads nothing under a scope no limit clamps. A failed read
-    of the sets' items or of the limits refuses every one of those sets, marks the answer
-    the server's and names no count (`note_uncounted`), as a failed item check does."""
+    collection's limit the request's clamp refuses the caller, and the mirrors of those
+    items, the limits that refuse them named on the request's answer (`note_clamped`):
+    decided by the sets the caller reads, never by the sections found. Reads nothing under
+    a scope no limit clamps. A failed read of the sets' items or of the limits refuses
+    every one of those sets, names no mirror, marks the answer the server's and names no
+    count (`note_uncounted`), as a failed item check does."""
     if not per_item_scope.current().clamp:
-        return frozenset()
+        return frozenset(), frozenset()
     sets = [(shadow, s) for shadow, ids in label.per_item.items() for s in ids]
     try:
         carried = await labels.items_of_sets(org, sets)
@@ -570,12 +576,13 @@ async def _refused_sets(org: str, label: LabelScope) -> frozenset[tuple[str, int
         )
         note_answered_unverified()
         per_item_scope.note_uncounted()
-        return frozenset(sets)
+        return frozenset(sets), frozenset()
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
-    return frozenset(
+    refused_sets = frozenset(
         pair for pair, (_, items) in carried.items() if any(i.mirror in refused for i in items)
     )
+    return refused_sets, frozenset(refused)
 
 
 def _left_out(
@@ -610,12 +617,15 @@ def _set_of(row: Mapping[str, Any]) -> tuple[str, int]:
     return str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
 
 
-async def _left_out_keys(org: str, rows: Sequence[Mapping[str, Any]]) -> set[Hashable]:
+async def _left_out_keys(
+    org: str, rows: Sequence[Mapping[str, Any]], refused: Container[str] | None
+) -> set[Hashable]:
     """What the sections `rows` left out count as: each document their label sets carry,
-    under the key every read counts a left-out document by (`per_item_scope.left_out_key`),
-    so a document counts once whether a section, another memory or its copy that carries
-    it was left out; a section whose set carries no document counts by its memory id. A
-    failed read of the sets' items counts none and names no count (`note_uncounted`)."""
+    those of the `refused` mirrors alone unless it is None, as a memory read under a limit
+    counts the documents the limit refuses, under the key every read counts a left-out
+    document by (`per_item_scope.left_out_key`), so a document counts once whether a
+    section, another memory or its copy that carries it was left out. A failed read of the
+    sets' items counts none and names no count (`note_uncounted`)."""
     try:
         carried = await labels.items_of_sets(org, {_set_of(r) for r in rows})
     except Exception as e:  # noqa: BLE001 — an unread count names no count, never fails the render
@@ -626,14 +636,12 @@ async def _left_out_keys(org: str, rows: Sequence[Mapping[str, Any]]) -> set[Has
         )
         per_item_scope.note_uncounted()
         return set()
-    keys: set[Hashable] = set()
-    for r in rows:
-        _, items = carried[_set_of(r)]
-        if items:
-            keys.update(per_item_scope.left_out_key(i.mirror, i.source_uri) for i in items)
-        else:
-            keys.add(str(r["memory_id"]))
-    return keys
+    return {
+        per_item_scope.left_out_key(i.mirror, i.source_uri)
+        for _, items in carried.values()
+        for i in items
+        if refused is None or i.mirror in refused
+    }
 
 
 def _section_value(raw: Any) -> str:

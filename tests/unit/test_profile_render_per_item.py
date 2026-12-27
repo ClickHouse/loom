@@ -360,6 +360,36 @@ async def test_under_a_limit_another_writers_section_of_a_refused_set_is_left_ou
     assert entry is not None and (entry.setting, entry.left_out) == counted
 
 
+@pytest.mark.parametrize(("scope", "left_out"), [(RECALL_CLAMPED, 1), (_counting(Rows.OWN), 2)])
+async def test_a_section_a_limit_leaves_out_counts_the_refused_documents_alone(
+    monkeypatch: pytest.MonkeyPatch, scope: PerItemScope, left_out: int
+) -> None:
+    """Fails when a section a limit leaves out counts a document of a collection the limit
+    does not refuse, whose copy the caller is served, where a memory read under the limit
+    counts the refused documents alone; or when one the rows mode leaves out counts fewer
+    than every document its set carries."""
+    wiki = ItemRef("acl-" + "b" * 24, "https://wiki.example.com/terms")
+
+    async def items_of_sets(org: str, wanted: Any) -> dict:
+        return {pair: (1, (_doc(pair[1]), wiki)) for pair in wanted}
+
+    async def collections(org: str, mirrors: Any) -> dict[str, str]:
+        return {m: "wiki" if m == wiki.mirror else "docs" for m in mirrors}
+
+    async def limits(org: str, names: Any) -> dict:
+        return {
+            n: {RECALL_LIMIT: "any" if n == "wiki" else "off", BULK_LIMIT: "any"} for n in names
+        }
+
+    _store(monkeypatch, lambda *_: list(ROWS))
+    monkeypatch.setattr(labels, "items_of_sets", items_of_sets)
+    monkeypatch.setattr(item_check, "collections_of", collections)
+    monkeypatch.setattr(per_item_limits, "limits_for", limits)
+    out, entry = await _render(scope)
+    assert out.labels == ["notes", "persona", "style"]
+    assert entry is not None and entry.left_out == left_out
+
+
 async def test_a_failed_read_of_the_limits_leaves_out_other_writers_sections_uncounted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -426,11 +456,10 @@ def _carrying(found: dict[int, tuple[ItemRef, ...]] | None) -> Any:
     [
         # Both sections carry DOC, and so does a memory the request left out elsewhere.
         ({LABELLED: (DOC,), KEPT: (DOC,)}, 1),
-        # One carries no document, and counts by its id.
-        ({LABELLED: (DOC,)}, 2),
+        ({LABELLED: (DOC,), KEPT: (DOC, _doc(KEPT))}, 2),
         (None, None),
     ],
-    ids=["one document", "a set with no document", "items unread"],
+    ids=["one document", "two documents", "items unread"],
 )
 async def test_the_sections_left_out_count_by_the_documents_they_carry(
     found: dict[int, tuple[ItemRef, ...]] | None,
@@ -441,9 +470,8 @@ async def test_the_sections_left_out_count_by_the_documents_they_carry(
     """Fails when the render counts the sections it leaves out by their ids, where every
     other read counts a memory it leaves out by the documents it carries: under `none` the
     two sections that carry DOC, beside a memory of the request left out that carries DOC
-    too, would count three where the caller's access admits one document. A section whose
-    set carries no document counts by its id, and a failed read of the sets' items names no
-    count."""
+    too, would count three where the caller's access admits one document. A failed read of
+    the sets' items names no count."""
     monkeypatch.setattr(labels, "items_of_sets", _carrying(found))
     with per_item_scope.bound(_counting(Rows.NONE)):
         per_item_scope.note_rows_left_out(

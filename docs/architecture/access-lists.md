@@ -437,17 +437,16 @@ session primer inlines) reads every section the caller's per-item check admits, 
 section whose label carries items as the answer's rows say (under `"own"` only one the
 caller wrote, under `none` none, and under a limit that refuses the caller none another
 writer wrote whose set carries a refused document) and counts the sections it leaves out
-in the same entry by the documents their label sets carry (`profile._left_out_keys`), each
-once however many sections, memories or copies of the request carry it; a section whose
-set carries no document counts by its memory id, and a failed read of the sets' items
-names no count. Under a scope that serves no document and counts (`"own"`, `none`), a
-check under that scope would admit no item, so the render would read neither the caller's
-own sections nor the ones it counts. When the namespace's shadow holds a label set that
-carries items, the render first reads the label sets the namespace's profile sections
-carry, and checks the items of those sets alone under a scope bound for that
-(`PerItemScope.checks_rows`); when they carry more sets than one shadow's term binds
-(`SHADOW_IDS_BOUND_MAX`), it checks every set, as any read does. That scope serves no
-copy, so the answer is not marked `mirrored: true` ([session
+in the same entry by the documents their label sets carry, under a limit only those it
+refuses (`profile._left_out_keys`), each once however many sections, memories or copies
+of the request carry it; a failed read of the sets' items names no count. Under a scope
+that serves no document and counts (`"own"`, `none`), a check under that scope would admit
+no item, so the render would read neither the caller's own sections nor the ones it
+counts. When the namespace's shadow holds a label set that carries items, the render first
+reads the label sets the namespace's profile sections carry, and checks the items of those
+sets alone under a scope bound for that (`PerItemScope.checks_rows`); when they carry more
+sets than one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any
+read does. That scope serves no copy, so the answer is not marked `mirrored: true` ([session
 rule](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)), and
 the request's record of its reads takes the sets of the sections the render served, not
 every set the check admits. A `namespace.snapshot` under `"own"` or `false` checks the
@@ -590,9 +589,9 @@ Each read that takes a scope holding such a set counts what the limit took out o
 (`LabelScope.left_out`), each of which the caller's own check admits, under the key a
 left-out document is counted by (`per_item_scope.left_out_key`), so an item counts once
 whether its rows or its copies were left out, and it names the limits that refuse them
-(`LabelScope.clamped`, `note_clamped`). The profile render counts the documents of the
-sections it leaves out and a snapshot the refused documents of the sets it reads, under
-the same key; each names the limit the same way. The answer of `memory.list`,
+(`LabelScope.clamped`, `note_clamped`). The profile render counts the refused documents
+of the sections it leaves out and a snapshot those of the sets it reads, under the same
+key; each names the limit the same way. The answer of `memory.list`,
 `context.pack`, `profile.render` and `namespace.snapshot`, which count what they leave
 out, then carries `reason: "clamped"` with the limit in `setting`, and so does the answer
 of a call whose other read counts, such as a search's; a call whose reads count nothing,

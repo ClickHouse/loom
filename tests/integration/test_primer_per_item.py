@@ -12,10 +12,10 @@ asks, and none is marked `mirrored`: with none named, or `own`, x's primer inlin
 `style` and `persona`, counts `glossary`'s document in the left-out line and names
 `persona` in the line after it, whatever `recall_per_item` says; `false` inlines `style`
 alone and counts `P` once, which both sections it leaves out carry; `true` inlines all
-three and names `persona`, and with `recall_per_item` at `off` inlines `persona` but not
-`glossary`, which the limit lets x read on x's own rows alone, so its line says sections
-may have been left out. l, whom `P`'s list names too, gets no line that names a section,
-and r gets neither section and no count.
+three and names `persona`, and with `recall_per_item` at `off` reads `glossary` but leaves
+it out, since another writer wrote it and the limit refuses x `P`, inlines `persona`,
+which x wrote, and counts `P` once. l, whom `P`'s list names too, gets no line that names
+a section, and r gets neither section and no count.
 
 `xp` is a token of another sign-in session of x that read nothing, so what its writes
 carry comes from its own reads. A primer that inlined `persona` records an item read of
@@ -107,16 +107,15 @@ PLUGIN_OWN_LINE = OWN_LINE.replace(
 )
 # What the connection URL names and the deployment's `recall_per_item`, and what x's
 # primer shows: the sections it inlines, how many documents it counts as left out (0 for
-# no line), and whether it names `persona`. At `off` the limit lets x read the sets that
-# carry `P`'s items on x's own rows alone, so `glossary` is never read, and its line counts
-# nothing.
-ASKED: dict[str, tuple[str, str, set[str], int | None, bool]] = {
+# no line), and whether it names `persona`. At `off` the limit refuses x `P` on another
+# writer's rows: the render reads `glossary`, leaves it out and counts `P` once.
+ASKED: dict[str, tuple[str, str, set[str], int, bool]] = {
     "none": ("", "any", {"style", "persona"}, 1, True),
     "none at off": ("", "off", {"style", "persona"}, 1, True),
     "own": ("&include_per_item=own", "any", {"style", "persona"}, 1, True),
     "false": ("&include_per_item=false", "any", {"style"}, 1, False),
     "true": ("&include_per_item=true", "any", {"style", "persona", "glossary"}, 0, True),
-    "true at off": ("&include_per_item=true", "off", {"style", "persona"}, None, True),
+    "true at off": ("&include_per_item=true", "off", {"style", "persona"}, 1, True),
 }
 
 

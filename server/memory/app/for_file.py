@@ -589,7 +589,7 @@ def _team_line(
     `fence` fences a copied row's text, `text_chars` cuts it (`_body`) and `checks` keeps
     the first of its check lines (`_with_checks`)."""
     named = bool(hit.get("taken_up"))
-    ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
+    ns = _one_line(_namespace_of(hit), _NAMED_KEY_CHARS)
     parts = [
         f'namespace "{ns}"' if named else "",
         f"by {_author(hit)}" if _author(hit) else "",
@@ -682,7 +682,7 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     keys = []
     for h in left[:_NAMED_KEYS]:
         key = _one_line(str(h["memory_key"]), _NAMED_KEY_CHARS)
-        ns = _one_line(str(h.get("namespace") or ""), _NAMED_KEY_CHARS)
+        ns = _one_line(_namespace_of(h), _NAMED_KEY_CHARS)
         keys.append(f'{key} (namespace "{ns}")' if _is_team(h, home) else key)
     rest = len(left) - len(keys)
     named = ", ".join(keys) + (f" and {rest} more" if rest else "")
@@ -790,7 +790,7 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     key = str(hit["memory_key"])
     if not _elsewhere(hit, home):
         return key
-    return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
+    return f'{key} (namespace "{_one_line(_namespace_of(hit), _NAMED_KEY_CHARS)}")'
 
 
 # The shortest cut of a row's text that its listing line prints after Loom's labels when it
@@ -1622,12 +1622,12 @@ async def _read_own(
             ch, _own_sql(names, _LINKED), params | {"linked": ids}, "linked"
         )
     rows = []
-    # One row a key in a namespace, the best first, as the request's own rows are told
-    # apart; a copy restored into another namespace keeps its id, and a row's links are
-    # its namespace's.
+    # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
+    # rows are told apart; a copy restored into another namespace keeps its id, and a
+    # row's links are those of the namespace it is stored under.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in sorted(found, key=_order_key):
-        best.setdefault((str(r["namespace"]), str(r["memory_key"])), r)
+        best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
     for r in best.values():
         ns = str(r["namespace"])
         held = [a for a in links_of.get(str(r["memory_id"]), []) if a.get("namespace", ns) == ns]
@@ -1757,15 +1757,15 @@ async def _read_taken_up(
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
         found = await get_client().query_all(_taken_up_sql(names, keys), params)
-    # One row a key in a namespace, the best first, as the request's own rows are told
-    # apart: the statement answers them in the block's order.
+    # One row a key in a namespace, a row of its derived shadow included (`_namespace_of`),
+    # the best first, as the request's own rows are told apart: the statement answers them
+    # in the block's order.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in found:
-        best.setdefault((str(r["namespace"]), str(r["memory_key"])), r)
-    # A row of a namespace's derived shadow is that namespace's.
+        best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
     of: dict[str, list[dict[str, Any]]] = {ns: [] for ns in namespaces}
-    for r in best.values():
-        of[_namespace_of(r)].append(r | {"taken_up": True, "code_state": "", "links": []})
+    for (ns, _key), r in best.items():
+        of[ns].append(r | {"taken_up": True, "code_state": "", "links": []})
     kept = [r for ns in namespaces for r in _supersede_order(of[ns])[:_TAKEN_UP_ROWS]]
     # Postgres owns what is current: a row its head no longer serves is dropped, not refilled.
     return await current_file_rows(input.org, kept)
