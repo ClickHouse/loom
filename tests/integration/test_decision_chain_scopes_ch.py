@@ -2,8 +2,9 @@
 revises a decision of another under the same key shows that decision as a node of its own
 to a reader of both, named with its namespace, and nothing, counted nowhere, to a reader of
 the other scope alone; a decision of three versions shows each version as a node, the one
-said latest nearest the decision; and the walk's own nodes, edges and count are the same
-with the decision leg as without it.
+said latest nearest the decision, and a version whose outcome a deletion refused with no
+text; and the walk's own nodes, edges and count are the same with the decision leg as
+without it.
 
 Documents, mining and chain reads run in-process with the fleet gates open, the link
 writers' too, and the default answer sets stand in for the stored settings. A reader's
@@ -146,13 +147,9 @@ async def test_a_reader_of_the_company_scope_alone_sees_no_node_and_counts_none(
     assert out.not_shown == 0 and not out.cut
 
 
-async def test_a_decision_of_three_versions_shows_each_version_by_said_time(
-    scopes: tuple[str, str, str],
-) -> None:
-    """Fails when a version is not a node carrying its record id, when the versions are
-    not placed newest said nearest the decision, or when a `supersedes` edge does not name
-    the versions it joins."""
-    org, _, team = scopes
+async def _three_versions(org: str, namespace: str) -> tuple[str, list[str]]:
+    """The key of a decision said three times, five, three and one day ago, and its
+    record ids by said time."""
     key = v.key()
     said = [_days_ago(5), _days_ago(3), _days_ago(1)]
     for uri, outcome, at, did in (
@@ -160,10 +157,21 @@ async def test_a_decision_of_three_versions_shows_each_version_by_said_time(
         ("design/second.md", v.FIVE, said[1], "version"),
         ("design/third.md", v.SEVEN, said[2], "version"),
     ):
-        assert v.action(await v.mine(org, team, uri, v.doc(outcome), at=at), key) == did
-    records = await v.records_of(org, team, key)
+        assert v.action(await v.mine(org, namespace, uri, v.doc(outcome), at=at), key) == did
+    records = await v.records_of(org, namespace, key)
     by_said = sorted(records, key=lambda rid: records[rid]["valid_at"])
     assert len(by_said) == 3
+    return key, by_said
+
+
+async def test_a_decision_of_three_versions_shows_each_version_by_said_time(
+    scopes: tuple[str, str, str],
+) -> None:
+    """Fails when a version is not a node carrying its record id, when the versions are
+    not placed newest said nearest the decision, or when a `supersedes` edge does not name
+    the versions it joins."""
+    org, _, team = scopes
+    key, by_said = await _three_versions(org, team)
 
     out = await _chain(org, team, key, [team])
 
@@ -179,6 +187,38 @@ async def test_a_decision_of_three_versions_shows_each_version_by_said_time(
     joined = sorted((e.from_version, e.to_version) for e in out.edges if e.relation == "supersedes")
     assert joined == sorted([(by_said[2], by_said[1]), (by_said[1], by_said[0])])
     assert out.not_shown == 0
+
+
+async def test_a_refused_version_shows_no_text_and_its_sentence_quotes_none(
+    scopes: tuple[str, str, str],
+) -> None:
+    """Fails when a version whose outcome a deletion refused shows it on its node or quotes
+    it in the sentence of the link to the version it replaced, or when a version the
+    refusal does not match loses its text: the refusal probe and the key's current life
+    are read for the mined decision's key, in the reader's scope."""
+    from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput
+    from server.memory.app.handlers import handle_memory_delete
+    from server.memory.app.write import handle_memory_set
+
+    org, _, team = scopes
+    key, by_said = await _three_versions(org, team)
+    # A point deletion refuses its text to its user in the namespace, the mined decision's
+    # user too.
+    note = f"note:retries-{uuid.uuid4().hex[:6]}"
+    identity = {"org": org, "namespace": team, "agent": "writer", "memory_key": note}
+    await handle_memory_set(MemorySetInput(**identity, value=v.FIVE))
+    await handle_memory_delete(MemoryDeleteInput(**identity))
+
+    out = await _chain(org, team, key, [team])
+
+    texts = {n.version_id: n.rows[0].excerpt for n in out.nodes if n.version_id}
+    assert texts[by_said[1]] == "", texts
+    assert "seven" in texts[by_said[2]] and "three" in texts[by_said[0]], texts
+    said = {
+        (e.from_version, e.to_version): e.sentence for e in out.edges if e.relation == "supersedes"
+    }
+    assert ': "' not in said[(by_said[1], by_said[0])], said
+    assert "seven" in said[(by_said[2], by_said[1])], said
 
 
 async def test_the_walk_counts_and_edges_are_the_same_with_the_decision_leg(

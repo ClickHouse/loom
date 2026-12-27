@@ -1770,16 +1770,22 @@ node, no edge and no count, so `not_shown` counts the walk's keys alone. Each en
 node keyed by namespace, key and version: a decision of another scope serves its live
 rows there, read and labelled as the walk's rows are, and names its `namespace`; a
 version serves the decision's mined row with that version's outcome as its text, and
-names its `version_id`. A version's outcome passes the checks `memory.history` applies to
-its statement: the versions are read again (`decision_versions_read.versions`), and a
-version whose statement or outcome the refusal policy matches (a blacklist's or an
-erasure's), one an expiry anonymized (its memory versions at or below the key's newest
-anonymized one) or one that cannot be read again serves no text, and its sentence quotes
-none. The walk's nodes count against `MAX_CHAIN_NODES` (200) a direction; the leg's room
-on each side is 200 less the nodes both walks placed, and the leg sets `cut` when it
-stops at it or a node holds more links than one read takes. The answer notes each other
-namespace it serves rows from for the run's record. A failed read of the leg serves the
-walk alone and is named `memory.chain: decision_links_unread`.
+names its `version_id`. A link's sentence names a decision end by its mined row, which
+holds the link, not by a newer row of another writer at the key. A version's outcome
+passes the checks `memory.history` applies to its statement: the versions are read
+again, without their sources (`decision_versions_read.versions`), with the key's current
+life (`past_time.served_lives`: the head check and the erasure fence, read in the
+caller's scope, and the head's `created_at`). A version the history does not list (its
+key hidden, written before the key's current life began, or not read again) serves no
+text and no said time. One it lists serves no text where the refusal policy matches its
+statement or outcome (a deletion's or an erasure's content refusal) or an expiry
+anonymized it (its memory versions at or below the key's newest anonymized one). A
+version with no text has a sentence that quotes none. The walk's nodes count against
+`MAX_CHAIN_NODES` (200) a direction; the leg's room on each side is 200 less the nodes
+both walks placed, and the leg sets `cut` when it stops at it or a node holds more links
+than one read takes. The answer notes each other namespace it serves rows from for the
+run's record. A failed read of the leg serves the walk alone and is named
+`memory.chain: decision_links_unread`.
 `decision_history.current_across` names the version said latest among the ends a reader
 reads, reading each decision end's active record for its current version's stamp.
 

@@ -256,7 +256,7 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
         seed_decision=decided,
         nodes=[walked[0], *sorted([*walked[1:], *leg.nodes.values()], key=_node_order)],
         edges=sorted(
-            [*_edges(walks, rows), *_leg_edges(namespace, leg, rows)],
+            [*_edges(walks, rows), *_leg_edges(namespace, leg, heads)],
             key=_edge_order,
             reverse=True,
         ),
@@ -384,7 +384,10 @@ async def _decision_leg(
             if not decided[e.node]:
                 continue
             served = [_row(org, h, facts[e.namespace]) for h in decided[e.node]]
-            name = _named(chain_text.node_name(e.memory_key, namespace=shown), decided[e.node][0])
+            name = _linked(
+                chain_text.node_name(e.memory_key, namespace=shown),
+                at[(e.namespace, e.memory_key)],
+            )
         nodes[e.node] = ChainNode(
             memory_key=e.memory_key,
             hop=e.hop,
@@ -402,6 +405,13 @@ async def _decision_leg(
 def _mined(h: KindHead) -> bool:
     """Whether `h` is the decision row the extractor writes, whose versions are records."""
     return (h.agent, h.user_id, h.session_id) == EXTRACTOR_WRITER
+
+
+def _linked(name: str, rows: Collection[KindHead]) -> chain_text.NodeFacts:
+    """`_named` of a decision a lineage link joins: its mined row, which holds the link,
+    else its newest row."""
+    mined = next((h for h in rows if _mined(h)), None)
+    return _named(name, mined or _newest(rows)[0])
 
 
 def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
@@ -442,17 +452,20 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())[:EXCERPT_CHARS]
 
 
-def _leg_edges(namespace: str, leg: _Leg, rows: Mapping[str, list[KindHead]]) -> list[ChainEdge]:
+def _leg_edges(
+    namespace: str, leg: _Leg, heads: Mapping[str, Mapping[str, KindHead]]
+) -> list[ChainEdge]:
     """The decision links whose two ends are shown, each end named by the node it is: an
-    end of the walk by its key, one of the leg by its key, its namespace when it is not
-    the request's and its version."""
+    end of the walk by its key (`heads`, its live rows by key and id), one of the leg by
+    its key, its namespace when it is not the request's and its version; a decision by
+    its mined row (`_linked`)."""
 
     def named(node: NodeId) -> chain_text.NodeFacts | None:
         if node in leg.names:
             return leg.names[node]
         ns, key, version = node
-        if ns == namespace and not version and key in rows:
-            return _node(key, rows)
+        if ns == namespace and not version and key in heads:
+            return _linked(key, heads[key].values())
         return None
 
     out: list[ChainEdge] = []

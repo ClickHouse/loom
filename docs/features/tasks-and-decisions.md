@@ -867,9 +867,10 @@ scopes that restate or revise it. Each is a node of its own, at the hop of the n
 there. A decision of another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its
 live rows there. A version names its `version_id` and serves the decision's row with that version's outcome as its
 text; the current version sits one hop past the decision, with no edge between them, and each older one a hop past the
-version that replaces it, so the versions read newest said first, and a decision of one version shows none. A
-version's outcome is served only where `memory.history` would serve its statement: a version a blacklist or an
-erasure refuses, or one an expiry anonymized, shows no text and its sentence quotes none. An edge names the
+version that replaces it, so the versions read newest said first, and a decision of one version shows none. A version's
+outcome is served only where `memory.history` would serve its statement: a version whose text a deletion or an erasure
+refused, or one an expiry anonymized, shows no text and its sentence quotes none, and a version the history does not
+list, such as one of a life of the key that a delete ended, shows neither text nor said time. An edge names the
 `from_namespace`, `to_namespace`, `from_version` and `to_version` of its ends, each left out when empty, and its
 sentence names an end of another namespace `<key> in <namespace>` and a version `<key> as said <day>`. A decision or
 version the caller cannot read (a namespace outside what the caller reads, or a token bounded to one user) is left out

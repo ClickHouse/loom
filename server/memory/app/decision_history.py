@@ -20,6 +20,7 @@ its statement. `current_across` names the version said latest among them.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -267,7 +268,7 @@ class ChainEnd:
     the links from there) and the side it was reached on; its title and class as the links
     read resolves it (`decision_ends`), a version's title '' where `memory.history` serves
     no statement of it; and a version's stamp (None for a decision, whose current version
-    `current_across` reads, and for a version that could not be read again)."""
+    `current_across` reads, and for a version `memory.history` does not list)."""
 
     namespace: str
     memory_key: str
@@ -321,11 +322,11 @@ async def chain_ends(
     current version, resolved the same way, is an end one hop past it, which walks on to
     the versions said before it, and is placed only beside a version it replaces: alone it
     would repeat its decision. A version serves its outcome only where `memory.history`
-    serves its statement (`_served_versions`). Each side places `limit` ends at most and
-    says it was cut past that, or past a node with more links than one read takes; a node
-    both sides reach keeps its smaller hop, the why side's at a tie. A start whose key no
-    decision address can hold has no link, and before every live replica reads the link
-    tables there is none."""
+    serves its statement, and its stamp only where it lists it (`_served_versions`). Each
+    side places `limit` ends at most and says it was cut past that, or past a node with
+    more links than one read takes; a node both sides reach keeps its smaller hop, the why
+    side's at a tie. A start whose key no decision address can hold has no link, and before
+    every live replica reads the link tables there is none."""
     nodes: dict[NodeId, int] = {}
     for ref, hop in starts.items():
         node = _node(ref)
@@ -333,6 +334,7 @@ async def chain_ends(
             nodes[node] = hop
     if not nodes or not await fleet_at_cached(LINK_STORE_MIGRATION):
         return NO_CHAIN
+    started_s = int(time.time())
     with query_step_tag("decision_links"), plain_reads():
         home = sorted({namespace for namespace, _, _ in nodes})
         scope = await item_links_read.scope_for(org, home[0], also=home[1:])
@@ -342,12 +344,12 @@ async def chain_ends(
         walks = await asyncio.gather(
             *(_walk(scope, nodes, current, side, depth=depth, limit=limit) for side in sides)
         )
-        ends: dict[NodeId, ChainEnd] = {}
-        for walked in walks:
-            for end in walked.ends:
-                if end.node not in ends or end.hop < ends[end.node].hop:
-                    ends[end.node] = end
-        served = await _served_versions(org, sorted(ends.values(), key=_placed_order))
+    ends: dict[NodeId, ChainEnd] = {}
+    for walked in walks:
+        for end in walked.ends:
+            if end.node not in ends or end.hop < ends[end.node].hop:
+                ends[end.node] = end
+    served = await _served_versions(org, sorted(ends.values(), key=_placed_order), started_s)
     links = {(x.from_node, x.to_node, x.relation): x for walked in walks for x in walked.links}
     return DecisionChain(
         served, [links[k] for k in sorted(links)], any(walked.cut for walked in walks)
@@ -452,8 +454,8 @@ async def _read_starts(
     found, _ = await item_links_read.resolve(
         scope,
         {
-            k: EndRef(addresses.key(scope.org, address), address, (), k[0][0])
-            for k, address in wanted.items()
+            (start, version): EndRef(addresses.key(scope.org, address), address, (), start[0])
+            for (start, version), address in wanted.items()
         },
     )
     read = {start: hop for start, hop in starts.items() if (start, "") in found}
@@ -560,56 +562,64 @@ async def _walk(
     return DecisionChain(sorted(placed.values(), key=_placed_order), kept, cut)
 
 
-async def _served_versions(org: str, ends: Sequence[ChainEnd]) -> list[ChainEnd]:
-    """`ends`, each version with its stamp, and with its outcome only where
-    `memory.history` serves the version's statement: a version whose statement or outcome
-    the refusal policy matches (a blacklist's or an erasure's, `past_time.refused_texts`),
-    one an expiry anonymized (`_anonymized`, against its key's newest anonymized version)
-    and one that cannot be read again serve none. A decision end is left as it is. One read
-    of the versions, of the anonymized marks and of the refusal policy a namespace that
-    holds a version end, the namespaces at once."""
+async def _served_versions(org: str, ends: Sequence[ChainEnd], started_s: int) -> list[ChainEnd]:
+    """`ends`, each version with its outcome and its stamp only where `memory.history`
+    serves the version's statement and lists it (`_served_in`); a decision end is left as
+    it is. One read of the versions, of the keys' current lives and of the refusal policy
+    a namespace that holds a version end, the namespaces at once; `started_s` is when the
+    chain's read started, which the erasure fence is judged from."""
     by_ns: dict[str, list[ChainEnd]] = defaultdict(list)
     for end in ends:
         if end.version_id:
             by_ns[end.namespace].append(end)
     if not by_ns:
         return list(ends)
-    read = await asyncio.gather(*(_served_in(org, ns, of_ns) for ns, of_ns in by_ns.items()))
+    read = await asyncio.gather(
+        *(_served_in(org, ns, of_ns, started_s) for ns, of_ns in by_ns.items())
+    )
     served = {end.node: end for of_ns in read for end in of_ns}
     return [served.get(end.node, end) for end in ends]
 
 
-async def _served_in(org: str, namespace: str, ends: Sequence[ChainEnd]) -> list[ChainEnd]:
+async def _served_in(
+    org: str, namespace: str, ends: Sequence[ChainEnd], started_s: int
+) -> list[ChainEnd]:
     """`_served_versions` of the version ends of one namespace, each a version of the
-    mined decision at its key, probed under that decision's user as `versions` probes."""
+    mined decision at its key. A version `memory.history` does not list serves neither
+    its outcome nor its stamp: its key's history is hidden (the erasure fence, the head
+    check), it was written before its key's current life began, or it cannot be read
+    again. A version it lists keeps its stamp and serves no outcome where an expiry
+    anonymized it (`_anonymized`) or the refusal policy matches its statement or outcome,
+    probed under the decision's user as `versions` probes. The versions are read without
+    their sources: the rest of the version read is what states a version's text as the
+    history states it."""
     _agent, user_id, _session = EXTRACTOR_WRITER
     ids = {end.memory_key: (*EXTRACTOR_WRITER, end.memory_key) for end in ends}
-    found, marks = await asyncio.gather(
-        decision_versions_read.versions(org, namespace, sorted(ids)),
-        past_time.anonymized_through(org, namespace, sorted(ids.values())),
+    found, lives = await asyncio.gather(
+        decision_versions_read.versions(org, namespace, sorted(ids), with_edges=False),
+        past_time.served_lives(org, namespace, sorted(ids.values()), started_s),
     )
     held = {
         (namespace, key, v.version_id): v
         for key, writer in ids.items()
         for v in found.get((namespace, *writer), ())
     }
-    read = [(end, held[end.node]) for end in ends if end.node in held]
-    texts = [(end.node, text) for end, v in read for text in (v.statement, end.title) if text]
+    out: list[ChainEnd] = []
+    probed: list[tuple[ChainEnd, VersionRead]] = []
+    for end in ends:
+        v, life = held.get(end.node), lives.get(ids[end.memory_key])
+        if v is None or life is None or as_aware_utc(v.ingested_at) < life.began:
+            out.append(replace(end, title="", said=None))
+            continue
+        listed = replace(end, said=VersionStamp(v.version_id, v.said_at, v.ingested_at))
+        if _anonymized(v, life.anonymized_through):
+            out.append(replace(listed, title=""))
+        else:
+            probed.append((listed, v))
+    texts = [(end.node, text) for end, v in probed for text in (v.statement, end.title) if text]
     refused = await past_time.refused_texts(
         org, namespace, user_id, [text for _, text in texts], erasure_only=False
     )
     matched = {texts[at][0] for at in refused}
-    out: list[ChainEnd] = []
-    for end, v in read:
-        key = ids[end.memory_key]
-        withheld = end.node in matched or key not in marks or _anonymized(v, marks[key])
-        out.append(
-            replace(
-                end,
-                title="" if withheld else end.title,
-                said=VersionStamp(v.version_id, v.said_at, v.ingested_at),
-            )
-        )
-    # A version read again no longer: its text cannot be checked, so none is served.
-    out += [replace(end, title="") for end in ends if end.node not in held]
+    out += [replace(end, title="") if end.node in matched else end for end, _ in probed]
     return out

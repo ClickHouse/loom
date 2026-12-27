@@ -500,20 +500,6 @@ async def _bounds(
     return {_key_id(r): _key_bounds(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
-async def key_bounds(
-    org: str,
-    namespace: str,
-    ids: Sequence[KeyId],
-    *,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
-) -> dict[KeyId, KeyBounds]:
-    """`KeyBounds` of each key of `ids` the history holds a version of: the bounds leg of
-    `bounds_and_heads` alone, at no record bound, so `next_above` is the key's oldest
-    version."""
-    return await _bounds(ch or _default_client(), org, namespace, ids, 0, scope)
-
-
 async def _authority_heads(
     org: str, namespace: str, ids: Sequence[KeyId], scope: ReadFilters
 ) -> dict[KeyId, Head]:

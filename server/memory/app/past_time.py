@@ -1944,16 +1944,40 @@ async def history_guard(
     return replace(guard, refused_rows=frozenset(refused))
 
 
-async def anonymized_through(
-    org: str, namespace: str, ids: Sequence[KeyId]
-) -> dict[KeyId, int | None]:
-    """The newest version an expiry anonymized of each key of `ids` the history holds a
-    version of, None for one it anonymized none of, read in the request's scope as
-    `history_guard` reads it; a key the history holds no version of is absent."""
+@dataclass(frozen=True, slots=True)
+class KeyLife:
+    """What `memory.history` lists of a key: the versions written since its current life
+    began (its head's `created_at`), with no text at or below the newest version an
+    expiry anonymized (None for none)."""
+
+    began: datetime
+    anonymized_through: int | None
+
+
+async def served_lives(
+    org: str, namespace: str, ids: Sequence[KeyId], started_s: int
+) -> dict[KeyId, KeyLife]:
+    """The current life of each key of `ids` that `memory.history` lists, under the guards
+    `history_guard` applies, read in the request's scope as it reads them: a key the
+    erasure fence drops or whose head the head check does not serve (`head_verdict`) is
+    absent, and so is one with no head. No row is read, so the fence judges a key by its
+    identity alone, which tells no consolidated version apart: for the extractor's keys,
+    which hold none."""
     if not ids:
         return {}
-    bounds = await store.key_bounds(org, namespace, ids, scope=request_scope())
-    return {key: b.anonymized_through for key, b in bounds.items()}
+    now = utc_now()
+    with sequential_reads():
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, ids, 0, scope=request_scope()
+        )
+    window = _window(registration, now)
+    fence = await _fence(org, namespace, started_s)
+    # `serve` holds only for a key the history holds a version of, so its bounds are read.
+    return {
+        key: KeyLife(as_aware_utc(head.created_at), bounds[key].anonymized_through)
+        for key, head in heads.items()
+        if not fence.drops((), key) and head_verdict(head, bounds.get(key), window, now) == "serve"
+    }
 
 
 async def refused_texts(
