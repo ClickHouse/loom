@@ -956,6 +956,20 @@ def test_a_taken_up_snippet_keeps_the_match_and_read_call_in_a_smaller_share(wor
     assert len(body) <= 80 * 4
 
 
+def test_taken_up_snippets_reserve_read_calls_for_the_leading_matches(world: _World) -> None:
+    world.take_up("team")
+    text = "Release history. " * 40 + "Never deploy on Friday."
+    taken = [_hit("team", f"rule/{i}", text, sim=0.9 - i / 10) for i in range(3)]
+    world.search_answers(taken=taken)
+    out = world.pack(**_SCOPED, snippet_chars=800, section_token_budgets={"taken_up_memories": 110})
+    body = out.sections["taken_up_memories"]
+    assert len(body) <= 110 * 4
+    assert body.count("Never deploy on Friday.") == 2
+    for i in range(2):
+        assert f'memory.get(namespace="team", memory_key="rule/{i}")' in body
+    assert "rule/2" not in body
+
+
 def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(
     world: _World,
 ) -> None:

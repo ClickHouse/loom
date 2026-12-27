@@ -229,7 +229,9 @@ def _shares(needs: list[int], room: int) -> list[int]:
     return shares
 
 
-def _snippet_shares(items: list[EvidenceItem], needs: list[int], room: int) -> list[int]:
+def _snippet_shares(
+    items: list[EvidenceItem], calls: list[str], needs: list[int], room: int
+) -> list[int]:
     """Reserve room for citations, read calls and a short match in rank order.
 
     Splitting the space evenly first can leave every line too short for its label.
@@ -237,10 +239,11 @@ def _snippet_shares(items: list[EvidenceItem], needs: list[int], room: int) -> l
     """
     reserved = [0] * len(items)
     available = room
-    for i, item in enumerate(items):
-        label = _stored(_line(replace(item, text="")))
-        minimum = min(needs[i], label + SNIPPET_MIN)
-        if minimum <= room or (room == available and label + 3 <= room):
+    for i, (item, call) in enumerate(zip(items, calls, strict=True)):
+        label = replace(item, text="")
+        marked = replace(label, rest_call=item.rest_call or call)
+        minimum = min(needs[i], _stored(_line(marked)) + SNIPPET_MIN)
+        if minimum <= room or (room == available and _stored(_line(label)) + 3 <= room):
             reserved[i] = min(minimum, room)
             room -= reserved[i]
     extra = [need - used if used else 0 for need, used in zip(needs, reserved, strict=True)]
@@ -290,7 +293,7 @@ def cut_to_fit(
     # Each opening sentence and each line but the last ends with the newline that joins it.
     room = char_budget - sum(len(sentence) + 1 for sentence in said) - max(0, len(items) - 1)
     fitted: list[EvidenceItem] = []
-    shares = _snippet_shares(items, needs, room) if query else _shares(needs, room)
+    shares = _snippet_shares(items, calls, needs, room) if query else _shares(needs, room)
     for item, call, need, share in zip(items, calls, needs, shares, strict=True):
         if need <= share:
             fitted.append(item)

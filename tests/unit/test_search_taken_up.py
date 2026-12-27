@@ -144,6 +144,28 @@ def _keys(out: Any) -> list[tuple[str, str]]:
     return [(h.namespace, h.memory_key) for h in out.taken_up_results]
 
 
+async def test_taken_up_snippets_obey_the_excerpt_limit_without_another_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.domain.excerpt import build_excerpt
+
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 200)
+    text = "Routine configuration. " * 40 + "Use the rule in src/net.py. " + "More notes. " * 30
+    world.namespace("t1", ("retry", 0.9), text=text)
+    hits = world.env.hits_by_ns["t1"]
+    hits[0] = replace(hits[0], content_excerpt=build_excerpt(text, memory_key="retry"))
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", read)
+
+    out = await _search(query="rule", bodies="excerpt", snippet_chars=400)
+    read.assert_not_awaited()
+    (hit,) = out.taken_up_results
+    assert "Use the rule in src/net.py." in hit.content_excerpt
+    assert len(hit.content_excerpt) <= 200
+
+
 async def test_at_most_three_namespaces_and_three_hits(world: _World) -> None:
     """Fails when a namespace is asked for more than three rows or read by another leg
     than the dense one, when more than three hits are answered or in another order than

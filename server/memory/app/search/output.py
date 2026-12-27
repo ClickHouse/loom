@@ -888,11 +888,11 @@ async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the reads of other namespaces the pass made beside its own, whose hits `output`
     answers apart from its results: the taken-up ones and the caller's private notes."""
     await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
-    if ctx.input.snippet_chars is not None:
+    if ctx.input.snippet_chars is not None and ctx.input.bodies in ("full", "excerpt"):
         # The side reads have spent their deadline. Score only what they returned.
-        await _apply_snippets(
-            [*output.taken_up_results, *output.private_results], ctx.input, read_clipped=False
-        )
+        hits = [*output.taken_up_results, *output.private_results]
+        await _apply_snippets(hits, ctx.input, read_clipped=False)
+        _apply_bodies(hits, ctx.input)
     private.name_home(output)
 
 
