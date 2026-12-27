@@ -842,3 +842,29 @@ def test_naming_an_operation_and_its_helper_does_not_find_other_artifacts(questi
 def test_a_named_call_can_still_identify_both_endpoints(question: str) -> None:
     catalog = _catalog(*_entries())
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are send_batch and packet_encoder implemented?",
+        "Where are send_batch and packet_encoder defined? I saw them used together.",
+        "Our tests don't build. Find the declarations of send_batch and packet_encoder.",
+        "Find send_batch and packet_encoder. The examples don't work.",
+    ],
+)
+def test_the_requested_files_are_distinct_from_a_problem_report(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+def test_a_named_caller_can_have_two_named_callees() -> None:
+    a, b = _entries()
+    a["links"].append([0, 2, 0, "calls"])
+    catalog = _catalog(a, b, _entry("lib/log.py", "log_result"))
+    query = "Find send_batch, the caller of packet_encoder and log_result."
+    assert catalog.shortlist(query, expected_commit=_HEAD) == (
+        "lib/send.py",
+        "lib/frame.py",
+        "lib/log.py",
+    )

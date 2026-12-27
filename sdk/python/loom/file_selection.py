@@ -496,15 +496,21 @@ def _context_only(query: str) -> bool:
     """Named operations can be inputs to a request for another artifact."""
     if len(query) > 256 or len(_ordered_anchors(query)) < 2:
         return False
-    # A segment in a qualified name is not part of the request.
-    prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", query)
-    if _OTHER_INTENT.search(prose):
-        return True
-    # "Find X, the caller of Y" already names the caller.
-    question = " ".join(query.split())
-    return any(
-        len(_ordered_anchors(question[m.start() :])) >= 2 for m in _OTHER_OWNER.finditer(question)
-    )
+    # A report about tests or documentation can precede a request for
+    # implementations. Keep artifact words local to the named question.
+    for part in re.split(r"(?<=[.?!])\s+", query):
+        if len(_ordered_anchors(part)) < 2:
+            continue
+        prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part)
+        if _OTHER_INTENT.search(prose):
+            return True
+        question = " ".join(part.split())
+        # In "find X, the caller of Y and Z" the caller is already named.
+        if any(
+            not _ordered_anchors(question[: m.start()]) for m in _OTHER_OWNER.finditer(question)
+        ):
+            return True
+    return False
 
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:

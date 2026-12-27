@@ -1662,3 +1662,20 @@ async def test_the_implementation_pair_is_not_the_requested_artifact(question: s
     result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
     assert result.preview is preview
     assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are read_frame and send_frame implemented?",
+        "Where are read_frame and send_frame defined? I saw them used together.",
+    ],
+)
+async def test_a_report_does_not_replace_the_two_requested_definitions(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == ("pkg/frames.py", "pkg/utils.py")
