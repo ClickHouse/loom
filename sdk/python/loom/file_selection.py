@@ -584,9 +584,12 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     leaf = row["symbol"].rsplit("::", 1)[-1]
     if leaf.isidentifier() and re.search(rf"\b{re.escape(leaf)} (?i:implementation)[.?]?$", query):
         return True
+    parts = sentences(query)
     return (
         not named
-        and bool(re.match(r"(?:where|how|why) (?:do|does|did)\b", query, re.I))
+        and bool(parts)
+        and not any(part.asked for part in parts[:-1])
+        and bool(re.match(r"(?:where|how|why) (?:do|does|did)\b", parts[-1].action, re.I))
         and not re.search(r"\b(?:interface|type|alias)\b", query, re.I)
         and not (leaf.isidentifier() and re.search(rf"\b{re.escape(leaf)}\b", query))
     )

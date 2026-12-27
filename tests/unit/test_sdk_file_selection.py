@@ -214,12 +214,15 @@ def _rate_limit_preview(opening: str, extension: str) -> dict[str, Any]:
         ("declare type RateLimits = {", "cts"),
     ],
 )
-async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(opening, extension):
+@pytest.mark.parametrize("report", ["", "Requests always succeed after a burst. "])
+async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(
+    opening, extension, report
+):
     from loom.file_selection import tool_files
 
     preview = _rate_limit_preview(opening, extension)
     agent = _agent(preview)
-    query = "Where does the token bucket enforce rate limits?"
+    query = report + "Where does the token bucket enforce rate limits?"
     answer = await CodeClient(agent).file_selection(query, namespace="code-lib")
     assert answer.preview is preview
     agent.transport.post.assert_awaited_once()
