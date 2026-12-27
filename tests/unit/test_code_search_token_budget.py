@@ -99,3 +99,85 @@ def test_annotations_leave_room_for_results(
     plan = page_plan(CodeSearchInput(query="retry transport", top_k=5, token_budget=budget))
     assert plan.annotate is annotate
     assert bool(plan.reserve) is annotate
+
+
+@pytest.mark.parametrize("budget", [0, 600])
+def test_card_requests_never_price_discarded_source(
+    monkeypatch: pytest.MonkeyPatch, budget: int
+) -> None:
+    from server.code.domain import units as pricing
+
+    estimates: list[CodeUnit] = []
+
+    def estimate(unit: CodeUnit) -> int:
+        estimates.append(unit)
+        return estimate_unit_tokens(unit)
+
+    monkeypatch.setattr(pricing, "estimate_unit_tokens", estimate)
+    chunk = CodeUnit(path="src/parser.py", body="def parse():\n    return 5\n")
+    symbol = CodeUnit(path="src/errors.py", symbol="ParseError", kind="symbol")
+    served, used = budget_units([chunk, symbol], budget, bodies="none")
+    assert served[0].elided and served[0].next
+    assert served[1] is symbol and not symbol.elided
+    assert estimates == served
+    assert used == sum(estimate_unit_tokens(unit) for unit in served)
+
+
+def test_reservation_stops_at_first_card_that_does_not_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.domain import units as pricing
+
+    first = CodeUnit(path="first.py")
+    second = CodeUnit(path="second.py", symbol="LongName" * 40, body="x")
+    tail = CodeUnit(path="third.py", body="print(1)")
+    opened: list[str] = []
+
+    def estimate(unit: CodeUnit) -> int:
+        opened.append(unit.path)
+        return estimate_unit_tokens(unit)
+
+    monkeypatch.setattr(pricing, "estimate_unit_tokens", estimate)
+    budget = estimate_unit_tokens(first) + estimate_unit_tokens(tail)
+    served, used = budget_units([first, second, tail], budget)
+    assert served == [first] and used == estimate_unit_tokens(first)
+    assert opened == ["first.py", "second.py"]
+
+
+def test_shorter_body_can_replace_a_reserved_card_and_pay_for_another() -> None:
+    first = CodeUnit(path="a.py", body="x")
+    second = CodeUnit(path="b.py", body="y" * 300)
+    chunks = [first, second]
+    cards, reserved = budget_units(chunks, 0, bodies="none")
+    full = sum(estimate_unit_tokens(unit) for unit in chunks)
+    assert reserved < full
+    assert estimate_unit_tokens(first) < estimate_unit_tokens(cards[0])
+    assert budget_units(chunks, full)[0] == chunks
+    served, used = budget_units(chunks, full - 1)
+    assert served == [first, cards[1]]
+    assert used == sum(estimate_unit_tokens(unit) for unit in served)
+
+
+def test_card_budget_rejects_oversized_source_after_trimming_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.domain import units as pricing
+
+    # The second body fits once its repeated context is removed.
+    source = 'def parse():\n    """' + "ab " * 700 + '"""\n'
+    small = CodeUnit(
+        path="parse.py",
+        kind="function",
+        start_line=8,
+        end_line=9,
+        body="ab " * 700 + "\n" + source,
+    )
+    large = CodeUnit(path="schema.sql", body="SELECT 1;\n" * 4000)
+    large_card = budget_units([large], 0, bodies="none")[0][0]
+    trimmed = small.model_copy(update={"body": source})
+    budget = estimate_unit_tokens(trimmed) + estimate_unit_tokens(large_card)
+
+    def estimate(unit: CodeUnit) -> int:
+        assert unit is not large
+        return estimate_unit_tokens(unit)
+
+    monkeypatch.setattr(pricing, "estimate_unit_tokens", estimate)
+    assert budget_units([large, small], budget) == ([large_card, trimmed], budget)
