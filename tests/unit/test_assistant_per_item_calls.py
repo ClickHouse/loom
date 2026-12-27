@@ -29,7 +29,7 @@ from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp, mcp_call
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import passing_check, tool_call
 from tests.unit.mcp_probe import _Out, serve_probe
 
 ASKED: list[per_item_scope.Sent] = [None, False, "own", True]
@@ -71,7 +71,16 @@ async def test_an_answer_asks_what_its_request_was_resolved_from(
 
     async def answer() -> None:
         history = [{"role": "user", "content": "our deployment policy"}]
-        run = agent.run("acme", "n", "t", "viewer", history, agent.State(), reader_digest="r")
+        run = agent.run(
+            "acme",
+            "n",
+            "t",
+            "viewer",
+            history,
+            agent.State(),
+            reader_digest="r",
+            check=passing_check,
+        )
         with pytest.raises(Built):
             await anext(run)
 
