@@ -84,6 +84,7 @@ def _writers(
     wrong_span=False,
     overload=False,
     rival="flush();",
+    extra="",
 ):
     source = (
         "public class QueueWriter {\n"
@@ -96,6 +97,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
+        f"{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -1837,3 +1839,76 @@ def test_trace_observation_has_to_agree_with_the_report_and_direction(a, b):
     local, _ = _writers()
     assert a in q
     assert not local.shortlist(q.replace(a, b), expected_commit=_COMMIT)
+
+
+_EVENT = (
+    "How can an incoming item trip the record quota during writeItem? "
+    "Could you trace the batch writer from the moment it receives an item to the check that throws?"
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "an exception",
+        "an incoming record",
+        "the last batch",
+        "the record quota",
+        "an outgoing item",
+        "an exception and an item",
+        "nothing",
+        "an item from an exception",
+    ],
+)
+def test_an_argument_from_the_error_cannot_replace_the_received_input(change):
+    local, sources = _writers()
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    q = _EVENT.replace("receives an item", "receives " + change)
+    for option in (local, deferred):
+        assert not option.shortlist(q, expected_commit=_COMMIT)
+
+
+def _dispatch(first):
+    return f"switch (type) {{\n      case {first}:\n        reserve(Queue.INCOMING_ITEM);\n    }}\n"
+
+
+def _token(guard):
+    return (
+        "  private int token(char c) {\n    switch (c) {\n"
+        f"      case '(': \n        selected = {guard};\n        return selected;\n"
+        "      default: return 0;\n    }\n  }\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "first,token,expected",
+    [
+        ("READ_ITEM", "READ_ITEM", (_BATCH,)),
+        ("READ_RECORD", "READ_ITEM", ()),
+        ("READ_ITEM", "READ_RECORD", ()),
+    ],
+)
+def test_only_the_dispatched_symbol_can_introduce_a_delimiter(first, token, expected):
+    local, _ = _writers(
+        call=_dispatch(first),
+        extra=_token(token),
+        action='throw new LimitException("Opening parenthesis or closing parenthesis");',
+    )
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    assert local.shortlist(q, expected_commit=_COMMIT) == expected
+    assert not local.shortlist(q.replace("opening", "closing"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [("/*\n", "\n*/\n"), ('String f = """\n', '\n""";\n'), ('String f = "/*";\n/*\n', "\n*/\n")],
+)
+def test_an_inactive_delimiter_cannot_identify_the_dispatched_event(before, after):
+    local, _ = _writers(
+        call=_dispatch("READ_ITEM"),
+        extra=before + _token("READ_ITEM") + after,
+        action='throw new LimitException("Opening parenthesis");',
+    )
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    assert not local.shortlist(q, expected_commit=_COMMIT)

@@ -49,7 +49,8 @@ _TARGET = re.compile(rf"(?i:for|on) {_FIELD}$")
 
 
 _DECLARATION = re.compile(
-    r"(?:where is (?:the )?(?:(?:inclusive|exclusive) (?:upper|lower) (?:bound|limit) )?"
+    r"(?:where is (?:the )?"
+    r"(?:(?:inclusive|exclusive) (?:upper|lower) (?:[a-z]+ )?(?:bound|limit) )?"
     r"(?:annotation )?@\w+(?: annotation)? (?:declared|defined)"
     r"|(?:which|what) (?:java )?(?:file|class) (?:declares|defines) "
     r"(?:the )?(?:annotation )?@\w+(?: annotation)?)"

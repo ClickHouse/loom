@@ -324,6 +324,7 @@ class _Limit(NamedTuple):
     path: str
     bound: tuple[bytes, ...]
     argument: tuple[bytes, ...]
+    observed: tuple[bytes, ...]
     context: set[bytes]
 
 
@@ -402,7 +403,19 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     argument = _limit_argument(detail, trace, bound) if trace else ()
     if trace and not argument:
         return None
-    return _Limit(name, path, bound, argument, context)
+    observed: tuple[bytes, ...] = ()
+    if event := _OBSERVES.search(query):
+        if not argument or _OBSERVES.search(query, event.end()):
+            return None
+        obj = re.match(r"(?:an? |the )?([a-z ]+?) (?:while|to) ", query[event.end() :])
+        if not obj:
+            return None
+        words = tuple(_terms(obj[1], keep_common=True))
+        # The step can abbreviate the input. A different description must
+        # be established by the same switch arm that reaches the guard.
+        if words != argument[-len(words) :]:
+            observed = words
+    return _Limit(name, path, bound, argument, observed, context)
 
 
 def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
@@ -568,16 +581,19 @@ _REFERENCE = re.compile(
 _CONTRAST = re.compile(r"\b(?:even +though|though|whereas|but|yet)\b", re.I)
 
 
-_LimitIndex = Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[tuple[bytes, ...]]]
+_Input = tuple[tuple[bytes, ...], tuple[bytes, ...]]
+_LimitIndex = Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[_Input]]
 
 
 def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitIndex:
-    limits: dict[tuple[str, str, tuple[bytes, ...]], set[tuple[bytes, ...]]] = defaultdict(set)
-    for name, path, bound, argument in limit_checks(catalog, sources):
+    limits: dict[tuple[str, str, tuple[bytes, ...]], set[_Input]] = defaultdict(set)
+    for name, path, bound, argument, event in limit_checks(catalog, sources):
         args = limits[name, path, tuple(_terms(bound, keep_common=True))]
         if tokens := tuple(_terms(argument.rsplit(".", 1)[-1], keep_common=True)):
-            args.add(tokens)
-            args.add(tokens[-1:])
+            for form in (tokens, tokens[-1:]):
+                args.add((form, ()))
+                if event:
+                    args.add((form, tuple(_terms(event, keep_common=True))))
     return MappingProxyType({k: frozenset(v) for k, v in limits.items()})
 
 
@@ -895,9 +911,9 @@ class SourceCatalog:
     _overflows: Mapping[bytes, str] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
-        name, path, bound, argument, context = request
+        name, path, bound, argument, observed, context = request
         args = self._limits.get((name, path, bound))
-        if args is None or (argument and argument not in args):
+        if args is None or (argument and (argument, observed) not in args):
             return ()
         best, *others = self._ranked(query)
         if (
