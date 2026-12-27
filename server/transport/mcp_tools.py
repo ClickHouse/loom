@@ -941,12 +941,12 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
-    if toolset == RECALL_TOOLSET:
-        return {"memory.get"}
     if loads_on_demand(profile):
         # Nothing asks this plugin's session for a first Loom call: no schema is
         # read on every request of a session that may never make one.
         return set()
+    if toolset == RECALL_TOOLSET:
+        return {"memory.get"}
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.

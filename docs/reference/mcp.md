@@ -588,7 +588,7 @@ the session revisions.
   listed, else `(name not shown)`. A restricted namespace still refuses every other
   org, platform admins included. On an authenticated connection `loom_search`
   ignores a `namespace` argument. The [recall toolset](#the-recall-toolset) defaults
-  to one namespace. The [assistant toolset](#the-assistant-toolset) has its own
+  to one namespace for the main memory search. The [assistant toolset](#the-assistant-toolset) has its own
   scope rules. On `core`, the default search covers the caller's home namespace
   and its other memory-kind namespaces up to the fan-out cap. Under an `audience`
   that does not read that home, it addresses, among
@@ -1022,6 +1022,7 @@ when and how to list one.
 Use `/mcp?toolset=recall` for a reader that needs a [case handoff](../guides/investigation-agent-memory.md#hand-off-a-support-case).
 The server advertises tools alone. Startup instructions contain no profile, hints or
 memories. With automatic loading, only `loom_memory_get` asks to load up front.
+A `plugin` connection requesting on-demand loading marks neither tool.
 
 - `loom_memory_get` reads an exact key. The caller can request specific `fields`.
 - `loom_search` defaults to three memory excerpts in the connection's namespace
@@ -1029,8 +1030,11 @@ memories. With automatic loading, only `loom_memory_get` asks to load up front.
   On an authenticated connection, a `namespace` argument on a search appears
   in `ignored_args`. Connect with the team's namespace as the default. Without
   one, search uses the token's first readable namespace claim if it has one.
-  Other search options can override the defaults. Results omit the instruction
-  to answer from memory alone so the reader can check current evidence.
+  Other search options can override the defaults. A readable repository named
+  by `X-Loom-Code-Scope` can contribute decisions alongside the main results.
+  Omit the header for a case-only connection. Keep any `memory.private_results`
+  separate from team findings. Results omit the instruction to answer from
+  memory alone so the reader can check current evidence.
 
 Other tools, including `loom_op` and `loom_activate`, are unavailable.
 A call that passes the initial access checks for one of those tools receives
