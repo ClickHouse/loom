@@ -23969,7 +23969,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `reset/memory/<scope>` rows, and its `knowledge.vector_search_set` takes the memory
      class with the scope `private` or `shared` and writes that scope's rows alone. N-1
      builds a namespace whole under the namespace-wide `build` row, which no build of N
-     reads, and takes the memory class with the scope `''` alone. So 484 is the memory
+     reads, and takes the memory class with the scope `''` alone. So 485 is the memory
      index's migration and its staging gate (`MEMORY_INDEX.migration`,
      `MEMORY_INDEX.staging_migration`): while a process below it is live, N begins and
      moves no memory build, turns no scope off and sweeps none, since a scope's build
@@ -24022,13 +24022,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `hnsw` or `ivf`, and N reads those rows again after a roll forward
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_memory_vector_writes.py` checks that the index's migration is
-     484's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
+     485's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
      that the staging gate is no earlier, `tests/unit/test_memory_vector_scope_units.py`
      the hold, the deletion of the namespace-wide `build` row once N-1 is gone, the
      budget's count of N-1's builds, that each statement of a scope's build reads that
      scope alone and that the chunk index follows both scopes' `method` rows, or the
      namespace-wide one alone with no scope row, and its own reset,
-     `tests/unit/test_vector_search_option.py` that every memory set waits for 484, and
+     `tests/unit/test_vector_search_option.py` that every memory set waits for 485, and
      `tests/unit/test_schema_baseline.py` ties the constant to the file. The
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.
