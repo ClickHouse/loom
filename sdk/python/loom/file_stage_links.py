@@ -1,0 +1,490 @@
+"""Group Rust forwarders by their two implementation files."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_selection import _EXCLUSION, _locations, _ordered_anchors, _root
+from loom.pointers import DOC_WORDS, TEST_WORDS
+
+if TYPE_CHECKING:
+    from tree_sitter import Node, Parser
+
+    from loom.file_catalog import FileCatalog, _Declaration
+
+_LIB = "src/lib.rs"
+_BUDGET = 128 * 1024
+_ROLE = r"(?:(?:the|an?) )?(?P<role>[a-z]{4,}er)"
+_DETAIL = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})(?: (?:number|value|field|flag))?"
+_ACTION = r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)"
+_NOUN = r"(?:check|handling|recording|representation|storage|use)"
+_PASSIVE = (
+    r"(?:checked|handled|held|loaded|passed|read|recorded|represented|saved|set|stored|used|written)"
+    rf" (?:by|in) {_ROLE}"
+)
+_CLAUSES = (
+    re.compile(
+        rf"(?:how (?:does )?)?{_ROLE} "
+        rf"(?:(?:choose|decide|determine)s? (?:how|when|whether) to )?{_ACTION}s? {_DETAIL}"
+    ),
+    re.compile(rf"(?:how )?{_DETAIL} is {_PASSIVE}"),
+    re.compile(rf"how is {_DETAIL} {_PASSIVE}"),
+    re.compile(
+        rf"{_ROLE}'s (?:{_NOUN} of|(?:decision|choice) (?:to {_ACTION}|"
+        rf"about (?:checking|handling|reading|recording|storing|using))) {_DETAIL}"
+    ),
+)
+_FROM = re.compile(rf"(?:{_DETAIL} )?from ")
+_REFERENCE = re.compile(rf"its {_NOUN} (?:in|by) {_ROLE}")
+_THROUGH = re.compile(r" (?:to|through) ")
+_JOIN = re.compile(r",? (?:and(?: then)?|then) |\? (?=how )")
+_OTHER = re.compile(
+    r"\b(?:not|no|never|or|unless|instead|except|only|defined?|declared?|examples?|"
+    r"test\w*|document\w*|before|after|which|where|files?|paths?|fails?|errors?|crash(?:es)?)\b"
+)
+_COMPARISON = re.compile(
+    r"why (?:does|do|can) (?:(?:an?|the) )?([a-z]+) (?:succeed|work) (?:on|for|with) "
+    r"(?:both|all) (?:inputs|examples|cases|values)"
+)
+_NUMBER = r"[0-9]+(?:\.[0-9]+)*"
+_OPERANDS = rf"(?:both )?(?P<left>{_NUMBER}) and (?P<right>{_NUMBER})"
+_PATTERN = (
+    r"(?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
+    r"(?P<pattern>(?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+)"
+)
+_INPUTS = re.compile(
+    rf"(?:what (?:makes|lets)|why (?:can|do|would)) {_OPERANDS} "
+    rf"(?P<verb>[a-z]+)(?: {_PATTERN})?"
+)
+_PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
+_Key = tuple[str, str]
+
+
+class Stage(NamedTuple):
+    path: str
+    words: frozenset[tuple[bytes, bytes]]
+
+
+def _compares(text: str, roles: tuple[str, str]) -> bool:
+    if example := _COMPARISON.fullmatch(text):
+        return _root(example[1]) + "er" in roles
+    inputs = _INPUTS.fullmatch(text) or _PATTERN_FIRST.fullmatch(text)
+    if not inputs or _root(inputs["verb"]) + "er" not in roles:
+        return False
+    if inputs["left"] == inputs["right"]:
+        return False
+    if inputs["pattern"]:
+        # Both values must fit the same pattern, including every literal part.
+        pattern = inputs["pattern"].split(".")
+        for value in (inputs["left"], inputs["right"]):
+            parts = value.split(".")
+            if len(parts) != len(pattern) or any(
+                p.isdigit() and p != v for p, v in zip(pattern, parts, strict=True)
+            ):
+                return False
+    return True
+
+
+def _bind(text: str, subject: str | None = None) -> tuple[str, str] | None:
+    if subject:
+        # In "trace X from ...", the first operation must refer back to X.
+        if ref := _REFERENCE.fullmatch(text):
+            return ref["role"], _root(subject)
+        if not text.endswith(" it"):
+            return None
+        text = text[:-2] + subject
+    for clause in _CLAUSES:
+        if match := clause.fullmatch(text):
+            return match["role"], _root(match["detail"])
+    return None
+
+
+def _request(query: str) -> tuple[str, str, str, str] | None:
+    if len(query) > 256:
+        return None
+    query = query.replace("’", "'")
+    if not query.isascii():
+        return None
+    lower = query.lower()
+    text = " ".join(lower.split()).rstrip(".?")
+    preface = ""
+    if text.startswith(("why ", "what ")):
+        preface, _, text = text.partition("? ")
+    command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
+    if not command and not text.startswith("how "):
+        return None
+    if command:
+        text = text[command.end() :]
+    start = _FROM.match(text) if command else None
+    if start:
+        text = text[start.end() :]
+    for split in (_THROUGH if start else _JOIN).finditer(text):
+        a = _bind(text[: split.start()], start["detail"] if start else None)
+        b = _bind(text[split.end() :])
+        if not a or not b or a[0] == b[0] or a[1] == b[1]:
+            continue
+        if (
+            _ordered_anchors(query)
+            or _EXCLUSION.search(lower)
+            or _OTHER.search(lower)
+            or (DOC_WORDS | TEST_WORDS).intersection(re.findall("[a-z]+", lower))
+            or (preface and not _compares(preface, (a[0], b[0])))
+        ):
+            return None
+        return a[0], b[0], a[1], b[1]
+    return None
+
+
+def _parser() -> Parser | None:
+    try:
+        import tree_sitter_rust
+        from tree_sitter import Language, Parser
+
+        return Parser(Language(tree_sitter_rust.language()))
+    except (ImportError, OSError, TypeError, ValueError):
+        # A thin installation can still search the live index.
+        return None
+
+
+def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+    files = catalog._modules
+    if (
+        not 3 <= len(files) <= 32
+        or not all(m.path.endswith(".rs") for m in files)
+        or sum(m.size_bytes or 0 for m in files) > _BUDGET
+    ):
+        return {}
+    methods: dict[_Key, _Declaration] = {}
+    conflicts = {name.lower() for name in catalog._owners}
+    for rows in catalog._owners.values():
+        for row in rows:
+            if row.kind != "function" or not re.fullmatch(r"[a-z]{4,}", row.name):
+                continue
+            role = _root(row.name) + "er"
+            if row.path != _LIB or not (
+                m := re.fullmatch(r"crate::([A-Z]\w*)::\w+", row.qualified)
+            ):
+                conflicts.add(role)
+                continue
+            key = m[1], role
+            if key in methods or len(methods) >= 32:
+                return {}
+            methods[key] = row
+    counts = Counter(owner for owner, _ in methods)
+    return {k: row for k, row in methods.items() if counts[k[0]] > 1 and k[1] not in conflicts}
+
+
+def can_stage(catalog: FileCatalog, query: str, paths: tuple[str, ...]) -> bool:
+    if not (request := _request(query)) or not _locations(query, paths[:2]):
+        return False
+    entries = _entries(catalog)
+    return (
+        any(role == request[0] and (owner, request[1]) in entries for owner, role in entries)
+        and _parser() is not None
+    )
+
+
+def stage_paths(
+    query: str, stages: Mapping[_Key, Stage | None], digest: Callable[[str], bytes]
+) -> tuple[str, ...]:
+    if not stages or not (request := _request(query)):
+        return ()
+    first, second, a, b = request
+    clues = {digest(a), digest(b)}
+    pairs = set()
+    for (owner, role), left in stages.items():
+        if role != first or (owner, second) not in stages:
+            continue
+        right = stages[owner, second]
+        if not left or not right or left.path == right.path:
+            return ()
+        if not clues <= {word for word, _ in left.words & right.words}:
+            return ()
+        pairs.add((left.path, right.path))
+    return _locations(query, next(iter(pairs))) if len(pairs) == 1 else ()
+
+
+def _text(node: Node | None) -> str:
+    return (node.text or b"").decode() if node else ""
+
+
+class _Module(NamedTuple):
+    imports: dict[str, str]
+    children: set[str]
+    types: dict[str, set[str]]
+    functions: dict[str, Node]
+    facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
+
+
+def _items(parent: Node) -> Iterator[Node]:
+    """A conditional declaration or a redirected module cannot bind a call."""
+    marked = False
+    for item in parent.named_children:
+        if item.is_extra:
+            continue
+        if item.type == "attribute_item":
+            marked |= not _text(item).startswith(("#[derive(", "#[non_exhaustive]"))
+            continue
+        if not marked:
+            yield item
+        marked = False
+
+
+def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
+    if root.has_error or root.descendant_count > 20_000:
+        return None
+    scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
+    result = _Module({}, set(), {}, {}, {})
+    for item in _items(root):
+        if item.type == "use_declaration":
+            use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))
+            if not use:
+                return None
+            for name in use[2].strip("{}").split(", "):
+                if name in result.imports:
+                    return None
+                result.imports[name] = use[1]
+        elif item.type == "mod_item":
+            if mod := re.fullmatch(r"(?:pub )?mod (\w+);", _text(item)):
+                if mod[1] in result.children:
+                    return None
+                result.children.add(mod[1])
+        elif item.type in ("struct_item", "enum_item"):
+            name = _text(item.child_by_field_name("name"))
+            if _verified(item, rows.get(scope + name), path):
+                result.types[name] = set()
+                if item.type == "enum_item" and (body := item.child_by_field_name("body")):
+                    result.types[name].update(
+                        _text(v.child_by_field_name("name"))
+                        for v in _items(body)
+                        if v.type == "enum_variant"
+                    )
+        elif item.type == "function_item":
+            name = _text(item.child_by_field_name("name"))
+            if _verified(item, rows.get(scope + name), path):
+                result.functions[name] = item
+        elif item.type == "impl_item":
+            owner = _text(item.child_by_field_name("type"))
+            body = item.child_by_field_name("body")
+            if not body or not owner.isidentifier():
+                continue
+            for node in _items(body):
+                if node.type != "function_item":
+                    continue
+                key = owner + "::" + _text(node.child_by_field_name("name"))
+                if _verified(node, rows.get(scope + key), path):
+                    result.functions[key] = node
+    return result
+
+
+def _verified(node: Node, row: _Declaration | None, path: str) -> bool:
+    return bool(
+        row
+        and row.tier == "treesitter"
+        and row.path == path
+        and row.kind + "_item" == node.type
+        and row.name == _text(node.child_by_field_name("name"))
+        and row.start == node.start_point.row + 1
+        and row.end == node.end_point.row + 1
+    )
+
+
+def _boolean(node: Node | None) -> bool | None:
+    """A literal, possibly grouped or negated. Do not evaluate user expressions."""
+    negate = False
+    while node and node.type in (
+        "parenthesized_expression",
+        "unary_expression",
+        "block",
+        "const_block",
+    ):
+        if node.type == "unary_expression":
+            if node.children[0].type != "!":
+                return None
+            negate = not negate
+        parts = [n for n in node.named_children if not n.is_extra]
+        if len(parts) != 1:
+            return None
+        node = parts[0]
+    if node and node.type == "boolean_literal":
+        return (_text(node) == "true") != negate
+    return None
+
+
+def _constant_branch(node: Node) -> bool:
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        if not op or op.type not in ("&&", "||"):
+            return False
+        left = _boolean(node.child_by_field_name("left"))
+        return left is False if op.type == "&&" else left is True
+    if node.type == "let_chain":
+        return any(_boolean(part) is False for part in node.named_children)
+    field = "value" if node.type == "match_expression" else "condition"
+    return _boolean(node.child_by_field_name(field)) is not None
+
+
+def _facts(node: Node) -> tuple[set[tuple[str, str]], set[str]]:
+    """Only field uses, variants and direct local calls in this function count."""
+    words: set[tuple[str, str]] = set()
+    calls: dict[str, int] = {}
+    bindings: dict[str, int] = {}
+    stack = list(node.named_children)
+    while stack:
+        child = stack.pop()
+        if child.type in ("function_item", "use_declaration", "attribute_item"):
+            return set(), set()
+        if child.type in ("const_item", "static_item"):
+            # Item names shadow module functions even before their declaration.
+            bindings[_text(child.child_by_field_name("name")).removeprefix("r#")] = 0
+            continue
+        if (
+            child.type == "expression_statement"
+            and child.named_children
+            and child.named_children[0].type
+            in ("return_expression", "continue_expression", "break_expression")
+            and child.next_named_sibling
+        ):
+            return set(), set()
+        if _constant_branch(child):
+            return set(), set()
+        if child.type in (
+            "closure_expression",
+            "macro_invocation",
+            "token_tree",
+        ) or child.type.endswith("_item"):
+            continue
+        if child.type in ("field_identifier", "shorthand_field_initializer"):
+            parent = child.parent
+            if parent and parent.parent and parent.parent.type != "call_expression":
+                words.add((_text(child), ""))
+        elif child.type == "scoped_identifier":
+            name = _text(child.child_by_field_name("name"))
+            scope = child.child_by_field_name("path")
+            if name[:1].isupper() and scope and scope.type == "identifier":
+                words.add((name, _text(scope)))
+        elif child.type == "call_expression":
+            callee = child.child_by_field_name("function")
+            if callee and callee.type == "identifier":
+                name = _text(callee)
+                calls[name] = min(calls.get(name, child.start_byte), child.start_byte)
+        if pattern := child.child_by_field_name("pattern"):
+            # In `let value = value(input);` the new binding starts after the call.
+            bound = child.end_byte if child.type == "let_declaration" else child.start_byte
+            for word in re.findall(r"\w+", _text(pattern)):
+                bindings[word] = min(bindings.get(word, bound), bound)
+        stack.extend(child.named_children)
+    return words, {name for name, pos in calls.items() if pos < bindings.get(name, node.end_byte)}
+
+
+def _linked(
+    owner: str,
+    row: _Declaration,
+    root: _Module,
+    load: Callable[[str], _Module | None],
+    catalog: FileCatalog,
+    digest: Callable[[str], bytes],
+) -> Stage | None:
+    node = root.functions.get(owner + "::" + row.name)
+    if not node or owner not in root.types:
+        return None
+    call = re.fullmatch(
+        r"pub fn \w+\(([^()]+)\) -> [^{};]+ \{\s*(\w+)::(\w+)\(([\w, ]+)\)\s*\}",
+        _text(node),
+    )
+    if not call:
+        return None
+    params, receiver, name, args = call.groups()
+    actual = params.split(", ")
+    names = ["self" if p == "&self" else p.partition(": ")[0] for p in actual]
+    if names != args.split(", "):
+        return None
+    key = name
+    if receiver == owner:
+        key = owner + "::" + name
+        candidates = catalog._owners.get(name, ())
+        if len({d.path for d in candidates}) != 1:
+            return None
+        receiver = candidates[0].path[4:-3]
+    mod = load(receiver) if receiver in root.children else None
+    if not mod or mod.imports.get(owner) != "crate::":
+        return None
+    target = mod.functions.get(key)
+    if not target:
+        return None
+    if key != name:
+        parent = target.parent.parent if target.parent else None
+        trait = _text(parent.child_by_field_name("trait")) if parent else ""
+        # An inherent method on a type alias takes precedence over the trait.
+        allowed = {
+            f"crate::{receiver}::{ty}::{name}"
+            for ty in root.types
+            if mod.imports.get(ty) == "crate::"
+        }
+        if (
+            not trait
+            or not root.imports.get(trait)
+            or root.imports[trait] != mod.imports.get(trait)
+            or any(d.qualified not in allowed for d in catalog._owners[name])
+        ):
+            return None
+    expected = ["&" + owner if p == "&self" else p.partition(": ")[2] for p in actual]
+    formals = _text(target.child_by_field_name("parameters"))[1:-1].split(", ")
+    if expected != [p.partition(": ")[2] for p in formals]:
+        return None
+    return _evidence(key, receiver, mod, root, digest)
+
+
+def _evidence(
+    key: str, receiver: str, mod: _Module, root: _Module, digest: Callable[[str], bytes]
+) -> Stage | None:
+    """Check the target and at most two same-module calls beyond it."""
+    seen = set()
+    words = set()
+    todo = [key]
+    for _ in range(3):
+        following: list[str] = []
+        for callee in todo:
+            if callee in seen or callee not in mod.functions:
+                continue
+            seen.add(callee)
+            if len(seen) > 32 or callee in mod.imports:
+                return None
+            if callee not in mod.facts:
+                mod.facts[callee] = _facts(mod.functions[callee])
+            fields, calls = mod.facts[callee]
+            for word, enum in fields:
+                if not enum or (
+                    mod.imports.get(enum) == "crate::" and word in root.types.get(enum, set())
+                ):
+                    words.add((digest(_root(word)), digest(enum)))
+            following.extend(calls)
+        todo = following
+    return Stage("src/" + receiver + ".rs", frozenset(words))
+
+
+def stage_links(
+    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
+) -> dict[_Key, Stage | None]:
+    entries = _entries(catalog)
+    if not entries or not (parser := _parser()):
+        return {}
+    rows = {d.qualified: d for group in catalog._owners.values() for d in group}
+    counts = Counter(d.qualified for group in catalog._owners.values() for d in group)
+    rows = {k: d for k, d in rows.items() if counts[k] == 1}
+    modules: dict[str, _Module | None] = {}
+
+    def load(name: str) -> _Module | None:
+        path = "src/" + name + ".rs"
+        if "src/" + name + "/mod.rs" in sources:
+            return None
+        if path not in modules and (text := sources.get(path)):
+            modules[path] = _module(path, parser.parse(text.encode()).root_node, rows)
+        return modules.get(path)
+
+    if not (root := load("lib")):
+        return {}
+    return {key: _linked(key[0], row, root, load, catalog, digest) for key, row in entries.items()}

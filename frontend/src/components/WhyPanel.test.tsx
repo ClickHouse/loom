@@ -201,6 +201,39 @@ describe("WhyPanel", () => {
     });
   });
 
+  it("tells a decision of another scope and a version from the row of the same key, and opens neither", async () => {
+    const DECISION = "decision:queue";
+    const REVISES =
+      "decision:queue (decision, decided) revises decision:queue in company (decision, decided) (14 Dec).";
+    const REPLACES =
+      "decision:queue as said 3 Dec (decision) replaces decision:queue as said 1 Dec (decision) (14 Dec).";
+    const RESTS_ON_NOTE = "decision:queue (decision, decided) rests on note:queue (note) (12 Dec, alice).";
+    readChain.mockResolvedValue(
+      chain({
+        seed: DECISION,
+        nodes: [
+          node(DECISION, 0),
+          node("note:queue", 1),
+          { ...node(DECISION, 1), namespace: "company" },
+          { ...node(DECISION, 1), version_id: "v3" },
+          { ...node(DECISION, 2), version_id: "v1" },
+        ],
+        edges: [
+          { ...edge(DECISION, DECISION, "revises", REVISES), author: "", to_namespace: "company" },
+          { ...edge(DECISION, DECISION, "supersedes", REPLACES), author: "", from_version: "v3", to_version: "v1" },
+          edge(DECISION, "note:queue", "depends_on", RESTS_ON_NOTE),
+        ],
+      }),
+    );
+    render(<WhyPanel scope={scope} memoryKey={DECISION} onOpen={vi.fn()} />);
+    await screen.findByText(REVISES);
+    const items = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(items.map((li) => li.firstElementChild?.textContent)).toEqual([REVISES, REPLACES, RESTS_ON_NOTE]);
+    expect(screen.getAllByRole("button", { name: /^Open / }).map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Open note:queue",
+    ]);
+  });
+
   it("toggles to what rests on the row, a pressed button with one label", async () => {
     const { container } = show();
     await screen.findByText(REFUTES);

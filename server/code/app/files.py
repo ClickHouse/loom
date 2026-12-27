@@ -100,7 +100,7 @@ async def handle_code_files(input: Any) -> Any:
     enriched = None
     if before and files and len(files) == total:
         enriched = await file_declarations.listing(
-            repo, org, ns, files, before, include_links=input.include_links
+            repo, org, ns, files, before, include_links=input.include_links, started=started
         )
     trace_run_id = new_trace_run_id()
     out = CodeFilesOutput(
@@ -114,7 +114,7 @@ async def handle_code_files(input: Any) -> Any:
     tokens = sum(len(p) for p in paths) // 4
     if enriched:
         # If the links do not fit, restore the original declaration choices too.
-        for rows in (enriched.linked, enriched.plain):
+        for rows in (enriched.scoped, enriched.linked, enriched.plain):
             if rows is None:
                 continue
             candidate = out.model_copy(update={"files": rows})

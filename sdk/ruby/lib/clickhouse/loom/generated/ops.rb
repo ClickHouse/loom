@@ -152,8 +152,8 @@ module ClickHouse
         "decision.pr_block" => OpSpec.new("decision.pr_block", "decision", "pr_block", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace repo pr_number run_id branch pr_files pr_files_complete body namespaces].freeze, %w[org namespace].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[owner decision_maker origin since until audience reply_chars org namespace agent query category top_k with_outcome_only namespaces page include_per_item].freeze, %w[org namespace query].freeze),
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker owner due evidence caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
-        "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
-        "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
+        "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[audience org namespace memory_id action if_match_sha256 fields reason note proposed_revision_id include_per_item].freeze, %w[org namespace memory_id action].freeze),
+        "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace origin kind source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "delegation.admin_consent.list" => OpSpec.new("delegation.admin_consent.list", "delegation", "admin_consent_list", true, false, "org_admin", "experimental", %w[org bot limit cursor].freeze, %w[org].freeze),
         "delegation.admin_consent.revoke" => OpSpec.new("delegation.admin_consent.revoke", "delegation", "admin_consent_revoke", true, false, "org_admin", "experimental", %w[org bot group].freeze, %w[org bot group].freeze),
         "delegation.admin_consent.set" => OpSpec.new("delegation.admin_consent.set", "delegation", "admin_consent_set", true, false, "org_admin", "experimental", %w[org bot group expires_at].freeze, %w[org bot group expires_at].freeze),
@@ -480,12 +480,12 @@ module ClickHouse
         "namespace.plan_ontology" => OpSpec.new("namespace.plan_ontology", "namespace", "plan_ontology", true, true, "viewer", "experimental", %w[audience org namespace document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status reply_chars include_per_item].freeze, %w[org namespace].freeze),
         "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email expected_owner_email description kind tags classification traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections link_suggestions consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy writer_proposals memory_protection clean_up_auto archived_on preferred_namespaces archived_down_rank_factor decision_categories assistant_default_namespaces attribution_opt_out_add attribution_opt_out_remove facet_person_grouping dry_run preview_sha256 default_label working_for declassify_role label_person_writes declassify_review].freeze, %w[org namespace owner_email].freeze),
         "namespace.register_category" => OpSpec.new("namespace.register_category", "namespace", "register_category", false, false, "writer", "experimental", %w[org namespace name description summary if_match_sha256].freeze, %w[org namespace name].freeze),
-        "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[audience org namespace kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 include_per_item].freeze, %w[org namespace kind name].freeze),
+        "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[audience org namespace kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 if_match_inherited_sha256 include_per_item].freeze, %w[org namespace kind name].freeze),
         "namespace.remove_category" => OpSpec.new("namespace.remove_category", "namespace", "remove_category", true, false, "writer", "experimental", %w[org namespace name if_match_sha256].freeze, %w[org namespace name if_match_sha256].freeze),
         "namespace.restore" => OpSpec.new("namespace.restore", "namespace", "restore", true, false, "viewer", "experimental", %w[org target_namespace payload rebind_agent].freeze, %w[org target_namespace payload].freeze),
         "namespace.rollback" => OpSpec.new("namespace.rollback", "namespace", "rollback", false, false, "admin", "experimental", %w[org namespace as_of dry_run memory_keys max_keys].freeze, %w[org namespace as_of].freeze),
         "namespace.search_categories" => OpSpec.new("namespace.search_categories", "namespace", "search_categories", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace query top_k include_per_item].freeze, %w[org namespace query].freeze),
-        "namespace.set_inherited_ontology" => OpSpec.new("namespace.set_inherited_ontology", "namespace", "set_inherited_ontology", true, false, "admin", "experimental", %w[audience org namespace kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org namespace kind name action].freeze),
+        "namespace.set_inherited_ontology" => OpSpec.new("namespace.set_inherited_ontology", "namespace", "set_inherited_ontology", true, false, "admin", "experimental", %w[audience org namespace kind name action if_match_sha256 if_match_inherited_sha256 dry_run include_per_item].freeze, %w[org namespace kind name action].freeze),
         "namespace.snapshot" => OpSpec.new("namespace.snapshot", "namespace", "snapshot", true, false, "admin", "experimental", %w[audience org namespace include_embeddings include_audit_tail_n include_per_item].freeze, %w[org namespace].freeze),
         "namespace.summary" => OpSpec.new("namespace.summary", "namespace", "summary", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace top_entities_limit activity_seconds include_per_item].freeze, %w[org namespace].freeze),
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace top_n_tags top_n_entities top_n_communities include_per_item].freeze, %w[org namespace].freeze),
@@ -504,23 +504,29 @@ module ClickHouse
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.admin.add" => OpSpec.new("org.admin.add", "org", "admin_add", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
         "org.admin.remove" => OpSpec.new("org.admin.remove", "org", "admin_remove", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
+        "org.apply_ontology" => OpSpec.new("org.apply_ontology", "org", "apply_ontology", true, false, "org_admin", "experimental", %w[audience org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status expect include_per_item].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze, false),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze, false),
         "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.export_ontology" => OpSpec.new("org.export_ontology", "org", "export_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org format with_meta include_per_item].freeze, %w[org].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.identity_source" => OpSpec.new("org.identity_source", "org", "identity_source", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled required_claims].freeze, %w[org issuer].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
+        "org.list_ontology" => OpSpec.new("org.list_ontology", "org", "list_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org kind status names files_source with_reach include_per_item].freeze, %w[org].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
+        "org.plan_ontology" => OpSpec.new("org.plan_ontology", "org", "plan_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status include_per_item].freeze, %w[org].freeze),
+        "org.register_ontology" => OpSpec.new("org.register_ontology", "org", "register_ontology", true, false, "org_admin", "experimental", %w[audience org kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 dry_run include_per_item].freeze, %w[org kind name].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
+        "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason locked include_per_item].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
@@ -694,7 +700,8 @@ module ClickHouse
         "insights.query" => { "doc_sets" => "doc_sets", "audience" => "audience", "include_per_item" => "", "limit" => "", "reply_chars" => "", "sql" => "" }.freeze,
         "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "classification" => "classification", "clean_up_auto" => "", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "link_suggestions" => "", "memory_protection" => "memory_protection", "writer_proposals" => "writer_proposals", "preferred_namespaces" => "", "protected_prefixes" => "document_rules", "working_for" => "" }.freeze,
         "namespace.list_mine" => { "include_review_counts" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
-        "namespace.register_ontology" => { "code_refs" => "", "if_match_sha256" => "", "parent_type" => "", "transitive" => "", "usage_notes" => "", "audience" => "audience" }.freeze,
+        "namespace.register_ontology" => { "code_refs" => "", "if_match_inherited_sha256" => "", "if_match_sha256" => "", "parent_type" => "", "transitive" => "", "usage_notes" => "", "audience" => "audience" }.freeze,
+        "namespace.set_inherited_ontology" => { "if_match_inherited_sha256" => "", "audience" => "audience" }.freeze,
         "namespace.list_ontology" => { "counts" => "", "files_source" => "", "names" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.tune" => { "code_repos" => "", "max_code_proposals" => "", "sources" => "", "audience" => "audience" }.freeze,
         "knowledge.source.add" => { "repo" => "", "members_notified" => "", "backfill_days" => "", "recording_links" => "", "archived_on" => "", "authority" => "card", "description" => "card", "item_descriptions" => "card", "item_tags" => "card", "kind_options" => "", "preferred_sources" => "", "tags" => "card", "discover_org_wide" => "", "profile" => "", "tier" => "tier_check", "tier_override_reason" => "tier_check", "audience" => "audience" }.freeze,
@@ -843,6 +850,7 @@ module ClickHouse
         "curator.status" => { "audience" => "audience" }.freeze,
         "decision.outcome" => { "audience" => "audience" }.freeze,
         "decision.pr_block" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "decision.review" => { "audience" => "audience" }.freeze,
         "decision.review_queue" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "delegation.list" => { "reply_offset" => "", "bot" => "", "cursor" => "", "limit" => "", "person" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "", "scope" => "" }.freeze,
         "entity.decide" => { "audience" => "audience" }.freeze,
@@ -980,7 +988,6 @@ module ClickHouse
         "namespace.ontology_verbs" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.plan_ontology" => { "audience" => "audience" }.freeze,
         "namespace.search_categories" => { "reply_offset" => "", "audience" => "audience" }.freeze,
-        "namespace.set_inherited_ontology" => { "audience" => "audience" }.freeze,
         "namespace.snapshot" => { "audience" => "audience" }.freeze,
         "namespace.summary" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.taxonomy" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -989,7 +996,13 @@ module ClickHouse
         "observe.record" => { "audience" => "audience" }.freeze,
         "ops.incidents" => { "reply_offset" => "" }.freeze,
         "ops.projection_failures.list" => { "audience" => "audience" }.freeze,
+        "org.apply_ontology" => { "audience" => "audience" }.freeze,
+        "org.export_ontology" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "org.list_ontology" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "org.model_calls" => { "audience" => "audience" }.freeze,
+        "org.plan_ontology" => { "audience" => "audience" }.freeze,
+        "org.register_ontology" => { "audience" => "audience" }.freeze,
+        "org.set_inherited_ontology" => { "audience" => "audience" }.freeze,
         "org.set_model_calls" => { "audience" => "audience" }.freeze,
         "policy.check" => { "reply_offset" => "" }.freeze,
         "policy.decisions" => { "reply_offset" => "" }.freeze,
@@ -4517,6 +4530,13 @@ module ClickHouse
           call_op("org.admin.remove", body, fields, request_options)
         end
 
+        # `org.apply_ontology` (org_admin, Idempotency-Key, experimental).
+        # Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
+        # Required: org.
+        def apply_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.apply_ontology", body, fields, request_options)
+        end
+
         # `org.create` (platform_admin, Idempotency-Key, no replay, experimental).
         # Required: name.
         def create(body = nil, request_options: nil, **fields)
@@ -4555,6 +4575,13 @@ module ClickHouse
         # Required: org, domain.
         def domain_verify(body = nil, request_options: nil, **fields)
           call_op("org.domain.verify", body, fields, request_options)
+        end
+
+        # `org.export_ontology` (org_admin, Idempotency-Key, experimental).
+        # Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins
+        # Required: org.
+        def export_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.export_ontology", body, fields, request_options)
         end
 
         # `org.get` (platform_admin, Idempotency-Key, experimental).
@@ -4596,10 +4623,31 @@ module ClickHouse
           call_op("org.list", body, fields, request_options)
         end
 
+        # `org.list_ontology` (org_admin, Idempotency-Key, experimental).
+        # List the org's vocabulary: its own terms, which every namespace of the org
+        # Required: org.
+        def list_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.list_ontology", body, fields, request_options)
+        end
+
         # `org.model_calls` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def model_calls(body = nil, request_options: nil, **fields)
           call_op("org.model_calls", body, fields, request_options)
+        end
+
+        # `org.plan_ontology` (org_admin, Idempotency-Key, experimental).
+        # Preview what applying a loom-ontology/1 file to the org's vocabulary would change,
+        # Required: org.
+        def plan_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.plan_ontology", body, fields, request_options)
+        end
+
+        # `org.register_ontology` (org_admin, Idempotency-Key, experimental).
+        # Register an org term every namespace of the org inherits, or change one (status
+        # Required: org, kind, name.
+        def register_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.register_ontology", body, fields, request_options)
         end
 
         # `org.retention` (org_admin, Idempotency-Key, experimental).
@@ -4625,6 +4673,13 @@ module ClickHouse
         # Required: org.
         def set_identity_source(body = nil, request_options: nil, **fields)
           call_op("org.set_identity_source", body, fields, request_options)
+        end
+
+        # `org.set_inherited_ontology` (org_admin, Idempotency-Key, experimental).
+        # Follow, hide or show a seed relation for the whole org, or choose whether memory
+        # Required: org, kind, name, action.
+        def set_inherited_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.set_inherited_ontology", body, fields, request_options)
         end
 
         # `org.set_model_calls` (org_admin, Idempotency-Key, experimental).

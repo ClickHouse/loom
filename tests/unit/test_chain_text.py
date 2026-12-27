@@ -144,3 +144,18 @@ def test_a_kind_suggestion_reads_as_a_sentence() -> None:
     assert chain_text.suggestion_sentence(link) == (
         "hyp:x rests on dec:y (suggested, said by the assistant)"
     )
+
+
+def test_a_node_of_another_namespace_or_a_version_is_named_so() -> None:
+    """Fails when a sentence does not name the namespace of an end outside the request's,
+    or a version of a decision by the day it was said, else by its record id."""
+    assert chain_text.node_name("decision:queue") == "decision:queue"
+    assert chain_text.node_name("decision:queue", namespace="eng") == "decision:queue in eng"
+    assert (
+        chain_text.node_name("decision:queue", version="r2", said=_DAY)
+        == "decision:queue as said 14 Dec"
+    )
+    assert (
+        chain_text.node_name("decision:queue", namespace="eng", version="r2")
+        == "decision:queue in eng version r2"
+    )

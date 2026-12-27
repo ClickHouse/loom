@@ -119,6 +119,14 @@ DECISION_PURGE_TABLES: Final = {
     "loom.memory_chunk_vectors_staging": (
         "the same purge rebuild drops a build's staging copies before it fills them again"
     ),
+    "loom.memory_ivf": (
+        "the same purge request: the ivf build stops serving the scope's clusters, deletes"
+        " its centroids and begins again, and its fill deletes the rows of dead versions"
+    ),
+    "loom.memory_chunk_ivf": (
+        "the chunk purge request, as loom.memory_ivf: the ivf build begins again and its"
+        " fill deletes the rows of dead chunks"
+    ),
     "loom.memory_records": "the extractor identity's records of the keys",
     "loom.memory_record_versions": "the same, every version",
     "loom.memory_record_fields": "by the record ids read first",
@@ -177,7 +185,8 @@ NOT_PURGED: Final = {
     "loom.agent_events_private": "as agent_events: key hashes, never decision text",
     "loom.decision_strata": (
         "a measurement task's item names a sampled decision by key and id, never its text,"
-        " and is served only while the reader reads an active decision record of its key; TTL"
+        " and is served only while the reader's label admits the extractor's live row at"
+        " the key holding that id, which a purge removes; TTL"
     ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
@@ -254,7 +263,8 @@ DERIVED_NOT_PURGED: Final = {
     "loom.agent_events_private": "as agent_events: keys and hashes, never a memory's text",
     "loom.decision_strata": (
         "a measurement task's item names a sampled decision by key and id, never its text,"
-        " and is served only while the reader reads an active decision record of its key; TTL"
+        " and is served only while the reader's label admits the extractor's live row at"
+        " the key holding that id, which a purge removes; TTL"
     ),
     "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
     "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",

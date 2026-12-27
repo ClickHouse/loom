@@ -531,9 +531,13 @@ for an hour), saying what searches read meanwhile, or while it waits for ClickHo
 apply those deletes (`deletes_pending`). Its `ivf` block adds `clusters_capped_by`
 (`router` or `sample_memory` when the clusters are fewer than the rows ask for),
 `probes`, `codes_multiplier`, `checked_recall_strict` (ties not counted) and, for an
-admin, the band of the coded copy's partitions the namespace shares. The command prints
-the clusters on the scope's line, and under it one line of what they hold, with `upkeep
-due` while `recentre_due` holds; the dashboard shows that line in the same words:
+admin, the band of the coded copy's partitions the namespace shares. `generation`,
+`clusters`, `fresh_rows` and `recentre_due` are read at each call, while `configured`,
+`serving` and `phase` are the answering replica's state, which it reads again within
+about 30 seconds, as a search does: for that long after a generation is served, an
+answer can hold the new `generation` beside the earlier `phase`. The command prints the
+clusters on the scope's line, and under it one line of what they hold, with `upkeep due`
+while `recentre_due` holds; the dashboard shows that line in the same words:
 
 ```text
   whole namespace: configured ivf; serving ivf, 240 clusters; ready
@@ -589,7 +593,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                      |
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact`, `codes_first` or `hnsw`.                                                            |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
-| `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
+| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY`        | `1070000`     | The rows of one namespace past which its coded copy of memories or of memory chunks is clustered, and the rows a clustered read's probes are cut to.                                           |
+| `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The scan threshold of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`); nothing reads them.                                                                          |
 | `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |
 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates a graph or clustered read asks for per row of its page, at least 60, each rescored at full precision.                                                                           |
 | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                                                                       |

@@ -1592,6 +1592,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
+        # The writer check of a review queue list of the owner_inactive kind, which names
+        # whose account left: it refuses the whole list `writer_required` and serves no
+        # part of it without the check, and an unverified verdict refuses and marks.
+        ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also
         # named in `degraded`: `identity: address_suggestions_unverified`).
@@ -1619,7 +1623,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A read's items are served either way; this picks whether the caller reads every
         # field class unmasked as the namespace's admin. An admin check that cannot be
         # verified reads the classes the caller's grants list, which masks more and never
-        # less; a grant that cannot be read refuses 503 `field_classes_unavailable`.
+        # less; a read that refuses a hidden class then answers 503
+        # `field_classes_unavailable`, the server's on its own, and a grant that cannot be
+        # read refuses the same way.
         ("server/auth/field_access.py", "held", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
@@ -1761,7 +1767,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
-        ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        ("server/identity/app/namespace_ontology.py", "_list_answer", never),
+        # An org term's reach is served either way; this picks which namespaces it names
+        # link, and an unverified verdict links none and is named in `degraded`
+        # (`identity: reach_links_unverified`).
+        ("server/identity/app/org_ontology.py", "_readable", never),
         # An ontology file's plan is served either way; this picks whether it checks the
         # live bindings its rows set, which only an admin is told and the apply checks again.
         ("server/identity/app/ontology_plan_apply.py", "_first", never),
@@ -1793,6 +1803,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # named in `degraded` (`memory.list: restore_refusals_unread`); `memory.restore` still
         # decides.
         ("server/memory/app/restore_marks.py", "_marked", never),
+        # The admin check of the stored versions a snapshot restore names, which verify a
+        # row's label: an unread grant refuses the whole restore 503 `derivation_pending`,
+        # which counts as the server's, and writes nothing.
+        ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
@@ -1823,6 +1837,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A person's `wrong` is stored either way; this picks whether review drafts are
         # filed in a cited item's namespace, which they are only where the labeler reads now.
         ("server/knowledge/app/reports.py", "_takes_drafts", never),
+        # A person's `correct` or `partly_correct` is stored either way; this picks whether the
+        # items cited in a namespace are credited, which they are only where the labeler
+        # reads now.
+        ("server/assistant/app/feedback.py", "_namespace_credits", never),
         # A gate (`CachedGate`) over a listing or a default the caller did not scope: the
         # namespaces a call reads, which MCP resolves on every call, an org-wide view's
         # repositories, and where an unaddressed search or call lands.

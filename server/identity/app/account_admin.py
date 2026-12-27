@@ -44,6 +44,7 @@ from server.core.principals import (
     READS_AS_LABEL_RULE,
     READS_AS_MAX_LABELS,
     account_address_refusal,
+    is_public,
 )
 from server.core.shielded import drain_waits_for, to_its_end
 from server.identity.app import bot_view
@@ -250,7 +251,9 @@ async def link_plan(
     now, the grants under it to carry to the subject revoked (its revoked ones,
     or all of them when it names another account or another principal,
     `elsewhere`: another account's verified email, or an address that spells
-    another subject, `account_address_refusal`).
+    another subject, `account_address_refusal`). A row under `public` is the public
+    principal's: none is read as the grant of an account whose stored address is
+    `public`, and none is carried to an account stored under that handle.
     Raises ValueError when it cannot take `email`. `admit` is awaited for the org of
     another account that names `email`: the refusal names that account where its org
     admits the caller, and the address alone where it refuses."""
@@ -303,7 +306,8 @@ async def link_plan(
                 f"sign-in made it?): `loom claim-release {taken}` first; its memories stay "
                 "behind in it, and grants made to it must be made again"
             )
-        grants = await _grants_under(org, was)
+        # The rows under an address `public` are the public principal's, never the account's.
+        grants = [] if is_public(was) else await _grants_under(org, was)
     pending = [g for g in grants if unended(g) and g["status"] == "pending"]
     live = [g for g in grants if unended(g)]
     was_linked = elsewhere = False
@@ -342,9 +346,14 @@ async def link_plan(
     # Each revoked or expired row under the old address capped this account's tokens while
     # the tie held, and when the address is another account's or another principal's
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
-    revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
+    # None goes to an account stored under the handle `public`: a row written there would
+    # be the public principal's. The cap the old address's rows put on that account's
+    # tokens ends with the tie.
+    owner = str(row["owner_email"])
+    carried = [g for g in grants if elsewhere or not unended(g)]
+    revoked = carried if was and not is_public(owner) else []
     if revoked:
-        mine = await _namespaces_granted(org, str(row["owner_email"]))
+        mine = await _namespaces_granted(org, owner)
         # Where the subject has a row of its own it caps its tokens already.
         revoked = [g for g in revoked if g["namespace"] not in mine]
     return {"row": row, "was": was, "revoked": revoked, "elsewhere": elsewhere}
@@ -1078,6 +1087,19 @@ async def create_bot(
     return existing
 
 
+async def _hold_bot_namespaces(held: AsyncExitStack, bot: machines.Machine) -> None:
+    """Hold each namespace from its check through the save, in grant order.
+    A release in between could leave the bot naming a namespace it dropped."""
+    from server.identity.store import namespaces
+
+    org = bot["org"]
+    for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
+        await held.enter_async_context(account_change(org, ns))
+    missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
+    if missing:
+        raise ValueError(f"no namespace {', '.join(missing)} in org {org!r}; register it first")
+
+
 async def _save_checked(
     bot: machines.Machine,
     *,
@@ -1094,8 +1116,6 @@ async def _save_checked(
     bound running out once it answered is no failure. A cancellation once it answered, or
     a save that raised (it may have landed), is finished here, failing closed: the old
     tokens cut off whatever the save did, the rows written for a save that answered."""
-    from server.identity.store import namespaces
-
     name, org = bot["name"], bot["org"]
     saving = saved = False
 
@@ -1106,16 +1126,7 @@ async def _save_checked(
 
     try:
         async with AsyncExitStack() as held:
-            # Each namespace held from its check to the save (in grant_claims'
-            # order): a release finishing between them would leave the bot naming
-            # a namespace it had dropped from every bot.
-            for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
-                await held.enter_async_context(account_change(org, ns))
-            missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
-            if missing:
-                raise ValueError(
-                    f"no namespace {', '.join(missing)} in org {org!r}; register it first"
-                )
+            await _hold_bot_namespaces(held, bot)
             if bot["issuer"]:  # its checks against the other trusts and its save, at once
                 await held.enter_async_context(trusts_change())
             if bot["public_client"]:  # one bot of the org registers a client ID URL

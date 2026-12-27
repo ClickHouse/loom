@@ -11,9 +11,12 @@ where each answers 503 the same way. ClickHouse answers a live shared copy, a ma
 chunk, a matching document and its clock, an anchor of the configured repository, and
 the caller's open user-correction offers, a correction event and a decline, so a
 demotion, a document search, a grep, a covering read, a move and a user-correction
-decision reach the step that asks Postgres, and no other row. The only ClickHouse write
-allowed is a lease in `loom._migration_lock`, such as the per-key lease a write takes in
-ClickHouse, which the Postgres head replaces.
+decision reach the step that asks Postgres, and no other row. A search, a grep, a
+covering read and one of a Markdown file are sent once more over a ClickHouse that holds
+no row (`_FINDING_NOTHING`), where each answers 503 the same way: an empty page rests on
+Postgres as a full one does. So is a file read with its documents part, which it drops
+with a note. The only ClickHouse write allowed is a lease in `loom._migration_lock`, such
+as the per-key lease a write takes in ClickHouse, which the Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -684,6 +687,37 @@ def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
     assert _writes(down["ch"].calls) == []
 
 
+# The reads sent again over a ClickHouse that holds no row. A covering read of a Markdown
+# file checks the heads itself, though the file hook leaves that check to the document read
+# that follows it there.
+_FINDING_NOTHING = {
+    **{c: BODIES[c] for c in ("knowledge.search", "memory.search", "knowledge.grep")},
+    "knowledge.covering": BODIES["knowledge.covering"],
+    "knowledge.covering of a Markdown file": (
+        "knowledge.covering",
+        {"org": "o", "namespace": "n", "repo": _TRUNK, "path": "docs/shapes.md"},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_FINDING_NOTHING))
+def test_a_read_that_finds_no_row_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    # Fails when a read whose ClickHouse leg finds nothing (no chunk ranked, no document
+    # to scan, no anchor on the file) answers an empty page while Postgres, which holds
+    # the heads a page is checked by, is unreachable: the answer would read as a
+    # namespace with nothing to find.
+    empty = RecordingCH(strict=False)
+    monkeypatch.setattr(ch, "_ch", empty)
+    op, body = _FINDING_NOTHING[case]
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{case} answered 503 without trying Postgres"
+    assert _writes(empty.calls) == []
+
+
 def test_a_file_read_serves_no_document_while_postgres_is_down(
     down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -701,6 +735,27 @@ def test_a_file_read_serves_no_document_while_postgres_is_down(
     assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
     assert down["attempts"], "the documents part answered without trying Postgres"
     assert _writes(down["ch"].calls) == []
+
+
+@pytest.mark.parametrize("path", [_FILE, "docs/shapes.md"])
+def test_a_file_read_no_anchor_names_drops_its_documents_while_postgres_is_down(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    # Fails when memory.for_file serves its documents part over a ClickHouse that holds no
+    # anchor on the file while Postgres, which holds the heads the part rests on, is
+    # unreachable: the part would read as a file no document covers. A Markdown file's
+    # part reads the head of its repository document, any other file's the org's heads.
+    monkeypatch.setattr(for_file, "_DOCUMENTS_SECONDS", 60.0)
+    empty = RecordingCH(strict=False)
+    monkeypatch.setattr(ch, "_ch", empty)
+    body = {**_IDENT, "path": path, "include_documents": True, "extra_namespaces": [_TRUNK]}
+    r = down["client"].post("/v1/memory.for_file", json=body)
+    assert r.status_code == 200, r.text
+    answer = r.json()
+    assert "documents" not in answer, answer
+    noted = answer.get("degraded", [])
+    assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
+    assert _writes(empty.calls) == []
 
 
 _SOURCE = {"org": "o", "namespace": "n", "name": "src"}

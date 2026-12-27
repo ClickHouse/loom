@@ -77,8 +77,8 @@ def decision_fields(
     of that decision version (`_quoted_source`), else the quote of the decision whose quote
     is fullest (`_quote_rank`, the first of equals). The origin and source title are that
     source's, else the decision's origin and the first quote's title, which only a
-    `search.query` hit serves; and each person comes from the read that names them most
-    fully (`_named`). A field of the wrong shape reads as absent."""
+    `search.query` hit serves; and each person is read field by field off the reads that
+    name them (`_people`). A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     node: Mapping[str, Any] = max(decisions, key=_quote_rank, default={})
     memory_version = next(filter(None, map(_version, reads)), "")
@@ -244,35 +244,22 @@ def _recording_file(quote: Mapping[str, Any]) -> int:
 
 
 def _people(decisions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The decision maker and owner, each as the read of `decisions` that names them most
-    fully gives them (`_named`), with its basis and whether it resolved to a person the
-    reader can read (the read names its `*_address`); '', None and False for one none
-    names."""
+    """The decision maker and owner, each read field by field off the reads of `decisions`
+    that name them, which all hold the cited version: the name from the first, the basis
+    from the first that serves one, which a `memory.get` projected to some fields leaves
+    out, and whether it resolved to a person the reader can read from whether any names
+    the reader's address of them (`*_address`), which only a `memory.get` row serves; '',
+    None and False for one none names."""
     fields: dict[str, Any] = {}
     for role, _ in _PEOPLE:
-        name, row = _named(decisions, role)
-        basis = row.get(f"{role}_basis")
+        named = [(name, read) for read in decisions if (name := _one_line(read.get(role)))]
+        bases = (basis for _, read in named if (basis := read.get(f"{role}_basis")) in BASES)
         fields |= {
-            role: name,
-            f"{role}_basis": basis if basis in BASES else None,
-            f"{role}_resolved": bool(as_text(row.get(f"{role}_address"))),
+            role: named[0][0] if named else "",
+            f"{role}_basis": next(bases, None),
+            f"{role}_resolved": any(as_text(read.get(f"{role}_address")) for _, read in named),
         }
     return fields
-
-
-def _named(decisions: Sequence[Mapping[str, Any]], role: str) -> tuple[str, Mapping[str, Any]]:
-    """The person `role` names and the read that names them most fully: of the reads that
-    name them, the first with the reader's address of them, which only a `memory.get` row
-    serves, else the first with their basis, which a `memory.get` projected to some fields
-    leaves out, else the first; ('', {}) when none names one."""
-    named = [(n, r) for r in decisions if (n := _one_line(r.get(role)))]
-
-    def served(person: tuple[str, Mapping[str, Any]]) -> tuple[bool, bool]:
-        row = person[1]
-        return bool(as_text(row.get(f"{role}_address"))), row.get(f"{role}_basis") in BASES
-
-    nobody: tuple[str, Mapping[str, Any]] = ("", {})
-    return max(named, key=served, default=nobody)
 
 
 def _person(d: Mapping[str, Any], role: str, words: str) -> str:

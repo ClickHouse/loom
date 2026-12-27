@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
+import { arrowTo, boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
 import { violations } from "./axe";
 
 const DESTINATION = "col-research";
@@ -405,14 +405,6 @@ async function tabTo(page: Page, target: Locator) {
     await page.keyboard.press("Tab");
   }
   await expect(target).toBeFocused();
-}
-
-/** Presses an arrow key in a radio group and holds it until `radio` is checked: the group
- *  checks the radio it moves the focus to only while the key is down. */
-async function arrowTo(page: Page, key: string, radio: Locator) {
-  await page.keyboard.down(key);
-  await expect(radio).toBeChecked();
-  await page.keyboard.up(key);
 }
 
 /** A section of a dialog, by its heading: the innermost, since a source's details hold

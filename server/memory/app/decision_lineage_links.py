@@ -243,13 +243,15 @@ async def _assert(
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
     erase: bool = False,
+    wait_s: float = LEASE_WAIT_S,
 ) -> list[LineageLink] | None:
     """`Held.send` under the decision's lease; None when not sent: before the gates open
-    (`ready`), or while the lease is busy or the decision changed under it."""
+    (`ready`), or while another holds the lease past `wait_s` or the decision changed
+    under it."""
     if not await ready():
         return None
     try:
-        async with holding(org, namespace, memory_key) as held:
+        async with holding(org, namespace, memory_key, wait_s=wait_s) as held:
             return await held.send(add=add, drop=drop, erase=erase)
     except OverloadedError:
         log.info("decision %s/%s: lineage links left to its next event", namespace, memory_key)
@@ -264,28 +266,32 @@ async def assert_set(
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
     erase: bool = False,
+    wait_s: float = LEASE_WAIT_S,
 ) -> bool:
     """Send the whole lineage link set of the extractor's decision `memory_key` of
     `namespace` (`link_set`, with the scope links `add` and without those to `drop`),
     under the decision's review lease, which the caller does not hold; with `erase`, every
     row of a lineage link the set leaves out is deleted. Whether it was sent: not before
-    the gates open (`ready`), nor while another holds the lease past `LEASE_WAIT_S`.
-    Raises what the reads and the write raise."""
-    return await _assert(org, namespace, memory_key, add=add, drop=drop, erase=erase) is not None
+    the gates open (`ready`), nor while another holds the lease past `wait_s`. Raises what
+    the reads and the write raise."""
+    sent = await _assert(org, namespace, memory_key, add=add, drop=drop, erase=erase, wait_s=wait_s)
+    return sent is not None
 
 
 async def after_rewrite(
     org: str, namespace: str, memory_key: str, writer: tuple[str, str, str]
 ) -> None:
-    """Send the set of the decision `memory_key` of `namespace` once decision.outcome or a
-    reviewer's correction wrote it a new version under `writer` (agent, user_id,
-    session_id), so the version's `supersedes` link is not left to the decision's next
-    lineage event (`assert_set`); nothing for a writer other than the extractor. A set not
-    sent is logged and left to that event: the version stands."""
+    """Send the set of the decision `memory_key` of `namespace` once decision.outcome, or a
+    reviewer's correction or accept of a proposed revision, wrote it a new version under
+    `writer` (agent, user_id, session_id), so the version's `supersedes` link is not left
+    to the decision's next lineage event (`assert_set`); nothing for a writer other than
+    the extractor. The answer waits for no other holder of the review lease: a set not
+    sent, the lease busy included, is logged and left to that event, and the version
+    stands."""
     if writer != EXTRACTOR_WRITER:
         return
     try:
-        await assert_set(org, namespace, memory_key)
+        await assert_set(org, namespace, memory_key, wait_s=0)
     except Exception as e:  # noqa: BLE001 — the version is written; its links can wait
         log.warning(
             "decision %s/%s: lineage links left to its next event: %s", namespace, memory_key, e

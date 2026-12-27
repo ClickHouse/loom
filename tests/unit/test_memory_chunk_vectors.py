@@ -232,8 +232,10 @@ async def test_a_chunk_write_sends_its_index_rows_before_its_chunks(
     async def publication(*_a: Any, **_kw: Any):
         yield
 
+    copies: frozenset[tuple[str, str]] = frozenset()
+
     async def read_targets(_rows: Any) -> chunk_repo.Targets:
-        return {ORG: {NS: ("m", 4)}}
+        return chunk_repo.Targets({ORG: {NS: ("m", 4)}}, copies)
 
     monkeypatch.setattr(refusals, "publication", publication)
     monkeypatch.setattr(refusals.chunk_vector_index, "read_targets", read_targets)
@@ -242,6 +244,16 @@ async def test_a_chunk_write_sends_its_index_rows_before_its_chunks(
     assert [table for table, _ in sent] == [MEMORY_CHUNK_INDEX.index_table, "loom.memory_chunks"]
     assert [r["chunk_index"] for r in sent[0][1]] == [2]  # the tombstone takes none
     assert len(sent[1][1]) == 2
+    # A namespace set to `ivf` takes its copy rows first, in the fresh tier.
+    sent.clear()
+    copies = frozenset({(ORG, NS)})
+    await refusals.insert_content_rows(_CH(), "loom.memory_chunks", rows)  # type: ignore[arg-type]
+    assert [table for table, _ in sent] == [
+        "loom.memory_chunk_ivf",
+        MEMORY_CHUNK_INDEX.index_table,
+        "loom.memory_chunks",
+    ]
+    assert [(r["chunk_index"], r["cid"]) for r in sent[0][1]] == [(2, 0)]
 
 
 # --- Erasure ---
@@ -618,6 +630,8 @@ async def test_stage_one_ranks_the_graphs_chunks_by_their_distance_without_the_v
     assert "{g_sess:Array(String)}" in stage1.split("FROM loom.memory FINAL", 1)[1]
     for term in ("c.org = {org:String}", "c.tombstoned_at IS NULL", "c.agent = {agent:String}"):
         assert term in stage1
+    # the writer the read beside stage 2 keys a set chunk's rows by (`pool.set_chunk_keys`)
+    assert "c.agent AS agent" in stage1 and "c.user_id AS user_id" in stage1
     assert (p1["g_sess"], p1["g_idx"], p1["g_sha"]) == (["s1", "s2"], [0, 3], [NEW, OLD])
     assert p1["g_ident"] == [f"s1\x1f0\x1f{NEW}", f"s2\x1f3\x1f{OLD}"]
     assert p1["g_dist"] == [0.1, 0.2]

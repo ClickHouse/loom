@@ -35126,6 +35126,7 @@
       "stage_undecided",
       "document_replaced",
       "discussion_unconfirmed",
+      "people_unconfirmed",
       "check_flags_open",
       "source_removed",
       "source_archived"
@@ -36643,6 +36644,7 @@
       "stage_undecided",
       "document_replaced",
       "discussion_unconfirmed",
+      "people_unconfirmed",
       "check_flags_open",
       "source_removed",
       "source_archived"

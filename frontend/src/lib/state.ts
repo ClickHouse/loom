@@ -121,10 +121,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // reload or a copied link keeps the tab and the filters only while they are listed here.
   "admin:activity": ["tab", "period", "actor", "event", "term", "run_id"],
   // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
-  // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
-  // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
-  // filters mean the same in every namespace, so a switch keeps them (not in SWITCH_CLEARS).
-  setup: ["tab", "filter", "origin", "term"],
+  // (`?filter=retired|stale`, `?origin=namespace|org|seed`, `?changed=7d`), the term a
+  // worklist link opens at (`?term=<kind>/<name>`), which Structure drops once the term's row
+  // has the focus, an org admin's vocabulary scope (`?scope=org`) and its Show reach
+  // (`?reach=1`). The filters and the scope mean the same in every namespace, so a switch
+  // keeps them (not in SWITCH_CLEARS).
+  setup: ["tab", "filter", "origin", "changed", "term", "scope", "reach"],
   // Health carries its open tab, or a section, which opens on its tab scrolled to it
   // (`?tab=good`, `?tab=projections`).
   "admin:health": ["tab"],
@@ -134,20 +136,22 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
   // differing names are filtered to (`term`) and the states the Schema checks tab is
   // filtered to (`check_state`) and the upstream the Upstream changes tab shows alone
-  // (`upstream`), and the item the Meetings and chat tab is filtered to (`source_uri`); with
-  // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
-  // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
-  // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // (`upstream`), and the item and the review kind the Decisions tab is filtered to
+  // (`source_uri`, `kind`); with that tab, `key` names one decision. That item's agent is
+  // `target_agent`: Runs owns `agent`, and a navigation keeps the keys its destination
+  // owns. `filed=me` turns the Reports tab's Filed by me filter on as it opens, as a sent
+  // removal request's toast asks.
   // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
   // `reports_view=answers` is the Reports tab's Answers view (the root address's `view`
   // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
-  // `decisions_mode=sample` opens the Meetings and chat tab in Sample mode, and `sample_of`
+  // `decisions_mode=sample` opens the Decisions tab in Sample mode, and `sample_of`
   // names the shared collection whose decision sample Sample mode reads in place of the
   // namespace's.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
+    "kind",
     "report",
     "filed",
     "reports_view",
@@ -437,7 +441,8 @@ export const SWITCH_CLEARS = [
   "correction",
   // The report a list of corrections is filtered to.
   "for_report",
-  // The meeting or Slack conversation the Meetings and chat tab is filtered to.
+  // The item the Decisions tab is filtered to: a meeting, a chat conversation, an email
+  // thread, an issue or a document.
   "source_uri",
   "run",
   // The namespace of the open run, when it is not the page's.

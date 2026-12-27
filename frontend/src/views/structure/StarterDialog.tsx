@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   listStarters,
@@ -30,6 +30,7 @@ import {
   type Choices,
   planSummary,
   reviewable,
+  showRows,
   ticked,
   typesAfter,
   withRefusedRows,
@@ -98,7 +99,8 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
- * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
+ * locked, so it never holds Add back, and "1 refused: show it" applies the Refused chip and
+ * focuses the first refused row; Add applies the ticked terms (`only`) with the plan's
  * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
  * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
  * pending term changes nothing until it is accepted, and the table and Add are hidden until
@@ -136,11 +138,19 @@ export function StarterDialog({
   const [applyError, setApplyError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
-  const primary = useRef<HTMLButtonElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
   const mounted = useMounted();
+  const focusSummary = useRef(false);
+
+  // Move focus as the new plan appears. A later frame can take it back from Add or a radio.
+  useLayoutEffect(() => {
+    if (plan && focusSummary.current) {
+      focusSummary.current = false;
+      summary.current?.focus();
+    }
+  }, [plan]);
 
   const load = async () => {
     setListError(null);
@@ -171,13 +181,13 @@ export function StarterDialog({
       if (!mounted.current || asked !== latestPlan.current) return;
       // Terms unticked stay unticked while the plan lists them; a refused one is never ticked.
       setOff((o) => new Set([...o].filter((key) => answer.rows.some((r) => termKey(r) === key))));
+      focusSummary.current = focus;
       setPlan(answer);
       setStatus(
         reviewable(answer)
           ? planSummary(answer)
           : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
       );
-      if (focus) requestAnimationFrame(() => summary.current?.focus());
     } catch (err) {
       if (!mounted.current || asked !== latestPlan.current) return;
       const s = fileBusySeconds(err);
@@ -218,14 +228,13 @@ export function StarterDialog({
         // row comes back changed since the preview. The summary says the new counts, as
         // Add may be gone with nothing left to add.
         const now = withRefusedRows(plan, rows);
+        focusSummary.current = true;
         setPlan(now);
         setStatus(planSummary(now));
         setFilter(null);
-        requestAnimationFrame(() => summary.current?.focus());
         return;
       }
       setApplyError(err);
-      primary.current?.focus();
     }
   };
 
@@ -239,6 +248,7 @@ export function StarterDialog({
     }),
   }));
   const writing = plan ? ticked(plan, off) : null;
+  const refused = plan ? plan.rows.filter((r) => r.action === "refused") : [];
   const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
@@ -369,9 +379,9 @@ export function StarterDialog({
           ))}
       </div>
       <ModalFooter>
-        {plan && plan.rows.some((r) => r.action === "refused") && (
-          <Button type="secondary" htmlType="button" onClick={() => setFilter("refused")}>
-            {docsCount("ui.structure.review.refused_open", plan.rows.filter((r) => r.action === "refused").length)}
+        {refused.length > 0 && (
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "refused", refused)}>
+            {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
         <Button type="secondary" htmlType="button" onClick={onClose}>
@@ -380,7 +390,6 @@ export function StarterDialog({
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
             <Button
-              ref={primary}
               type="primary"
               htmlType="button"
               loading={busy}

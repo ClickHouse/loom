@@ -21,6 +21,10 @@ import { boundWorkName, sessionView } from "./session-lineage.mjs";
 
 // How recent a workstream's save from this branch must be to point at it.
 const POINTER_DAYS = 30;
+// The filters the pointer rests on: a server that names one in `ignored_args`
+// lists briefs the pointer must not read. Another field it ignores, such as the
+// automatic read's `include_per_item` (lib/automatic-reads.mjs), does not count.
+const POINTER_FILTERS = ["key_prefixes", "repo", "branch", "saved_within_days", "state"];
 
 /**
  * The start hook's attention provider for a new (`startup`) or cleared
@@ -28,8 +32,8 @@ const POINTER_DAYS = 30;
  * this repository and branch, worded for the person too. No request where
  * the memory plane is off, without a token, off the record, for a session
  * bound to a workstream, outside a repository with a remote, or on the
- * default branch or a detached HEAD. An older server, which names the
- * filters it does not read, and any failure point at none.
+ * default branch or a detached HEAD. An older server, which names a filter
+ * it does not read, and any failure point at none.
  * @returns {Promise<import("./attention.mjs").AttentionItem[]>}
  */
 export async function workPointerProvider({
@@ -65,7 +69,7 @@ export async function workPointerProvider({
     },
     { token, serverUrl },
   );
-  if (!listed || listed.ignored_args?.length) return [];
+  if (!listed || listed.ignored_args?.some((field) => POINTER_FILTERS.includes(field))) return [];
   const items = listed.briefs ?? [];
   const work = items.filter((i) => String(i.brief_key).startsWith("work/"));
   if (work.length !== 1) return [];

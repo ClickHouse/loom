@@ -1,0 +1,559 @@
+"""A local pair needs a directed call, an insertion and a matching exception."""
+
+import ast
+from typing import Any
+
+import pytest
+from loom.file_catalog import from_files
+
+_SHA = "f" * 40
+_FORM = """from acme import rules as builtin
+
+class GroupCode(Base):
+    def __init__(self, *args):
+        super().__init__(*args)
+        rule = builtin.GroupCode()
+        self.rules.insert(0, rule)
+"""
+_RULE = """import re
+
+class GroupCode:
+    EXEMPT = ('pilot', 'sandbox')
+    FORMAT = re.compile(r'[0-9]+')
+
+    def __call__(self, code):
+        label, suffix = code.rsplit('~', 1)
+        if suffix not in self.EXEMPT:
+            if not self.FORMAT.fullmatch(suffix):
+                raise ValueError(code)
+        return code
+"""
+_QUERY = (
+    "GroupCode accepts ~pilot. Where is the default check inserted before custom rules, "
+    "and why can that suffix skip the regular expression?"
+)
+_FILTER = """from . import rules
+
+class AccessKey:
+    def __init__(self, filters):
+        super().__init__(filters)
+        self.filters.insert(0, rules.AccessKey())
+"""
+_ACCESS = """import re
+
+class AccessKey:
+    RESERVED = ('staff',)
+    syntax = re.compile('^[A-Z]+$')
+
+    def __call__(self, name):
+        if name not in self.RESERVED and not self.syntax.match(name):
+            raise ValueError
+        return name
+"""
+_SECOND = (
+    "For AccessKey, why does the name 'staff' bypass the pattern? "
+    "Where does the internal filter run ahead of user filters?"
+)
+_SCHEDULED = (
+    "Where does a GroupCode field arrange for its built-in check to run before my rules? "
+    "What lets a code ending in ~pilot bypass the usual suffix pattern?"
+)
+_FIELD = _FORM.replace("class GroupCode(Base):", 'class GroupCode(Base):\n    """A code field."""')
+_FILES = ("src/acme/forms.py", "src/acme/rules.py")
+
+
+def _file(path, source):
+    rows = []
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        qualified = path[:-3].replace("/", ".") + "::" + node.name
+        for d in [node, *(stmt for stmt in node.body if isinstance(stmt, ast.FunctionDef))]:
+            rows.append(
+                dict(
+                    name=d.name,
+                    qualified_name=qualified if d is node else qualified + "::" + d.name,
+                    kind="class" if d is node else "function",
+                    start_line=d.lineno,
+                    end_line=d.end_lineno,
+                    tier="treesitter",
+                )
+            )
+    return dict(
+        path=path,
+        size_bytes=len(source.encode()),
+        loc=source.count("\n") + 1,
+        indexed_commit=_SHA,
+        declarations=rows,
+        links=[],
+    )
+
+
+def _catalog(caller=_FORM, validator=_RULE, *, extra="", mode="normal"):
+    texts = dict(zip(_FILES, (caller, validator), strict=True))
+    if extra:
+        texts["src/acme/other.py"] = extra
+    files: list[dict[str, Any]] = [_file(p, s) for p, s in texts.items()]
+    if mode == "reverse":
+        files[1]["links"] = [[1, 0, 0, "calls"]]
+    elif mode != "absent":
+        files[0]["links"] = [[1, 1, 0, "calls"]]
+    if mode == "wrong_span":
+        files[1]["declarations"][0]["end_line"] -= 1
+    if mode == "unverified":
+        files[0]["declarations"][1]["tier"] = "scip"
+    if mode == "another":
+        files[0]["links"].append([1, 2, 0, "calls"])
+    catalog = from_files(
+        "org",
+        "code-one",
+        dict(
+            files=files,
+            total=len(files),
+            truncated=False,
+            as_of={"commit": _SHA, "status": "fresh"},
+        ),
+        include_links=True,
+    )
+    assert catalog
+    return catalog, texts
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "query", "expected"),
+    [
+        (_FORM, _RULE, _QUERY, _FILES),
+        (_FORM, _RULE, _QUERY.replace("~pilot", "~sandbox"), _FILES),
+        (
+            _FORM,
+            _RULE,
+            "Where does GroupCode insert its default check before custom rules, "
+            "and why can the suffix ~pilot skip the regular expression?",
+            _FILES,
+        ),
+        (_FILTER, _ACCESS, _SECOND, _FILES[::-1]),
+        (_FIELD, _RULE, _SCHEDULED, _FILES),
+        (
+            _FORM,
+            _RULE,
+            "Where does GroupCode schedule the default rule to run ahead of custom rules, "
+            "and why can the suffix ~sandbox skip the regex?",
+            _FILES,
+        ),
+        (
+            _FILTER,
+            _ACCESS,
+            "Why does the name 'staff' bypass the pattern? "
+            "Where does AccessKey arrange for the internal filter to run before user filters?",
+            _FILES[::-1],
+        ),
+        (
+            _FILTER,
+            _ACCESS,
+            "Why does the name 'staff' bypass the pattern, "
+            "and where does AccessKey schedule its standard filter to run before user filters?",
+            _FILES[::-1],
+        ),
+    ],
+)
+def test_both_operations_need_the_link_and_the_exact_literal(source, target, query, expected):
+    catalog, texts = _catalog(source, target)
+    kw = dict(expected_commit=_SHA)
+    assert not catalog.shortlist(query, **kw)
+    local = catalog.with_sources(texts, **kw)
+    reads = []
+
+    def read(commit, paths):
+        reads.append((commit, paths))
+        return texts
+
+    lazy = catalog.defer_sources(read, **kw)
+    assert local and lazy
+    assert not lazy.shortlist(query, expected_commit="d" * 40)
+    assert not reads
+    assert catalog.source_paths_for(query, **kw) == _FILES
+    for reader in (local, lazy, lazy):
+        assert reader.shortlist(query, **kw) == expected
+    assert reads == [(_SHA, _FILES)]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"mode": "absent"},
+        {"mode": "reverse"},
+        {"mode": "unverified"},
+        {"mode": "another", "extra": "class Other: pass"},
+        {"extra": "class GroupCode: pass"},
+    ],
+)
+def test_an_ambiguous_or_indirect_relationship_needs_no_checkout(changes):
+    catalog, texts = _catalog(**changes)
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_SHA)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("~pilot", "~prod"),
+        _QUERY.replace("~pilot", ":pilot"),
+        _QUERY.replace("~pilot", "~Pilot"),
+        _QUERY.replace("~pilot", "~pilot.backup"),
+        _QUERY.replace("~pilot", "~pilot or ~demo"),
+        _QUERY.replace("~pilot", "other codes"),
+        _QUERY.replace("GroupCode", "GroupId"),
+        _QUERY.replace("GroupCode", "GroupCode and TeamCode"),
+        _QUERY.replace("before", "after"),
+        _QUERY.replace("before", "instead of"),
+        _QUERY.replace("default check", "custom check"),
+        _QUERY.replace("custom rules", "custom handlers"),
+        _QUERY.replace("suffix", "label"),
+        _QUERY.replace("skip", "enable"),
+        _QUERY.replace("skip", "not skip"),
+        _QUERY.replace("regular expression", "database lookup"),
+        _QUERY.replace("default check", "default test"),
+        _QUERY.replace("Where", "In the docs where"),
+        _QUERY.split(", and")[0] + "?",
+        _QUERY + " Where is it serialized?",
+        _SECOND.replace("'staff'", "'staffing'"),
+    ],
+)
+def test_unrelated_or_ambiguous_questions_stay_unresolved(query):
+    catalog, texts = _catalog(_FILTER, _ACCESS) if "AccessKey" in query else _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("built-in check", "custom rule"),
+        ("built-in check", "built-in suffix"),
+        ("built-in check", "built-in check and default rule"),
+        ("to run before", "to run after"),
+        ("to run before", "not to run before"),
+        ("to run before", "to run and skip"),
+        ("before my rules", "before my rules and the pattern"),
+        ("built-in check to run before my rules", "internal rule to run before my suffix"),
+        ("arrange for", "avoid scheduling"),
+        ("a GroupCode field", "a GroupCode suffix"),
+        ("~pilot", "~Pilot"),
+        ("suffix pattern", "custom pattern"),
+        ("suffix pattern", "field pattern"),
+        ("bypass", "arrange for a check to bypass"),
+    ],
+)
+def test_scheduling_binds_the_check_and_its_ordered_sequence(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_SCHEDULED.replace(old, new), expected_commit=_SHA)
+
+
+def test_a_second_bypass_target_inside_the_first_question_is_still_ambiguous():
+    query = (
+        "Why does the name 'staff' bypass the filters and the pattern, "
+        "and where does AccessKey schedule its standard filter to run before user filters?"
+    )
+    catalog, texts = _catalog(_FILTER, _ACCESS)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+def test_the_internal_check_cannot_identify_an_unrelated_user_sequence():
+    query = (
+        "For AccessKey, why does the name 'staff' bypass the pattern, "
+        "and where does the internal filter run ahead of user names?"
+    )
+    catalog, texts = _catalog(_FILTER, _ACCESS)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"mode": "wrong_span"},
+        {"caller": _FORM.replace("from acme", "from elsewhere")},
+        {"caller": _FORM.replace("builtin.GroupCode", "builtin.Other")},
+        {"caller": _FORM.replace("builtin.GroupCode", "other.GroupCode")},
+        {"caller": _FORM.replace("rule = ", "builtin = wrong\n        rule = ")},
+        {"caller": _FORM.replace("rule = ", "raise RuntimeError\n        rule = ")},
+        {"caller": _FORM.replace("rule = ", "self = other\n        rule = ")},
+        {"caller": _FORM.replace("(self,", "(owner,")},
+        {"caller": _FORM + "GroupCode = Other\n"},
+        {"caller": _FORM.replace("insert(0, rule)", "insert(1, rule)")},
+        {"caller": _FORM.replace("insert(0, rule)", "insert(False, rule)")},
+        {"caller": _FORM.replace("insert(0, rule)", "append(rule)")},
+        {"caller": _FORM.replace("insert(0, rule)", "insert(0, other)")},
+        {"caller": _FORM.replace("self.rules", "rule = other\n        self.rules")},
+        {"caller": _FORM + "        self.rules.clear()\n"},
+        {"validator": _RULE.replace("not in", "in")},
+        {"validator": _RULE.replace("suffix not in", "label not in")},
+        {"validator": _RULE.replace("fullmatch(suffix)", "fullmatch(label)")},
+        {"validator": _RULE.replace("self.EXEMPT", "self.EXTRA")},
+        {"validator": _RULE.replace("if not self.FORMAT", "if self.FORMAT")},
+        {"validator": _RULE.replace("re.compile", "other.compile")},
+        {"validator": _RULE.replace("r'[0-9]+'", "None")},
+        {"validator": _RULE.replace("r'[0-9]+'", "untrusted()")},
+        {"validator": _RULE.replace("import re", "import pretend as re")},
+        {"validator": _RULE.replace("FORMAT =", "re = substitute\n    FORMAT =")},
+        {"validator": _RULE.replace("FORMAT =", "EXEMPT: tuple = ()\n    FORMAT =")},
+        {"validator": _RULE.replace("FORMAT =", "del EXEMPT\n    FORMAT =")},
+        {"validator": _RULE.replace("label, suffix", "return code\n        label, suffix")},
+        {"validator": _RULE.replace("label, suffix", "raise ValueError\n        label, suffix")},
+        {"validator": _RULE.replace("label, suffix", "self = other\n        label, suffix")},
+        {"validator": _RULE.replace("label, suffix", "yield code\n        label, suffix")},
+        {"validator": _RULE.replace("(self, code)", "(owner, code)")},
+        {"validator": _RULE + "    __call__ = other\n"},
+        {"validator": _RULE.replace("'sandbox'", r"'\ud800'")},
+        {
+            "validator": _RULE.replace(
+                "if suffix", "if suffix == 'pilot': raise ValueError\n        if suffix"
+            )
+        },
+        {
+            "validator": _RULE.replace(
+                "if suffix", "if not self.OTHER.match(suffix): raise ValueError\n        if suffix"
+            )
+        },
+        {"validator": _RULE.replace("raise ValueError(code)", "pass")},
+        {"validator": _RULE.replace("return code", "return None")},
+        {"validator": _RULE.replace("'pilot', ", "").replace("FORMAT =", "# pilot\n    FORMAT =")},
+        {"validator": _RULE.replace("if suffix", "suffix = 'other'\n        if suffix")},
+        {"validator": _RULE.replace("if suffix", "self.EXEMPT = ()\n        if suffix")},
+        {
+            "validator": _RULE.replace(
+                "if suffix", "if not self.FORMAT.match(suffix): raise ValueError\n        if suffix"
+            )
+        },
+    ],
+)
+def test_neither_text_matching_nor_a_direct_call_proves_the_bypass(changes):
+    catalog, texts = _catalog(**changes)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_unlinked_constructors_do_not_parse_any_source(monkeypatch):
+    catalog, texts = _catalog(mode="absent")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Checking ordinary source needs no candidate class syntax")
+
+    monkeypatch.setattr(ast, "parse", unexpected)
+    assert catalog.with_sources(texts, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {
+            "validator": _RULE.replace(
+                "label, suffix =",
+                'if code.endswith("~pilot"): raise ValueError(code)\n        label, suffix =',
+            )
+        },
+        {
+            "validator": _RULE.replace(
+                "label, suffix =", "if True: raise ValueError(code)\n        label, suffix ="
+            )
+        },
+        {
+            "validator": _RULE.replace(
+                "label, suffix =",
+                'if not code or "!" not in code: raise ValueError(code)\n        label, suffix =',
+            )
+        },
+        {"caller": _FORM.replace("rule = builtin", "if True: return\n        rule = builtin")},
+        {
+            "caller": _FORM.replace(
+                "rule = builtin", "builtin.GroupCode = other\n        rule = builtin"
+            )
+        },
+        {"validator": _RULE + "\nGroupCode.EXEMPT = ()\n"},
+        {"validator": _RULE + "\ndel GroupCode.EXEMPT\n"},
+        {"validator": _RULE + "\nGroupCode.FORMAT = None\n"},
+        {"validator": _RULE + "\nGroupCode.__call__ = other\n"},
+        {"caller": _FORM + "\nGroupCode.__init__ = other\n"},
+    ],
+)
+def test_a_member_replacement_or_earlier_exit_can_prevent_the_check(change):
+    catalog, texts = _catalog(**change)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "object_",
+    [
+        "user-provided regex",
+        "custom regular expression",
+        "custom rules and the regular expression",
+        "rules and the regular expression",
+    ],
+)
+def test_bypassing_the_default_pattern_does_not_bypass_the_custom_rules(object_):
+    catalog, texts = _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(
+        _QUERY.replace("regular expression", object_), expected_commit=_SHA
+    )
+
+
+def test_the_first_part_may_have_a_separate_check_and_the_separator_can_be_required():
+    target = _RULE.replace(
+        "label, suffix =",
+        'if not code or "~" not in code: raise ValueError(code)\n        label, suffix =',
+    ).replace(
+        "if suffix", "if not self.LABEL.match(label): raise ValueError(code)\n        if suffix"
+    )
+    catalog, texts = _catalog(validator=target)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == _FILES
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {
+            "caller": _FORM.replace(
+                "rule = builtin", "if True: raise ValueError\n        rule = builtin"
+            )
+        },
+        {
+            "caller": _FORM.replace(
+                "rule = builtin", "if args: raise ValueError\n        rule = builtin"
+            )
+        },
+        {
+            "caller": _FORM.replace(
+                "rule = builtin", "builtin.GroupCode.EXEMPT = ()\n        rule = builtin"
+            )
+        },
+        {"caller": _FORM + "\nbuiltin.GroupCode.FORMAT = None\n"},
+        {
+            "caller": _FORM.replace(
+                "rule = builtin", "builtin.GroupCode.__call__ = other\n        rule = builtin"
+            )
+        },
+        {
+            "validator": _RULE.replace(
+                "label, suffix =", "message = self.check(code)\n        label, suffix ="
+            ).replace(
+                "    def __call__",
+                "    def check(self, item):\n        raise ValueError(item)\n\n    def __call__",
+            )
+        },
+    ],
+)
+def test_initialization_cannot_bypass_the_validator_or_rewrite_its_rules(change):
+    catalog, texts = _catalog(**change)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_validator_and_copy_evidence_share_a_parse_during_setup(monkeypatch):
+    text = (
+        _FORM
+        + """
+def build(item, mode):
+    result = {}
+    if mode == COPY:
+        result["name"] = item["name"]
+    return result
+"""
+    )
+    catalog, texts = _catalog(text)
+    parse = ast.parse
+    seen = []
+
+    def observe(source, *args, **kwargs):
+        if source in texts.values():
+            seen.append(source)
+        return parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", observe)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == _FILES
+    assert seen.count(text) == 1
+    assert seen.count(_RULE) == 1
+
+
+@pytest.mark.parametrize("member", ["EXEMPT", "FORMAT", "__call__"])
+def test_the_importing_class_cannot_overwrite_the_imported_check(member):
+    source = _FORM.replace(
+        "    def __init__", f"    builtin.GroupCode.{member} = ()\n    def __init__"
+    )
+    catalog, texts = _catalog(caller=source)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("pattern", [True, False])
+def test_building_a_diagnostic_must_not_apply_the_pattern_in_advance(pattern):
+    message = (
+        "self.FORMAT.fullmatch(item.rsplit('~', 1)[1])" if pattern else "self.error.format(item)"
+    )
+    target = (
+        _RULE.replace(
+            "    def __call__",
+            "    def explain(self, item):\n        return " + message + "\n\n    def __call__",
+        )
+        .replace("label, suffix =", "message = self.explain(code)\n        label, suffix =")
+        .replace("raise ValueError(code)", "raise ValueError(message)")
+    )
+    catalog, texts = _catalog(validator=target)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == (() if pattern else _FILES)
+
+
+@pytest.mark.parametrize("write", ["builtin.GroupCode = str", "del builtin.GroupCode"])
+def test_the_imported_constructor_cannot_be_rebound_in_a_class_body(write):
+    source = _FORM.replace("    def __init__", f"    {write}\n    def __init__")
+    catalog, texts = _catalog(caller=source)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_the_target_module_cannot_replace_the_imported_constructor():
+    catalog, texts = _catalog(validator=_RULE + "\nGroupCode.__init__ = None\n")
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "ref", ["first, before", "first, ahead of", "at the front, before", "before", "ahead of"]
+)
+@pytest.mark.parametrize(
+    "check,queue,ok",
+    [
+        ("filter", "user filters", True),
+        ("filter", "user names", False),
+        ("name", "user filters", False),
+        ("filter", "my names and my filters", False),
+        ("filter", "user filters and the pattern", False),
+        ("filter", "user names before user filters", False),
+    ],
+)
+def test_queue_comes_from_the_precedence_target_and_the_internal_operation(check, queue, ref, ok):
+    catalog, texts = _catalog(_FILTER, _ACCESS)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = f"For AccessKey, why does the name 'staff' bypass the pattern, and where does the internal {check} run {ref} {queue}?"
+    assert local and local.shortlist(query, expected_commit=_SHA) == (_FILES[::-1] if ok else ())
+
+
+@pytest.mark.parametrize("owner", ["", "the ", "the user ", "the custom ", "my ", "user-provided "])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_a_queue_can_have_an_article_without_a_possessive(owner, reverse):
+    catalog, texts = _catalog(_FILTER, _ACCESS) if reverse else _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local
+    query = _SECOND if reverse else _QUERY
+    queue = "filters" if reverse else "rules"
+    phrase = "user filters" if reverse else "custom rules"
+    expected = _FILES[::-1] if reverse else _FILES
+    assert local.shortlist(query.replace(phrase, owner + queue), expected_commit=_SHA) == expected
+    assert not local.shortlist(query.replace(phrase, owner + "names"), expected_commit=_SHA)

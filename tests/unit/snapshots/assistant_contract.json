@@ -257,7 +257,7 @@
             }
           ],
           "default": null,
-          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace only.",
           "title": "Namespaces"
         },
         "org": {

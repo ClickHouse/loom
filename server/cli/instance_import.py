@@ -640,7 +640,7 @@ async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None
     # Checked as a restore row: the columns a merge writes are among its columns.
     snap.checked_rows(
         snap.restore_rows(
-            [row],
+            [snap.RestoredRow.as_sent(row)],
             org=d.target_org,
             target_namespace=d.target,
             rebind_agent=None,
@@ -1140,7 +1140,12 @@ async def _grants(run: _Run) -> None:
     does. A user erasure's rewrite of a grant under the Postgres authority takes one
     version above its row, so one made after the read does not: where it blanked the
     granter, this run's row, which names the import as granter, replaces it."""
-    from server.auth.aliases import canonical_subject, spellings, verified_spellings
+    from server.auth.aliases import (
+        canonical_subject,
+        grant_spellings,
+        spellings,
+        verified_spellings,
+    )
     from server.core.principals import is_public
 
     have, asked, read, ends = await _target_grants(run)
@@ -1160,8 +1165,9 @@ async def _grants(run: _Run) -> None:
             continue
         if (d.target_org, subject) not in spelled:
             stored = await canonical_subject(d.target_org, subject)
-            verified = await verified_spellings(d.target_org, subject)
-            every = await spellings(d.target_org, subject)
+            # The target's rows under `public` are the public principal's, not the person's.
+            verified = grant_spellings(subject, await verified_spellings(d.target_org, subject))
+            every = grant_spellings(subject, await spellings(d.target_org, subject))
             spelled[(d.target_org, subject)] = (
                 stored,
                 {k for n in (stored, *verified) for k in gate_keys(n)},
@@ -1622,7 +1628,7 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         kept = fresh
         rows = snap.checked_rows(
             snap.restore_rows(
-                kept,
+                [snap.RestoredRow.as_sent(m) for m in kept],
                 org=d.target_org,
                 target_namespace=d.target,
                 rebind_agent=None,
@@ -1632,7 +1638,9 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         )
         run.version += len(rows)
         if rows := await _not_forgotten(run, d, rows, rows):
-            await snap.record_labels(d.target_org, d.target, rows, actor=run.actor)
+            await snap.record_labels(
+                d.target_org, d.target, [snap.version_label(r) for r in rows], actor=run.actor
+            )
             await snap.insert_version_rows(rows, ch=run.ch)
             # The alias map is the source's resolution, which the bundle leaves behind:
             # built again from the names the rows carry, as their writes built it.

@@ -380,11 +380,13 @@ bounded (`memory.departed_keys`, five orgs' whole directory reads by default): p
 bound, the least recently used are resolved again at their org's next refresh, and
 `process_cache_entries` raises it. An owner is matched by the keys its
 `decision:owner:<key>` tags hold, never by a name. A decision is open while its row is
-served as every read serves it (not deleted, superseded, rejected, expired or past its
-stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
+active and inside its time (not deleted, superseded, rejected, conflicted, expired or past
+its stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
 date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
-holds.
+holds. Every review kind reads active decisions alone, so the review queue's
+`owner_inactive` rows are the decisions counted here; a conflicted one counts once
+settling its conflict leaves it active.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -430,13 +432,25 @@ holds.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version
-names another owner, as when the writer that recorded it records it again, as the same
-agent, user and session, with its new owner, or once it is no longer open. A decision of
-the same key another writer records is a row of its own and leaves the row it restates
-counted. No `decision.review` action sets an owner. Only a linked owner counts: an owner
-stored as a name alone carries no people tag
+names another owner, as a correction of its `owner` writes, or as the writer that
+recorded it writes when it records it again, as the same agent, user and session, with
+its new owner, or once it is no longer open. A decision of the same key another writer
+records is a row of its own and leaves the row it restates counted. Only a linked owner
+counts: an owner stored as a name alone carries no people tag
 ([linked people](../features/tasks-and-decisions.md#who-decided-who-owns-it)), so no
-departure counts its decision.
+departure counts its decision. A correction keys the owner it sets as `decision.record`
+keys a sent owner (`decision_people_resolve.identify_sent`), so a linked new owner's tag
+replaces the former one's. A caller takes part in a decision's item when one of their
+verified spellings is among the emails the item recorded, or one of the person keys of
+those spellings among the keys its participants carry (the turn map's `person_keys`) or
+the speaking edge's `speaker_keys`, so a participant the item names by a linked upstream
+id alone takes part too. One uncached read of the caller's verified tie gives both
+(`decision_trust.caller_ids`, keyed by `person_identity.identify_tie`). `participant_mine`
+matches a caller by the items they took part in, the decisions they confirmed, and the
+decisions whose `decision:owner:` or `decision:maker:` tag holds one of those keys,
+whatever the field's basis: a `self` decision maker carries a person's keys only when that
+person recorded the decision or the server proved they made it, and either way they
+decided it.
 
 ## The cascade
 
@@ -1291,7 +1305,7 @@ cannot be checked, leaves the evidence unread, so a reference the caller can rea
 never dropped unsaid.
 
 The row writer of every decision write (`_write_decision`, behind `decision.record`,
-`decision.outcome` and a `decision.review` correction) drops every tag under the two
+`decision.outcome` and a `decision.review` correction or accept) drops every tag under the two
 people prefixes that its caller passes, in any case, adds the people tags of the record
 it writes, and writes them as the row's owner of those prefixes
 (`record_kinds.state_writer`), so they replace the stored row's. Once every live server
@@ -1358,6 +1372,28 @@ only some versions (a quote naming no version supports its edge's versions, or t
 active record on an edge that names none) and, on an edge left with no quote or supporting
 no other version, the speaker and its person keys; an edge the stamp would not change is not
 rewritten.
+
+A writer settles a key's pending proposal with `decision.review`
+(`server/memory/app/decision_review.py`), under the decision's review lease, and only
+while every live server runs the lineage migration. An `accept` names the proposal and the
+`content_sha256` of the head the caller read, and is refused `proposed_revision_stale`
+unless the proposal's `base_record_id` is still the active record. It names the base
+version on each of the key's edges that names none (`decision_sources.pin_edges`), writes
+the proposed record as the next version under the writer's identity through
+`rewrite_decision`, said at the proposal's `said_at`, with its `field` and `asserted`
+people fields `reviewed`, records a `correct` review naming the fields it changed, and
+turns the proposal `accepted`. A `decline` writes no version and no review record. Either
+stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
+mined text, and the reviewer's act lives in the review record and the audit row, which
+name the proposal and which an erasure of the reviewer reaches. A correction stores each
+people field it sends as `reviewed`, an owner or decision maker keyed as the person it
+names verifiably (`decision_people_resolve.identify_sent`), and turns those it leaves that
+are stored `field` or `asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
+`asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
+under the review lease (`RecordChange.read_version`), and names those fields in its review
+record's `fields`; a record another rewrite changed since the read is left as it stands.
+The same person's confirm sent again writes no record and restamps what the first left,
+as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 
@@ -1543,10 +1579,11 @@ to the version left while a lock refuses its change of value, nothing is written
 privacy removal sends the decision whole to the delete, which no lock holds back, and
 any other removal waits until the lock lapses without keeping the namespace behind: the
 key's live edge at the gone document brings it back at the namespace's next sweep. When
-the plan makes another version active while an own edge names no version (one written
-before versions were tagged, which supports whichever version is active), that edge is
-first pinned to the active version, as a placement pins it, and the key is planned again
-at the next pass: a replay after the settle would read it as a source of the new one.
+the plan makes another version active while an own edge names no version (one no
+placement pinned, written with no version named, which supports whichever version is
+active), that edge is first pinned to the active version, as a placement pins it, and
+the key is planned again at the next pass: a replay after the settle would read it as a
+source of the new one.
 Then:
 
 1. The records of the versions that stay and change are restamped
@@ -1662,10 +1699,11 @@ the decision's next lineage event, which sends the whole set again.
   (`decision_lineage_links.unlinked`: one keyed read of the decisions' held versions and
   one links read per source, before the run's writes): a decision mined before its links
   were kept, once its document is mined again, or one whose scope link was not sent. A
-  run that cannot read which decisions those are sends the set of none it leaves so, as
-  that would clear the mark of one still to compare, and, when it has link scopes, is
-  refused, so a mining of the same revision reads them again. The sets go eight at a
-  time.
+  run that cannot read which decisions those are, and has link scopes or could not read
+  them, sends the set of none of the document's decisions it leaves standing, as that
+  would clear the mark of one still to compare, and is refused, so a mining of the same
+  revision reads them again. A run with no link scopes has nothing to compare and still
+  sends the set of each decision whose lineage it changed. The sets go eight at a time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
   decision, or applies a plan over its versions
   ([a removal, version by version](#a-removal-version-by-version)). When a privacy
@@ -1682,10 +1720,11 @@ the decision's next lineage event, which sends the whole set again.
   the write failed) for its next call. It then sends, with `erase`, the set of each
   decision whose `restates` or `revises` link names a purged one, without that link; a
   holder's set that is not sent is logged, and its link names a key no read resolves.
-- **`decision.outcome` and a reviewer's correction** send the set of a mined decision
-  once they wrote its new version, after the review lease the correction held is
-  released, so the version's `supersedes` link is in place. A set not sent is logged and
-  waits for the decision's next lineage event.
+- **`decision.outcome` and a reviewer's correction or accept** send the set of a mined
+  decision once they wrote its new version, after the review lease the review held is
+  released, so the version's `supersedes` link is in place. The answer waits for no other
+  holder of the lease: a set not sent, the lease busy included, is logged and waits for
+  the decision's next lineage event.
 
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`: the versions marks and migration 462) and runs the link
@@ -1750,6 +1789,48 @@ state the same decision sees its own decision alone, and neither the other's quo
 the link between them. A decision whose rows live in a mirror resolves nothing, so a link
 that names one is left out with no count. When the decisions cannot be read, their links
 are dropped and `degraded` names `knowledge: decisions_unread`.
+
+**The chain.** `memory.chain` reads the lineage links after its walk over memory edges
+(`decision_history.chain_ends`, `server/memory/app/chain.py`). It starts from each node
+the walk shows that holds the extractor's mined decision, at that node's hop, once the
+start resolves for the reader through `decision_ends` as a link end does: a decision row
+of another writer holds no lineage, and costs no link read. It follows `restates`,
+`revises` and `supersedes` breadth first up to the request's depth: `why` out of a node,
+toward the decision or version said earlier, `impact` into it, toward the one said later,
+and `both` each. The seed is followed on each side asked, and any other start on the side
+the walk placed it alone: a decision that revises one the seed rests on does not rest on
+the seed. A `supersedes` link joins two versions, never the decision, so on the why side
+the decision's current version (its active record) is a node one hop past it, with no
+edge between them, from which the versions said before it follow. The current version is
+placed, and takes its room, only with the first version it replaces: alone it would
+repeat its decision. Every link is kept as a links read keeps it
+(`item_links_read.node_links` over the scope a links read of the request's namespace
+reads, its fan-out included): the reader reads the decision that owns it, and its other
+end resolves through `decision_ends`. A decision or version the reader cannot read is no
+node, no edge and no count, so `not_shown` counts the walk's keys alone. Each end is a
+node keyed by namespace, key and version: a decision of another scope serves its live
+rows there, read and labelled as the walk's rows are, and names its `namespace`; a
+version serves the decision's mined row with that version's outcome as its text, and
+names its `version_id`. A link's sentence names a decision end by its mined row, which
+holds the link, not by a newer row of another writer at the key. A version's outcome
+passes the checks `memory.history` applies to its statement: the versions are read again,
+without their sources (`decision_versions_read.versions`), with the key's current life
+(`past_time.served_lives`: the head check and the erasure fence, read in the caller's
+scope as `history_guard` reads them, the head's `created_at`, and whether a version of
+the key is `high`). A version the history does not list (its key hidden, written before
+the key's current life began, or not read again) serves no text and no said time. One it
+lists serves no text where the key is `high` in any version (the history audits each
+statement it serves of such a key, and the chain audits no read), the refusal policy
+matches its statement or outcome (a deletion's or an erasure's content refusal) or an
+expiry anonymized it (its memory versions at or below the key's newest anonymized one). A
+version with no text has a sentence that quotes none. The walk's nodes count against
+`MAX_CHAIN_NODES` (200) a direction; the leg's room on each side is 200 less the nodes
+both walks placed, and the leg sets `cut` when it stops at it or a node holds more links
+than one read takes. The answer notes each other namespace it serves rows from for the
+run's record. A failed read of the leg serves the walk alone and is named
+`memory.chain: decision_links_unread`.
+`decision_history.current_across` names the version said latest among the ends a reader
+reads, reading each decision end's active record for its current version's stamp.
 
 ## A decision's history
 

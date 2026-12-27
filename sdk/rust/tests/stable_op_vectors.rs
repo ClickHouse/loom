@@ -42,76 +42,83 @@ fn round_trip<T: DeserializeOwned + Serialize>(value: &Value, what: &str) {
     assert_eq!(&back, value, "{what}");
 }
 
-fn check(op: &str, request: &Value, response: &Value, what: &str) {
+/// Round-trips each request through `T`, under the name it fails with.
+fn each<T: DeserializeOwned + Serialize>(requests: &[(String, Value)]) {
+    for (what, request) in requests {
+        round_trip::<T>(request, what);
+    }
+}
+
+fn check(op: &str, requests: &[(String, Value)], response: &Value) {
     use clickhouse_loom as loom;
     let answer = format!("{op} answer");
     match op {
         "assistant.ask" => {
-            round_trip::<loom::AssistantAskInput>(request, what);
+            each::<loom::AssistantAskInput>(requests);
             round_trip::<loom::AssistantAskOutput>(response, &answer);
         }
         "assistant.feedback.submit" => {
-            round_trip::<loom::AssistantFeedbackSubmitInput>(request, what);
+            each::<loom::AssistantFeedbackSubmitInput>(requests);
             round_trip::<loom::AssistantFeedbackSubmitOutput>(response, &answer);
         }
         "delegation.consent_link" => {
-            round_trip::<loom::DelegationConsentLinkInput>(request, what);
+            each::<loom::DelegationConsentLinkInput>(requests);
             round_trip::<loom::DelegationConsentLinkOutput>(response, &answer);
         }
         "delegation.list" => {
-            round_trip::<loom::DelegationListInput>(request, what);
+            each::<loom::DelegationListInput>(requests);
             round_trip::<loom::DelegationListOutput>(response, &answer);
         }
         "identity.members_in" => {
-            round_trip::<loom::IdentityMembersInInput>(request, what);
+            each::<loom::IdentityMembersInInput>(requests);
             round_trip::<loom::IdentityMembersInOutput>(response, &answer);
         }
         "insights.catalog" => {
-            round_trip::<loom::InsightsCatalogInput>(request, what);
+            each::<loom::InsightsCatalogInput>(requests);
             round_trip::<loom::InsightsCatalogOutput>(response, &answer);
         }
         "insights.query" => {
-            round_trip::<loom::InsightsQueryInput>(request, what);
+            each::<loom::InsightsQueryInput>(requests);
             round_trip::<loom::InsightsQueryOutput>(response, &answer);
         }
         "knowledge.bulk_add" => {
-            round_trip::<loom::KnowledgeBulkAddInput>(request, what);
+            each::<loom::KnowledgeBulkAddInput>(requests);
             round_trip::<loom::KnowledgeBulkAddOutput>(response, &answer);
         }
         "knowledge.catalog" => {
-            round_trip::<loom::KnowledgeCatalogInput>(request, what);
+            each::<loom::KnowledgeCatalogInput>(requests);
             round_trip::<loom::KnowledgeCatalogOutput>(response, &answer);
         }
         "knowledge.get" => {
-            round_trip::<loom::KnowledgeGetInput>(request, what);
+            each::<loom::KnowledgeGetInput>(requests);
             round_trip::<loom::KnowledgeGetOutput>(response, &answer);
         }
         "knowledge.query" => {
-            round_trip::<loom::KnowledgeQueryInput>(request, what);
+            each::<loom::KnowledgeQueryInput>(requests);
             round_trip::<loom::KnowledgeQueryOutput>(response, &answer);
         }
         "live.query" => {
-            round_trip::<loom::LiveQueryInput>(request, what);
+            each::<loom::LiveQueryInput>(requests);
             round_trip::<loom::LiveQueryOutput>(response, &answer);
         }
         "memory.bulk_set" => {
-            round_trip::<loom::MemoryBulkSetInput>(request, what);
+            each::<loom::MemoryBulkSetInput>(requests);
             round_trip::<loom::MemoryBulkSetOutput>(response, &answer);
         }
         "memory.set" => {
-            round_trip::<loom::MemorySetInput>(request, what);
+            each::<loom::MemorySetInput>(requests);
             round_trip::<loom::MemorySetOutput>(response, &answer);
         }
         "search.query" => {
-            round_trip::<loom::SearchInput>(request, what);
+            each::<loom::SearchInput>(requests);
             round_trip::<loom::SearchOutput>(response, &answer);
         }
         "stewardship.get" => {
-            round_trip::<loom::StewardshipGetInput>(request, what);
+            each::<loom::StewardshipGetInput>(requests);
             round_trip::<loom::StewardshipGetOutput>(response, &answer);
         }
         "working_memory.set" => {
-            round_trip::<loom::WorkingMemorySetInput>(request, what);
+            each::<loom::WorkingMemorySetInput>(requests);
             round_trip::<loom::WorkingMemoryMutationOutput>(response, &answer);
         }
         other => panic!("{other}: no typed round trip for this op; add it to OPS and here"),
@@ -132,16 +139,17 @@ fn each_request_and_answer_keeps_every_field() {
         let op = vector["op"].as_str().expect("op");
         // The identity a client sends beside the body, as far as the op takes it.
         let identity = vector["identity"].as_object().expect("identity");
-        for request in vector["requests"].as_array().expect("requests") {
-            let field = request["field"].as_str().expect("field");
-            let mut body = identity.clone();
-            body.extend(request["body"].as_object().expect("body").clone());
-            check(
-                op,
-                &Value::Object(body),
-                &vector["response"],
-                &format!("{op} {field}"),
-            );
-        }
+        let requests: Vec<(String, Value)> = vector["requests"]
+            .as_array()
+            .expect("requests")
+            .iter()
+            .map(|request| {
+                let field = request["field"].as_str().expect("field");
+                let mut body = identity.clone();
+                body.extend(request["body"].as_object().expect("body").clone());
+                (format!("{op} {field}"), Value::Object(body))
+            })
+            .collect();
+        check(op, &requests, &vector["response"]);
     }
 }

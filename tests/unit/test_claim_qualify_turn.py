@@ -603,8 +603,11 @@ def test_a_mirrored_push_source_another_turn_holds_answers_a_wait_and_no_attenti
     world: ops._World, mirror: Any
 ) -> None:
     """Fails when a named claim of a mirrored push source that another turn holds names
-    the source as waiting for a person, or answers no wait: its owner sends each access
-    list and no probe reads one, so the claim says only when to try again."""
+    the source as waiting for a person, or answers a wait longer than the shortest: its
+    owner sends each access list and no probe reads one, so the claim says only when to
+    try again, and the other turn may end at any moment, so its owner's session waits
+    out a short retry and claims again within its own bound on waiting rather than give
+    up for an idle interval."""
     world.assign(
         access=MIRRORED_ACCESS,
         permission_lag_bound_s=7200,
@@ -622,7 +625,7 @@ def test_a_mirrored_push_source_another_turn_holds_answers_a_wait_and_no_attenti
     assert ops._claim(**push).status == "claimed"
     held = ops._claim(**push)
     assert (held.status, held.attention) == ("none", [])
-    assert held.retry_after_s > 0
+    assert held.retry_after_s == turns.MIN_RETRY_SECONDS
 
 
 def test_a_claim_keeps_every_key_it_does_not_set_and_an_unknown_word_asks_nothing(
