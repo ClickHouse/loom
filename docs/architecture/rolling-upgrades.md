@@ -22773,7 +22773,7 @@ in ClickHouse as before.
      `ignored_args`, and `span` on a replay. A call that sends none of the fields writes
      the same span on both builds. Without a `value`, N keeps the row's stored `value`
      and `value_json`, and its `content_sha256`, replaced by the hash of the text when
-     it is of neither the text nor the value as served, as a redaction leaves it; N-1
+     a redaction removed the text it is of; N-1
      stores the value as served and its hash, which has no null member and no empty
      object member, so the two rows read the same and can hold another text. N also
      takes the hash of the stored text in `if_match_sha256`, which a committed replay of
@@ -22806,13 +22806,14 @@ in ClickHouse as before.
      its null members and empty objects, with a whole float as an integer and a dotted key
      nested, and `memory.promote` copies the served value. N
      scrubs a copy in `loom.shared` that holds the redacted version's text as stored or as
-     served. N-1 compares the stored text's hash alone, so it answers `redacted=true` and
+     served. N-1 compares the hash the version records alone (after a verification on
+     ClickHouse, that of the value as served), so it answers `redacted=true` and
      leaves the copy of such a value, and N finds no such copy by repeating the redaction:
      the version no longer holds its value. For a redaction N-1 served of a promoted value
      with a null member, an empty object, a whole float or a dotted key, once every server
-     is on N write the value to the key again under the same identity, spelled as ClickHouse
-     serves it (`{"score": 1}` for `{"score": 1.0, "owner": null}`), overwrite it, and redact
-     the version you wrote. That redaction scrubs the older copies, which are matched by the
+     is on N write the value to the key again under the same identity, once as it was first
+     written and once as ClickHouse serves it (`{"score": 1.0, "owner": null}`, then
+     `{"score": 1}`), overwrite it, and redact both versions you wrote. Those redactions scrub the older copies, which are matched by the
      key and the text. The mixed-version gate does not check this rule.
 
 ## What checks them

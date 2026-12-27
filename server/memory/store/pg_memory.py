@@ -5499,7 +5499,8 @@ async def redact(
         redacted = next(
             (v.content_sha256 for v in (*history, *delivered) if v.version == int(version)), ""
         )
-        await _redact_shared(conn, key, {str(redacted), *copy_sha256s} - {""}, live_shas)
+        texts = {h for h in (str(redacted), *copy_sha256s) if is_content_hash(h)}
+        await _redact_shared(conn, key, texts, live_shas)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 

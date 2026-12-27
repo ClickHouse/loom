@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,6 +116,22 @@ async def test_a_live_head_serving_the_text_keeps_its_copies(
 ) -> None:
     assert await curation._scrub_shared_copies("acme", target, head) == set()
     assert calls["scrubbed"] == []
+
+
+async def test_the_placeholder_of_a_row_with_no_hash_names_no_text(calls: dict[str, Any]) -> None:
+    """Fails when two rows written before hashes count as one text: a live head of another
+    text keeps the copies, and the lookup reads every such version of the key as a copy's."""
+    from server.memory.store import history
+
+    class Unread:
+        async def query_all(self, sql: str, params: Any) -> Any:
+            raise AssertionError("no version is looked for by a placeholder")
+
+    target = replace(_target(SECRET), content_sha256="0")
+    assert await history._rendered_sha256s(target, Unread()) == frozenset()
+    head = _head({"note": "rotated"})
+    head.content_sha256 = "0"
+    assert await curation._scrub_shared_copies("acme", target, head) == {"k", "old", "renamed"}
 
 
 @pytest.mark.parametrize("journal", [False, True], ids=["clickhouse", "journal"])
@@ -421,6 +438,7 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
     monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(jobs, "scrub_memory", scrub_memory)
     monkeypatch.setattr(pg_shared, "redact", redact)
+    recorded, rendered = sha256_value(WITH_NULL), sha256_value(SECRET)
     await pg_memory.redact(
         ("acme", "shop", "a", "-", "-", "k"),
         "33333333-3333-3333-3333-333333333333",
@@ -428,11 +446,11 @@ async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(
         when=datetime(2026, 1, 1, tzinfo=UTC),
         reason_blob="r",
         head=None,
-        delivered=[Version(7, "sha-of-v7"), Version(8, "sha-of-v8")],
+        delivered=[Version(7, recorded), Version(8, sha256_value("rotated"))],
         profiles=[],
-        copy_sha256s=frozenset({"served-v7"}),
+        copy_sha256s=frozenset({rendered}),
     )
-    assert shared == [("acme", SOURCE, ["served-v7", "sha-of-v7"])]
+    assert shared == [("acme", SOURCE, sorted([recorded, rendered]))]
 
 
 def test_the_redaction_scrubs_the_memorys_jobs_before_it_reaches_the_shared_heads() -> None:

@@ -18,6 +18,7 @@ from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.protection import protected_sql
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
 from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
@@ -494,7 +495,10 @@ async def _delivered_traces(
 async def _rendered_sha256s(target: HistoryTarget, ch: _CHClient) -> frozenset[str]:
     """`copy_sha256s` of the key's versions in ClickHouse with the target's content hash:
     the journal's row holds the JSON column as it was written, not as ClickHouse renders it,
-    and a copy promoted while ClickHouse held live memory came from one of these versions."""
+    and a copy promoted while ClickHouse held live memory came from one of these versions.
+    None for a target with no hash, which names no text."""
+    if not is_content_hash(target.content_sha256):
+        return frozenset()
     rows = await ch.query_all(
         "SELECT DISTINCT value, toString(value_json) AS value_json FROM loom.memory_versions "
         "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "

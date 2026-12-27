@@ -89,6 +89,7 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.proposal_review import served_sha256
 from server.memory.domain.record_kinds import carry_state
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
@@ -783,14 +784,13 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
         if serves_unread_text(existing):
             raise nested_value_refusal()
         # The stored text, not the parsed value: that has lost what the JSON column does not
-        # render, such as a null member. The row keeps its hash, of the text or, once
-        # verified, of the served value; a redacted row's is of another text.
+        # render, such as a null member. The row keeps its hash, of the text or, once verified,
+        # of the served value (ClickHouse's, which Postgres does not serve), so a redaction of
+        # an earlier version finds this one by it; a redacted row's is of another text.
         new_value = existing.value
         serialized_value = stored_value_text(existing)
-        new_sha = row_content_sha256(existing)
-        text_sha = _text_sha256(serialized_value)
-        if new_sha not in (served_content_sha256(new_value), text_sha):
-            new_sha = text_sha
+        new_sha = "" if serialized_value == REDACTED_VALUE else row_content_sha256(existing)
+        new_sha = new_sha or _text_sha256(serialized_value)
     else:
         new_value = input.value
         serialized_value = json.dumps(new_value)

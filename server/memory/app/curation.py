@@ -94,7 +94,11 @@ from server.memory.domain.past_time import is_correction, retirement_time, world
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
 from server.memory.domain.record_kinds import KINDS
-from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
+from server.memory.domain.redaction_lineage import (
+    REDACTED_VALUE,
+    is_content_hash,
+    records_of_versions,
+)
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
@@ -1333,7 +1337,8 @@ async def _scrub_shared_copies(
     return the copies' keys. A live head that holds the text keeps them."""
     import server.memory.store as memory_repo
 
-    texts = {target.content_sha256, *target.copy_sha256s} - {""}
+    # A row with no hash holds a placeholder there, which names no text.
+    texts = {h for h in (target.content_sha256, *target.copy_sha256s) if is_content_hash(h)}
     if head_now is not None and texts & {
         head_now.content_sha256,
         served_content_sha256(head_now.value),

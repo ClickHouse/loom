@@ -36,10 +36,10 @@ the text of a version, and what this module scrubs:
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
-    whose `value` is the redacted text, as stored or as ClickHouse serves it (without its
-    null members), is scrubbed in both tables and the key's search
-    rows (scope 'shared') below the next shared version after the copy, or all of them
-    for the newest, are deleted, unless the live head holds the text too
+    whose `value` is the redacted text, as stored or as ClickHouse serves it, is scrubbed
+    in both tables and the key's search rows (scope 'shared') below the next shared
+    version after the copy, or all of them for the newest, are deleted, unless the live
+    head holds the text too
     (`shared_copies`, `scrub_shared_copies`). A version a merge of loom.shared folded
     away is found in loom.shared_versions. A copy an earlier redact scrubbed is reached
     again. Writes

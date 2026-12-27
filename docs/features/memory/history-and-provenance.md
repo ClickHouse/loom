@@ -1107,13 +1107,13 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                                                 | What happens                                                                                                                                                                                                                  |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                 |
-| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                               |
-| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                     |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text, as stored or as ClickHouse serves it (without null members), becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it. |
-| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays.    |
+| Where                                                                 | What happens                                                                                                                                                                                                               |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
+| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
+| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text, as stored or as ClickHouse serves it, becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                     |
+| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
 the version: `memory.record.history` of that record returns nothing, and
@@ -1194,9 +1194,10 @@ alone, since the served value is gone. ClickHouse serves, and promotes, an objec
 null members and empty objects, with a whole float as an integer and a dotted key nested, so a
 repeat misses a copy of such a value that such a demote left. Under Postgres, a redaction that
 fails after its commit can leave the same copy in ClickHouse's `loom.shared_versions`. To remove
-either, write the value to the key again under the same identity, spelled as ClickHouse serves it
-(`{"score": 1}` for `{"score": 1.0, "owner": null}`), overwrite it, and redact the version you
-wrote.
+either, write the value to the key again under the same identity, once as it was first written
+and once as ClickHouse serves it (`{"score": 1.0, "owner": null}`, then `{"score": 1}`),
+overwrite it, and redact both versions you wrote. A copy can hold either form: Postgres
+serves, and promotes, the value as it was written.
 
 A write that races the redaction of a decision's record: a `decision.record` of the same
 key that lands while the purge runs can copy the record being deleted, as the superseded

@@ -962,8 +962,9 @@ _NULL_MEMBER = '{"rate": 5, "note": null}'
         ("Tea at four", "Tea at four", served_content_sha256("Tea at four")),
         ({"rate": 5}, _NULL_MEMBER, update_mod._content_sha256({"rate": 5, "note": None})),
         ({"rate": 5}, _NULL_MEMBER, served_content_sha256({"rate": 5})),
+        ({"rate": 5, "note": None}, _NULL_MEMBER, served_content_sha256({"rate": 5})),
     ],
-    ids=["bare_text", "as_set", "as_verified"],
+    ids=["bare_text", "as_set", "as_verified", "verified_on_clickhouse"],
 )
 @pytest.mark.asyncio
 async def test_an_update_without_a_value_keeps_the_hash_of_its_text(
@@ -971,13 +972,14 @@ async def test_an_update_without_a_value_keeps_the_hash_of_its_text(
 ) -> None:
     """Fails when an update that keeps the text changes the row's hash, which reads as an
     edit of the text: a set stores the hash of the text, a verification that of the served
-    value. The next precondition takes the hash it leaves."""
+    value, which on ClickHouse has no null member and under Postgres has it."""
     row = _row(value=served, value_text=text, content_sha256=held)
     ch = wired([_cand(_ID_A)], row)
     await _revise(by_id, valid_to=_NOW)
     [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
     assert (version["value"], version["content_sha256"]) == (text, held)
-    update_mod.check_update_precondition(_update(if_match_sha256=held), row)
+    for sha in (served_content_sha256(served), update_mod._text_sha256(text)):
+        update_mod.check_update_precondition(_update(if_match_sha256=sha), row)
 
 
 @pytest.mark.parametrize("marked", [True, False], ids=["redacted", "copy_of_it"])

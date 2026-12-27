@@ -9568,6 +9568,31 @@ async def test_a_redaction_of_a_validity_edit_reaches_a_copy_in_clickhouses_rend
     await _redacted_shared_copy(call, pg_conn, org, ch_client, ns, version)
 
 
+async def test_a_redaction_of_a_version_verified_on_clickhouse_reaches_its_validity_edit(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """Fails when an edit of the validity alone records another hash than the version it
+    revises: a redaction follows the later versions that hold the text by that hash."""
+    payload = await _clickhouse_payload(call, ch_client, verified=True)
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    restored = await _restored(call, payload, ns)
+    key = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    edited = await call("memory.update", {**key, "valid_to": "2030-01-01T00:00:00Z"})
+    assert edited.status_code == 200 and edited.json()["updated"], edited.text
+    replaced = await call("memory.set", _set(ns, "k", "the terms were rewritten"))
+    assert replaced.status_code == 200, replaced.text
+    await _published(pg_conn, org)
+
+    named = {"memory_id": restored["memory_id"], "version": restored["version"]}
+    redacted = await call("memory.redact", named)
+    assert redacted.status_code == 200 and redacted.json()["redacted"], redacted.text
+    await _published(pg_conn, org)
+    history = await call("memory.history", key)
+    assert history.status_code == 200, history.text
+    assert [bool(v["redacted_at"]) for v in history.json()["rows"]].count(True) == 2, history.text
+    assert _RENDERED_OTHERWISE["claim"] not in history.text
+
+
 @pytest.mark.parametrize("verified", [False, True], ids=["as written", "verified there"])
 async def test_a_json_memory_a_rollback_reinstates_hashes_as_the_text_it_serves(
     call: Any, pg_conn: Any, org: str, ch_client: Any, verified: bool
